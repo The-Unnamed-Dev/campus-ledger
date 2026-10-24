@@ -1,0 +1,43 @@
+# ---- 本地环境配置（真实凭据永不提交；仅 .env.example 类模板可提交）----
+.env
+.env.*
+!.env.example
+*.local
+
+# ---- 构建产物 ----
+build/
+dist/
+out/
+target/
+node_modules/
+__pycache__/
+*.pyc
+*.apk
+*.aab
+
+# ---- IDE / 编辑器 ----
+.idea/
+*.iml
+.vscode/
+*.suo
+*.user
+
+# ---- Gradle / Android ----
+.gradle/
+local.properties
+captures/
+
+# ---- 密钥与证书（keystore 由 Owner 保管，禁入仓库）----
+*.keystore
+*.jks
+*.p12
+
+# ---- 日志与临时文件 ----
+*.log
+npm-debug.log*
+yarn-error.log*
+
+# ---- 操作系统 ----
+Thumbs.db
+Desktop.ini
+.DS_Store
