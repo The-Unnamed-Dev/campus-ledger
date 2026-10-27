@@ -25,7 +25,7 @@ campus-ledger/
 │   ├── specs/                 ← 阶段契约（README.md 为 Spec 元规则，INDEX.md 为索引）
 │   ├── runbooks/              ← 操作手册
 │   ├── issue与epic管理.md     ← Issue/Epic 分级、标签体系、模板
-│   ├── 代码评审与测试.md       ← 测试要求、评审清单、对抗性审查
+│   ├── 代码评审与测试.md       ← 测试要求、作者 AI 只读对抗审查、评审清单、对抗性审查
 │   └── 发布与环境.md           ← 环境隔离、发布门禁、凭据与备份
 ├── AGENTS.md                  ← 治理总纲与开发协作规范
 └── README.md
