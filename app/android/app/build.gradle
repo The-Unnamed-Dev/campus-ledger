@@ -54,6 +54,13 @@ react {
     autolinkLibrariesWithApp()
 }
 
+// #16：Gradle 也会跳过增量 JS 打包，必须将配置注入纳入任务输入。
+// 否则更改地址后，即使 Metro 缓存正确，原生打包仍可能沿用旧 bundle。
+tasks.withType(com.facebook.react.tasks.BundleHermesCTask).configureEach {
+    inputs.property("apiBaseUrl", providers.environmentVariable("API_BASE_URL").orElse(""))
+    inputs.files(rootProject.file("../.env")).optional().withPropertyName("apiDotEnv")
+}
+
 /**
  * Set this to true to Run Proguard on Release builds to minify the Java bytecode.
  */
