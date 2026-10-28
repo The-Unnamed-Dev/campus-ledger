@@ -1,0 +1,8 @@
+pluginManagement { includeBuild("../node_modules/@react-native/gradle-plugin") }
+plugins { id("com.facebook.react.settings") }
+// 直接以 node 调用 CLI，避免经 cmd 间接层解析目录联接并把 UTF-8 输出按 GBK 解码。
+def autolinkConfigCommand = ["node", "node_modules/@react-native-community/cli/build/bin.js", "config"]
+extensions.configure(com.facebook.react.ReactSettingsExtension){ ex -> ex.autolinkLibrariesFromCommand(autolinkConfigCommand) }
+rootProject.name = 'CampusLedger'
+include ':app'
+includeBuild('../node_modules/@react-native/gradle-plugin')
