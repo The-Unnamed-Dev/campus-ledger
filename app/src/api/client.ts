@@ -1,0 +1,287 @@
+import { API_BASE_URL, resolveApiBaseUrl } from './config';
+
+// 对齐 #15：成功为 { data }，错误为 { error: { code, message, details? } }。
+export interface ApiSuccess<T> {
+  data: T;
+}
+
+export class ApiError extends Error {
+  readonly code: string;
+  readonly status?: number;
+  readonly details?: unknown;
+  readonly unauthorizedCallbackError?: ApiError;
+
+  constructor(
+    code: string,
+    message: string,
+    status?: number,
+    details?: unknown,
+    unauthorizedCallbackError?: ApiError,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.code = code;
+    this.status = status;
+    this.details = details;
+    this.unauthorizedCallbackError = unauthorizedCallbackError;
+  }
+}
+
+export type TokenProvider = () =>
+  | string
+  | null
+  | undefined
+  | Promise<string | null | undefined>;
+
+export interface ApiClientOptions {
+  baseUrl?: string;
+  tokenProvider?: TokenProvider;
+  onUnauthorized?: () => void | Promise<void>;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+export interface RequestOptions {
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+}
+
+// 写方法的请求体直传第二参，其余选项走 options。
+export type WriteOptions = Omit<RequestOptions, 'body'>;
+
+const DEFAULT_TIMEOUT_MS = 15000;
+
+export class ApiClient {
+  private readonly baseUrl: string;
+  private readonly tokenProvider?: TokenProvider;
+  private readonly onUnauthorized?: () => void | Promise<void>;
+  private readonly timeoutMs: number;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(options: ApiClientOptions = {}) {
+    this.baseUrl = resolveApiBaseUrl(options.baseUrl ?? API_BASE_URL);
+    this.tokenProvider = options.tokenProvider;
+    this.onUnauthorized = options.onUnauthorized;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  get<T>(path: string, options: RequestOptions = {}): Promise<T> {
+    return this.request<T>('GET', path, options);
+  }
+
+  post<T>(
+    path: string,
+    body?: unknown,
+    options: WriteOptions = {},
+  ): Promise<T> {
+    return this.request<T>('POST', path, { ...options, body });
+  }
+
+  put<T>(path: string, body?: unknown, options: WriteOptions = {}): Promise<T> {
+    return this.request<T>('PUT', path, { ...options, body });
+  }
+
+  patch<T>(
+    path: string,
+    body?: unknown,
+    options: WriteOptions = {},
+  ): Promise<T> {
+    return this.request<T>('PATCH', path, { ...options, body });
+  }
+
+  delete<T>(path: string, options: RequestOptions = {}): Promise<T> {
+    return this.request<T>('DELETE', path, options);
+  }
+
+  private async request<T>(
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+    path: string,
+    options: RequestOptions & { body?: unknown },
+  ): Promise<T> {
+    // 路径必须在配置的 API 主机内，避免缺少斜杠时 @host 等输入改写 authority。
+    if (!path.startsWith('/') || path.startsWith('//')) {
+      throw new ApiError('INVALID_PATH', 'API 路径必须以单个 / 开头');
+    }
+    if (options.signal?.aborted) {
+      throw new ApiError('ABORTED', '请求已被调用方取消');
+    }
+    const controller = new AbortController();
+    let cancellationError: ApiError | undefined;
+    let rejectCancellation!: (error: ApiError) => void;
+    const cancellation = new Promise<never>((_resolve, reject) => {
+      rejectCancellation = reject;
+    });
+    const cancel = (error: ApiError) => {
+      if (cancellationError) {
+        return;
+      }
+      cancellationError = error;
+      rejectCancellation(error);
+      controller.abort();
+    };
+    const timer = setTimeout(
+      () => cancel(new ApiError('TIMEOUT', '请求超时')),
+      this.timeoutMs,
+    );
+    const onCallerAbort = () =>
+      cancel(new ApiError('ABORTED', '请求已被调用方取消'));
+    options.signal?.addEventListener('abort', onCallerAbort);
+
+    try {
+      const token = await Promise.race([
+        Promise.resolve()
+          .then(() => this.tokenProvider?.())
+          .catch(() => {
+            // 不暴露 provider 原始异常，避免其携带令牌或存储细节。
+            throw new ApiError('TOKEN_PROVIDER_ERROR', '无法获取请求令牌');
+          }),
+        cancellation,
+      ]);
+      // provider 在取消后才完成时，绝不能继续发送写请求。
+      if (cancellationError) {
+        throw cancellationError;
+      }
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        ...options.headers,
+      };
+      if (options.body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const response = await Promise.race([
+        this.fetchImpl(`${this.baseUrl}${path}`, {
+          method,
+          headers,
+          body:
+            options.body === undefined
+              ? undefined
+              : JSON.stringify(options.body),
+          signal: controller.signal,
+        }),
+        cancellation,
+      ]);
+      if (cancellationError) {
+        throw cancellationError;
+      }
+      return await Promise.race([
+        this.handleResponse<T>(response),
+        cancellation,
+      ]);
+    } catch (error) {
+      if (cancellationError) {
+        throw cancellationError;
+      }
+      if (error instanceof ApiError) {
+        throw error;
+      }
+      const reason = error instanceof Error ? error.message : undefined;
+      throw new ApiError('NETWORK_ERROR', '网络请求失败', undefined, reason);
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onCallerAbort);
+    }
+  }
+
+  private async handleResponse<T>(response: Response): Promise<T> {
+    if (response.status === 204 || response.status === 205) {
+      if (response.ok) {
+        return undefined as T;
+      }
+    }
+
+    if (response.ok) {
+      let payload: unknown;
+      try {
+        payload = await response.json();
+      } catch {
+        throw new ApiError(
+          'INVALID_RESPONSE',
+          '成功响应不是有效 JSON',
+          response.status,
+        );
+      }
+      if (isRecord(payload) && 'data' in payload) {
+        return payload.data as T;
+      }
+      throw new ApiError(
+        'INVALID_RESPONSE',
+        '响应缺少统一成功结构',
+        response.status,
+      );
+    }
+
+    let unauthorizedCallbackError: ApiError | undefined;
+    if (response.status === 401) {
+      // 只触发预留回调；登出/刷新令牌由后续 issue 实现。
+      try {
+        await this.onUnauthorized?.();
+      } catch {
+        unauthorizedCallbackError = new ApiError(
+          'UNAUTHORIZED_CALLBACK_ERROR',
+          '401 回调执行失败',
+        );
+      }
+    }
+
+    let bodyText: string;
+    try {
+      bodyText = await response.text();
+    } catch {
+      throw new ApiError(
+        'INVALID_RESPONSE',
+        '无法读取错误响应',
+        response.status,
+        undefined,
+        unauthorizedCallbackError,
+      );
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bodyText);
+    } catch {
+      // 非 JSON 错误响应（网关、代理页面等）：保留状态码与文本片段。
+      throw new ApiError(
+        'UNEXPECTED_ERROR_FORMAT',
+        bodyText.slice(0, 200) || '非 JSON 错误响应',
+        response.status,
+        undefined,
+        unauthorizedCallbackError,
+      );
+    }
+
+    const errorBody = isRecord(parsed) ? parsed.error : undefined;
+    if (
+      isRecord(errorBody) &&
+      typeof errorBody.code === 'string' &&
+      errorBody.code.length > 0 &&
+      typeof errorBody.message === 'string' &&
+      errorBody.message.length > 0
+    ) {
+      throw new ApiError(
+        errorBody.code,
+        errorBody.message,
+        response.status,
+        errorBody.details,
+        unauthorizedCallbackError,
+      );
+    }
+    throw new ApiError(
+      'UNEXPECTED_ERROR_FORMAT',
+      '服务端返回非法错误结构',
+      response.status,
+      undefined,
+      unauthorizedCallbackError,
+    );
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// 说明：本 client 不做任何自动重试（尤其 POST 等非幂等写请求），
+// 重试策略由调用方显式实现，避免重复提交。

@@ -34,6 +34,94 @@ campus-ledger/
 > 目录结构依据《08-仓库结构》草稿；该决策定案后固化为 `docs/adr/ADR_01_仓库结构.md`，届时以 ADR 为准。
 > 构建脚本入口（preflight 等统一入口）随项目骨架与 CI 选型落位，要求见根 `AGENTS.md` 第 6 节。
 
+## app 客户端（issue #16 骨架）
+
+### 环境要求
+
+- Node ≥ 22.11.0（本地验证 22.19.0）、Temurin JDK 17、Android SDK。
+- Windows 请使用真实路径各级目录均为 ASCII 的 worktree；中文路径处理见下文。
+- npm 源须为官方 registry：所有 npm 命令加 `--registry=https://registry.npmjs.org`（npmmirror 缺 RN 0.88 系列包）
+
+### 版本矩阵（依赖为裸精确版本，以 package-lock.json 为准）
+
+| 组件 | 锁定版本 / 配置 | 对应关系 |
+|---|---|---|
+| RN / React | 0.88.1 / 19.3.0 | RN CLI bare workflow，不使用 Expo |
+| Node / JDK | ≥ 22.11.0 / 17 | package.json 的 Node 基线；Gradle 使用 JDK 17 |
+| Gradle / Android Gradle Plugin（AGP） | 9.4.1 / 9.2.1 | wrapper 固定 Gradle；AGP 来自锁定的 `@react-native/gradle-plugin/gradle/libs.versions.toml` |
+| Kotlin | 2.2.0 | 与 RN Gradle plugin 版本目录一致 |
+| Android SDK | compile 37 / target 36 / min 24 | build-tools 37.0.0；NDK 27.1.12297006；CMake 3.22.1 |
+| TypeScript / Jest / ESLint | 6.0.3 / 29.7.0 / 8.57.1 | 以 package-lock.json 为准 |
+| Navigation / native-stack | 7.5.1 / 7.21.0 | screens 4.30.0；safe-area-context 5.11.0 |
+
+安装 Android Studio 的 SDK Manager（含 Android SDK Command-line Tools），然后在 PowerShell 中配置**当前终端**。路径按实际安装位置调整，避免 PATH 中旧版 Java 抢先：
+
+```powershell
+$env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot'
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+$env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\cmdline-tools\latest\bin;$env:Path"
+java -version
+sdkmanager.bat --licenses
+sdkmanager.bat 'platform-tools' 'platforms;android-37' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+```
+
+如使用 `ANDROID_SDK_ROOT`，须与 `ANDROID_HOME` 一致。也可在 `app/android/local.properties` 写 `sdk.dir=C:/Users/<用户名>/AppData/Local/Android/Sdk`；该文件不入库。模拟器需另外通过 Android Studio Device Manager 安装 API 36 / x86_64 镜像并启动，或连接已启用 USB 调试的 Android ≥ 24 真机；`adb devices` 应显示 `device`。
+
+### 首次构建
+
+```cmd
+cd app
+copy .env.example .env
+npm.cmd ci --registry=https://registry.npmjs.org
+npm.cmd run lint
+npm.cmd test -- --runInBand
+npx.cmd tsc --noEmit
+npm.cmd run test:config-build
+cd android
+.\gradlew.bat assembleDebug --no-daemon
+```
+
+产物：`app/android/app/build/outputs/apk/debug/app-debug.apk`。
+
+上述是 PowerShell 命令（`.cmd` 避免 npm.ps1 的执行策略限制）；cmd 中将 `.\gradlew.bat` 写为 `gradlew.bat`。Linux/macOS 使用 `npm`、`npx` 和 `./gradlew`。前端 preflight 对应上述 lint、单元测试、类型检查、配置打包集成测试和 Android build；根统一入口与 CI 属于 #17，当前 server 尚无可执行代码/检查。
+
+### 日常开发
+
+```cmd
+cd app
+npm start          :: Metro，改 JS/TS 秒级热更新，无需重新 gradle
+npm run android    :: 装到已连接设备/模拟器并启动
+```
+
+### API 地址注入与生产约束
+
+- 构建期注入：Metro 启动读取 `app/.env`，已有进程环境变量优先；Babel `transform-define` 将 `process.env.API_BASE_URL` 固化为字面量。注入值同时参与 Metro 和 Babel 缓存键，Gradle JS 打包任务也把 `API_BASE_URL` 和 `.env` 列为输入。切换环境后重启 Metro/打包 CLI 即生效，无需手动清缓存。
+- 未配置时仅开发使用 `http://10.0.2.2:8080`（Android 模拟器访问宿主机）；生产构建必须显式配置 HTTPS 地址。`src/api/config.ts` 拒绝非法主机、凭据、查询/片段及生产 HTTP，`ApiClient` 构造器覆盖地址也执行同一校验。生产判断依据打包的 `NODE_ENV`。
+- `npm.cmd run test:config-build` 连续两次启动真实 CLI 生成生产 bundle，使用不同 API 地址并复用缓存，执行产物验证最终注入值。
+- 客户端路径必须以单个 `/` 开头（否则 `INVALID_PATH`），防止 `@host` 等输入改写 API 主机。客户端不对请求做隐式重试。超时涵盖 token provider、fetch 和响应处理；主动取消为 `ABORTED`，超时为 `TIMEOUT`，provider throw/reject 为 `TOKEN_PROVIDER_ERROR`，均不继续发送等待中的写请求。provider 本身没有取消接口，可能继续运行，但其迟到结果不会发送请求。
+- 401 只调用预留 `onUnauthorized`，不实现登出/刷新。回调同步抛错或异步 reject 时，保留原始 HTTP 错误的 status/code/message/details，并在 `ApiError.unauthorizedCallbackError` 附带 `UNAUTHORIZED_CALLBACK_ERROR`；不暴露原始回调/provider 异常文本。非 JSON/非法结构保留 HTTP 状态，分别返回 `INVALID_RESPONSE`（成功响应）或 `UNEXPECTED_ERROR_FORMAT`（错误响应）。
+
+### 中文路径构建注意（Windows）
+
+中文真实路径和指向它的 ASCII junction 均已复现 autolink 失败：CLI 仍返回中文物理路径，Gradle 报依赖 projectDirectory 不存在。`settings.gradle` 的直接 node 调用未解决此问题。请从**新建的纯 ASCII 物理 worktree**构建。移动旧 worktree 会携带包含绝对路径的 autolink/CMake 缓存，因此这里使用干净工作树：
+
+```powershell
+# 先在原 issue 分支 worktree 提交待验证代码，再从仓库创建构建验证工作树
+# detached 允许 issue 分支继续留在原 worktree；目标目录须尚不存在
+git worktree add --detach D:\campus-ledger-issue16 infra/issue-16-app-skeleton
+cd D:\campus-ledger-issue16\app
+npm.cmd ci --registry=https://registry.npmjs.org
+# 在该 worktree 按前文配置 JAVA_HOME / ANDROID_HOME / .env 后构建
+cd android
+.\gradlew.bat assembleDebug -PreactNativeArchitectures=x86_64 --no-daemon
+```
+
+该工作树验证的是指定分支的已提交版本，原工作区未提交的修改不会自动带入。日常开发仍在原 issue 分支 worktree；验证目录从头运行 `npm ci`，不复制旧的 `node_modules` 或原生构建缓存。
+
+### 构建提速
+
+仅编当前架构可大幅缩短原生编译时间：`gradlew.bat assembleDebug -PreactNativeArchitectures=x86_64`（模拟器调试场景）。首次全量构建需 15~30 分钟，日常增量 1~3 分钟。
+
 ## 协作流程
 
 need → issue → 分支 → MR → Owner 评审合并。分支保护、标签体系、issue/MR 模板与 glab 命令基线见根 `AGENTS.md` 与 `docs/issue与epic管理.md`。

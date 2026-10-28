@@ -1,0 +1,61 @@
+// safe-area-context：jest 下原生 insets 事件不会触发，SafeAreaProvider 会因
+// insets 为 null 而不渲染子树，改用包内官方 mock（简化 Provider 透传 children）。
+jest.mock(
+  'react-native-safe-area-context',
+  () => require('react-native-safe-area-context/lib/commonjs/jest/mock').default,
+);
+
+// react-native-screens 4.x 未随包提供 jest mock，这里手写最小化 mock：
+// 活动屏（activityState > 0）透传 children，离屏不渲染，贴近原生行为。
+jest.mock('react-native-screens', () => {
+  const React = require('react');
+  const { View } = require('react-native');
+
+  const passthrough = (props) => {
+    const { children, activityState, ...rest } = props;
+    if (typeof activityState === 'number' && activityState <= 0) {
+      return null;
+    }
+    return React.createElement(View, rest, children);
+  };
+
+  return {
+    __esModule: true,
+    enableScreens: jest.fn(),
+    enableFreeze: jest.fn(),
+    screensEnabled: jest.fn(() => true),
+    freezeEnabled: jest.fn(() => false),
+    Screen: passthrough,
+    InnerScreen: passthrough,
+    ScreenContext: React.createContext(null),
+    ScreenContainer: passthrough,
+    ScreenStack: passthrough,
+    ScreenStackItem: passthrough,
+    FullWindowOverlay: passthrough,
+    ScreenFooter: () => null,
+    ScreenContentWrapper: passthrough,
+    ScreenStackHeaderConfig: passthrough,
+    ScreenStackHeaderSubview: passthrough,
+    ScreenStackHeaderLeftView: passthrough,
+    ScreenStackHeaderCenterView: passthrough,
+    ScreenStackHeaderRightView: passthrough,
+    ScreenStackHeaderBackButtonImage: () => null,
+    ScreenStackHeaderSearchBarView: passthrough,
+    SearchBar: () => null,
+    isSearchBarAvailableForCurrentPlatform: false,
+    executeNativeBackPress: jest.fn(() => true),
+    compatibilityFlags: {
+      isNewBackTitleImplementation: true,
+      usesHeaderFlexboxImplementation: true,
+      usesNewAndroidHeaderHeightImplementation: true,
+      usesStableTabsApi: true,
+    },
+    featureFlags: {},
+    useTransitionProgress: () => ({
+      progress: { value: 0 },
+      closing: { value: 0 },
+      goingForward: { value: 0 },
+    }),
+    Tabs: {},
+  };
+});
