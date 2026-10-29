@@ -39,7 +39,7 @@ campus-ledger/
 ### 环境要求
 
 - Node ≥ 22.11.0（本地验证 22.19.0）、Temurin JDK 17、Android SDK。
-- Windows 请使用真实路径各级目录均为 ASCII 的 worktree；中文路径处理见下文。
+- **建议使用全英文项目路径**，例如 `D:\software-engineering\campus-ledger`；所有父目录也应只包含 ASCII 字符。Windows 下英文路径的构建、运行更顺利，可避开已复现的中文路径问题；已有中文路径的处理见下文。
 - npm 源须为官方 registry：所有 npm 命令加 `--registry=https://registry.npmjs.org`（npmmirror 缺 RN 0.88 系列包）
 
 ### 版本矩阵（依赖为裸精确版本，以 package-lock.json 为准）
@@ -101,7 +101,9 @@ npm run android    :: 装到已连接设备/模拟器并启动
 - 客户端路径必须以单个 `/` 开头（否则 `INVALID_PATH`），防止 `@host` 等输入改写 API 主机。客户端不对请求做隐式重试。超时涵盖 token provider、fetch 和响应处理；主动取消为 `ABORTED`，超时为 `TIMEOUT`，provider throw/reject 为 `TOKEN_PROVIDER_ERROR`，均不继续发送等待中的写请求。provider 本身没有取消接口，可能继续运行，但其迟到结果不会发送请求。
 - 401 只调用预留 `onUnauthorized`，不实现登出/刷新。回调同步抛错或异步 reject 时，保留原始 HTTP 错误的 status/code/message/details，并在 `ApiError.unauthorizedCallbackError` 附带 `UNAUTHORIZED_CALLBACK_ERROR`；不暴露原始回调/provider 异常文本。非 JSON/非法结构保留 HTTP 状态，分别返回 `INVALID_RESPONSE`（成功响应）或 `UNEXPECTED_ERROR_FORMAT`（错误响应）。
 
-### 中文路径构建注意（Windows）
+### 项目路径与构建注意（Windows）
+
+全英文真实路径已通过本项目的 APK 构建、安装和 Android 模拟器运行验证。
 
 中文真实路径和指向它的 ASCII junction 均已复现 autolink 失败：CLI 仍返回中文物理路径，Gradle 报依赖 projectDirectory 不存在。`settings.gradle` 的直接 node 调用未解决此问题。请从**新建的纯 ASCII 物理 worktree**构建。移动旧 worktree 会携带包含绝对路径的 autolink/CMake 缓存，因此这里使用干净工作树：
 
