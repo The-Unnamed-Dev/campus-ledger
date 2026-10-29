@@ -1,0 +1,12 @@
+// Prisma 7 的 schema：本 issue 只建立最小骨架，不定义任何业务模型。
+// 业务表由后续 issue 按 docs/specs/spec_01_数据库迁移与恢复.md 的约定新增迁移。
+// 连接串不写在这里——由 prisma.config.ts 从环境变量注入。
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "mysql"
+}

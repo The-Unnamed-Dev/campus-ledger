@@ -15,6 +15,12 @@ __pycache__/
 *.apk
 *.aab
 
+# ---- Prisma 生成物（由 prisma generate 产出，随 build/test 自动重建）----
+server/src/generated/
+
+# ---- 测试覆盖率产物 ----
+coverage/
+
 # ---- IDE / 编辑器 ----
 .idea/
 *.iml
