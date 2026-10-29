@@ -42,6 +42,26 @@ campus-ledger/
 - **建议使用全英文项目路径**，例如 `D:\software-engineering\campus-ledger`；所有父目录也应只包含 ASCII 字符。Windows 下英文路径的构建、运行更顺利，可避开已复现的中文路径问题；已有中文路径的处理见下文。
 - npm 源须为官方 registry：所有 npm 命令加 `--registry=https://registry.npmjs.org`（npmmirror 缺 RN 0.88 系列包）
 
+## 技术栈与选型说明
+
+本项目采用以 TypeScript 为主要业务语言的前后端分离架构。一期客户端为 Android App，使用 React Native 开发；客户端通过 HTTPS API 访问服务端，不直接连接 MySQL。
+
+| 层次 | 技术选择 | 职责与当前状态 |
+|---|---|---|
+| Android 客户端 | React Native + React + TypeScript | 构建手机界面、管理页面状态和调用 API；客户端骨架已落地 |
+| 客户端工程方式 | React Native CLI（bare workflow） | 管理 Android 原生工程与构建流程，不使用 Expo |
+| 服务端 | Node.js + NestJS + TypeScript | 处理身份认证、参数校验、记账与预算等业务规则；当前尚无可执行代码 |
+| 数据访问 | Prisma ORM | 在服务端访问数据库，管理数据模型、生成查询客户端及执行数据库结构迁移；随服务端骨架落地 |
+| 数据库 | MySQL | 持久化保存用户、账目、分类与预算数据 |
+
+### 技术边界
+
+- 使用同一种语言不代表前后端自动共享类型；API 输入、响应及运行时校验仍须明确约定。
+- Prisma 仅在服务端使用，不替代业务校验、权限检查、数据库约束和事务设计。
+- 一期仅交付 Android；React Native 的跨平台能力不代表已承诺或完成 iOS 支持。
+- Android 构建仍依赖 JDK、Gradle、Android SDK 等工具。下文版本矩阵中的 Kotlin 属于原生工程配套，不代表客户端业务改用 Kotlin + Jetpack Compose。
+
+
 ### 版本矩阵（依赖为裸精确版本，以 package-lock.json 为准）
 
 | 组件 | 锁定版本 / 配置 | 对应关系 |
