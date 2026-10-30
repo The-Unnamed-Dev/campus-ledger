@@ -38,7 +38,7 @@ campus-ledger/
 
 ### 环境要求
 
-- Node ≥ 22.11.0（本地验证 22.19.0）、Temurin JDK 17、Android SDK。
+- Node **22.23.4**（根目录 `.nvmrc`；app engines 精确锁定同一版本）、Temurin JDK 17、Android SDK。
 - **建议使用全英文项目路径**，例如 `D:\software-engineering\campus-ledger`；所有父目录也应只包含 ASCII 字符。Windows 下英文路径的构建、运行更顺利，可避开已复现的中文路径问题；已有中文路径的处理见下文。
 - npm 源须为官方 registry：所有 npm 命令加 `--registry=https://registry.npmjs.org`（npmmirror 缺 RN 0.88 系列包）
 
@@ -48,7 +48,7 @@ campus-ledger/
 
 - Node **22.23.4**（见 `server/.nvmrc`）；`server/package.json` 的 `engines` 为 `>=22.23.4 <23`。与客户端同属 22.x 线，CI 只需一个 Node 镜像。
   下限不能更低：直接依赖 `@nestjs/schematics@12.0.12`（及其传递依赖 `@angular-devkit/*@22.2.3`）声明 `node: ^22.22.3 || ^24.15.0 || >=26`，
-  低于该范围时 `npm ci --engine-strict` 会以 `EBADENGINE` 失败。CI 镜像按此固定为 `node:22.23.4`（随 #17 落地）。CI 镜像按此固定为 `node:22.23.4`（随 #17 落地）。
+  低于该范围时 `npm ci --engine-strict` 会以 `EBADENGINE` 失败。CI 镜像按此固定为 `node:22.23.4`（随 #17 落地）。
 - npm 源同 app：命令加 `--registry=https://registry.npmjs.org`。
 - 服务端走 ESM：NestJS 12 与 Prisma 7 的包都是 `"type": "module"`，不要改回 CommonJS。
 
@@ -142,7 +142,7 @@ npm.cmd ci --registry=https://registry.npmjs.org
 | 组件 | 锁定版本 / 配置 | 对应关系 |
 |---|---|---|
 | RN / React | 0.88.1 / 19.3.0 | RN CLI bare workflow，不使用 Expo |
-| Node / JDK | 客户端 ≥ 22.11.0；服务端 22.23.4；JDK 17 | 客户端见 app/package.json，服务端见 server/.nvmrc；Gradle 使用 JDK 17 |
+| Node / JDK | Node 22.23.4 / JDK 17 | 根 .nvmrc、app engines 与 server/.nvmrc 对齐；Gradle 使用 JDK 17 |
 | Gradle / Android Gradle Plugin（AGP） | 9.4.1 / 9.2.1 | wrapper 固定 Gradle；AGP 来自锁定的 `@react-native/gradle-plugin/gradle/libs.versions.toml` |
 | Kotlin | 2.2.0 | 与 RN Gradle plugin 版本目录一致 |
 | Android SDK | compile 37 / target 36 / min 24 | build-tools 37.0.0；NDK 27.1.12297006；CMake 3.22.1 |
@@ -172,13 +172,16 @@ npm.cmd run lint
 npm.cmd test -- --runInBand
 npx.cmd tsc --noEmit
 npm.cmd run test:config-build
+npm.cmd run test:api-http
 cd android
 .\gradlew.bat assembleDebug --no-daemon
 ```
 
 产物：`app/android/app/build/outputs/apk/debug/app-debug.apk`。
 
-上述是 PowerShell 命令（`.cmd` 避免 npm.ps1 的执行策略限制）；cmd 中将 `.\gradlew.bat` 写为 `gradlew.bat`。Linux/macOS 使用 `npm`、`npx` 和 `./gradlew`。前端 preflight 对应上述 lint、单元测试、类型检查、配置打包集成测试和 Android build；根统一入口与 CI 属于 #17，当前 server 尚无可执行代码/检查。
+上述是 PowerShell 命令（`.cmd` 避免 npm.ps1 的执行策略限制）；cmd 中将 `.\gradlew.bat` 写为 `gradlew.bat`。Linux/macOS 使用 `npm`、`npx` 和 `./gradlew`。前端 preflight 对应上述 lint、单元测试、类型检查、配置打包集成测试、真实 HTTP 验证和 Android build；根统一入口与 CI 属于 #17。涉及共享工具链或依赖清单时，还须执行上文 server 检查。
+
+字体缩放重建与状态栏的设备回归步骤见 [app 骨架原生回归](docs/runbooks/app骨架原生回归.md)。Jest 的 screens mock 不能替代此项验证。
 
 ### 日常开发
 
@@ -194,6 +197,7 @@ npm run android    :: 装到已连接设备/模拟器并启动
 - 未配置时仅开发使用 `http://10.0.2.2:8080`（Android 模拟器访问宿主机）；生产构建必须显式配置 HTTPS 地址。`src/api/config.ts` 拒绝非法主机、凭据、查询/片段及生产 HTTP，`ApiClient` 构造器覆盖地址也执行同一校验。生产判断依据打包的 `NODE_ENV`。
 - `npm.cmd run test:config-build` 连续两次启动真实 CLI 生成生产 bundle，使用不同 API 地址并复用缓存，执行产物验证最终注入值。
 - 客户端路径必须以单个 `/` 开头（否则 `INVALID_PATH`），防止 `@host` 等输入改写 API 主机。客户端不对请求做隐式重试。超时涵盖 token provider、fetch 和响应处理；主动取消为 `ABORTED`，超时为 `TIMEOUT`，provider throw/reject 为 `TOKEN_PROVIDER_ERROR`，均不继续发送等待中的写请求。provider 本身没有取消接口，可能继续运行，但其迟到结果不会发送请求。
+- 请求头按大小写无关语义覆盖：调用方可覆盖默认 Accept；有 JSON body 时使用单个 `application/json`；provider 非空令牌覆盖调用方 Authorization。请求体无法序列化时在发送前返回 `INVALID_REQUEST_BODY`，不调用 fetch；真正网络失败仍为 `NETWORK_ERROR`，均不回显底层异常中的请求信息。
 - 401 只调用预留 `onUnauthorized`，不实现登出/刷新。回调同步抛错或异步 reject 时，保留原始 HTTP 错误的 status/code/message/details，并在 `ApiError.unauthorizedCallbackError` 附带 `UNAUTHORIZED_CALLBACK_ERROR`；不暴露原始回调/provider 异常文本。非 JSON/非法结构保留 HTTP 状态，分别返回 `INVALID_RESPONSE`（成功响应）或 `UNEXPECTED_ERROR_FORMAT`（错误响应）。
 
 ### 项目路径与构建注意（Windows）

@@ -12,9 +12,20 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 
 export function RootNavigator() {
   return (
-    <Stack.Navigator initialRouteName="SkeletonHome">
-      <Stack.Screen name="SkeletonHome" component={SkeletonHomeScreen} options={{ title: '骨架测试 · 首页' }} />
-      <Stack.Screen name="SkeletonDetail" component={SkeletonDetailScreen} options={{ title: '骨架测试 · 详情' }} />
+    <Stack.Navigator
+      initialRouteName="SkeletonHome"
+      screenOptions={{ statusBarStyle: 'dark' }}
+    >
+      <Stack.Screen
+        name="SkeletonHome"
+        component={SkeletonHomeScreen}
+        options={{ title: '骨架测试 · 首页' }}
+      />
+      <Stack.Screen
+        name="SkeletonDetail"
+        component={SkeletonDetailScreen}
+        options={{ title: '骨架测试 · 详情' }}
+      />
     </Stack.Navigator>
   );
 }
