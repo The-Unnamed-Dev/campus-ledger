@@ -1,14 +1,16 @@
 /**
  * 对外错误码。
  *
- * 前三个是 #15 约定的最小集合；NOT_READY 用于就绪探针，
- * HTTP_ERROR 兜底其余状态码，避免把未映射的 4xx 一律报成 500。
+ * 前三个是 #15 约定的最小集合；NOT_READY 专用于就绪探针（由 NotReadyException 产出），
+ * SERVICE_UNAVAILABLE 兜底其余 503，HTTP_ERROR 兜底其余 4xx，
+ * 避免把未映射的状态码一律报成 500 或一律报成「数据库不可用」。
  */
 export const ErrorCode = {
   VALIDATION_ERROR: 'VALIDATION_ERROR',
   NOT_FOUND: 'NOT_FOUND',
   INTERNAL_ERROR: 'INTERNAL_ERROR',
   NOT_READY: 'NOT_READY',
+  SERVICE_UNAVAILABLE: 'SERVICE_UNAVAILABLE',
   HTTP_ERROR: 'HTTP_ERROR',
 } as const;
 

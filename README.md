@@ -46,7 +46,9 @@ campus-ledger/
 
 ### 环境要求
 
-- Node **22.22.2**（见 `server/.nvmrc`）；`server/package.json` 的 `engines` 为 `>=22.22.2 <23`。与客户端同属 22.x 线，CI 只需一个 Node 镜像。
+- Node **22.23.4**（见 `server/.nvmrc`）；`server/package.json` 的 `engines` 为 `>=22.23.4 <23`。与客户端同属 22.x 线，CI 只需一个 Node 镜像。
+  下限不能更低：直接依赖 `@nestjs/schematics@12.0.12`（及其传递依赖 `@angular-devkit/*@22.2.3`）声明 `node: ^22.22.3 || ^24.15.0 || >=26`，
+  低于该范围时 `npm ci --engine-strict` 会以 `EBADENGINE` 失败。CI 镜像按此固定为 `node:22.23.4`（随 #17 落地）。CI 镜像按此固定为 `node:22.23.4`（随 #17 落地）。
 - npm 源同 app：命令加 `--registry=https://registry.npmjs.org`。
 - 服务端走 ESM：NestJS 12 与 Prisma 7 的包都是 `"type": "module"`，不要改回 CommonJS。
 
@@ -84,7 +86,8 @@ npm.cmd ci --registry=https://registry.npmjs.org
 
 - 成功：`{ "data": ... }`；204 无响应体，不做包装。
 - 错误：`{ "error": { "code": "...", "message": "...", "details"?: ... } }`。
-- 错误码：`VALIDATION_ERROR`（输入校验失败，由全局校验管道产出）、`NOT_FOUND`（404）、`INTERNAL_ERROR`（500）、`NOT_READY`（503），其余 4xx 一律 `HTTP_ERROR` 并保留业务抛出的原始文案（包含业务主动抛出的 400，避免真实原因被「校验失败」吞掉）。
+- 错误码：`VALIDATION_ERROR`（输入校验失败，由全局校验管道产出）、`NOT_FOUND`（404）、`INTERNAL_ERROR`（500）、`NOT_READY`（就绪探针失败，503）、`SERVICE_UNAVAILABLE`（其余 503），其余 4xx 一律 `HTTP_ERROR` 并保留业务抛出的原始文案（包含业务主动抛出的 400，避免真实原因被「校验失败」吞掉）。
+  503 分两类：只有 `NotReadyException`（就绪探针）报 `NOT_READY` 并只记一行日志；其他来源的 503 报 `SERVICE_UNAVAILABLE`，正常记录脱敏后的诊断链。
 - 请求体校验是运行时行为：未在 DTO 声明的字段会被**拒绝**而不是静默丢弃；500 响应只回笼统文案，堆栈只进日志。
 
 ### 健康检查
@@ -139,7 +142,7 @@ npm.cmd ci --registry=https://registry.npmjs.org
 | 组件 | 锁定版本 / 配置 | 对应关系 |
 |---|---|---|
 | RN / React | 0.88.1 / 19.3.0 | RN CLI bare workflow，不使用 Expo |
-| Node / JDK | 客户端 ≥ 22.11.0；服务端 22.22.2；JDK 17 | 客户端见 app/package.json，服务端见 server/.nvmrc；Gradle 使用 JDK 17 |
+| Node / JDK | 客户端 ≥ 22.11.0；服务端 22.23.4；JDK 17 | 客户端见 app/package.json，服务端见 server/.nvmrc；Gradle 使用 JDK 17 |
 | Gradle / Android Gradle Plugin（AGP） | 9.4.1 / 9.2.1 | wrapper 固定 Gradle；AGP 来自锁定的 `@react-native/gradle-plugin/gradle/libs.versions.toml` |
 | Kotlin | 2.2.0 | 与 RN Gradle plugin 版本目录一致 |
 | Android SDK | compile 37 / target 36 / min 24 | build-tools 37.0.0；NDK 27.1.12297006；CMake 3.22.1 |

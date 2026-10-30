@@ -8,17 +8,27 @@
  * 只把其中的凭据片段替换成 ***。验证须覆盖 URL 编码密码与错误链。
  */
 
+/**
+ * 引号包裹的值，且允许内部出现反斜杠转义。
+ *
+ * 不能写成 `"[^"]*"`：JSON 里的值可能是 `"prefix\"secret"`，
+ * 那样只会匹配到 `"prefix\"`，转义引号之后的秘密仍留在原处。
+ */
+const QUOTED_JSON = String.raw`"(?:[^"\\]|\\.)*"`;
+const QUOTED_SHELL = String.raw`'(?:[^'\\]|\\.)*'`;
+const BARE = String.raw`[^\s&;,'")\]},]+`;
+
+/** 敏感键名：password / passwd / secret / token / apikey / api_key / pwd。 */
+const KEY = String.raw`[A-Za-z_]*(?:password|passwd|secret|token|apikey|api_key)|pwd`;
+
 /** 顺序有意义：先处理带 scheme 的连接串，再处理键值、认证头，最后才是裸露的账号@主机。 */
 const PATTERNS: readonly (readonly [RegExp, string])[] = [
   // mysql://user:p%40ss@host:3306/db  →  mysql://***@host:3306/db
   [/\b(mysql|mariadb|postgres|postgresql):\/\/[^\s/@]+@/gi, '$1://***@'],
 
   // password=xxx / sslpassword=xxx / "password":"xxx" / pwd='xxx'
-  // 值可能是 shell 风格引号、被 JSON 包裹，也可能裸露
-  [
-    /\b([A-Za-z_]*(?:password|passwd|secret|token|apikey|api_key)|pwd)(["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s&;,'")\]},]+)/gi,
-    '$1$2***',
-  ],
+  // 值可能是 shell 风格引号、被 JSON 包裹（含 \" 转义），也可能裸露
+  [new RegExp(String.raw`\b(${KEY})(["']?\s*[:=]\s*)(${QUOTED_JSON}|${QUOTED_SHELL}|${BARE})`, 'gi'), '$1$2***'],
 
   // 认证头被拆开打印时的裸凭据：Bearer eyJ... / Basic dXNlcg==
   // 必须先于下面的 authorization 键值规则，否则值只会匹配到 'Bearer' 这个词，
@@ -27,7 +37,7 @@ const PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/\bBasic\s+[A-Za-z0-9+/=]{8,}/gi, 'Basic ***'],
 
   // Authorization: Basic xxx / authorization="xxx"
-  [/\b(authorization)(["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,]+)/gi, '$1$2***'],
+  [new RegExp(String.raw`\b(authorization)(["']?\s*[:=]\s*)(${QUOTED_JSON}|${QUOTED_SHELL}|${BARE})`, 'gi'), '$1$2***'],
 
   // Access denied for user 'root'@'db.internal'
   [/'[^'\s]*'@'[^'\s]*'/g, "'***'@'***'"],

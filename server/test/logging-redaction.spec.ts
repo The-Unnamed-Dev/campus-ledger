@@ -1,10 +1,17 @@
 import { jest } from '@jest/globals';
-import { Controller, Get, InternalServerErrorException, Logger } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  InternalServerErrorException,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { configureApp } from '../src/bootstrap.js';
 import { redactSensitive } from '../src/common/logging/redact.js';
+import { NotReadyException } from '../src/common/errors/not-ready.exception.js';
 
 /**
  * spec_01 第 6.5 节：数据库 URL、账号、密码、邮箱不得以原文进入日志；
@@ -50,6 +57,21 @@ describe('日志脱敏', () => {
       const redacted = redactSensitive('payload {"user":"app","password":"Q5SYNTHMARKVALUE"}');
       expect(redacted).not.toContain('Q5SYNTHMARKVALUE');
       expect(redacted).toContain('user');
+    });
+
+    it('JSON 转义引号不会截断脱敏（password / token / secret）', () => {
+      // JSON.stringify 会把值里的 " 转成 \"：[^"]* 只能匹配到 \" 之前，
+      // 秘密的尾部会漏在日志里。三种键都要覆盖。
+      for (const key of ['password', 'token', 'secret']) {
+        const payload = JSON.stringify({ [key]: `prefix"MR9ESCAPEDSECRETVALUE` });
+        const redacted = redactSensitive(payload);
+        expect(redacted).not.toContain('MR9ESCAPEDSECRETVALUE');
+      }
+    });
+
+    it('反斜杠 + 引号（\\"）同样被整体擦除', () => {
+      const payload = JSON.stringify({ password: `a\\"MR9ESCAPEDSECRETVALUE` });
+      expect(redactSensitive(payload)).not.toContain('MR9ESCAPEDSECRETVALUE');
     });
 
     it('Bearer 令牌被擦除', () => {
@@ -98,6 +120,19 @@ describe('日志脱敏', () => {
           cause: new Error("root cause password='Q5SYNTHMARKVALUE'"),
         });
       }
+
+      @Get('dependency-503')
+      dependencyDown(): never {
+        // 普通 503：依赖挂了，不是数据库未就绪，诊断链不能丢
+        throw new ServiceUnavailableException('synthetic dependency unavailable', {
+          cause: new Error('MR9DEPENDENCYCAUSE cache cluster unreachable'),
+        });
+      }
+
+      @Get('probe-503')
+      probeDown(): never {
+        throw new NotReadyException();
+      }
     }
 
     beforeAll(async () => {
@@ -144,6 +179,33 @@ describe('日志脱敏', () => {
       expect(logged).toContain('at ');
       expect(logged).not.toContain('Q5SYNTHMARKVALUE');
       expect(JSON.stringify(response.body)).not.toContain('public failure');
+    });
+
+    it('普通 503 保留脱敏诊断链，不压成一行探针日志', async () => {
+      const response = await request(app.getHttpServer())
+        .get('/__leak/dependency-503')
+        .expect(503);
+
+      const logged = loggedText();
+      expect(logged).toContain('Caused by');
+      expect(logged).toContain('at ');
+      expect(logged).toContain('MR9DEPENDENCYCAUSE');
+      expect(response.body).toEqual({
+        error: { code: 'SERVICE_UNAVAILABLE', message: '服务暂时不可用' },
+      });
+    });
+
+    it('就绪探针失败只记一行，不写错误级日志与堆栈', async () => {
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const response = await request(app.getHttpServer()).get('/__leak/probe-503').expect(503);
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(response.body).toEqual({
+        error: { code: 'NOT_READY', message: '数据库不可用，服务未就绪' },
+      });
+      warnSpy.mockRestore();
     });
 
     it('驱动风格的账号不落日志，响应体同样不含', async () => {

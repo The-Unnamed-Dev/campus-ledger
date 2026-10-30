@@ -1,7 +1,7 @@
-import { Controller, Get, Inject, ServiceUnavailableException } from '@nestjs/common';
+import { Controller, Get, Inject } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { APP_CONFIG, type AppConfig } from '../config/env.js';
-import { ErrorCode } from '../common/errors/error-codes.js';
+import { NotReadyException } from '../common/errors/not-ready.exception.js';
 
 interface LivenessBody {
   status: 'ok';
@@ -38,10 +38,9 @@ export class HealthController {
   async readyz(): Promise<ReadinessBody> {
     const ready = await this.prisma.isReady(this.config.dbReadyTimeoutMs);
     if (!ready) {
-      throw new ServiceUnavailableException({
-        code: ErrorCode.NOT_READY,
-        message: '数据库不可用，服务未就绪',
-      });
+      // 用专用类型而不是裸 503：异常出口据此把它当作「预期内的探针失败」只记一行，
+      // 其他依赖的 503 仍要留下诊断链，见 src/common/errors/not-ready.exception.ts。
+      throw new NotReadyException();
     }
     return { status: 'ready' };
   }

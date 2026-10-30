@@ -12,6 +12,7 @@ import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { configureApp } from '../src/bootstrap.js';
+import { NotReadyException } from '../src/common/errors/not-ready.exception.js';
 
 @Controller('__contract')
 class ContractController {
@@ -57,10 +58,16 @@ class ContractController {
 
   @Get('unavailable')
   unavailable(): never {
-    throw new ServiceUnavailableException({
-      code: 'NOT_READY',
-      message: '内部细节：db-secret-host 不可达',
-    });
+    // 非探针的 503：某个依赖不可用，但不能被归因成「数据库未就绪」
+    throw new ServiceUnavailableException(
+      { code: 'NOT_READY', message: '内部细节：db-secret-host 不可达' },
+      { cause: new Error('upstream cache cluster unreachable') },
+    );
+  }
+
+  @Get('not-ready')
+  notReady(): never {
+    throw new NotReadyException();
   }
 
   @Post('echo')
@@ -132,15 +139,25 @@ describe('统一响应与错误格式', () => {
     expect(serialized).not.toContain('SYNTHETIC_PW_MARK');
   });
 
-  it('503 用固定文案，不回显异常自带 message', async () => {
+  it('普通 503 不冒充「数据库未就绪」', async () => {
     const response = await request(app.getHttpServer())
       .get('/__contract/unavailable')
       .expect(503);
 
+    // 只按状态码归类，会把「某个依赖挂了」误报成数据库问题，把排查方向带偏
+    expect(response.body).toEqual({
+      error: { code: 'SERVICE_UNAVAILABLE', message: '服务暂时不可用' },
+    });
+    expect(JSON.stringify(response.body)).not.toContain('db-secret-host');
+    expect(JSON.stringify(response.body)).not.toContain('cache cluster');
+  });
+
+  it('就绪探针失败仍是 NOT_READY，且文案固定', async () => {
+    const response = await request(app.getHttpServer()).get('/__contract/not-ready').expect(503);
+
     expect(response.body).toEqual({
       error: { code: 'NOT_READY', message: '数据库不可用，服务未就绪' },
     });
-    expect(JSON.stringify(response.body)).not.toContain('db-secret-host');
   });
 
   it('非法 JSON 返回稳定文案，不回显请求内容', async () => {
