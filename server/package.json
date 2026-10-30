@@ -23,7 +23,8 @@
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
     "db:migrate:dev": "prisma migrate dev",
-    "db:migrate:deploy": "prisma migrate deploy"
+    "db:migrate:deploy": "prisma migrate deploy",
+    "verify:statement-timeouts": "node scripts/verify-statement-timeouts.mjs"
   },
   "dependencies": {
     "@nestjs/common": "12.3.2",

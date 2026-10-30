@@ -31,7 +31,6 @@ describe('loadConfig', () => {
         connectTimeoutMs: 1000,
         acquireTimeoutMs: 1500,
         poolSize: 10,
-        queryTimeoutMs: 10000,
         socketTimeoutMs: 30000,
       },
     });
@@ -164,22 +163,21 @@ describe('数据库超时配置', () => {
     expect(issuesOf({ ...validEnv, DB_POOL_SIZE: '51' })).toHaveLength(1);
   });
 
-  it('语句级超时也有默认值，且 query 不超过 socket', () => {
-    const config = loadConfig(validEnv);
-    expect(config.db.queryTimeoutMs).toBe(10000);
-    expect(config.db.socketTimeoutMs).toBe(30000);
+  it('已建连后的 socket 超时有默认值', () => {
+    expect(loadConfig(validEnv).db.socketTimeoutMs).toBe(30000);
   });
 
-  it('语句超时大于 socket 超时被拒绝', () => {
-    const issues = issuesOf({ ...validEnv, DB_QUERY_TIMEOUT_MS: '60000', DB_SOCKET_TIMEOUT_MS: '5000' });
-    expect(issues).toContain('DB_QUERY_TIMEOUT_MS 不能大于 DB_SOCKET_TIMEOUT_MS');
+  it('socket 超时的零值与越界被拒绝', () => {
+    // 驱动默认 0 就是无限等待，等于没有保护
+    expect(issuesOf({ ...validEnv, DB_SOCKET_TIMEOUT_MS: '0' })[0]).toContain('零值与无限等待不被接受');
+    expect(issuesOf({ ...validEnv, DB_SOCKET_TIMEOUT_MS: '999999' })).toHaveLength(1);
   });
 
-  it('语句级超时的零值与越界被拒绝', () => {
-    const zero = '零值与无限等待不被接受';
-    expect(issuesOf({ ...validEnv, DB_QUERY_TIMEOUT_MS: '0' })[0]).toContain(zero);
-    expect(issuesOf({ ...validEnv, DB_SOCKET_TIMEOUT_MS: '0' })[0]).toContain(zero);
-    expect(issuesOf({ ...validEnv, DB_QUERY_TIMEOUT_MS: '999999' })).toHaveLength(1);
+  it('不接受 queryTimeout 这类对 MySQL 无效的开关', () => {
+    // 驱动的 queryTimeout 只对 MariaDB 生效，在 MySQL 上会直接让建连失败，
+    // 因此它不该作为可配置项存在——配了也只是幻觉。
+    const config = loadConfig({ ...validEnv, DB_QUERY_TIMEOUT_MS: '5000' });
+    expect('queryTimeoutMs' in config.db).toBe(false);
   });
 
   it('合法值被采纳', () => {

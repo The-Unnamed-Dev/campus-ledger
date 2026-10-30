@@ -70,6 +70,7 @@ npm.cmd ci --registry=https://registry.npmjs.org
 | `npm run lint` | ESLint 检查 |
 | `npm test` | Jest（ESM 模式，`--experimental-vm-modules` 已写进脚本） |
 | `npm run test:cov` | 同上并输出覆盖率；低于 `jest.config.cjs` 的 80% 基线时失败 |
+| `npm run verify:statement-timeouts` | 需要 `MYSQL_URL` 指向一个可丢弃的实例；用 TCP 代理扣留响应，验证已建连后的等待有上限且连接池可恢复（见 runbook §2.1） |
 | `npm run db:generate` | 生成 Prisma Client 到 `src/generated/prisma`（不入库，build/test 会自动重建） |
 | `npm run db:validate` | 校验 `prisma/schema.prisma` |
 | `npm run db:migrate:dev` | 本地生成并应用迁移；**必须按 `docs/specs/spec_01` 第 3 节的两阶段流程**（先 `--create-only` 生成并审阅 SQL，再应用），不是一条命令搞定 |
@@ -103,12 +104,13 @@ npm.cmd ci --registry=https://registry.npmjs.org
 | `DB_CONNECT_TIMEOUT_MS` | 1000 | 100–30000 | 建立单条连接的上限 |
 | `DB_POOL_ACQUIRE_TIMEOUT_MS` | 1500 | 100–60000 | 连接池占满或建连失败时的等待上限 |
 | `DB_POOL_SIZE` | 10 | 1–50 | 连接池大小 |
-| `DB_QUERY_TIMEOUT_MS` | 10000 | 100–120000 | 已建连后单条语句的执行上限（驱动默认 0＝无限等待） |
-| `DB_SOCKET_TIMEOUT_MS` | 30000 | 1000–120000 | 已建连后 socket 无数据可读的最长等待 |
+| `DB_SOCKET_TIMEOUT_MS` | 30000 | 1000–120000 | 已建连后 socket 无数据可读的最长等待；服务端收了语句不回包时，到期即断开该连接 |
 
 零值、负数、`Infinity` 与非整数会被启动校验拒绝（它们等价于无限等待或立即超时）。
 驱动器在池内建连失败后会重试到 `acquire` 到期，实测失败耗时大致由它主导（`connect` 不决定总等待）。因此 `/readyz` 不依赖驱动按时报错：预算内必定有界返回，超时后会把底层真实原因补记到日志（先一条 `READY_TIMEOUT`，随后一条带真实错误码）。实测数据与排查对照见 `docs/runbooks/数据库超时与就绪.md`。
-调参依据、现象对照与测试时限见 `docs/runbooks/数据库超时与就绪.md`。
+**没有 `DB_QUERY_TIMEOUT_MS`**：驱动把 `queryTimeout` 实现为 `SET max_statement_time`，只有 MariaDB ≥ 10.1.2 支持；在 MySQL 上设置它会让**每一次建连**都以 `ER_TIMEOUT_NOT_SUPPORTED` 失败。本项目跑 MySQL，所以语句级兜底只能靠 `socketTimeout`。
+
+调参依据、现象对照与实测数据见 `docs/runbooks/数据库超时与就绪.md`。
 
 日志侧：连接串、账号、密码、邮箱在写日志前统一擦除（`src/common/logging/redact.ts`），堆栈保留以便定位未处理异常。
 

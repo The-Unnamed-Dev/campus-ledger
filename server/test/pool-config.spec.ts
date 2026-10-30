@@ -11,7 +11,6 @@ const db: DatabaseSettings = {
   connectTimeoutMs: 1000,
   acquireTimeoutMs: 1500,
   poolSize: 10,
-  queryTimeoutMs: 10000,
   socketTimeoutMs: 30000,
 };
 
@@ -26,16 +25,21 @@ describe('连接池配置', () => {
     });
   });
 
-  it('四个时间参数全部显式传给驱动，不吃默认值', () => {
-    // mariadb@3.5.4 的 socketTimeout / queryTimeout 默认是 0（无限等待），
-    // 漏传就等于「已建连但服务端不回包」的查询会永久挂住。
+  it('三个时间参数全部显式传给驱动，不吃默认值', () => {
+    // mariadb@3.5.4 的 socketTimeout 默认是 0（无限等待），漏传就等于
+    // 「已建连但服务端不回包」的查询会永久占着连接。
     expect(toPoolConfig(db)).toMatchObject({
       connectTimeout: 1000,
       acquireTimeout: 1500,
-      queryTimeout: 10000,
       socketTimeout: 30000,
       connectionLimit: 10,
     });
+  });
+
+  it('不传 queryTimeout：它在 MySQL 上会让建连直接失败', () => {
+    // 驱动把 queryTimeout 实现为 SET max_statement_time，只支持 MariaDB ≥ 10.1.2；
+    // 在 MySQL 上设置会得到 ER_TIMEOUT_NOT_SUPPORTED，等于服务永远起不来。
+    expect(toPoolConfig(db)).not.toHaveProperty('queryTimeout');
   });
 
   it('每个时间参数都是有限正数', () => {
@@ -43,7 +47,6 @@ describe('连接池配置', () => {
     for (const value of [
       config.connectTimeout,
       config.acquireTimeout,
-      config.queryTimeout,
       config.socketTimeout,
     ]) {
       expect(typeof value).toBe('number');
