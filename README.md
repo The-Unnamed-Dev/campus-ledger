@@ -42,6 +42,81 @@ campus-ledger/
 - **建议使用全英文项目路径**，例如 `D:\software-engineering\campus-ledger`；所有父目录也应只包含 ASCII 字符。Windows 下英文路径的构建、运行更顺利，可避开已复现的中文路径问题；已有中文路径的处理见下文。
 - npm 源须为官方 registry：所有 npm 命令加 `--registry=https://registry.npmjs.org`（npmmirror 缺 RN 0.88 系列包）
 
+## server 服务端（issue #15 骨架）
+
+### 环境要求
+
+- Node **22.23.4**（见 `server/.nvmrc`）；`server/package.json` 的 `engines` 为 `>=22.23.4 <23`。与客户端同属 22.x 线，CI 只需一个 Node 镜像。
+  下限不能更低：直接依赖 `@nestjs/schematics@12.0.12`（及其传递依赖 `@angular-devkit/*@22.2.3`）声明 `node: ^22.22.3 || ^24.15.0 || >=26`，
+  低于该范围时 `npm ci --engine-strict` 会以 `EBADENGINE` 失败。CI 镜像按此固定为 `node:22.23.4`（随 #17 落地）。CI 镜像按此固定为 `node:22.23.4`（随 #17 落地）。
+- npm 源同 app：命令加 `--registry=https://registry.npmjs.org`。
+- 服务端走 ESM：NestJS 12 与 Prisma 7 的包都是 `"type": "module"`，不要改回 CommonJS。
+
+### 首次准备
+
+```cmd
+cd server
+copy .env.example .env
+:: 编辑 .env，填 NODE_ENV / PORT / DATABASE_URL
+npm.cmd ci --registry=https://registry.npmjs.org
+```
+
+### 常用命令
+
+| 命令 | 作用 |
+|---|---|
+| `npm run dev` | 监听源码改动并自动重启 |
+| `npm run build` | 先 `prisma generate`，再 `tsc --noEmit` 全量类型检查，最后编译到 `dist/` |
+| `npm run typecheck` | 单独跑类型检查（含 `test/` 与 `prisma.config.ts`，覆盖 `nest build` 编不到的文件） |
+| `npm start` | 运行编译产物（需先 build） |
+| `npm run lint` | ESLint 检查 |
+| `npm test` | Jest（ESM 模式，`--experimental-vm-modules` 已写进脚本） |
+| `npm run test:cov` | 同上并输出覆盖率；低于 `jest.config.cjs` 的 80% 基线时失败 |
+| `npm run verify:statement-timeouts` | 需要 `MYSQL_URL` 指向一个可丢弃的实例；用 TCP 代理扣留响应，验证已建连后的等待有上限且连接池可恢复（见 runbook §2.1） |
+| `npm run db:generate` | 生成 Prisma Client 到 `src/generated/prisma`（不入库，build/test 会自动重建） |
+| `npm run db:validate` | 校验 `prisma/schema.prisma` |
+| `npm run db:migrate:dev` | 本地生成并应用迁移；**必须按 `docs/specs/spec_01` 第 3 节的两阶段流程**（先 `--create-only` 生成并审阅 SQL，再应用），不是一条命令搞定 |
+| `npm run db:migrate:deploy` | 应用已有迁移（测试/生产用） |
+
+**禁止使用 `prisma db push`**：结构变更只能走版本化迁移，见 `docs/specs/spec_01_数据库迁移与恢复.md`。
+
+`db:generate` 与 `db:validate` 只处理 schema，无需 `DATABASE_URL`；`db:migrate:dev` / `db:migrate:deploy` 必须有连接串，缺失时会在加载配置阶段直接报「DATABASE_URL 未设置」并中止，而不是拿空值去连库。
+
+### 接口约定
+
+- 成功：`{ "data": ... }`；204 无响应体，不做包装。
+- 错误：`{ "error": { "code": "...", "message": "...", "details"?: ... } }`。
+- 错误码：`VALIDATION_ERROR`（输入校验失败，由全局校验管道产出）、`NOT_FOUND`（404）、`INTERNAL_ERROR`（500）、`NOT_READY`（就绪探针失败，503）、`SERVICE_UNAVAILABLE`（其余 503），其余 4xx 一律 `HTTP_ERROR` 并保留业务抛出的原始文案（包含业务主动抛出的 400，避免真实原因被「校验失败」吞掉）。
+  503 分两类：只有 `NotReadyException`（就绪探针）报 `NOT_READY` 并只记一行日志；其他来源的 503 报 `SERVICE_UNAVAILABLE`，正常记录脱敏后的诊断链。
+- 请求体校验是运行时行为：未在 DTO 声明的字段会被**拒绝**而不是静默丢弃；500 响应只回笼统文案，堆栈只进日志。
+
+### 健康检查
+
+| 端点 | 语义 | 数据库不可用时 |
+|---|---|---|
+| `GET /healthz` | 进程存活 | 仍然返回 200 |
+| `GET /readyz` | 可接收业务流量（含数据库连通性） | 返回 503，`code` 为 `NOT_READY` |
+
+配置在启动阶段校验：`NODE_ENV`、`DATABASE_URL` 缺失，`PORT` 越界等会让进程**直接失败并以非零码退出**，错误信息只报字段与规则，不回显连接串内容。`NODE_ENV` 没有默认值，环境标识必须显式声明。
+
+### 数据库超时与连接池
+
+| 变量 | 默认 | 范围 | 说明 |
+|---|---|---|---|
+| `DB_READY_TIMEOUT_MS` | 2000 | 100–30000 | `/readyz` 的探测预算，超出即 503 |
+| `DB_CONNECT_TIMEOUT_MS` | 1000 | 100–30000 | 建立单条连接的上限 |
+| `DB_POOL_ACQUIRE_TIMEOUT_MS` | 1500 | 100–60000 | 连接池占满或建连失败时的等待上限 |
+| `DB_POOL_SIZE` | 10 | 1–50 | 连接池大小 |
+| `DB_SOCKET_TIMEOUT_MS` | 30000 | 1000–120000 | 已建连后 socket 无数据可读的最长等待；服务端收了语句不回包时，到期即断开该连接 |
+
+零值、负数、`Infinity` 与非整数会被启动校验拒绝（它们等价于无限等待或立即超时）。
+驱动器在池内建连失败后会重试到 `acquire` 到期，实测失败耗时大致由它主导（`connect` 不决定总等待）。因此 `/readyz` 不依赖驱动按时报错：预算内必定有界返回，超时后会把底层真实原因补记到日志（先一条 `READY_TIMEOUT`，随后一条带真实错误码）。实测数据与排查对照见 `docs/runbooks/数据库超时与就绪.md`。
+**没有 `DB_QUERY_TIMEOUT_MS`**：驱动把 `queryTimeout` 实现为 `SET max_statement_time`，只有 MariaDB ≥ 10.1.2 支持；在 MySQL 上设置它会让**每一次建连**都以 `ER_TIMEOUT_NOT_SUPPORTED` 失败。本项目跑 MySQL，所以语句级兜底只能靠 `socketTimeout`。
+
+调参依据、现象对照与实测数据见 `docs/runbooks/数据库超时与就绪.md`。
+
+日志侧：连接串、账号、密码、邮箱在写日志前统一擦除（`src/common/logging/redact.ts`），堆栈保留以便定位未处理异常。
+
 ## 技术栈与选型说明
 
 本项目采用以 TypeScript 为主要业务语言的前后端分离架构。一期客户端为 Android App，使用 React Native 开发；客户端通过 HTTPS API 访问服务端，不直接连接 MySQL。
@@ -50,8 +125,8 @@ campus-ledger/
 |---|---|---|
 | Android 客户端 | React Native + React + TypeScript | 构建手机界面、管理页面状态和调用 API；客户端骨架已落地 |
 | 客户端工程方式 | React Native CLI（bare workflow） | 管理 Android 原生工程与构建流程，不使用 Expo |
-| 服务端 | Node.js + NestJS + TypeScript | 处理身份认证、参数校验、记账与预算等业务规则；当前尚无可执行代码 |
-| 数据访问 | Prisma ORM | 在服务端访问数据库，管理数据模型、生成查询客户端及执行数据库结构迁移；随服务端骨架落地 |
+| 服务端 | Node.js + NestJS + TypeScript | 处理身份认证、参数校验、记账与预算等业务规则；骨架已落地（NestJS 12，ESM），业务接口尚未实现 |
+| 数据访问 | Prisma ORM | 在服务端访问数据库，管理数据模型、生成查询客户端及执行数据库结构迁移；已装配 Prisma 7 + MySQL driver adapter，尚无业务模型 |
 | 数据库 | MySQL | 持久化保存用户、账目、分类与预算数据 |
 
 ### 技术边界
@@ -67,7 +142,7 @@ campus-ledger/
 | 组件 | 锁定版本 / 配置 | 对应关系 |
 |---|---|---|
 | RN / React | 0.88.1 / 19.3.0 | RN CLI bare workflow，不使用 Expo |
-| Node / JDK | ≥ 22.11.0 / 17 | package.json 的 Node 基线；Gradle 使用 JDK 17 |
+| Node / JDK | 客户端 ≥ 22.11.0；服务端 22.23.4；JDK 17 | 客户端见 app/package.json，服务端见 server/.nvmrc；Gradle 使用 JDK 17 |
 | Gradle / Android Gradle Plugin（AGP） | 9.4.1 / 9.2.1 | wrapper 固定 Gradle；AGP 来自锁定的 `@react-native/gradle-plugin/gradle/libs.versions.toml` |
 | Kotlin | 2.2.0 | 与 RN Gradle plugin 版本目录一致 |
 | Android SDK | compile 37 / target 36 / min 24 | build-tools 37.0.0；NDK 27.1.12297006；CMake 3.22.1 |

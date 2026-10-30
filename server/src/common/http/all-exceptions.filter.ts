@@ -1,0 +1,160 @@
+import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from '@nestjs/common';
+import { ErrorCode, type ErrorResponseBody } from '../errors/error-codes.js';
+import { NotReadyException } from '../errors/not-ready.exception.js';
+import { describeException } from '../logging/exception-detail.js';
+import { redactSensitive } from '../logging/redact.js';
+
+interface HttpResponseLike {
+  status(code: number): { json(body: unknown): void };
+}
+
+interface StructuredPayload {
+  code: ErrorCode;
+  message: string;
+  details?: unknown;
+}
+
+/** 4xx 允许透传的码：只认这些，其余一律归为 HTTP_ERROR。 */
+const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
+  ErrorCode.VALIDATION_ERROR,
+  ErrorCode.NOT_FOUND,
+  ErrorCode.HTTP_ERROR,
+  ErrorCode.NOT_READY,
+]);
+
+/**
+ * 5xx 对外的固定文案。
+ *
+ * 服务端异常自带的 message/details 可能含 SQL、凭据、内部路径，**一律不采信**，
+ * 即使异常把它包成了结构化载荷（`{ code, message, details }`）。
+ *
+ * 503 分两种，靠异常类型而不是状态码区分：就绪探针失败是「已知且预期」的，
+ * 其余 503 是别的依赖不可用，不能一并报成「数据库不可用」——那会把诊断方向带偏。
+ */
+const NOT_READY_BODY = {
+  code: ErrorCode.NOT_READY,
+  message: '数据库不可用，服务未就绪',
+} as const;
+
+const SERVICE_UNAVAILABLE_BODY = {
+  code: ErrorCode.SERVICE_UNAVAILABLE,
+  message: '服务暂时不可用',
+} as const;
+
+const FALLBACK_SERVER_ERROR = {
+  code: ErrorCode.INTERNAL_ERROR,
+  message: '服务器内部错误',
+} as const;
+
+/**
+ * JSON 解析失败的特征。
+ *
+ * Node 的解析错误文本会带请求体片段，例如
+ * `Unexpected token 'M', "{"a": MR9_SYN…" is not valid JSON`——直接回显等于把用户输入原样返回。
+ */
+const JSON_PARSE_FAILURE =
+  /is not valid JSON|Unexpected end of JSON input|in JSON at position \d+|Expected .* in JSON/i;
+
+function isStructuredPayload(payload: unknown): payload is StructuredPayload {
+  return (
+    typeof payload === 'object' &&
+    payload !== null &&
+    'code' in payload &&
+    typeof (payload as { code: unknown }).code === 'string'
+  );
+}
+
+/**
+ * 全局异常出口。所有响应体都从这里产出，避免各 Controller 各写一套。
+ *
+ * 原则：
+ * - 5xx 只回固定文案，堆栈与内部细节只进（脱敏后的）日志；
+ * - 4xx 保留业务语义，但不回显请求内容；
+ * - 探针的 503 是预期内的高频事件，只记一行；其余 5xx 必须留下堆栈与 cause 链。
+ */
+@Catch()
+export class AllExceptionsFilter implements ExceptionFilter {
+  private readonly logger = new Logger(AllExceptionsFilter.name);
+
+  catch(exception: unknown, host: ArgumentsHost): void {
+    const response = host.switchToHttp().getResponse<HttpResponseLike>();
+    const { status, body } = toErrorResponse(exception);
+
+    if (status >= 500) {
+      if (exception instanceof NotReadyException) {
+        // 就绪探针会被高频调用，堆栈会把日志刷满，也会淹没真正的服务端故障。
+        // 判定只看异常类型：状态码为 503 不足以证明这是探针（其他依赖也可能 503）。
+        this.logger.warn(redactSensitive(`${status} ${body.error.code}：${body.error.message}`));
+      } else {
+        // 展开 cause 链再脱敏：真实原因常在被包装的下一层，且往往才是带连接串的那层。
+        this.logger.error(
+          `服务端异常，已返回 ${status}`,
+          redactSensitive(describeException(exception)),
+        );
+      }
+    }
+
+    response.status(status).json(body);
+  }
+}
+
+export function toErrorResponse(exception: unknown): { status: number; body: ErrorResponseBody } {
+  if (!(exception instanceof HttpException)) {
+    return { status: 500, body: { error: { ...FALLBACK_SERVER_ERROR } } };
+  }
+
+  const status = exception.getStatus();
+
+  // 5xx 先于一切判断：结构化载荷也不能绕过这条边界。
+  if (status >= 500) {
+    if (exception instanceof NotReadyException) {
+      return { status, body: { error: { ...NOT_READY_BODY } } };
+    }
+    // 其余 503 是别的依赖不可用，归因不能写成「数据库未就绪」
+    const known = status === 503 ? SERVICE_UNAVAILABLE_BODY : FALLBACK_SERVER_ERROR;
+    return { status, body: { error: { ...known } } };
+  }
+
+  // 解析失败与业务错误都是 400，但绝不能把请求片段回显出去。
+  if (status === 400 && isJsonParseFailure(exception)) {
+    return {
+      status,
+      body: { error: { code: ErrorCode.VALIDATION_ERROR, message: '请求体不是合法的 JSON' } },
+    };
+  }
+
+  const payload = exception.getResponse();
+  if (isStructuredPayload(payload) && CLIENT_ERROR_CODES.has(payload.code)) {
+    return {
+      status,
+      body: {
+        error: {
+          code: payload.code,
+          message: payload.message,
+          ...(payload.details === undefined ? {} : { details: payload.details }),
+        },
+      },
+    };
+  }
+
+  const message = typeof payload === 'string' ? payload : exception.message;
+
+  if (status === 404) {
+    // 与 400 不同，这里刻意用固定文案：回显「哪个资源不存在」会变成
+    // 资源枚举的探测手段。需要区分时由业务在 details 里给可公开的提示。
+    return { status, body: { error: { code: ErrorCode.NOT_FOUND, message: '请求的资源不存在' } } };
+  }
+
+  // 业务主动抛出的 4xx 保留原文案——改写成固定文案会让调用方和日志同时失去真实原因。
+  return { status, body: { error: { code: ErrorCode.HTTP_ERROR, message } } };
+}
+
+function isJsonParseFailure(exception: HttpException): boolean {
+  const payload = exception.getResponse();
+  const payloadMessage =
+    typeof payload === 'object' && payload !== null && 'message' in payload
+      ? String((payload as { message: unknown }).message)
+      : '';
+
+  return JSON_PARSE_FAILURE.test(exception.message) || JSON_PARSE_FAILURE.test(payloadMessage);
+}
