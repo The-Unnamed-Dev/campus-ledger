@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, cp, mkdir, writeFile, rm, rmdir, readFile, symlink } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { resolve, join, dirname } from 'node:path';
+import net from 'node:net';
+import mariadb from 'mariadb';
+import { startInstance } from '../../scripts/db/instance.mjs';
+import { migrate, command, sanitize, lockKey } from '../../scripts/db/command.mjs';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const base = resolve(root, 'test/migration');
+let instance, scratch;
+const passed = [];
+let active = '初始化';
+async function check(name, fn) {
+  active = name;
+  const start = Date.now();
+  await fn();
+  passed.push(name);
+  console.log(`PASS ${name} (${Date.now() - start}ms)`);
+}
+try {
+  // Never accept a database endpoint from the caller, even when DATABASE_URL is set.
+  instance = await startInstance();
+  console.log(`MySQL ${instance.version}, utf8mb4/InnoDB；本任务拥有的全新实例`);
+  scratch = await mkdtemp(join(base, '.work-'));
+  await cp(join(base, 'fixtures'), scratch, { recursive: true });
+  const db = await instance.createDatabase();
+  const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
+  delete env.MIGRATION_DATABASE_URL;
+  delete env.SHADOW_DATABASE_URL;
+  const config = join(scratch, 'prisma.config.ts');
+  const run = (extra = {}) => migrate({ root, config, env, ...extra });
+  const snapshot = async () => JSON.stringify({
+    data: await instance.query(db, 'SELECT * FROM migration_probe ORDER BY id'),
+    history: await instance.query(db, 'SELECT migration_name, checksum, finished_at, rolled_back_at FROM _prisma_migrations ORDER BY migration_name'),
+    structure: await instance.query(db, 'SHOW CREATE TABLE migration_probe'),
+  });
+  await check('空库首次迁移与真实迁移历史', async () => {
+    assert.equal((await run()).code, 0);
+    const history = await instance.query(db, 'SELECT migration_name, finished_at FROM _prisma_migrations');
+    assert.equal(history.length, 1); assert.ok(history[0].finished_at);
+    await instance.query(db, 'INSERT INTO migration_probe VALUES (?, ?)', [1, '人工夹具中文数据']);
+  });
+  await check('重复 deploy 保持结构、数据和历史不变', async () => {
+    const before = await snapshot();
+    assert.equal((await run()).code, 0);
+    assert.equal(await snapshot(), before);
+  });
+  await check('成功历史对应文件被修改或缺失时阻止继续部署', async () => {
+    const file = join(scratch, 'migrations/001_initial/migration.sql');
+    const original = await readFile(file);
+    try {
+      await writeFile(file, Buffer.concat([original, Buffer.from('\n-- modified after application\n')]));
+      const modified = await run(); assert.notEqual(modified.code, 0); assert.ok(modified.output.includes('checksum'));
+      await rm(file);
+      const missing = await run(); assert.notEqual(missing.code, 0); assert.ok(missing.output.includes('缺失'));
+    } finally { await writeFile(file, original); }
+    assert.equal((await run()).code, 0);
+  });
+  await check('部分 DDL 已提交后失败且非零传播', async () => {
+    await mkdir(join(scratch, 'migrations/002_partial'));
+    await writeFile(join(scratch, 'migrations/002_partial/migration.sql'),
+      'CREATE TABLE partial_probe (id INT PRIMARY KEY) ENGINE=InnoDB;\nTHIS IS INVALID SQL;\n');
+    assert.notEqual((await run()).code, 0);
+    assert.equal((await instance.query(db, "SHOW TABLES LIKE 'partial_probe'")).length, 1);
+    const failed = (await instance.query(db, "SELECT finished_at, rolled_back_at FROM _prisma_migrations WHERE migration_name='002_partial'"))[0];
+    assert.equal(failed.finished_at, null); assert.equal(failed.rolled_back_at, null);
+  });
+  await check('失败历史阻止盲目重试且没有伪造回滚', async () => {
+    const retry = await run(); assert.notEqual(retry.code, 0);
+    assert.ok(retry.output.includes('P3009'));
+    assert.equal((await instance.query(db, 'SELECT COUNT(*) AS n FROM partial_probe'))[0].n, 0n);
+  });
+  await check('明确重建独占库，恢复已知版本及夹具，再部署成功', async () => {
+    // Not an automatic failure handler: explicit disposable recovery exercise from the Runbook.
+    await instance.rebuild(db);
+    await rm(join(scratch, 'migrations/002_partial/migration.sql'));
+    await rmdir(join(scratch, 'migrations/002_partial'));
+    assert.equal((await run()).code, 0);
+    await instance.query(db, 'INSERT INTO migration_probe VALUES (?, ?)', [1, '人工夹具中文数据']);
+    assert.equal((await instance.query(db, 'SELECT value FROM migration_probe'))[0].value, '人工夹具中文数据');
+    assert.equal((await instance.query(db, "SHOW TABLES LIKE 'partial_probe'")).length, 0);
+    assert.equal((await instance.query(db, 'SELECT migration_name FROM _prisma_migrations')).length, 1);
+    assert.equal((await run()).code, 0);
+  });
+  await check('非本任务库不可重建或读取', async () => {
+    await assert.rejects(instance.rebuild('existing_prod'));
+    await assert.rejects(instance.query('existing_prod', 'SELECT 1'));
+  });
+  await check('运行时账号可读写但不可执行 DDL', async () => {
+    const target = new URL(await instance.runtimeUrl(db));
+    const runtime = await mariadb.createConnection({ host: target.hostname, port: Number(target.port),
+      user: decodeURIComponent(target.username), password: decodeURIComponent(target.password),
+      database: decodeURIComponent(target.pathname.slice(1)), connectTimeout: 2000, socketTimeout: 5000, allowPublicKeyRetrieval: true });
+    runtime.on('error', () => {});
+    try {
+      assert.equal((await runtime.query('SELECT value FROM migration_probe'))[0].value, '人工夹具中文数据');
+      await runtime.query('INSERT INTO migration_probe VALUES (?, ?)', [2, 'runtime']);
+      await assert.rejects(runtime.query('CREATE TABLE forbidden_runtime(id INT)'));
+      await runtime.query('DELETE FROM migration_probe WHERE id=2');
+    } finally { await runtime.end(); }
+  });
+  await check('缺失 URL 和非法预算在连接前拒绝', async () => {
+    await assert.rejects(run({ env: { ...env, DATABASE_URL: undefined } }));
+    for (const value of ['0', '-1', 'Infinity', '']) await assert.rejects(run({ env: { ...env, MIGRATION_TIMEOUT_MS: value } }));
+  });
+  await check('真实错误凭据失败且输出不含账号、密码、URL', async () => {
+    const badPassword = "bad@'secret";
+    const badUrl = instance.url(db, badPassword);
+    const result = await run({ env: { ...env, DATABASE_URL: badUrl } });
+    assert.notEqual(result.code, 0);
+    for (const value of [badUrl, instance.user, badPassword, encodeURIComponent(badPassword)]) assert.ok(!result.output.includes(value));
+  });
+  await check('不可达端口有界失败', async () => {
+    const unavailable = new URL(env.DATABASE_URL); unavailable.port = '1';
+    const start = Date.now();
+    assert.notEqual((await run({ env: { ...env, DATABASE_URL: unavailable.toString(), MIGRATION_CONNECT_TIMEOUT_MS: '1000' }, timeout: 5000 })).code, 0);
+    assert.ok(Date.now() - start < 11000);
+  });
+  await check('真实锁冲突失败且未增加迁移', async () => {
+    assert.equal(Number((await instance.query(db, "SELECT GET_LOCK('prisma_migrate', 1) AS locked"))[0].locked), 1);
+    try { assert.notEqual((await run({ timeout: 15000 })).code, 0); }
+    finally { await instance.query(db, "SELECT RELEASE_LOCK('prisma_migrate')"); }
+    assert.equal((await instance.query(db, 'SELECT migration_name FROM _prisma_migrations')).length, 1);
+  });
+  await check('已建立 TCP 连接但不响应，迁移总预算仍失败', async () => {
+    const sockets = new Set();
+    const blackhole = net.createServer((socket) => { sockets.add(socket); socket.on('error', () => {}); socket.on('close', () => sockets.delete(socket)); });
+    await new Promise((r) => blackhole.listen(0, '127.0.0.1', r));
+    const target = new URL(env.DATABASE_URL); target.port = String(blackhole.address().port);
+    const start = Date.now();
+    try { const result = await run({ env: { ...env, DATABASE_URL: target.toString() }, timeout: 1500 });
+      assert.equal(result.code, 124); assert.ok(result.timedOut); assert.ok(Date.now() - start < 7500);
+    } finally { for (const socket of sockets) socket.destroy(); await new Promise((r) => blackhole.close(r)); }
+  });
+  await check('主 schema 与主迁移目录没有业务表', async () => {
+    const empty = await instance.createDatabase();
+    const result = await migrate({ root, env: { ...env, DATABASE_URL: instance.url(empty) } });
+    assert.equal(result.code, 0);
+    const tables = await instance.query(empty, 'SHOW TABLES');
+    assert.ok(tables.every((row) => Object.values(row)[0] === '_prisma_migrations'));
+    assert.ok(!(await readFile(resolve(root, 'prisma/schema.prisma'), 'utf8')).match(/^model\s/m));
+  });
+  await check('慢迁移期间独占锁持续持有，第二个执行者失败', async () => {
+    const concurrent = join(scratch, 'concurrent');
+    await cp(join(base, 'fixtures'), concurrent, { recursive: true });
+    await mkdir(join(concurrent, 'migrations/002_slow'));
+    await writeFile(join(concurrent, 'migrations/002_slow/migration.sql'), 'DO SLEEP(9);\nCREATE TABLE guard_probe(id INT PRIMARY KEY) ENGINE=InnoDB;');
+    const targetDb = await instance.createDatabase();
+    const targetEnv = { ...env, DATABASE_URL: instance.url(targetDb) };
+    const configPath = join(concurrent, 'prisma.config.ts');
+    const first = migrate({ root, config: configPath, env: targetEnv });
+    const key = lockKey(new URL(targetEnv.DATABASE_URL));
+    const until = Date.now() + 10000;
+    while ((await instance.query(targetDb, 'SELECT IS_USED_LOCK(?) AS owner', [key]))[0].owner === null && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 6100));
+    assert.notEqual((await instance.query(targetDb, 'SELECT IS_USED_LOCK(?) AS owner', [key]))[0].owner, null);
+    assert.notEqual((await migrate({ root, config: configPath, env: targetEnv })).code, 0);
+    assert.equal((await first).code, 0);
+  });
+  await check('影子库使用主机别名指回目标时，真实身份核验拒绝', async () => {
+    const alias = new URL(env.DATABASE_URL); alias.hostname = 'localhost';
+    const result = await migrate({ root, config, env: { ...env, NODE_ENV: 'development', SHADOW_DATABASE_URL: alias.toString() }, mode: 'dev', createOnly: true, name: 'alias' });
+    assert.notEqual(result.code, 0); assert.ok(result.output.includes('实际身份'));
+  });
+  await check('真实 dev --create-only 生成后不应用新迁移，再 dev 应用', async () => {
+    const devDb = await instance.createDatabase(), shadow = await instance.createDatabase();
+    const devEnv = { ...env, NODE_ENV: 'development', DATABASE_URL: instance.url(devDb), SHADOW_DATABASE_URL: instance.url(shadow) };
+    assert.equal((await run({ env: devEnv })).code, 0);
+    await writeFile(join(scratch, 'schema.prisma'), (await readFile(join(scratch, 'schema.prisma'), 'utf8')).replace('id Int @id', 'id Int @id\n  optional String?'));
+    // Names are fixed to avoid any interactive name prompt in CI.
+    const cli = resolve(root, 'node_modules/prisma/build/index.js');
+    const result = await command(process.execPath, [cli, 'migrate', 'dev', '--create-only', '--name', 'add_optional', '--config', config],
+      { cwd: root, env: devEnv, timeout: 30000, secrets: [devEnv.DATABASE_URL, devEnv.SHADOW_DATABASE_URL, instance.password, instance.user] });
+    assert.equal(result.code, 0);
+    assert.equal((await instance.query(devDb, "SHOW COLUMNS FROM migration_probe LIKE 'optional'")).length, 0);
+    assert.equal((await migrate({ root, config, env: devEnv, mode: 'dev' })).code, 0);
+    assert.equal((await instance.query(devDb, "SHOW COLUMNS FROM migration_probe LIKE 'optional'")).length, 1);
+  });
+  await check('真实 CLI 审阅指纹、模型核验与失败退出码', async () => {
+    const cliRoot = join(scratch, 'cli');
+    await mkdir(join(cliRoot, 'prisma'), { recursive: true });
+    await cp(join(base, 'fixtures/migrations'), join(cliRoot, 'prisma/migrations'), { recursive: true });
+    await cp(join(base, 'fixtures/schema.prisma'), join(cliRoot, 'prisma/schema.prisma'));
+    await cp(join(root, 'scripts/db'), join(cliRoot, 'scripts/db'), { recursive: true });
+    await mkdir(join(cliRoot, 'src/common/logging'), { recursive: true });
+    await cp(join(root, 'src/common/logging/redact.ts'), join(cliRoot, 'src/common/logging/redact.ts'));
+    await cp(join(root, 'package-lock.json'), join(cliRoot, 'package-lock.json'));
+    await writeFile(join(cliRoot, 'package.json'), '{"type":"module"}');
+    await cp(join(root, 'prisma.config.ts'), join(cliRoot, 'prisma.config.ts'));
+    await symlink(resolve(root, 'node_modules'), join(cliRoot, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+    const cliDb = await instance.createDatabase(), shadow = await instance.createDatabase();
+    const localEnv = { ...process.env, NODE_ENV: 'development', MIGRATION_DATABASE_URL: instance.url(cliDb),
+      SHADOW_DATABASE_URL: instance.url(shadow) };
+    delete localEnv.DATABASE_URL;
+    const cli = (...args) => command(process.execPath, ['--experimental-strip-types', join(cliRoot, 'scripts/db/migrate.mjs'), ...args],
+      { cwd: cliRoot, env: localEnv, timeout: 75000, secrets: [localEnv.MIGRATION_DATABASE_URL, localEnv.SHADOW_DATABASE_URL, instance.user, instance.password] });
+    assert.equal((await cli('dev', '--create-only', '--name', 'probe')).code, 2);
+    assert.equal((await cli('review')).code, 0);
+    const firstApply = await cli('dev');
+    assert.equal(firstApply.code, 0, firstApply.output);
+    const model = join(cliRoot, 'prisma/schema.prisma');
+    await writeFile(model, (await readFile(model, 'utf8')).replace('id Int @id', 'id Int @id\n  second String?'));
+    assert.equal((await cli('dev')).code, 2); // stale approval
+    assert.equal((await cli('review')).code, 0);
+    assert.equal((await cli('dev')).code, 2); // even a fresh stamp cannot approve missing SQL
+    assert.equal((await cli('dev', '--create-only', '--name', 'second')).code, 0);
+    assert.equal((await instance.query(cliDb, "SHOW COLUMNS FROM migration_probe LIKE 'second'")).length, 0);
+    assert.equal((await cli('dev')).code, 2); // generated file changed the stamp
+    assert.equal((await cli('review')).code, 0);
+    assert.equal((await cli('dev')).code, 0);
+    assert.equal((await instance.query(cliDb, "SHOW COLUMNS FROM migration_probe LIKE 'second'")).length, 1);
+    localEnv.NODE_ENV = 'test';
+    assert.equal((await cli('dev')).code, 2);
+    localEnv.MIGRATION_DATABASE_URL = instance.url(cliDb, 'wrong-secret');
+    assert.notEqual((await cli('deploy')).code, 0);
+  });
+  console.log(`RESULT ${passed.length}/${passed.length} 迁移集成检查通过`);
+} catch (error) {
+  console.error(`FAIL ${active}；测试未通过（不输出原始驱动异常或凭据）`);
+  console.error(sanitize(error.message, [instance?.password, instance?.user]));
+  const frame = error.stack?.split('\n').find((line) => line.includes('integration.mjs:'));
+  if (frame) console.error(frame.trim());
+  process.exitCode = 1;
+} finally {
+  await instance?.dispose();
+  if (scratch) {
+    if (dirname(resolve(scratch)) !== base || !resolve(scratch).startsWith(join(base, '.work-'))) {
+      console.error('拒绝删除未知目录'); process.exitCode = 1;
+    } else { await rm(scratch, { recursive: true, force: true, maxRetries: 5 }); }
+  }
+}

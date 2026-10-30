@@ -1,0 +1,9 @@
+datasource db {
+  provider = "mysql"
+}
+
+model MigrationProbe {
+  id Int @id
+  value String @db.VarChar(100)
+  @@map("migration_probe")
+}

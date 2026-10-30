@@ -8,6 +8,14 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
+    files: ['scripts/db/**/*.mjs', 'test/migration/**/*.mjs'],
+    languageOptions: { globals: {
+      process: 'readonly', console: 'readonly', URL: 'readonly',
+      setTimeout: 'readonly', clearTimeout: 'readonly', Buffer: 'readonly',
+      AbortController: 'readonly',
+    } },
+  },
+  {
     files: ['**/*.ts'],
     languageOptions: {
       parserOptions: {
