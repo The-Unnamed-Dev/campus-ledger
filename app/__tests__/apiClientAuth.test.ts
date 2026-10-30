@@ -139,13 +139,15 @@ test('有令牌时携带 Authorization，无令牌时不携带', async () => {
   const client = makeClient(fetchMock, { tokenProvider: () => token });
 
   await client.get('/me');
-  expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe(
-    'Bearer secret-token',
-  );
+  expect(
+    new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization'),
+  ).toBe('Bearer secret-token');
 
   token = null;
   await client.get('/me');
-  expect(fetchMock.mock.calls[1][1].headers.Authorization).toBeUndefined();
+  expect(
+    new Headers(fetchMock.mock.calls[1][1].headers).has('Authorization'),
+  ).toBe(false);
 });
 
 test('支持异步 tokenProvider', async () => {
@@ -156,9 +158,9 @@ test('支持异步 tokenProvider', async () => {
     tokenProvider: async () => 'async-token',
   });
   await client.get('/me');
-  expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe(
-    'Bearer async-token',
-  );
+  expect(
+    new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization'),
+  ).toBe('Bearer async-token');
 });
 
 test('令牌不会出现在任何日志输出中', async () => {
@@ -198,6 +200,8 @@ test('请求体以 JSON 序列化并设置 Content-Type', async () => {
   const client = makeClient(fetchMock);
   await client.post('/things', { amount: 1 });
   const init = fetchMock.mock.calls[0][1];
-  expect(init.headers['Content-Type']).toBe('application/json');
+  expect(new Headers(init.headers).get('Content-Type')).toBe(
+    'application/json',
+  );
   expect(init.body).toBe(JSON.stringify({ amount: 1 }));
 });

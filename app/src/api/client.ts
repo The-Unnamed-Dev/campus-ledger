@@ -142,24 +142,38 @@ export class ApiClient {
       if (cancellationError) {
         throw cancellationError;
       }
-      const headers: Record<string, string> = {
-        Accept: 'application/json',
-        ...options.headers,
-      };
+      // Headers/set 按大小写无关语义覆盖，避免 RN 将同名头拼接成多个值。
+      const headers = new Headers({ Accept: 'application/json' });
+      for (const [name, value] of Object.entries(options.headers ?? {})) {
+        headers.set(name, value);
+      }
       if (options.body !== undefined) {
-        headers['Content-Type'] = 'application/json';
+        headers.set('Content-Type', 'application/json');
       }
       if (token) {
-        headers.Authorization = `Bearer ${token}`;
+        headers.set('Authorization', `Bearer ${token}`);
+      }
+      let body: string | undefined;
+      if (options.body !== undefined) {
+        try {
+          body = JSON.stringify(options.body);
+          if (body === undefined) {
+            throw new Error('Not a JSON body');
+          }
+        } catch {
+          // 序列化发生在发送前；原始异常可能包含请求体或敏感字段。
+          throw new ApiError('INVALID_REQUEST_BODY', '请求体无法序列化为 JSON');
+        }
+      }
+      // 自定义 toJSON 也可能同步触发调用方取消，不能继续发送写请求。
+      if (cancellationError) {
+        throw cancellationError;
       }
       const response = await Promise.race([
         this.fetchImpl(`${this.baseUrl}${path}`, {
           method,
           headers,
-          body:
-            options.body === undefined
-              ? undefined
-              : JSON.stringify(options.body),
+          body,
           signal: controller.signal,
         }),
         cancellation,
@@ -178,8 +192,8 @@ export class ApiClient {
       if (error instanceof ApiError) {
         throw error;
       }
-      const reason = error instanceof Error ? error.message : undefined;
-      throw new ApiError('NETWORK_ERROR', '网络请求失败', undefined, reason);
+      // 底层 fetch 异常也可能带请求信息，不回显原始异常。
+      throw new ApiError('NETWORK_ERROR', '网络请求失败');
     } finally {
       clearTimeout(timer);
       options.signal?.removeEventListener('abort', onCallerAbort);
