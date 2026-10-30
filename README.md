@@ -72,7 +72,7 @@ npm.cmd ci --registry=https://registry.npmjs.org
 | `npm run test:cov` | 同上并输出覆盖率；低于 `jest.config.cjs` 的 80% 基线时失败 |
 | `npm run db:generate` | 生成 Prisma Client 到 `src/generated/prisma`（不入库，build/test 会自动重建） |
 | `npm run db:validate` | 校验 `prisma/schema.prisma` |
-| `npm run db:migrate:dev` | 本地生成并应用迁移 |
+| `npm run db:migrate:dev` | 本地生成并应用迁移；**必须按 `docs/specs/spec_01` 第 3 节的两阶段流程**（先 `--create-only` 生成并审阅 SQL，再应用），不是一条命令搞定 |
 | `npm run db:migrate:deploy` | 应用已有迁移（测试/生产用） |
 
 **禁止使用 `prisma db push`**：结构变更只能走版本化迁移，见 `docs/specs/spec_01_数据库迁移与恢复.md`。
@@ -103,6 +103,8 @@ npm.cmd ci --registry=https://registry.npmjs.org
 | `DB_CONNECT_TIMEOUT_MS` | 1000 | 100–30000 | 建立单条连接的上限 |
 | `DB_POOL_ACQUIRE_TIMEOUT_MS` | 1500 | 100–60000 | 连接池占满或建连失败时的等待上限 |
 | `DB_POOL_SIZE` | 10 | 1–50 | 连接池大小 |
+| `DB_QUERY_TIMEOUT_MS` | 10000 | 100–120000 | 已建连后单条语句的执行上限（驱动默认 0＝无限等待） |
+| `DB_SOCKET_TIMEOUT_MS` | 30000 | 1000–120000 | 已建连后 socket 无数据可读的最长等待 |
 
 零值、负数、`Infinity` 与非整数会被启动校验拒绝（它们等价于无限等待或立即超时）。
 驱动器在池内建连失败后会重试到 `acquire` 到期，实测失败耗时大致由它主导（`connect` 不决定总等待）。因此 `/readyz` 不依赖驱动按时报错：预算内必定有界返回，超时后会把底层真实原因补记到日志（先一条 `READY_TIMEOUT`，随后一条带真实错误码）。实测数据与排查对照见 `docs/runbooks/数据库超时与就绪.md`。

@@ -3,6 +3,7 @@ import { PrismaMariaDb } from '@prisma/adapter-mariadb';
 import { PrismaClient } from '../generated/prisma/client.js';
 import { APP_CONFIG, type AppConfig } from '../config/env.js';
 import { redactSensitive } from '../common/logging/redact.js';
+import { toPoolConfig } from './pool-config.js';
 import { ReadyTimeoutError } from './ready-timeout.error.js';
 
 /**
@@ -21,18 +22,7 @@ export class PrismaService extends PrismaClient implements OnModuleDestroy {
   private readonly logger = new Logger(PrismaService.name);
 
   constructor(@Inject(APP_CONFIG) config: AppConfig) {
-    super({
-      adapter: new PrismaMariaDb({
-        host: config.db.host,
-        port: config.db.port,
-        user: config.db.user,
-        password: config.db.password,
-        database: config.db.database,
-        connectTimeout: config.db.connectTimeoutMs,
-        acquireTimeout: config.db.acquireTimeoutMs,
-        connectionLimit: config.db.poolSize,
-      }),
-    });
+    super({ adapter: new PrismaMariaDb(toPoolConfig(config.db)) });
   }
 
   async onModuleDestroy(): Promise<void> {

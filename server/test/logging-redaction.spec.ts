@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { Controller, Get, Logger } from '@nestjs/common';
+import { Controller, Get, InternalServerErrorException, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
@@ -41,6 +41,27 @@ describe('日志脱敏', () => {
       expect(redacted).toContain('user=app');
     });
 
+    it('shell 风格的引号密码被擦除', () => {
+      const redacted = redactSensitive("connect failed password='Q5SYNTHMARKVALUE' retry");
+      expect(redacted).not.toContain('Q5SYNTHMARKVALUE');
+    });
+
+    it('JSON 形式的密码被擦除', () => {
+      const redacted = redactSensitive('payload {"user":"app","password":"Q5SYNTHMARKVALUE"}');
+      expect(redacted).not.toContain('Q5SYNTHMARKVALUE');
+      expect(redacted).toContain('user');
+    });
+
+    it('Bearer 令牌被擦除', () => {
+      const redacted = redactSensitive('Authorization: Bearer Q5SYNTHMARKVALUE');
+      expect(redacted).not.toContain('Q5SYNTHMARKVALUE');
+    });
+
+    it('Basic 凭据被擦除', () => {
+      const redacted = redactSensitive('Authorization: Basic Q5SYNTHMARKVALUE');
+      expect(redacted).not.toContain('Q5SYNTHMARKVALUE');
+    });
+
     it('邮箱地址被擦除（server/AGENTS.md 第 4.2 节把邮箱列为敏感信息）', () => {
       const redacted = redactSensitive('owner 1943419230@qq.com reported');
       expect(redacted).not.toContain('1943419230@qq.com');
@@ -68,6 +89,14 @@ describe('日志脱敏', () => {
       @Get('plain')
       plain(): never {
         throw new Error("Access denied for user 'root'@'db.internal'");
+      }
+
+      @Get('internal')
+      internal(): never {
+        // 非探针的 5xx：必须留下堆栈与 cause，而不是被当成预期失败压成一行
+        throw new InternalServerErrorException('public failure', {
+          cause: new Error("root cause password='Q5SYNTHMARKVALUE'"),
+        });
       }
     }
 
@@ -105,6 +134,16 @@ describe('日志脱敏', () => {
       // 堆栈必须保留，否则 500 无从排查
       expect(loggedText()).toContain('Caused by');
       expect(loggedText()).toContain('at ');
+    });
+
+    it('非探针 5xx 保留脱敏后的堆栈与 cause 链', async () => {
+      const response = await request(app.getHttpServer()).get('/__leak/internal').expect(500);
+
+      const logged = loggedText();
+      expect(logged).toContain('Caused by');
+      expect(logged).toContain('at ');
+      expect(logged).not.toContain('Q5SYNTHMARKVALUE');
+      expect(JSON.stringify(response.body)).not.toContain('public failure');
     });
 
     it('驱动风格的账号不落日志，响应体同样不含', async () => {

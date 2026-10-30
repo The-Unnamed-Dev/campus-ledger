@@ -13,6 +13,38 @@ interface StructuredPayload {
   details?: unknown;
 }
 
+/** 4xx 允许透传的码：只认这些，其余一律归为 HTTP_ERROR。 */
+const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
+  ErrorCode.VALIDATION_ERROR,
+  ErrorCode.NOT_FOUND,
+  ErrorCode.HTTP_ERROR,
+  ErrorCode.NOT_READY,
+]);
+
+/**
+ * 5xx 对外的固定文案。
+ *
+ * 服务端异常自带的 message/details 可能含 SQL、凭据、内部路径，**一律不采信**，
+ * 即使异常把它包成了结构化载荷（`{ code, message, details }`）。
+ */
+const SERVER_ERROR_BY_STATUS: Readonly<Record<number, { code: ErrorCode; message: string }>> = {
+  503: { code: ErrorCode.NOT_READY, message: '数据库不可用，服务未就绪' },
+};
+
+const FALLBACK_SERVER_ERROR = {
+  code: ErrorCode.INTERNAL_ERROR,
+  message: '服务器内部错误',
+} as const;
+
+/**
+ * JSON 解析失败的特征。
+ *
+ * Node 的解析错误文本会带请求体片段，例如
+ * `Unexpected token 'M', "{"a": MR9_SYN…" is not valid JSON`——直接回显等于把用户输入原样返回。
+ */
+const JSON_PARSE_FAILURE =
+  /is not valid JSON|Unexpected end of JSON input|in JSON at position \d+|Expected .* in JSON/i;
+
 function isStructuredPayload(payload: unknown): payload is StructuredPayload {
   return (
     typeof payload === 'object' &&
@@ -25,7 +57,10 @@ function isStructuredPayload(payload: unknown): payload is StructuredPayload {
 /**
  * 全局异常出口。所有响应体都从这里产出，避免各 Controller 各写一套。
  *
- * 原则：5xx 只回笼统文案，堆栈与内部细节只进日志。
+ * 原则：
+ * - 5xx 只回固定文案，堆栈与内部细节只进（脱敏后的）日志；
+ * - 4xx 保留业务语义，但不回显请求内容；
+ * - 探针的 503 是预期内的高频事件，只记一行；其余 5xx 必须留下堆栈与 cause 链。
  */
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -36,19 +71,13 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const { status, body } = toErrorResponse(exception);
 
     if (status >= 500) {
-      // 日志一律先脱敏：驱动与 Prisma 的异常文本可能带连接串、账号，
-      // 而堆栈是排查 500 的唯一线索，所以擦除凭据而不是丢掉堆栈
-      // （spec_01 第 6.5 节）。
-      if (exception instanceof HttpException) {
-        // 预期内的 5xx（例如就绪探针的 503）只记一行，不打堆栈：
-        // 探针会被高频调用，堆栈会把日志刷满，也会淹没真正的未处理异常。
-        this.logger.warn(
-          redactSensitive(`${status} ${body.error.code}：${body.error.message}`),
-        );
+      if (isExpectedReadinessFailure(status, body.error.code)) {
+        // 就绪探针会被高频调用，堆栈会把日志刷满，也会淹没真正的服务端故障。
+        this.logger.warn(redactSensitive(`${status} ${body.error.code}：${body.error.message}`));
       } else {
         // 展开 cause 链再脱敏：真实原因常在被包装的下一层，且往往才是带连接串的那层。
         this.logger.error(
-          `未处理异常，已返回 ${status}`,
+          `服务端异常，已返回 ${status}`,
           redactSensitive(describeException(exception)),
         );
       }
@@ -58,57 +87,63 @@ export class AllExceptionsFilter implements ExceptionFilter {
   }
 }
 
+function isExpectedReadinessFailure(status: number, code: ErrorCode): boolean {
+  return status === 503 && code === ErrorCode.NOT_READY;
+}
+
 export function toErrorResponse(exception: unknown): { status: number; body: ErrorResponseBody } {
-  if (exception instanceof HttpException) {
-    const status = exception.getStatus();
-    const payload = exception.getResponse();
-
-    if (isStructuredPayload(payload)) {
-      return {
-        status,
-        body: {
-          error: {
-            code: payload.code,
-            message: payload.message,
-            ...(payload.details === undefined ? {} : { details: payload.details }),
-          },
-        },
-      };
-    }
-
-    const message = typeof payload === 'string' ? payload : exception.message;
-
-    switch (status) {
-      case 400:
-        // 输入校验失败不会走到这里：ValidationPipe 的 exceptionFactory 产出带 code 的
-        // 结构化载荷（见 common/http/validation.ts），在函数开头就被识别。
-        // 能落到这个分支的 400 都是业务代码主动抛出的，必须保留原文案——
-        // 改写成固定的「校验失败」会让调用方和日志同时失去真实原因。
-        return { status, body: { error: { code: ErrorCode.HTTP_ERROR, message } } };
-      case 404:
-        // 与 400 不同，这里刻意用固定文案：回显「哪个资源不存在」会变成
-        // 资源枚举的探测手段。需要区分时由业务在 details 里给可公开的提示。
-        return {
-          status,
-          body: { error: { code: ErrorCode.NOT_FOUND, message: '请求的资源不存在' } },
-        };
-      case 503:
-        return {
-          status,
-          body: { error: { code: ErrorCode.NOT_READY, message: '服务尚未就绪' } },
-        };
-      default:
-        return status >= 500
-          ? {
-              status,
-              body: { error: { code: ErrorCode.INTERNAL_ERROR, message: '服务器内部错误' } },
-            }
-          : { status, body: { error: { code: ErrorCode.HTTP_ERROR, message } } };
-    }
+  if (!(exception instanceof HttpException)) {
+    return { status: 500, body: { error: { ...FALLBACK_SERVER_ERROR } } };
   }
 
-  return {
-    status: 500,
-    body: { error: { code: ErrorCode.INTERNAL_ERROR, message: '服务器内部错误' } },
-  };
+  const status = exception.getStatus();
+
+  // 5xx 先于一切判断：结构化载荷也不能绕过这条边界。
+  if (status >= 500) {
+    const known = SERVER_ERROR_BY_STATUS[status] ?? FALLBACK_SERVER_ERROR;
+    return { status, body: { error: { code: known.code, message: known.message } } };
+  }
+
+  // 解析失败与业务错误都是 400，但绝不能把请求片段回显出去。
+  if (status === 400 && isJsonParseFailure(exception)) {
+    return {
+      status,
+      body: { error: { code: ErrorCode.VALIDATION_ERROR, message: '请求体不是合法的 JSON' } },
+    };
+  }
+
+  const payload = exception.getResponse();
+  if (isStructuredPayload(payload) && CLIENT_ERROR_CODES.has(payload.code)) {
+    return {
+      status,
+      body: {
+        error: {
+          code: payload.code,
+          message: payload.message,
+          ...(payload.details === undefined ? {} : { details: payload.details }),
+        },
+      },
+    };
+  }
+
+  const message = typeof payload === 'string' ? payload : exception.message;
+
+  if (status === 404) {
+    // 与 400 不同，这里刻意用固定文案：回显「哪个资源不存在」会变成
+    // 资源枚举的探测手段。需要区分时由业务在 details 里给可公开的提示。
+    return { status, body: { error: { code: ErrorCode.NOT_FOUND, message: '请求的资源不存在' } } };
+  }
+
+  // 业务主动抛出的 4xx 保留原文案——改写成固定文案会让调用方和日志同时失去真实原因。
+  return { status, body: { error: { code: ErrorCode.HTTP_ERROR, message } } };
+}
+
+function isJsonParseFailure(exception: HttpException): boolean {
+  const payload = exception.getResponse();
+  const payloadMessage =
+    typeof payload === 'object' && payload !== null && 'message' in payload
+      ? String((payload as { message: unknown }).message)
+      : '';
+
+  return JSON_PARSE_FAILURE.test(exception.message) || JSON_PARSE_FAILURE.test(payloadMessage);
 }

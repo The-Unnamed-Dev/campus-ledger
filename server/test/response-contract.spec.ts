@@ -1,4 +1,13 @@
-import { BadRequestException, Controller, Get, HttpCode, HttpException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpException,
+  Post,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
@@ -31,6 +40,33 @@ class ContractController {
   @Get('business-400')
   businessBadRequest(): never {
     throw new BadRequestException('金额超出本月预算');
+  }
+
+  @Get('structured-500')
+  structuredServerError(): never {
+    // 有人把内部信息包进结构化载荷，试图绕过 5xx 的统一处理
+    throw new HttpException(
+      {
+        code: 'INTERNAL_ERROR',
+        message: 'SELECT secret FROM private_table',
+        details: { password: 'SYNTHETIC_PW_MARK' },
+      },
+      500,
+    );
+  }
+
+  @Get('unavailable')
+  unavailable(): never {
+    throw new ServiceUnavailableException({
+      code: 'NOT_READY',
+      message: '内部细节：db-secret-host 不可达',
+    });
+  }
+
+  @Post('echo')
+  @HttpCode(200)
+  echo(@Body() body: unknown): unknown {
+    return body;
   }
 }
 
@@ -81,6 +117,44 @@ describe('统一响应与错误格式', () => {
   it('未映射的 4xx 用 HTTP_ERROR 兜底，不冒充 500', async () => {
     const response = await request(app.getHttpServer()).get('/__contract/teapot').expect(418);
     expect(response.body.error).toMatchObject({ code: 'HTTP_ERROR', message: '我是茶壶' });
+  });
+
+  it('结构化 5xx 不能绕过安全边界', async () => {
+    const response = await request(app.getHttpServer())
+      .get('/__contract/structured-500')
+      .expect(500);
+
+    expect(response.body).toEqual({
+      error: { code: 'INTERNAL_ERROR', message: '服务器内部错误' },
+    });
+    const serialized = JSON.stringify(response.body);
+    expect(serialized).not.toContain('SELECT');
+    expect(serialized).not.toContain('SYNTHETIC_PW_MARK');
+  });
+
+  it('503 用固定文案，不回显异常自带 message', async () => {
+    const response = await request(app.getHttpServer())
+      .get('/__contract/unavailable')
+      .expect(503);
+
+    expect(response.body).toEqual({
+      error: { code: 'NOT_READY', message: '数据库不可用，服务未就绪' },
+    });
+    expect(JSON.stringify(response.body)).not.toContain('db-secret-host');
+  });
+
+  it('非法 JSON 返回稳定文案，不回显请求内容', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/__contract/echo')
+      .set('Content-Type', 'application/json')
+      .send('{"a": MR9_SYNTHETIC_TOKEN}');
+
+    expect(response.status).toBe(400);
+    expect(response.body.error).toEqual({
+      code: 'VALIDATION_ERROR',
+      message: '请求体不是合法的 JSON',
+    });
+    expect(JSON.stringify(response.body)).not.toContain('MR9_SYNTHETIC');
   });
 
   it('业务主动抛出的 400 保留原文案，不被改写成校验失败', async () => {

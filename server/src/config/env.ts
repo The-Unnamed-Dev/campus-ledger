@@ -19,6 +19,10 @@ export interface DatabaseSettings {
   readonly database: string;
   /** 建立单条连接的上限；超出即判失败，不无限重试。 */
   readonly connectTimeoutMs: number;
+  /** 已建连后，单条语句允许执行的时间上限（驱动 queryTimeout）。 */
+  readonly queryTimeoutMs: number;
+  /** 已建连后，socket 无数据可读的最长等待（驱动 socketTimeout）。 */
+  readonly socketTimeoutMs: number;
   /**
    * 连接池已被占满时，请求等待可用连接的上限。
    *
@@ -46,11 +50,15 @@ const DEFAULT_READY_TIMEOUT_MS = 2000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 1000;
 const DEFAULT_ACQUIRE_TIMEOUT_MS = 1500;
 const DEFAULT_POOL_SIZE = 10;
+const DEFAULT_QUERY_TIMEOUT_MS = 10000;
+const DEFAULT_SOCKET_TIMEOUT_MS = 30000;
 
 const READY_TIMEOUT_RANGE = { min: 100, max: 30000 } as const;
 const CONNECT_TIMEOUT_RANGE = { min: 100, max: 30000 } as const;
 const ACQUIRE_TIMEOUT_RANGE = { min: 100, max: 60000 } as const;
 const POOL_SIZE_RANGE = { min: 1, max: 50 } as const;
+const QUERY_TIMEOUT_RANGE = { min: 100, max: 120000 } as const;
+const SOCKET_TIMEOUT_RANGE = { min: 1000, max: 120000 } as const;
 
 export class ConfigValidationError extends Error {
   readonly issues: readonly string[];
@@ -124,6 +132,25 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     issues,
   );
   const poolSize = readBoundedInt(source, 'DB_POOL_SIZE', DEFAULT_POOL_SIZE, POOL_SIZE_RANGE, issues);
+  const queryTimeoutMs = readBoundedInt(
+    source,
+    'DB_QUERY_TIMEOUT_MS',
+    DEFAULT_QUERY_TIMEOUT_MS,
+    QUERY_TIMEOUT_RANGE,
+    issues,
+  );
+  const socketTimeoutMs = readBoundedInt(
+    source,
+    'DB_SOCKET_TIMEOUT_MS',
+    DEFAULT_SOCKET_TIMEOUT_MS,
+    SOCKET_TIMEOUT_RANGE,
+    issues,
+  );
+
+  if (queryTimeoutMs > socketTimeoutMs) {
+    // 语句超时比 socket 超时还长，等于永远等不到语句级失败，配置自相矛盾
+    issues.push('DB_QUERY_TIMEOUT_MS 不能大于 DB_SOCKET_TIMEOUT_MS');
+  }
 
   if (issues.length > 0 || parsed === undefined) {
     throw new ConfigValidationError(issues.length > 0 ? issues : ['DATABASE_URL 不可用']);
@@ -142,6 +169,8 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       connectTimeoutMs,
       acquireTimeoutMs,
       poolSize,
+      queryTimeoutMs,
+      socketTimeoutMs,
     },
   };
 }

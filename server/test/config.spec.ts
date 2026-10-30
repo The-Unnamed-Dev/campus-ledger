@@ -31,6 +31,8 @@ describe('loadConfig', () => {
         connectTimeoutMs: 1000,
         acquireTimeoutMs: 1500,
         poolSize: 10,
+        queryTimeoutMs: 10000,
+        socketTimeoutMs: 30000,
       },
     });
   });
@@ -160,6 +162,24 @@ describe('数据库超时配置', () => {
     expect(issuesOf({ ...validEnv, DB_READY_TIMEOUT_MS: '99' })).toHaveLength(1);
     expect(issuesOf({ ...validEnv, DB_READY_TIMEOUT_MS: '30001' })).toHaveLength(1);
     expect(issuesOf({ ...validEnv, DB_POOL_SIZE: '51' })).toHaveLength(1);
+  });
+
+  it('语句级超时也有默认值，且 query 不超过 socket', () => {
+    const config = loadConfig(validEnv);
+    expect(config.db.queryTimeoutMs).toBe(10000);
+    expect(config.db.socketTimeoutMs).toBe(30000);
+  });
+
+  it('语句超时大于 socket 超时被拒绝', () => {
+    const issues = issuesOf({ ...validEnv, DB_QUERY_TIMEOUT_MS: '60000', DB_SOCKET_TIMEOUT_MS: '5000' });
+    expect(issues).toContain('DB_QUERY_TIMEOUT_MS 不能大于 DB_SOCKET_TIMEOUT_MS');
+  });
+
+  it('语句级超时的零值与越界被拒绝', () => {
+    const zero = '零值与无限等待不被接受';
+    expect(issuesOf({ ...validEnv, DB_QUERY_TIMEOUT_MS: '0' })[0]).toContain(zero);
+    expect(issuesOf({ ...validEnv, DB_SOCKET_TIMEOUT_MS: '0' })[0]).toContain(zero);
+    expect(issuesOf({ ...validEnv, DB_QUERY_TIMEOUT_MS: '999999' })).toHaveLength(1);
   });
 
   it('合法值被采纳', () => {

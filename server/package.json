@@ -13,6 +13,7 @@
     "build": "npm run typecheck && nest build",
     "pretypecheck": "prisma generate",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "predev": "prisma generate",
     "dev": "nest start --watch",
     "start": "node dist/main.js",
     "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\" prisma.config.ts",

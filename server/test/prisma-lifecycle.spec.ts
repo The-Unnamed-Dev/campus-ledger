@@ -14,8 +14,10 @@ const config: AppConfig = {
     password: 'test_password',
     database: 'campus_ledger_test',
     connectTimeoutMs: 1000,
-    acquireTimeoutMs: 5000,
+    acquireTimeoutMs: 1500,
     poolSize: 10,
+    queryTimeoutMs: 10000,
+    socketTimeoutMs: 30000,
   },
 };
 
