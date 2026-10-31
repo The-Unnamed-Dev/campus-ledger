@@ -28,6 +28,10 @@ const ANDROID_DIR = join(ROOT, 'app', 'android');
 const REQUIRED_COMPONENTS = [
   { name: 'Android SDK Platform 37', candidates: ['platforms/android-37.0', 'platforms/android-37'] },
   { name: 'Build-Tools 37.0.0', candidates: ['build-tools/37.0.0'] },
+  // AGP 9.2 的默认 build-tools 是 36.0.0，library 模块（如 react-native-screens）
+  // 会用到它。缺了会触发 AGP 在构建中途联网补装，无外网的 CI 就在那里失败，
+  // 报错位置跟 Android 配置看不出关系，所以必须前置检查。
+  { name: 'Build-Tools 36.0.0（AGP 9.2 默认值）', candidates: ['build-tools/36.0.0'] },
   { name: 'NDK 27.1.12297006', candidates: ['ndk/27.1.12297006'] },
   { name: 'CMake 3.22.1', candidates: ['cmake/3.22.1'] },
 ];

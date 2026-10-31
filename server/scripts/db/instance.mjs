@@ -35,7 +35,10 @@ function parseExternalUrl(raw) {
   if (url.protocol !== 'mysql:') throw new Error('MIGRATION_MYSQL_URL 必须是 mysql:// 连接串');
   if (url.pathname !== '' && url.pathname !== '/') throw new Error('MIGRATION_MYSQL_URL 不得携带库名；测试只使用自建临时库');
   if (url.search !== '' || url.hash !== '') throw new Error('MIGRATION_MYSQL_URL 不得携带查询参数');
-  const hostname = url.hostname;
+  // URL.hostname 对 IPv6 会自带方括号（"[::1]"）。连接参数要用裸地址，
+  // 拼连接串时再由 formatHost 补回，否则会拼成 "[[::1]]"。
+  const hostname = url.hostname.startsWith('[') && url.hostname.endsWith(']')
+    ? url.hostname.slice(1, -1) : url.hostname;
   const port = Number(url.port === '' ? 3306 : url.port);
   const username = decodeURIComponent(url.username);
   const password = decodeURIComponent(url.password);
@@ -68,8 +71,15 @@ export async function startInstance() {
   };
   async function dispose() {
     // 外部实例在本任务结束后仍然存活，必须自己删掉建过的库，否则会污染 Runner 的 service 容器。
+    // 清理失败不能吞掉：仓库约定「任何清理失败，命令均失败」，否则残留库会被下一个任务看到。
+    let dropFailure = null;
     if (external !== null && connection) {
-      for (const name of databases) await connection.query(`DROP DATABASE IF EXISTS \`${name}\``).catch(() => {});
+      // 先离开待删库：当前连接可能正停在被删的那个库上。
+      await connection.query('USE `information_schema`').catch(() => {});
+      for (const name of databases) {
+        try { await connection.query(`DROP DATABASE IF EXISTS \`${name}\``); }
+        catch { if (dropFailure === null) dropFailure = new Error('外部实例上的临时库清理失败'); }
+      }
     }
     await connection?.end().catch(() => {});
     if (child && child.exitCode === null && child.signalCode === null) {
@@ -103,6 +113,7 @@ export async function startInstance() {
       }
       await rm(actual, { recursive: true, force: true, maxRetries: 20, retryDelay: 300 });
     }
+    if (dropFailure !== null) throw dropFailure;
   }
   try {
     if (process.env.MIGRATION_MYSQLD) {
