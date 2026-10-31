@@ -17,10 +17,20 @@ import { fileURLToPath } from 'node:url';
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const ANDROID_DIR = join(ROOT, 'app', 'android');
 
-const REQUIRED_SDK_PATH = 'platforms/android-37';
-const REQUIRED_BUILD_TOOLS = 'build-tools/37.0.0';
-const REQUIRED_NDK = 'ndk/27.1.12297006';
-const REQUIRED_CMAKE = 'cmake/3.22.1';
+/**
+ * 每个组件给出候选路径，任一存在即视为满足。
+ *
+ * platform 37 必须写成候选：Android 16 起 API 级别带次版本号，远端仓库只发布
+ * `platforms;android-37.0`（安装后目录为 platforms/android-37.0），不存在裸
+ * `platforms;android-37`。若写死裸路径，即使工具链完整也会误判为缺失并让 CI 变红。
+ * 同时保留裸 android-37，兼容可能预装成旧布局的镜像。
+ */
+const REQUIRED_COMPONENTS = [
+  { name: 'Android SDK Platform 37', candidates: ['platforms/android-37.0', 'platforms/android-37'] },
+  { name: 'Build-Tools 37.0.0', candidates: ['build-tools/37.0.0'] },
+  { name: 'NDK 27.1.12297006', candidates: ['ndk/27.1.12297006'] },
+  { name: 'CMake 3.22.1', candidates: ['cmake/3.22.1'] },
+];
 
 function fail(lines) {
   console.error(`\nAndroid 构建无法开始：\n${lines.map((line) => `  - ${line}`).join('\n')}\n`);
@@ -52,9 +62,9 @@ function checkToolchain() {
   if (sdk === '') {
     problems.push('ANDROID_HOME 与 ANDROID_SDK_ROOT 都未设置，无法定位 Android SDK');
   } else {
-    for (const relative of [REQUIRED_SDK_PATH, REQUIRED_BUILD_TOOLS, REQUIRED_NDK, REQUIRED_CMAKE]) {
-      if (!existsSync(join(sdk, relative))) {
-        problems.push(`SDK 缺少 ${relative}（期望：platform 37 / build-tools 37.0.0 / NDK 27.1.12297006 / CMake 3.22.1）`);
+    for (const component of REQUIRED_COMPONENTS) {
+      if (!component.candidates.some((relative) => existsSync(join(sdk, relative)))) {
+        problems.push(`SDK 缺少 ${component.name}（期望路径：${component.candidates.join(' 或 ')}）`);
       }
     }
   }

@@ -3,12 +3,17 @@
 #
 # 平台前置（由 Owner 在 GitLab 侧提供，代码改不了）：
 #   1. 可用的 GitLab Runner（Docker executor）。
-#   2. app:verify 的镜像必须带 Android 工具链：JDK 17、SDK platform 37、
-#      build-tools 37.0.0、NDK 27.1.12297006、CMake 3.22.1。
+#   2. app:verify 的镜像必须带 Android 工具链：JDK 17、platform 37
+#      （sdkmanager 包名是 platforms;android-37.0，装完目录为 platforms/android-37.0，
+#       不存在裸 platforms;android-37）、build-tools 37.0.0 与 36.0.0
+#      （36.0.0 是 AGP 9.2 的默认版本，library 模块会用到，缺了会触发联网下载）、
+#      NDK 27.1.12297006、CMake 3.22.1。
 #      通过 CI/CD Variable `ANDROID_BUILDER_IMAGE` 覆盖（该项目当前默认值只有 Node，
 #      未配置时 app:verify 会在工具链检查处失败并列出缺哪些包，不会假绿）。
-#   3. db:migration-verify 需要 Runner 把宿主 Docker socket 挂进构建容器
-#      （/var/run/docker.sock），迁移集成测试要自己起一个一次性的 MySQL 8.4.11。
+#   3. db:migration-verify 使用 GitLab services 提供 MySQL 8.4.11（别名 mysql），
+#      由 Runner 接入同一网络。不需要挂 /var/run/docker.sock，也不在 job 内再启动容器：
+#      容器内 `docker run -p 127.0.0.1` 的端口绑在宿主机回环上，job 容器从 127.0.0.1
+#      连不到，这条路必然失败。
 #
 # 这里没有 allow_failure、没有 `|| true`、没有跳过开关：任何一项检查失败，
 # 对应 job 与整条流水线都必须失败。
@@ -96,6 +101,40 @@ db:migration-verify:
   stage: verify
   image: $NODE_IMAGE
   timeout: 30 minutes
+  # 迁移集成测试要一台真实 MySQL 8.4.11。由 GitLab services 提供，
+  # Runner 负责把它接入与 job 相同的网络，用别名 mysql 访问。
+  # 版本必须与 server/scripts/db/mysql-image.json 一致：instance.mjs 会校验
+  # @@version 与 8.4.11 完全相等，版本不符会直接失败，不会静默降级到别的实例。
+  services:
+    - name: $MYSQL_SERVICE_IMAGE
+      alias: mysql
+      command:
+        - --character-set-server=utf8mb4
+        - --default-storage-engine=InnoDB
+  variables:
+    # 镜像地址做成变量：Runner 访问不了 Docker Hub 时，Owner 只需改这一个 CI/CD Variable
+    # （例如改成内网 registry 的 library/mysql:8.4.11），不必再改代码或重新评审 MR。
+    MYSQL_SERVICE_IMAGE: mysql:8.4.11
+    # 只服务当前 job 的一次性实例：密码由流水线号派生，仓库里不出现固定凭据。
+    # 字符集仅限字母数字下划线，可直接放进连接串。
+    MYSQL_ROOT_PASSWORD: cl_${CI_PIPELINE_ID}_${CI_JOB_ID}
+    MIGRATION_MYSQL_URL: mysql://root:cl_${CI_PIPELINE_ID}_${CI_JOB_ID}@mysql:3306
+  before_script:
+    # 把「平台配置不对」和「迁移代码有问题」分开报：
+    # 变量没展开、别名解析不到、端口不通，都在这里直接失败，并说清是哪一层的错。
+    # 否则这些情况会以 "Access denied" / "ECONNREFUSED" 的形式出现在迁移测试里，误导排查方向。
+    - |
+      if [ -z "$MIGRATION_MYSQL_URL" ]; then
+        echo "MIGRATION_MYSQL_URL 为空：检查 db:migration-verify 的 variables"; exit 1
+      fi
+      case "$MIGRATION_MYSQL_URL" in
+        *'${'*) echo "MIGRATION_MYSQL_URL 未被展开（含字面 \${）：平台没有按预期替换 CI_PIPELINE_ID/CI_JOB_ID"; exit 1 ;;
+      esac
+      echo "连接串已展开，长度 ${#MIGRATION_MYSQL_URL}（不打印内容）"
+      if ! getent hosts mysql > /dev/null 2>&1; then
+        echo "service 别名 mysql 无法解析：Runner 没有把 services 接入 job 网络，或镜像 ${MYSQL_SERVICE_IMAGE:-未设置} 启动失败"; exit 1
+      fi
+      echo "service 别名 mysql 可解析"
   cache:
     key:
       files:
@@ -103,14 +142,6 @@ db:migration-verify:
       prefix: npm-server-db
     paths:
       - .npm-cache/
-  before_script:
-    # 迁移集成测试用 `docker run` 起一次性 MySQL，因此 job 只需要 Docker CLI；
-    # 引擎由 Runner 提供（挂载 /var/run/docker.sock）。没有引擎就失败，不回退到既有数据库。
-    - if ! command -v docker >/dev/null 2>&1; then apt-get update && apt-get install -y --no-install-recommends docker.io; fi
-    - if ! docker info >/dev/null 2>&1; then
-        echo "Docker 引擎不可用：db:migration-verify 需要 Runner 挂载 /var/run/docker.sock（见 .gitlab-ci.yml 顶部说明）";
-        exit 1;
-      fi
   script:
     - npm --prefix server ci --cache "$CI_PROJECT_DIR/.npm-cache" --registry "$npm_config_registry"
     - npm run preflight:db

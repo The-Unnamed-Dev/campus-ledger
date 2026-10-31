@@ -20,9 +20,38 @@ async function freePort() {
   return port;
 }
 
+/** IPv6 主机在连接串里必须加方括号。 */
+const formatHost = (host) => (host.includes(':') ? `[${host}]` : host);
+
+/**
+ * 外部实例（CI 里由 GitLab services 提供）只提供「一台可连的 MySQL」，
+ * 生命周期和端口都归 Runner 管，这里只接管自己创建的临时库。
+ *
+ * 拒绝带库名或参数的 URL：避免误连既有业务库，也避免把连接安全设置藏进 URL。
+ */
+function parseExternalUrl(raw) {
+  let url;
+  try { url = new URL(raw); } catch { throw new Error('MIGRATION_MYSQL_URL 不是合法 URL'); }
+  if (url.protocol !== 'mysql:') throw new Error('MIGRATION_MYSQL_URL 必须是 mysql:// 连接串');
+  if (url.pathname !== '' && url.pathname !== '/') throw new Error('MIGRATION_MYSQL_URL 不得携带库名；测试只使用自建临时库');
+  if (url.search !== '' || url.hash !== '') throw new Error('MIGRATION_MYSQL_URL 不得携带查询参数');
+  const hostname = url.hostname;
+  const port = Number(url.port === '' ? 3306 : url.port);
+  const username = decodeURIComponent(url.username);
+  const password = decodeURIComponent(url.password);
+  if (!hostname || !username || !password) throw new Error('MIGRATION_MYSQL_URL 必须包含主机、账号与密码');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('MIGRATION_MYSQL_URL 端口无效');
+  return { hostname, port, username, password };
+}
+
 export async function startInstance() {
   const owner = token();
-  const adminPassword = token();
+  // 三种来源互斥，优先级从「不碰本机 Docker」开始：外部实例 > 原生 mysqld > 本机 docker。
+  const externalUrl = process.env.MIGRATION_MYSQL_URL;
+  const external = externalUrl === undefined || externalUrl === '' ? null : parseExternalUrl(externalUrl);
+  const adminPassword = external === null ? token() : external.password;
+  const dbHost = external === null ? '127.0.0.1' : external.hostname;
+  const adminUser = external === null ? 'root' : external.username;
   let port, child, scratch, container;
   let startupOutput = '';
   let initialized = false;
@@ -32,12 +61,16 @@ export async function startInstance() {
   const user = `m_${owner.slice(0, 12)}`;
   const password = `probe!@'${token()}`;
   const driver = async (pwd = adminPassword) => {
-    const db = await mariadb.createConnection({ host: '127.0.0.1', port,
-      user: 'root', password: pwd, connectTimeout: 1000, socketTimeout: 30000, allowPublicKeyRetrieval: true });
+    const db = await mariadb.createConnection({ host: dbHost, port,
+      user: adminUser, password: pwd, connectTimeout: 1000, socketTimeout: 30000, allowPublicKeyRetrieval: true });
     db.on('error', () => {}); // Queries still reject; idle shutdown errors must not become uncaught exceptions.
     return db;
   };
   async function dispose() {
+    // 外部实例在本任务结束后仍然存活，必须自己删掉建过的库，否则会污染 Runner 的 service 容器。
+    if (external !== null && connection) {
+      for (const name of databases) await connection.query(`DROP DATABASE IF EXISTS \`${name}\``).catch(() => {});
+    }
     await connection?.end().catch(() => {});
     if (child && child.exitCode === null && child.signalCode === null) {
       let control;
@@ -86,6 +119,10 @@ export async function startInstance() {
       { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
       child.stderr.on('data', (chunk) => { startupOutput = (startupOutput + chunk.toString()).slice(-2500); });
       child.on('error', () => {});
+    } else if (external !== null) {
+      // 实例已由 Runner（GitLab services）启动并就位，这里只借用它，不接管生命周期。
+      // 不启动容器也就不需要挂 docker.sock，避免了「容器内连不上宿主机回环」的问题。
+      port = external.port;
     } else {
       const result = await command('docker', ['run', '-d', '--label', `campus-ledger.owner=${owner}`, '-p', '127.0.0.1::3306',
         '-e', 'MYSQL_ROOT_PASSWORD', '-e', 'MYSQL_ROOT_HOST=%', image,
@@ -127,7 +164,7 @@ export async function startInstance() {
       await connection.query(`GRANT ALL ON \`${name}\`.* TO ?@'%'`, [user]);
       return name;
     }
-    const url = (db, suppliedPassword = password) => `mysql://${encodeURIComponent(user)}:${encodeURIComponent(suppliedPassword)}@127.0.0.1:${port}/${db}`;
+    const url = (db, suppliedPassword = password) => `mysql://${encodeURIComponent(user)}:${encodeURIComponent(suppliedPassword)}@${formatHost(dbHost)}:${port}/${db}`;
     return { version: meta.version, uuid: meta.uuid, port, user, password, createDatabase, url,
       async runtimeUrl(db) {
         await assertOwner();
@@ -140,7 +177,7 @@ export async function startInstance() {
           const identifier = table.name.replaceAll('`', '``');
           await connection.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON \`${db}\`.\`${identifier}\` TO ?@'%'`, [runtimeUser]);
         }
-        return `mysql://${runtimeUser}:${runtimePassword}@127.0.0.1:${port}/${db}`;
+        return `mysql://${runtimeUser}:${runtimePassword}@${formatHost(dbHost)}:${port}/${db}`;
       },
       async query(db, sql, params = []) {
         await assertOwner();

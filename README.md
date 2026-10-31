@@ -86,7 +86,7 @@ npm.cmd ci --registry=https://registry.npmjs.org
 
 `db:generate` 与 `db:validate` 只处理 schema，无需 `DATABASE_URL`。迁移命令必须显式提供 `MIGRATION_DATABASE_URL`，不回退到运行时的 `DATABASE_URL`，local dev 还需独立影子库 `SHADOW_DATABASE_URL`。命令使用本地锁定的 Prisma CLI；连接与总预算、审阅顺序、一次性库准备和失败恢复步骤见 [数据库迁移 Runbook](docs/runbooks/数据库迁移.md)。
 
-MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。默认使用 Docker 启动一次性实例；没有 Docker 时，可按 Runbook 提供经校验的同版本 `mysqld`，由工具创建临时数据目录。集成测试不会读取应用数据库 URL 或连接既有 local/test/prod 库。数据库服务未准备好、任何断言或清理失败，命令均失败，不静默跳过。
+MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实例来源按优先级三选一：`MIGRATION_MYSQL_URL` 指向的外部实例（CI 的 GitLab services 走这条，只借用实例、不接管生命周期，结束时删除自建临时库）、`MIGRATION_MYSQLD` 指向的原生 `mysqld`（由工具创建临时数据目录）、以及默认的 Docker 一次性容器。集成测试不会读取应用数据库 URL，也不会连接既有 local/test/prod 库；外部实例 URL 禁止携带库名与查询参数，版本不符（非 8.4.11）直接失败。数据库服务未准备好、任何断言或清理失败，命令均失败，不静默跳过。
 
 ### 接口约定
 
@@ -131,7 +131,7 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。默
 |---|---|---|
 | `npm run preflight:server` | server：`lint` + 全部单元测试（含迁移命令单测）+ `build`（内含 `tsc --noEmit`） | `server:verify` |
 | `npm run preflight:app` | app：`lint` + Jest + `tsc --noEmit` + `test:config-build` + `test:api-http` + Android `assembleDebug` | `app:verify` |
-| `npm run preflight:db` | server：`test:migration`（自己起一次性 MySQL 8.4.11 跑真实迁移与恢复） | `db:migration-verify` |
+| `npm run preflight:db` | server：`test:migration`（对一台独占的 MySQL 8.4.11 跑真实迁移与恢复；实例来源见「前置」） | `db:migration-verify` |
 | `npm run preflight` | 以上三项全跑 | 全部 |
 
 按 `AGENTS.md` 第 6 节选择范围：只改后端代码跑 `preflight:server`；只改前端跑 `preflight:app`；改构建脚本、依赖清单或 CI 配置则全跑。
@@ -141,17 +141,22 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。默
 | 命令 | 需要什么 |
 |---|---|
 | `preflight:server` | Node 22.23.4（根 `.nvmrc`）、`server` 依赖已按 lockfile 安装 |
-| `preflight:app` | 同上；另需 `JAVA_HOME` 指向 JDK 17、`ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）指向含 platform 37 / build-tools 37.0.0 / NDK 27.1.12297006 / CMake 3.22.1 的 SDK |
-| `preflight:db` | Docker 引擎（脚本自动起一次性 MySQL 8.4.11，镜像 tag 与摘要锁定在 `server/scripts/db/mysql-image.json`）；无 Docker 时按 `docs/runbooks/数据库迁移.md` 设置 `MIGRATION_MYSQLD` |
+| `preflight:app` | 同上；另需 `JAVA_HOME` 指向 JDK 17、`ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）指向含 platform 37（目录名 `platforms/android-37.0`）、build-tools 37.0.0 与 36.0.0、NDK 27.1.12297006、CMake 3.22.1 的 SDK |
+| `preflight:db` | 三选一：Docker 引擎（自动起一次性 MySQL 8.4.11，tag 与摘要锁定在 `server/scripts/db/mysql-image.json`）；`MIGRATION_MYSQL_URL` 指向一台已存在且同版本的 MySQL（CI 用 GitLab services 走这条）；`MIGRATION_MYSQLD` 指向原生 mysqld（见 `docs/runbooks/数据库迁移.md`） |
 
-Android 那步走 `scripts/android-debug-build.mjs`：先检查 `JAVA_HOME`、`ANDROID_HOME` 与四个 SDK 包是否存在，缺什么直接列出，再调用 `gradlew assembleDebug --no-daemon`（Windows 自动用 `gradlew.bat`）。工具链不全会**失败**，不会静默跳过。
+Android 那步走 `scripts/android-debug-build.mjs`：先检查 `JAVA_HOME`、`ANDROID_HOME` 与五个 SDK 组件是否存在，缺什么直接列出，再调用 `gradlew assembleDebug --no-daemon`（Windows 自动用 `gradlew.bat`）。工具链不全会**失败**，不会静默跳过。
+
+platform 37 的包名要注意：Google 仓库里只有 `platforms;android-37.0`，没有裸的 `platforms;android-37`。目录名对不上时 AGP 会报 `Failed to find Platform SDK with path: platforms;android-37`，所以检查逻辑接受 `android-37.0` 与 `android-37` 两种目录。
 
 ### CI 侧的平台前置
 
-`.gitlab-ci.yml` 里三个 job 都没有 `allow_failure`、`|| true` 或跳过开关。以下两项属于 GitLab 平台配置，需要 Owner 提供，代码里改不了：
+`.gitlab-ci.yml` 里三个 job 都没有 `allow_failure`、`|| true` 或跳过开关。只有一项属于 GitLab 平台配置，需要 Owner 提供，代码里改不了：
 
 1. `ANDROID_BUILDER_IMAGE`：带上述 Android 工具链的镜像。未配置时 `app:verify` 会在工具链检查处失败并列出缺失的包——这是刻意的红灯，不是配置错误。
-2. Docker 引擎：`db:migration-verify` 需要 Runner 把 `/var/run/docker.sock` 挂进构建容器（迁移测试要自己起 MySQL）。
+
+`db:migration-verify` **不需要** Docker socket。MySQL 由 GitLab services 提供（别名 `mysql`），Runner 负责把它接入同一网络。若 Runner 访问不了 Docker Hub，把 CI/CD Variable `MYSQL_SERVICE_IMAGE` 改成内网 registry 的同版本镜像即可（如 `registry.example.com/library/mysql:8.4.11`），不需要改代码或重新评审。
+
+该 job 的 `before_script` 先分辨失败层级：变量未展开、service 别名解析不到，都会直接报出原因，不会退化成迁移测试里的 `Access denied` 或 `ECONNREFUSED`。也不要在 job 内用 `docker run -p 127.0.0.1` 起实例——端口绑在宿主机回环上，job 容器从 `127.0.0.1` 连不到（已实测）。
 
 缓存只覆盖 npm 下载缓存与 Gradle 缓存，从不缓存 `node_modules`：缓存未命中只会变慢，安装与检查每次都真实执行。
 
