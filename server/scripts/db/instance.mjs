@@ -134,7 +134,12 @@ export async function startInstance() {
         if (!databases.has(db)) throw new Error('非本任务库');
         const runtimeUser = `r_${token().slice(0, 12)}`, runtimePassword = token();
         await connection.query(`CREATE USER ?@'%' IDENTIFIED BY ?`, [runtimeUser, runtimePassword]);
-        await connection.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON \`${db}\`.* TO ?@'%'`, [runtimeUser]);
+        const tables = await connection.query("SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE'", [db]);
+        for (const table of tables) {
+          if (table.name.toLowerCase() === '_prisma_migrations') continue;
+          const identifier = table.name.replaceAll('`', '``');
+          await connection.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON \`${db}\`.\`${identifier}\` TO ?@'%'`, [runtimeUser]);
+        }
         return `mysql://${runtimeUser}:${runtimePassword}@127.0.0.1:${port}/${db}`;
       },
       async query(db, sql, params = []) {

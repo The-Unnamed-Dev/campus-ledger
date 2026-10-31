@@ -97,6 +97,7 @@ try {
     try {
       assert.equal((await runtime.query('SELECT value FROM migration_probe'))[0].value, '人工夹具中文数据');
       await runtime.query('INSERT INTO migration_probe VALUES (?, ?)', [2, 'runtime']);
+      await runtime.query('UPDATE migration_probe SET value=? WHERE id=2', ['updated']);
       await assert.rejects(runtime.query('CREATE TABLE forbidden_runtime(id INT)'));
       await runtime.query('DELETE FROM migration_probe WHERE id=2');
     } finally { await runtime.end(); }
@@ -215,6 +216,34 @@ try {
     assert.equal((await cli('dev')).code, 2);
     localEnv.MIGRATION_DATABASE_URL = instance.url(cliDb, 'wrong-secret');
     assert.notEqual((await cli('deploy')).code, 0);
+    localEnv.MIGRATION_DATABASE_URL = instance.url(cliDb);
+    const privateValue = 'SYNTHETIC_PRIVATE_NAME_419582';
+    await mkdir(join(cliRoot, 'prisma/migrations/003_private'));
+    await writeFile(join(cliRoot, 'prisma/migrations/003_private/migration.sql'),
+      `CREATE TABLE private_probe(value VARCHAR(100) UNIQUE) ENGINE=InnoDB;\nINSERT INTO private_probe VALUES ('${privateValue}');\nINSERT INTO private_probe VALUES ('${privateValue}');`);
+    const failure = await cli('deploy');
+    assert.notEqual(failure.code, 0);
+    assert.ok(!failure.output.includes(privateValue));
+    assert.ok(!failure.output.includes('Duplicate entry'));
+    for (const safe of ['1062', 'P3018', '003_private', 'deploy']) assert.ok(failure.output.includes(safe), failure.output);
+    const target = new URL(await instance.runtimeUrl(cliDb));
+    const runtime = await mariadb.createConnection({ host: target.hostname, port: Number(target.port),
+      user: decodeURIComponent(target.username), password: decodeURIComponent(target.password),
+      database: decodeURIComponent(target.pathname.slice(1)), allowPublicKeyRetrieval: true, connectTimeout: 2000, socketTimeout: 5000 });
+    runtime.on('error', () => {});
+    try {
+      const before = JSON.stringify(await instance.query(cliDb, 'SELECT * FROM _prisma_migrations ORDER BY id'));
+      for (const sql of [
+        "INSERT INTO _prisma_migrations(id,checksum,migration_name,started_at) VALUES ('forged','fake','forged',CURRENT_TIMESTAMP(3))",
+        "UPDATE _prisma_migrations SET finished_at=CURRENT_TIMESTAMP(3) WHERE migration_name='003_private'",
+        "DELETE FROM _prisma_migrations WHERE migration_name='003_private'",
+      ]) await assert.rejects(runtime.query(sql), (error) => error.errno === 1142);
+      assert.equal(JSON.stringify(await instance.query(cliDb, 'SELECT * FROM _prisma_migrations ORDER BY id')), before);
+      const retry = await cli('deploy');
+      assert.notEqual(retry.code, 0); assert.ok(retry.output.includes('P3009'));
+      assert.ok(!retry.output.includes(privateValue));
+      console.log('PASS 真实 CLI 数据错误隐藏人工私密值；运行时 INSERT/UPDATE/DELETE 历史被拒绝，失败历史仍阻止部署');
+    } finally { await runtime.end(); }
   });
   console.log(`RESULT ${passed.length}/${passed.length} 迁移集成检查通过`);
 } catch (error) {

@@ -85,6 +85,15 @@ export function command(executable, args, { cwd, env = process.env, timeout = 60
   });
 }
 
+// Never forward database error prose: duplicate keys and SQL excerpts can contain user data.
+export function safeDiagnostic(output, stage, migrations = []) {
+  const prisma = output.match(/^\s*(?:Error:\s*)?(P\d{4})\b/m)?.[1] ?? 'UNKNOWN';
+  const database = output.match(/^Database error code:\s*(\d{1,5})\s*$/m)?.[1] ?? 'UNKNOWN';
+  const named = output.match(/^Migration name:\s*([A-Za-z0-9_-]{1,200})\s*$/m)?.[1];
+  const migration = migrations.includes(named) ? named : 'UNKNOWN';
+  return `迁移失败；阶段=${stage}；迁移=${migration}；Prisma=${prisma}；数据库错误码=${database}；错误正文已隐藏`;
+}
+
 export async function reviewHash(root) {
   const hash = createHash('sha256');
   async function visit(relative) {
@@ -190,6 +199,11 @@ export async function migrate({ root, config = 'prisma.config.ts', env, mode = '
     const result = await command(process.execPath, args, { cwd: root, env: { ...env, DATABASE_URL: url.toString() }, timeout: remaining, secrets, signal: controller.signal });
     if (controller.signal.aborted) return { code: Date.now() >= deadline ? 124 : 125, timedOut: Date.now() >= deadline,
       output: '迁移总预算耗尽或锁连接中断，数据库状态未知，停止并核查后再操作' };
+    if (result.code !== 0) {
+      const directory = config === 'prisma.config.ts' ? resolve(root, 'prisma/migrations') : resolve(dirname(config), 'migrations');
+      const names = (await readdir(directory, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
+      result.output = safeDiagnostic(result.output, mode, names);
+    }
     return result;
   } catch (error) {
     return { code: Date.now() >= deadline ? 124 : 1, timedOut: Date.now() >= deadline,
@@ -203,9 +217,11 @@ export async function migrate({ root, config = 'prisma.config.ts', env, mode = '
 export async function modelCovered({ root, env, timeout, signal }) {
   const target = databaseUrl(env.DATABASE_URL);
   const shadow = databaseUrl(env.SHADOW_DATABASE_URL);
-  return command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'), 'migrate', 'diff',
+  const result = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'), 'migrate', 'diff',
     '--from-migrations', resolve(root, 'prisma/migrations'), '--to-schema', resolve(root, 'prisma/schema.prisma'),
     '--config', resolve(root, 'prisma.config.ts'), '--exit-code'],
   { cwd: root, env, timeout: timeout ?? bounded(env.MIGRATION_TIMEOUT_MS, 60000), signal,
     secrets: [env.DATABASE_URL, env.SHADOW_DATABASE_URL, target.username, target.password, shadow.username, shadow.password] });
+  if (result.code !== 0) result.output = safeDiagnostic(result.output, 'diff');
+  return result;
 }

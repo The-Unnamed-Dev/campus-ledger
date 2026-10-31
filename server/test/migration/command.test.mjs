@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bounded, databaseUrl, sanitize, command, migrate } from '../../scripts/db/command.mjs';
+import { bounded, databaseUrl, sanitize, command, migrate, safeDiagnostic } from '../../scripts/db/command.mjs';
+
+test('SQL 数据错误只保留安全诊断，不转发参数、SQL 或错误正文', () => {
+  const result = safeDiagnostic("Error: P3018\nMigration name: 003_private\nDatabase error code: 1062\nDuplicate entry 'SYNTHETIC_PRIVATE_NAME_419582'\nINSERT secret", 'deploy', ['003_private']);
+  for (const value of ['SYNTHETIC_PRIVATE_NAME_419582', 'INSERT', 'Duplicate entry']) assert.ok(!result.includes(value));
+  for (const value of ['P3018', '1062', '003_private', 'deploy']) assert.ok(result.includes(value));
+  assert.ok(!safeDiagnostic('arbitrary private SQL text', 'diff').includes('private SQL'));
+});
 
 test('非法、空、零、负数、无限超时全部拒绝', () => {
   for (const value of ['', '0', '-1', 'Infinity', 'NaN', '1.5', '300001']) assert.throws(() => bounded(value, 60000));
