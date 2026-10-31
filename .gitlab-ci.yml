@@ -91,7 +91,8 @@ app:verify:
   # 缓存反而让每个 job 多搬 2GB 以上。这里选择每次重装（约 4 分钟），
   # 换来「缓存未命中也会通过」的确定性。
   before_script:
-    # 先保证工具链存在（幂等：镜像自带完整工具链时直接跳过），再把它写进本 job 的环境。
+    # 先保证工具链与 Gradle 发行包到位（幂等：镜像自带完整工具链时直接跳过），
+    # 再把它写进本 job 的环境。
     - bash ci/install-android-toolchain.sh
     - . .android-toolchain/env.sh
     - node --version && java -version && echo "SDK=$ANDROID_HOME"

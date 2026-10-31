@@ -152,7 +152,7 @@ Linux 上不想手工装 SDK 时，可以直接用 CI 同一套脚本准备：
 bash ci/install-android-toolchain.sh && . .android-toolchain/env.sh
 ```
 
-它按固定版本装 JDK 17 与五个 SDK 组件，下载物带校验值；环境里已有完整工具链时直接跳过，不做任何下载。
+它按固定版本装 JDK 17 与五个 SDK 组件，下载物带校验值；环境里已有完整工具链时直接跳过，不做任何下载。脚本还会把 Gradle 发行包预置到 wrapper 的缓存目录——wrapper 自己的读超时只有 10 秒，网络稍慢就会以 `timeout (10000ms)` 失败。
 
 为什么构建 release 而不是 debug：React Native 把 debug 变体列为 debuggable，默认跳过 JS bundle 任务，产物运行时仍依赖 Metro。本工程 release 用 debug keystore 签名，可直接安装，所以用它来证明「产物不依赖 Metro」。
 
