@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 *.local
+server/test/migration/.work-*/
 
 # ---- 构建产物 ----
 build/

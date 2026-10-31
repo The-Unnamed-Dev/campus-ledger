@@ -1,0 +1,2 @@
+# Versioned migration provider. Business migrations are added by their own issues.
+provider = "mysql"

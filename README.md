@@ -75,12 +75,18 @@ npm.cmd ci --registry=https://registry.npmjs.org
 | `npm run verify:statement-timeouts` | 需要 `MYSQL_URL` 指向一个可丢弃的实例；用 TCP 代理扣留响应，验证已建连后的等待有上限且连接池可恢复（见 runbook §2.1） |
 | `npm run db:generate` | 生成 Prisma Client 到 `src/generated/prisma`（不入库，build/test 会自动重建） |
 | `npm run db:validate` | 校验 `prisma/schema.prisma` |
-| `npm run db:migrate:dev` | 本地生成并应用迁移；**必须按 `docs/specs/spec_01` 第 3 节的两阶段流程**（先 `--create-only` 生成并审阅 SQL，再应用），不是一条命令搞定 |
-| `npm run db:migrate:deploy` | 应用已有迁移（测试/生产用） |
+| `npm run db:migrate:dev` | local 两阶段迁移；先 `-- --create-only --name describe_change`，审阅 SQL 后再应用，带审阅指纹和模型一致性核验 |
+| `npm run db:migrate:deploy` | 显式任务应用已有迁移，有限超时、脱敏、原样传递失败退出码 |
+| `npm run db:migrate:review` | 手工审阅后记录模型、配置、lockfile 与全部迁移的指纹；不是 Owner 批准 |
+| `npm run db:migrate:status` | 核查版本化迁移历史，失败不触发自动修复 |
+| `npm run db:local` | 前台启动本任务独占、可丢弃的 MySQL 8.4.11，运行时/迁移账号分离 |
+| `npm run test:migration` | 创建全新 MySQL，执行真实迁移、部分失败、恢复等集成检查，供 #17 调用 |
 
 **禁止使用 `prisma db push`**：结构变更只能走版本化迁移，见 `docs/specs/spec_01_数据库迁移与恢复.md`。
 
-`db:generate` 与 `db:validate` 只处理 schema，无需 `DATABASE_URL`；`db:migrate:dev` / `db:migrate:deploy` 必须有连接串，缺失时会在加载配置阶段直接报「DATABASE_URL 未设置」并中止，而不是拿空值去连库。
+`db:generate` 与 `db:validate` 只处理 schema，无需 `DATABASE_URL`。迁移命令必须显式提供 `MIGRATION_DATABASE_URL`，不回退到运行时的 `DATABASE_URL`，local dev 还需独立影子库 `SHADOW_DATABASE_URL`。命令使用本地锁定的 Prisma CLI；连接与总预算、审阅顺序、一次性库准备和失败恢复步骤见 [数据库迁移 Runbook](docs/runbooks/数据库迁移.md)。
+
+MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。默认使用 Docker 启动一次性实例；没有 Docker 时，可按 Runbook 提供经校验的同版本 `mysqld`，由工具创建临时数据目录。集成测试不会读取应用数据库 URL 或连接既有 local/test/prod 库。数据库服务未准备好、任何断言或清理失败，命令均失败，不静默跳过。
 
 ### 接口约定
 
