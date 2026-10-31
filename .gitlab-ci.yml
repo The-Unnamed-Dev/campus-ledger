@@ -74,10 +74,12 @@ app:verify:
       paths:
         - .npm-cache/
     - key:
+        # GitLab 限制 cache:key:files 最多两个文件，所以只取真正决定工具链版本的两个：
+        # wrapper 决定 Gradle 版本，根 build.gradle 的 ext 决定 AGP/compileSdk/NDK 版本。
+        # app/build.gradle 属于模块配置，改动不影响缓存复用，不参与 key。
         files:
           - app/android/gradle/wrapper/gradle-wrapper.properties
           - app/android/build.gradle
-          - app/android/app/build.gradle
         prefix: gradle-app
       paths:
         - .gradle-home/caches/
