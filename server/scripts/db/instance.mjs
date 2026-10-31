@@ -61,6 +61,8 @@ export async function startInstance() {
   let instanceUuid;
   let connection;
   const databases = new Set();
+  // 本次创建的账号。外部实例不会随任务消失，必须自己回收，否则重复借用会累积账号。
+  const createdUsers = new Set();
   const user = `m_${owner.slice(0, 12)}`;
   const password = `probe!@'${token()}`;
   const driver = async (pwd = adminPassword) => {
@@ -70,15 +72,23 @@ export async function startInstance() {
     return db;
   };
   async function dispose() {
-    // 外部实例在本任务结束后仍然存活，必须自己删掉建过的库，否则会污染 Runner 的 service 容器。
-    // 清理失败不能吞掉：仓库约定「任何清理失败，命令均失败」，否则残留库会被下一个任务看到。
+    // 外部实例在本任务结束后仍然存活，必须自己删掉建过的库与账号，否则会污染 Runner 的 service 容器。
+    // 清理失败不能吞掉：仓库约定「任何清理失败，命令均失败」，否则残留资源会被下一个任务看到。
     let dropFailure = null;
+    const fail = (message) => { if (dropFailure === null) dropFailure = new Error(message); };
     if (external !== null && connection) {
       // 先离开待删库：当前连接可能正停在被删的那个库上。
       await connection.query('USE `information_schema`').catch(() => {});
       for (const name of databases) {
         try { await connection.query(`DROP DATABASE IF EXISTS \`${name}\``); }
-        catch { if (dropFailure === null) dropFailure = new Error('外部实例上的临时库清理失败'); }
+        catch { fail('外部实例上的临时库清理失败'); }
+      }
+      // 库之后删账号：库级授权随库消失，残留账号本身同样是污染。
+      // 账号名由本模块生成（m_/r_ + 12 位十六进制），不满足该形状就拒绝拼接。
+      for (const name of createdUsers) {
+        if (!/^[mr]_[a-f0-9]{12}$/.test(name)) { fail('临时账号名异常，拒绝删除'); continue; }
+        try { await connection.query(`DROP USER IF EXISTS '${name}'@'%'`); }
+        catch { fail('外部实例上的临时账号清理失败'); }
       }
     }
     await connection?.end().catch(() => {});
@@ -116,7 +126,13 @@ export async function startInstance() {
     if (dropFailure !== null) throw dropFailure;
   }
   try {
-    if (process.env.MIGRATION_MYSQLD) {
+    if (external !== null) {
+      // 与 README 和 Runbook 声明的顺序一致：外部实例 > 原生 mysqld > 本机 docker。
+      // 外部实例由 Runner（GitLab services）启动，这里只借用、不接管生命周期；
+      // 不启动容器也就不需要 docker.sock。显式优先于 MIGRATION_MYSQLD，
+      // 避免两个变量同时存在时把外部主机和原生端口混在一起。
+      port = external.port;
+    } else if (process.env.MIGRATION_MYSQLD) {
       const executable = resolve(process.env.MIGRATION_MYSQLD);
       const version = await command(executable, ['--no-defaults', '--version'], { timeout: 10000 });
       if (version.code !== 0 || !version.output.includes(`Ver ${MYSQL_VERSION}`)) throw new Error(`原生 MySQL 必须为 ${MYSQL_VERSION}`);
@@ -130,10 +146,6 @@ export async function startInstance() {
       { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
       child.stderr.on('data', (chunk) => { startupOutput = (startupOutput + chunk.toString()).slice(-2500); });
       child.on('error', () => {});
-    } else if (external !== null) {
-      // 实例已由 Runner（GitLab services）启动并就位，这里只借用它，不接管生命周期。
-      // 不启动容器也就不需要挂 docker.sock，避免了「容器内连不上宿主机回环」的问题。
-      port = external.port;
     } else {
       const result = await command('docker', ['run', '-d', '--label', `campus-ledger.owner=${owner}`, '-p', '127.0.0.1::3306',
         '-e', 'MYSQL_ROOT_PASSWORD', '-e', 'MYSQL_ROOT_HOST=%', image,
@@ -162,6 +174,7 @@ export async function startInstance() {
     instanceUuid = meta.uuid;
     initialized = true;
     await connection.query(`CREATE USER ?@'%' IDENTIFIED BY ?`, [user, password]);
+    createdUsers.add(user);
     async function assertOwner() {
       if (!initialized || (child && child.exitCode !== null)) throw new Error('实例不再属于本任务');
       if ((await connection.query('SELECT @@server_uuid AS uuid'))[0].uuid !== meta.uuid) throw new Error('实例身份改变，停止操作');
@@ -182,6 +195,7 @@ export async function startInstance() {
         if (!databases.has(db)) throw new Error('非本任务库');
         const runtimeUser = `r_${token().slice(0, 12)}`, runtimePassword = token();
         await connection.query(`CREATE USER ?@'%' IDENTIFIED BY ?`, [runtimeUser, runtimePassword]);
+        createdUsers.add(runtimeUser);
         const tables = await connection.query("SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE'", [db]);
         for (const table of tables) {
           if (table.name.toLowerCase() === '_prisma_migrations') continue;

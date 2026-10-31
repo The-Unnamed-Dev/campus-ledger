@@ -1,13 +1,19 @@
 /**
- * Android debug 构建入口（本地 preflight 与 CI 共用）。
+ * Android 构建入口（本地 preflight 与 CI 共用）。
  *
- * 为什么不直接写 `cd app/android && ./gradlew assembleDebug`：
+ * 为什么构建 release 而不是 debug：
+ * React Native 把 debug 变体列为 debuggable，默认跳过 JS bundle 任务，
+ * 产出的 APK 不含 assets/index.android.bundle，运行时仍然依赖 Metro。
+ * #17 要求产物不依赖 Metro，所以这里构建 release（本工程用 debug keystore
+ * 签名，可直接安装），并在构建后检查 APK 内确实存在 bundle。
+ *
+ * 为什么不直接写 `cd app/android && ./gradlew assembleRelease`：
  * - Windows 是 `gradlew.bat`、Linux 是 `./gradlew`，两边写法不同；
  * - 工具链缺失时 Gradle 的报错又长又靠后，定位成本高。
  * 这里先做前置检查并给出「缺什么、要哪个版本」，再执行真实构建。
  *
  * 版本与 app/AGENTS.md、README 的 S2 基线一致：
- * JDK 17 / compileSdk 37 / build-tools 37.0.0 / NDK 27.1.12297006 / CMake 3.22.1。
+ * JDK 17 / compileSdk 37 / build-tools 37.0.0 与 36.0.0 / NDK 27.1.12297006 / CMake 3.22.1。
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -16,6 +22,11 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const ANDROID_DIR = join(ROOT, 'app', 'android');
+
+const VARIANT = 'release';
+const APK_PATH = join(ANDROID_DIR, 'app', 'build', 'outputs', 'apk', VARIANT, `app-${VARIANT}.apk`);
+/** release 且 hermesEnabled 时的 bundle 条目名，必须出现在 APK 的 assets 里。 */
+const BUNDLE_ENTRY = 'assets/index.android.bundle';
 
 /**
  * 每个组件给出候选路径，任一存在即视为满足。
@@ -94,6 +105,28 @@ function checkToolchain() {
   return problems;
 }
 
+/** 用 JDK 自带的 jar 读取 APK 条目列表，确认 JS bundle 真的被打进产物。 */
+function assertBundlePacked(javaHome) {
+  if (!existsSync(APK_PATH)) {
+    fail([`构建结束但没有找到产物：${APK_PATH}`, '检查是否改过变体名或输出目录']);
+  }
+  const jar = join(javaHome, 'bin', process.platform === 'win32' ? 'jar.exe' : 'jar');
+  if (!existsSync(jar)) {
+    fail([`找不到 ${jar}，无法读取 APK 内容以确认是否自带 JS bundle`]);
+  }
+  const listing = run(jar, ['tf', APK_PATH], { shell: false, timeout: 180000 });
+  if (listing.error !== undefined || listing.status !== 0) {
+    fail([`读取 APK 失败（jar tf 退出码 ${listing.status ?? '未知'}）`, '无法确认产物是否自带 JS bundle']);
+  }
+  if (!listing.stdout.includes(BUNDLE_ENTRY)) {
+    fail([
+      `产物 ${APK_PATH} 内没有 ${BUNDLE_ENTRY}`,
+      '说明该变体跳过了 JS bundle 任务，产物仍依赖 Metro，不满足 #17 的验收项',
+    ]);
+  }
+  console.log(`产物包含 ${BUNDLE_ENTRY}`);
+}
+
 const problems = checkToolchain();
 if (problems.length > 0) {
   fail(problems);
@@ -105,13 +138,18 @@ if (!existsSync(wrapper)) {
 }
 
 const extraArgs = process.argv.slice(2);
-const args = ['assembleDebug', '--no-daemon', ...extraArgs];
+const args = [`assemble${VARIANT[0].toUpperCase()}${VARIANT.slice(1)}`, '--no-daemon', ...extraArgs];
 
-console.log(`Android debug 构建：${wrapper} ${args.join(' ')}`);
+console.log(`Android ${VARIANT} 构建：${wrapper} ${args.join(' ')}`);
 console.log(`SDK=${sdkRoot()}  JAVA_HOME=${process.env['JAVA_HOME']}`);
 
 const result = run(wrapper, args, { cwd: ANDROID_DIR, stdio: 'inherit' });
 if (result.error !== undefined) {
   fail([`启动 Gradle 失败：${result.error.message}`]);
 }
-process.exit(result.status ?? 1);
+if ((result.status ?? 1) !== 0) {
+  // 构建失败时不检查产物：Gradle 的报错已经说明了原因。
+  process.exit(result.status ?? 1);
+}
+
+assertBundlePacked(process.env['JAVA_HOME']);

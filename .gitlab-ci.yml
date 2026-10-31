@@ -1,16 +1,17 @@
 # 仓库级 CI。三个 job 各自只调用一条根 preflight 命令，
 # 检查逻辑全部留在 server/app 自己的 package.json 里，避免 CI 与本地形成两套定义。
 #
-# 平台前置（由 Owner 在 GitLab 侧提供，代码改不了）：
-#   1. 可用的 GitLab Runner（Docker executor）。
-#   2. app:verify 的镜像必须带 Android 工具链：JDK 17、platform 37
-#      （sdkmanager 包名是 platforms;android-37.0，装完目录为 platforms/android-37.0，
-#       不存在裸 platforms;android-37）、build-tools 37.0.0 与 36.0.0
-#      （36.0.0 是 AGP 9.2 的默认版本，library 模块会用到，缺了会触发联网下载）、
-#      NDK 27.1.12297006、CMake 3.22.1。
-#      通过 CI/CD Variable `ANDROID_BUILDER_IMAGE` 覆盖（该项目当前默认值只有 Node，
-#      未配置时 app:verify 会在工具链检查处失败并列出缺哪些包，不会假绿）。
-#   3. db:migration-verify 使用 GitLab services 提供 MySQL 8.4.11（别名 mysql），
+# 平台前置：只需一个可用的 GitLab Runner（Docker executor），其余都在代码里自给自足。
+#
+#   1. app:verify 的 Android 工具链由 ci/install-android-toolchain.sh 在 job 内按固定版本安装：
+#      JDK 17、platform 37.0（包名 platforms;android-37.0，不存在裸 platforms;android-37）、
+#      build-tools 37.0.0 与 36.0.0（36.0.0 是 AGP 9.2 的默认版本，library 模块会用到）、
+#      NDK 27.1.12297006、CMake 3.22.1。下载物都带校验值，装到 .android-toolchain/。
+#      为什么不用预装镜像：本项目未启用 Container Registry（/<项目>/container_registry 返回 404），
+#      校内也没有可推送的镜像仓库，拿不到带 digest 的镜像引用。
+#      将来若有可用镜像，把 CI/CD Variable `ANDROID_BUILDER_IMAGE` 覆盖成 `image@sha256:...`
+#      即可：安装脚本检测到工具链完整会自动跳过，不做任何下载。
+#   2. db:migration-verify 使用 GitLab services 提供 MySQL 8.4.11（别名 mysql），
 #      由 Runner 接入同一网络。不需要挂 /var/run/docker.sock，也不在 job 内再启动容器：
 #      容器内 `docker run -p 127.0.0.1` 的端口绑在宿主机回环上，job 容器从 127.0.0.1
 #      连不到，这条路必然失败。
@@ -35,7 +36,8 @@ default:
 variables:
   # 精确版本，不用浮动 tag（server/.nvmrc 与 package.json 的 engines 同为 22.23.4）
   NODE_IMAGE: node:22.23.4-bookworm
-  # Android 工具链镜像；未配置时保持默认值并在 app:verify 里明确失败
+  # Android 构建镜像。默认是纯 Node 镜像，工具链由 ci/install-android-toolchain.sh 安装；
+  # 有可用镜像时用项目级变量覆盖成 image@sha256 引用，脚本检测到工具链完整会自动跳过。
   ANDROID_BUILDER_IMAGE: node:22.23.4-bookworm
   # app 依赖必须走官方 registry：npmmirror 缺 RN 0.88 系列包
   npm_config_registry: https://registry.npmjs.org
@@ -65,7 +67,8 @@ server:verify:
 app:verify:
   stage: verify
   image: $ANDROID_BUILDER_IMAGE
-  timeout: 60 minutes
+  # 冷启动要装 JDK/SDK（约 1.6GB）再跑一次四 ABI 构建；有缓存时 15 分钟内。
+  timeout: 90 minutes
   cache:
     - key:
         files:
@@ -84,18 +87,25 @@ app:verify:
       paths:
         - .gradle-home/caches/
         - .gradle-home/wrapper/
+  # 工具链不做 GitLab cache：解压后约 3.9GB，而每次重装的下载量只有 1.6GB，
+  # 缓存反而让每个 job 多搬 2GB 以上。这里选择每次重装（约 4 分钟），
+  # 换来「缓存未命中也会通过」的确定性。
   before_script:
-    # 构建产物不依赖开发者电脑上的 Metro：bundle 由 Gradle 任务自己生成
-    - node --version
-    - printf 'SDK=%s JDK=%s\n' "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-未设置}}" "${JAVA_HOME:-未设置}"
+    # 先保证工具链存在（幂等：镜像自带完整工具链时直接跳过），再把它写进本 job 的环境。
+    - bash ci/install-android-toolchain.sh
+    - . .android-toolchain/env.sh
+    - node --version && java -version && echo "SDK=$ANDROID_HOME"
   script:
     - npm --prefix app ci --cache "$CI_PROJECT_DIR/.npm-cache" --registry "$npm_config_registry"
     - npm run preflight:app
   artifacts:
-    when: on_failure
+    # 产物留档：审查者可以直接下载 APK 核对是否自带 JS bundle，
+    # 不必只依赖日志里那一行「产物包含 assets/index.android.bundle」。
+    when: always
     expire_in: 1 week
     paths:
       - app/android/app/build/reports/
+      - app/android/app/build/outputs/apk/release/app-release.apk
 
 # ---------------------------------------------------------------- db
 
@@ -114,16 +124,19 @@ db:migration-verify:
         - --character-set-server=utf8mb4
         - --default-storage-engine=InnoDB
   variables:
-    # 镜像地址做成变量：Runner 访问不了 Docker Hub 时，Owner 只需改这一个 CI/CD Variable
-    # （例如改成内网 registry 的 library/mysql:8.4.11），不必再改代码或重新评审 MR。
-    MYSQL_SERVICE_IMAGE: mysql:8.4.11
+    # 与 server/scripts/db/mysql-image.json 完全相同的 image@sha256 引用。
+    # Spec 01 §2.3 要求固定版本「及不可变摘要」：只写 tag 时，平台或缓存换了内容
+    # 也看不出来，@@version 只能证明版本号相同，证明不了镜像内容一致。
+    # Runner 访问不了 Docker Hub 时，Owner 可以把这里改成内网 registry 的同名镜像，
+    # 但摘要部分必须保持一致（下面的 before_script 会校验），否则 CI 与本地就漂移了。
+    MYSQL_SERVICE_IMAGE: mysql:8.4.11@sha256:0f51e63e537a1f176423fa03ef559aabe6fa4372a53160a44bc7e75da7d15364
     # 只服务当前 job 的一次性实例：密码由流水线号派生，仓库里不出现固定凭据。
     # 字符集仅限字母数字下划线，可直接放进连接串。
     MYSQL_ROOT_PASSWORD: cl_${CI_PIPELINE_ID}_${CI_JOB_ID}
     MIGRATION_MYSQL_URL: mysql://root:cl_${CI_PIPELINE_ID}_${CI_JOB_ID}@mysql:3306
   before_script:
     # 把「平台配置不对」和「迁移代码有问题」分开报：
-    # 变量没展开、别名解析不到、端口不通，都在这里直接失败，并说清是哪一层的错。
+    # 变量没展开、摘要不一致、别名解析不到，都在这里直接失败，并说清是哪一层的错。
     # 否则这些情况会以 "Access denied" / "ECONNREFUSED" 的形式出现在迁移测试里，误导排查方向。
     - |
       if [ -z "$MIGRATION_MYSQL_URL" ]; then
@@ -133,6 +146,17 @@ db:migration-verify:
         *'${'*) echo "MIGRATION_MYSQL_URL 未被展开（含字面 \${）：平台没有按预期替换 CI_PIPELINE_ID/CI_JOB_ID"; exit 1 ;;
       esac
       echo "连接串已展开，长度 ${#MIGRATION_MYSQL_URL}（不打印内容）"
+      locked=$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync('server/scripts/db/mysql-image.json','utf8')).image)")
+      case "$locked" in
+        *@sha256:*) ;;
+        *) echo "server/scripts/db/mysql-image.json 未锁定不可变摘要：$locked"; exit 1 ;;
+      esac
+      digest=${locked#*@}
+      case "$MYSQL_SERVICE_IMAGE" in
+        *"@$digest") ;;
+        *) echo "MYSQL_SERVICE_IMAGE 必须锁定到与 mysql-image.json 相同的摘要 $digest，当前为 $MYSQL_SERVICE_IMAGE"; exit 1 ;;
+      esac
+      echo "镜像摘要与本地基线一致"
       if ! getent hosts mysql > /dev/null 2>&1; then
         echo "service 别名 mysql 无法解析：Runner 没有把 services 接入 job 网络，或镜像 ${MYSQL_SERVICE_IMAGE:-未设置} 启动失败"; exit 1
       fi

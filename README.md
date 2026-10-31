@@ -130,7 +130,7 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实
 | 命令 | 做什么 | 对应 CI job |
 |---|---|---|
 | `npm run preflight:server` | server：`lint` + 全部单元测试（含迁移命令单测）+ `build`（内含 `tsc --noEmit`） | `server:verify` |
-| `npm run preflight:app` | app：`lint` + Jest + `tsc --noEmit` + `test:config-build` + `test:api-http` + Android `assembleDebug` | `app:verify` |
+| `npm run preflight:app` | app：`lint` + Jest + `tsc --noEmit` + `test:config-build` + `test:api-http` + Android build（release，带 JS bundle） | `app:verify` |
 | `npm run preflight:db` | server：`test:migration`（对一台独占的 MySQL 8.4.11 跑真实迁移与恢复；实例来源见「前置」） | `db:migration-verify` |
 | `npm run preflight` | 以上三项全跑 | 全部 |
 
@@ -144,15 +144,29 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实
 | `preflight:app` | 同上；另需 `JAVA_HOME` 指向 JDK 17、`ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）指向含 platform 37（目录名 `platforms/android-37.0`）、build-tools 37.0.0 与 36.0.0、NDK 27.1.12297006、CMake 3.22.1 的 SDK |
 | `preflight:db` | 三选一：Docker 引擎（自动起一次性 MySQL 8.4.11，tag 与摘要锁定在 `server/scripts/db/mysql-image.json`）；`MIGRATION_MYSQL_URL` 指向一台已存在且同版本的 MySQL（CI 用 GitLab services 走这条）；`MIGRATION_MYSQLD` 指向原生 mysqld（见 `docs/runbooks/数据库迁移.md`） |
 
-Android 那步走 `scripts/android-debug-build.mjs`：先检查 `JAVA_HOME`、`ANDROID_HOME` 与五个 SDK 组件是否存在，缺什么直接列出，再调用 `gradlew assembleDebug --no-daemon`（Windows 自动用 `gradlew.bat`）。工具链不全会**失败**，不会静默跳过。
+Android 那步走 `scripts/android-build.mjs`：先检查 `JAVA_HOME`、`ANDROID_HOME` 与五个 SDK 组件是否存在，缺什么直接列出，再调用 `gradlew assembleRelease --no-daemon`（Windows 自动用 `gradlew.bat`），最后用 JDK 自带的 `jar tf` 检查 APK 内确有 `assets/index.android.bundle`。工具链不全、或产物没带 bundle，都会**失败**，不会静默跳过。
+
+Linux 上不想手工装 SDK 时，可以直接用 CI 同一套脚本准备：
+
+```bash
+bash ci/install-android-toolchain.sh && . .android-toolchain/env.sh
+```
+
+它按固定版本装 JDK 17 与五个 SDK 组件，下载物带校验值；环境里已有完整工具链时直接跳过，不做任何下载。
+
+为什么构建 release 而不是 debug：React Native 把 debug 变体列为 debuggable，默认跳过 JS bundle 任务，产物运行时仍依赖 Metro。本工程 release 用 debug keystore 签名，可直接安装，所以用它来证明「产物不依赖 Metro」。
 
 platform 37 的包名要注意：Google 仓库里只有 `platforms;android-37.0`，没有裸的 `platforms;android-37`。目录名对不上时 AGP 会报 `Failed to find Platform SDK with path: platforms;android-37`，所以检查逻辑接受 `android-37.0` 与 `android-37` 两种目录。
 
 ### CI 侧的平台前置
 
-`.gitlab-ci.yml` 里三个 job 都没有 `allow_failure`、`|| true` 或跳过开关。只有一项属于 GitLab 平台配置，需要 Owner 提供，代码里改不了：
+`.gitlab-ci.yml` 里三个 job 都没有 `allow_failure`、`|| true` 或跳过开关。
 
-1. `ANDROID_BUILDER_IMAGE`：带上述 Android 工具链的镜像。未配置时 `app:verify` 会在工具链检查处失败并列出缺失的包——这是刻意的红灯，不是配置错误。
+Android 工具链**不依赖任何镜像仓库**：`app:verify` 在 job 内执行 `ci/install-android-toolchain.sh`，按固定版本安装 JDK 17 与五个 SDK 组件（下载物带 sha256 / sha1 校验），结果缓存在 `.android-toolchain/`。之所以不用预装镜像——本项目未启用 Container Registry（`/<项目>/container_registry` 返回 404），校内也没有可推送的镜像仓库，拿不到一个带 digest 的镜像引用。
+
+将来若有可用镜像，把 CI/CD Variable `ANDROID_BUILDER_IMAGE` 覆盖成 `image@sha256:...` 即可：安装脚本检测到工具链完整会自动跳过，不下载任何东西。镜像的可复现构建定义保留在 `ci/android-builder.Dockerfile`，版本号与安装脚本保持一致。
+
+`db:migration-verify` 的 MySQL 也用不可变摘要：`.gitlab-ci.yml` 的 `MYSQL_SERVICE_IMAGE` 默认值与 `server/scripts/db/mysql-image.json` 是同一个 `image@sha256` 引用，job 的 `before_script` 会比对两者；换成内网 registry 时必须保留同一摘要，否则直接失败——只写 tag 时 `@@version` 只能证明版本号相同，证明不了镜像内容一致。
 
 `db:migration-verify` **不需要** Docker socket。MySQL 由 GitLab services 提供（别名 `mysql`），Runner 负责把它接入同一网络。若 Runner 访问不了 Docker Hub，把 CI/CD Variable `MYSQL_SERVICE_IMAGE` 改成内网 registry 的同版本镜像即可（如 `registry.example.com/library/mysql:8.4.11`），不需要改代码或重新评审。
 
