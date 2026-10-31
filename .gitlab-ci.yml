@@ -1,0 +1,116 @@
+# 仓库级 CI。三个 job 各自只调用一条根 preflight 命令，
+# 检查逻辑全部留在 server/app 自己的 package.json 里，避免 CI 与本地形成两套定义。
+#
+# 平台前置（由 Owner 在 GitLab 侧提供，代码改不了）：
+#   1. 可用的 GitLab Runner（Docker executor）。
+#   2. app:verify 的镜像必须带 Android 工具链：JDK 17、SDK platform 37、
+#      build-tools 37.0.0、NDK 27.1.12297006、CMake 3.22.1。
+#      通过 CI/CD Variable `ANDROID_BUILDER_IMAGE` 覆盖（该项目当前默认值只有 Node，
+#      未配置时 app:verify 会在工具链检查处失败并列出缺哪些包，不会假绿）。
+#   3. db:migration-verify 需要 Runner 把宿主 Docker socket 挂进构建容器
+#      （/var/run/docker.sock），迁移集成测试要自己起一个一次性的 MySQL 8.4.11。
+#
+# 这里没有 allow_failure、没有 `|| true`、没有跳过开关：任何一项检查失败，
+# 对应 job 与整条流水线都必须失败。
+
+workflow:
+  rules:
+    # MR 上跑；默认分支上跑；手动触发时跑。其余（例如普通分支 push 且已有 MR）不重复跑。
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == 'web'
+    - if: $CI_PIPELINE_SOURCE == 'schedule'
+
+stages:
+  - verify
+
+default:
+  interruptible: true
+
+variables:
+  # 精确版本，不用浮动 tag（server/.nvmrc 与 package.json 的 engines 同为 22.23.4）
+  NODE_IMAGE: node:22.23.4-bookworm
+  # Android 工具链镜像；未配置时保持默认值并在 app:verify 里明确失败
+  ANDROID_BUILDER_IMAGE: node:22.23.4-bookworm
+  # app 依赖必须走官方 registry：npmmirror 缺 RN 0.88 系列包
+  npm_config_registry: https://registry.npmjs.org
+  # 只缓存下载缓存，不缓存 node_modules：缓存失效时只是变慢，不会掩盖安装失败
+  npm_config_cache: $CI_PROJECT_DIR/.npm-cache
+  GRADLE_USER_HOME: $CI_PROJECT_DIR/.gradle-home
+
+# ---------------------------------------------------------------- server
+
+server:verify:
+  stage: verify
+  image: $NODE_IMAGE
+  timeout: 20 minutes
+  cache:
+    key:
+      files:
+        - server/package-lock.json
+      prefix: npm-server
+    paths:
+      - .npm-cache/
+  script:
+    - npm --prefix server ci --cache "$CI_PROJECT_DIR/.npm-cache" --registry "$npm_config_registry"
+    - npm run preflight:server
+
+# ---------------------------------------------------------------- app
+
+app:verify:
+  stage: verify
+  image: $ANDROID_BUILDER_IMAGE
+  timeout: 60 minutes
+  cache:
+    - key:
+        files:
+          - app/package-lock.json
+        prefix: npm-app
+      paths:
+        - .npm-cache/
+    - key:
+        files:
+          - app/android/gradle/wrapper/gradle-wrapper.properties
+          - app/android/build.gradle
+          - app/android/app/build.gradle
+        prefix: gradle-app
+      paths:
+        - .gradle-home/caches/
+        - .gradle-home/wrapper/
+  before_script:
+    # 构建产物不依赖开发者电脑上的 Metro：bundle 由 Gradle 任务自己生成
+    - node --version
+    - printf 'SDK=%s JDK=%s\n' "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-未设置}}" "${JAVA_HOME:-未设置}"
+  script:
+    - npm --prefix app ci --cache "$CI_PROJECT_DIR/.npm-cache" --registry "$npm_config_registry"
+    - npm run preflight:app
+  artifacts:
+    when: on_failure
+    expire_in: 1 week
+    paths:
+      - app/android/app/build/reports/
+
+# ---------------------------------------------------------------- db
+
+db:migration-verify:
+  stage: verify
+  image: $NODE_IMAGE
+  timeout: 30 minutes
+  cache:
+    key:
+      files:
+        - server/package-lock.json
+      prefix: npm-server-db
+    paths:
+      - .npm-cache/
+  before_script:
+    # 迁移集成测试用 `docker run` 起一次性 MySQL，因此 job 只需要 Docker CLI；
+    # 引擎由 Runner 提供（挂载 /var/run/docker.sock）。没有引擎就失败，不回退到既有数据库。
+    - if ! command -v docker >/dev/null 2>&1; then apt-get update && apt-get install -y --no-install-recommends docker.io; fi
+    - if ! docker info >/dev/null 2>&1; then
+        echo "Docker 引擎不可用：db:migration-verify 需要 Runner 挂载 /var/run/docker.sock（见 .gitlab-ci.yml 顶部说明）";
+        exit 1;
+      fi
+  script:
+    - npm --prefix server ci --cache "$CI_PROJECT_DIR/.npm-cache" --registry "$npm_config_registry"
+    - npm run preflight:db

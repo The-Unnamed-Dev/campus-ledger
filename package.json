@@ -1,0 +1,15 @@
+{
+  "name": "campus-ledger",
+  "version": "0.0.0",
+  "private": true,
+  "description": "仓库根统一入口：本地 preflight 与 GitLab CI 调用同一组命令，避免两套漂移定义",
+  "engines": {
+    "node": ">=22.23.4 <23"
+  },
+  "scripts": {
+    "preflight": "npm run preflight:server && npm run preflight:app && npm run preflight:db",
+    "preflight:server": "npm --prefix server run lint && npm --prefix server test && npm --prefix server run build",
+    "preflight:app": "npm --prefix app run lint && npm --prefix app test -- --runInBand && npm --prefix app exec -- tsc --noEmit -p app && npm --prefix app run test:config-build && npm --prefix app run test:api-http && node scripts/android-debug-build.mjs",
+    "preflight:db": "npm --prefix server run test:migration"
+  }
+}

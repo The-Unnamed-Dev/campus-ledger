@@ -31,6 +31,10 @@ coverage/
 
 # ---- Gradle / Android ----
 .gradle/
+
+# ---- CI 缓存目录（.gitlab-ci.yml 通过环境变量指向仓库内，避免写满构建机）----
+.npm-cache/
+.gradle-home/
 local.properties
 captures/
 

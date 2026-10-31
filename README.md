@@ -123,6 +123,51 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。默
 
 日志侧：连接串、账号、密码、邮箱在写日志前统一擦除（`src/common/logging/redact.ts`），堆栈保留以便定位未处理异常。
 
+## 本地 preflight 与 CI（issue #17）
+
+推送前跑仓库根的统一入口，它与 CI 调用同一组命令（`npm --prefix ...` 转发到各子项目已有脚本，不复制检查逻辑）：
+
+| 命令 | 做什么 | 对应 CI job |
+|---|---|---|
+| `npm run preflight:server` | server：`lint` + 全部单元测试（含迁移命令单测）+ `build`（内含 `tsc --noEmit`） | `server:verify` |
+| `npm run preflight:app` | app：`lint` + Jest + `tsc --noEmit` + `test:config-build` + `test:api-http` + Android `assembleDebug` | `app:verify` |
+| `npm run preflight:db` | server：`test:migration`（自己起一次性 MySQL 8.4.11 跑真实迁移与恢复） | `db:migration-verify` |
+| `npm run preflight` | 以上三项全跑 | 全部 |
+
+按 `AGENTS.md` 第 6 节选择范围：只改后端代码跑 `preflight:server`；只改前端跑 `preflight:app`；改构建脚本、依赖清单或 CI 配置则全跑。
+
+### 前置
+
+| 命令 | 需要什么 |
+|---|---|
+| `preflight:server` | Node 22.23.4（根 `.nvmrc`）、`server` 依赖已按 lockfile 安装 |
+| `preflight:app` | 同上；另需 `JAVA_HOME` 指向 JDK 17、`ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）指向含 platform 37 / build-tools 37.0.0 / NDK 27.1.12297006 / CMake 3.22.1 的 SDK |
+| `preflight:db` | Docker 引擎（脚本自动起一次性 MySQL 8.4.11，镜像 tag 与摘要锁定在 `server/scripts/db/mysql-image.json`）；无 Docker 时按 `docs/runbooks/数据库迁移.md` 设置 `MIGRATION_MYSQLD` |
+
+Android 那步走 `scripts/android-debug-build.mjs`：先检查 `JAVA_HOME`、`ANDROID_HOME` 与四个 SDK 包是否存在，缺什么直接列出，再调用 `gradlew assembleDebug --no-daemon`（Windows 自动用 `gradlew.bat`）。工具链不全会**失败**，不会静默跳过。
+
+### CI 侧的平台前置
+
+`.gitlab-ci.yml` 里三个 job 都没有 `allow_failure`、`|| true` 或跳过开关。以下两项属于 GitLab 平台配置，需要 Owner 提供，代码里改不了：
+
+1. `ANDROID_BUILDER_IMAGE`：带上述 Android 工具链的镜像。未配置时 `app:verify` 会在工具链检查处失败并列出缺失的包——这是刻意的红灯，不是配置错误。
+2. Docker 引擎：`db:migration-verify` 需要 Runner 把 `/var/run/docker.sock` 挂进构建容器（迁移测试要自己起 MySQL）。
+
+缓存只覆盖 npm 下载缓存与 Gradle 缓存，从不缓存 `node_modules`：缓存未命中只会变慢，安装与检查每次都真实执行。
+
+### 失败实验（验收用）
+
+在独立探针分支上逐项临时破坏，确认流水线变红后回滚，破坏不进入最终 diff：
+
+```bash
+# 1. lint：在 server/src 里留一个未使用变量
+# 2. 单测：把某个 expect 改成必然失败
+# 3. Android build：把 app/android/app/build.gradle 里的 compileSdk 改成不存在的值
+# 4. 迁移：让一个迁移 SQL 语句失败
+```
+
+每一项都应让对应 job 与整条流水线失败（非零退出码），且日志能定位到具体步骤。
+
 ## 技术栈与选型说明
 
 本项目采用以 TypeScript 为主要业务语言的前后端分离架构。一期客户端为 Android App，使用 React Native 开发；客户端通过 HTTPS API 访问服务端，不直接连接 MySQL。
@@ -185,7 +230,7 @@ cd android
 
 产物：`app/android/app/build/outputs/apk/debug/app-debug.apk`。
 
-上述是 PowerShell 命令（`.cmd` 避免 npm.ps1 的执行策略限制）；cmd 中将 `.\gradlew.bat` 写为 `gradlew.bat`。Linux/macOS 使用 `npm`、`npx` 和 `./gradlew`。前端 preflight 对应上述 lint、单元测试、类型检查、配置打包集成测试、真实 HTTP 验证和 Android build；根统一入口与 CI 属于 #17。涉及共享工具链或依赖清单时，还须执行上文 server 检查。
+上述是 PowerShell 命令（`.cmd` 避免 npm.ps1 的执行策略限制）；cmd 中将 `.\gradlew.bat` 写为 `gradlew.bat`。Linux/macOS 使用 `npm`、`npx` 和 `./gradlew`。前端 preflight 对应上述 lint、单元测试、类型检查、配置打包集成测试、真实 HTTP 验证和 Android build，根入口 `npm run preflight:app` 一次执行完这些步骤（见「本地 preflight 与 CI」）。涉及共享工具链或依赖清单时，还须执行上文 server 检查。
 
 字体缩放重建与状态栏的设备回归步骤见 [app 骨架原生回归](docs/runbooks/app骨架原生回归.md)。Jest 的 screens mock 不能替代此项验证。
 
