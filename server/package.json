@@ -28,6 +28,7 @@
     "db:migrate:review": "node --experimental-strip-types scripts/db/migrate.mjs review",
     "db:local": "node --experimental-strip-types scripts/db/local.mjs",
     "test:migration:unit": "node --experimental-strip-types --test test/migration/command.test.mjs",
+    "test:migration:lifecycle": "node --experimental-strip-types --test test/migration/external-lifecycle.test.mjs",
     "test:migration": "node --experimental-strip-types test/migration/integration.mjs",
     "verify:statement-timeouts": "node scripts/verify-statement-timeouts.mjs"
   },
