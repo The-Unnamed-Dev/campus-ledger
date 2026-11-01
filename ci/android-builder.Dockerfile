@@ -21,6 +21,7 @@
 FROM node:22.23.4-bookworm
 
 ARG CMDLINE_TOOLS_VERSION=16111833
+ARG CMDLINE_TOOLS_SHA1=e025545c62a8e64c7559119566a569fb1dec5f60
 
 ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
     ANDROID_HOME=/opt/android-sdk \
@@ -39,12 +40,14 @@ RUN apt-get update \
 RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" \
  && curl -fsSL -o /tmp/cmdline-tools.zip \
       "https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_TOOLS_VERSION}_latest.zip" \
+ && echo "${CMDLINE_TOOLS_SHA1}  /tmp/cmdline-tools.zip" | sha1sum --check --status \
  && unzip -q /tmp/cmdline-tools.zip -d "${ANDROID_HOME}/cmdline-tools" \
  && mv "${ANDROID_HOME}/cmdline-tools/cmdline-tools" "${ANDROID_HOME}/cmdline-tools/latest" \
  && rm -f /tmp/cmdline-tools.zip
 
 # 许可证：AGP 在构建时需要 licenses 目录已存在且包含已接受的哈希。
-RUN yes | sdkmanager --sdk_root="${ANDROID_HOME}" --licenses > /dev/null 2>&1 || true
+COPY ci/sdkmanager.sh /opt/sdkmanager.sh
+RUN bash -euo pipefail -c 'source /opt/sdkmanager.sh; sdkmanager_with_yes sdkmanager --sdk_root="$ANDROID_HOME" --licenses'
 
 # 一次性装齐 app:verify 需要的全部组件。
 RUN sdkmanager --sdk_root="${ANDROID_HOME}" \

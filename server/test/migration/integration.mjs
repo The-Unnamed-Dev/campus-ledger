@@ -22,6 +22,12 @@ async function aliasHostFor(hostname) {
   catch { return hostname; }
 }
 
+function encodedPathAlias(raw) {
+  const alias = new URL(raw);
+  alias.pathname = `/%${alias.pathname.charCodeAt(1).toString(16)}${alias.pathname.slice(2)}`;
+  return alias;
+}
+
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const base = resolve(root, 'test/migration');
 let instance, scratch;
@@ -180,10 +186,18 @@ try {
     assert.notEqual((await migrate({ root, config: configPath, env: targetEnv })).code, 0);
     assert.equal((await first).code, 0);
   });
-  await check('影子库使用主机别名指回目标时，真实身份核验拒绝', async () => {
-    const alias = new URL(env.DATABASE_URL);
+  await check('影子库使用同实例别名指回目标时，真实身份核验拒绝', async () => {
+    let alias = new URL(env.DATABASE_URL);
     alias.hostname = await aliasHostFor(alias.hostname);
+    // 数字 IP 解析后可能没有另一种主机写法。改用同库的编码路径，
+    // 仍要经过真实身份核验，不能被 URL 字面相等的前置校验提前截断。
+    if (alias.hostname === new URL(env.DATABASE_URL).hostname) alias = encodedPathAlias(env.DATABASE_URL);
     const result = await migrate({ root, config, env: { ...env, NODE_ENV: 'development', SHADOW_DATABASE_URL: alias.toString() }, mode: 'dev', createOnly: true, name: 'alias' });
+    assert.notEqual(result.code, 0); assert.ok(result.output.includes('实际身份'));
+  });
+  await check('影子库使用编码路径指回目标时，真实身份核验拒绝', async () => {
+    const alias = encodedPathAlias(env.DATABASE_URL);
+    const result = await migrate({ root, config, env: { ...env, NODE_ENV: 'development', SHADOW_DATABASE_URL: alias.toString() }, mode: 'dev', createOnly: true, name: 'encoded_alias' });
     assert.notEqual(result.code, 0); assert.ok(result.output.includes('实际身份'));
   });
   await check('真实 dev --create-only 生成后不应用新迁移，再 dev 应用', async () => {

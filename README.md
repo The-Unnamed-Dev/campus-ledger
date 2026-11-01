@@ -130,7 +130,7 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实
 | 命令 | 做什么 | 对应 CI job |
 |---|---|---|
 | `npm run preflight:server` | server：`lint` + 全部单元测试（含迁移命令单测）+ `build`（内含 `tsc --noEmit`） | `server:verify` |
-| `npm run preflight:app` | app：`lint` + Jest + `tsc --noEmit` + `test:config-build` + `test:api-http` + Android build（release，带 JS bundle） | `app:verify` |
+| `npm run preflight:app` | 工具链回归测试 + app `lint` + Jest + `tsc --noEmit` + `test:config-build` + `test:api-http` + Android debug/release build（release 带 JS bundle） | `app:verify` |
 | `npm run preflight:db` | server：`test:migration`（对一台独占的 MySQL 8.4.11 跑真实迁移与恢复；实例来源见「前置」） | `db:migration-verify` |
 | `npm run preflight` | 以上三项全跑 | 全部 |
 
@@ -141,10 +141,12 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实
 | 命令 | 需要什么 |
 |---|---|
 | `preflight:server` | Node 22.23.4（根 `.nvmrc`）、`server` 依赖已按 lockfile 安装 |
-| `preflight:app` | 同上；另需 `JAVA_HOME` 指向 JDK 17、`ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）指向含 platform 37（目录名 `platforms/android-37.0`）、build-tools 37.0.0 与 36.0.0、NDK 27.1.12297006、CMake 3.22.1 的 SDK |
+| `preflight:app` | 同上；工具链回归测试使用 Bash（Windows 从已安装的 Git for Windows 定位 Bash）；另需 `JAVA_HOME` 指向 JDK 17、`ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）指向含 platform 37（目录名 `platforms/android-37.0`）、build-tools 37.0.0 与 36.0.0、NDK 27.1.12297006、CMake 3.22.1 的 SDK |
 | `preflight:db` | 三选一：Docker 引擎（自动起一次性 MySQL 8.4.11，tag 与摘要锁定在 `server/scripts/db/mysql-image.json`）；`MIGRATION_MYSQL_URL` 指向一台已存在且同版本的 MySQL（CI 用 GitLab services 走这条）；`MIGRATION_MYSQLD` 指向原生 mysqld（见 `docs/runbooks/数据库迁移.md`） |
 
-Android 那步走 `scripts/android-build.mjs`：先检查 `JAVA_HOME`、`ANDROID_HOME` 与五个 SDK 组件是否存在，缺什么直接列出，再调用 `gradlew assembleRelease --no-daemon`（Windows 自动用 `gradlew.bat`），最后用 JDK 自带的 `jar tf` 检查 APK 内确有 `assets/index.android.bundle`。工具链不全、或产物没带 bundle，都会**失败**，不会静默跳过。
+Android 那步走 `scripts/android-build.mjs`：先检查 `JAVA_HOME`、`ANDROID_HOME` 与五个 SDK 组件是否存在，缺什么直接列出，再调用 `gradlew assembleDebug assembleRelease --no-daemon`（Windows 用 `gradlew.bat`，正确引用含空格的路径和参数），最后用 JDK 自带的 `jar tf` 检查 release APK 内确有 `assets/index.android.bundle`。工具链不全、或 release 产物没带 bundle，都会**失败**，不会静默跳过。
+
+`npm run test:tooling` 可单独运行工具链与 wrapper 调用的回归测试，覆盖缓存命中/冷下载校验、版本变更、SDK 许可/安装失败、残留目录和含空格/特殊字符的路径参数。测试只使用合成夹具，不下载 SDK，不运行完整 Android 构建；完整 preflight 仍会执行真实构建。
 
 Linux 上不想手工装 SDK 时，可以直接用 CI 同一套脚本准备：
 
@@ -152,9 +154,9 @@ Linux 上不想手工装 SDK 时，可以直接用 CI 同一套脚本准备：
 bash ci/install-android-toolchain.sh && . .android-toolchain/env.sh
 ```
 
-它按固定版本装 JDK 17 与五个 SDK 组件，下载物带校验值；环境里已有完整工具链时直接跳过，不做任何下载。脚本还会把 Gradle 发行包预置到 wrapper 的缓存目录——wrapper 自己的读超时只有 10 秒，网络稍慢就会以 `timeout (10000ms)` 失败。
+它按固定版本装 JDK 17 与五个 SDK 组件，下载物带校验值；已有完整 SDK/JDK 时复用必要组件文件，残留空目录不算安装成功。SDK 许可与安装失败均传递非零退出码，只接受输入生产者 `yes` 的预期 SIGPIPE。脚本还会把 Gradle 发行包预置到 wrapper 的缓存目录——wrapper 自己的读超时只有 10 秒，网络稍慢就会以 `timeout (10000ms)` 失败。Gradle URL 和 SHA-256 唯一取自 `app/android/gradle/wrapper/gradle-wrapper.properties`；缓存 ZIP 与新下载 ZIP 都要校验。不匹配的缓存会被移除并明确失败，修正后重新执行；不会直接交给 wrapper。
 
-为什么构建 release 而不是 debug：React Native 把 debug 变体列为 debuggable，默认跳过 JS bundle 任务，产物运行时仍依赖 Metro。本工程 release 用 debug keystore 签名，可直接安装，所以用它来证明「产物不依赖 Metro」。
+debug 构建用于验证日常开发变体；React Native 默认不为 debug 打 JS bundle，所以另构建 release 来验证「产物不依赖 Metro」。本工程 release 使用 debug keystore 签名，仅作为 CI 验证产物，不是生产签名发布。两项构建都必须成功，CI 同时保留两个 APK。
 
 platform 37 的包名要注意：Google 仓库里只有 `platforms;android-37.0`，没有裸的 `platforms;android-37`。目录名对不上时 AGP 会报 `Failed to find Platform SDK with path: platforms;android-37`，所以检查逻辑接受 `android-37.0` 与 `android-37` 两种目录。
 
@@ -162,13 +164,13 @@ platform 37 的包名要注意：Google 仓库里只有 `platforms;android-37.0`
 
 `.gitlab-ci.yml` 里三个 job 都没有 `allow_failure`、`|| true` 或跳过开关。
 
-Android 工具链**不依赖任何镜像仓库**：`app:verify` 在 job 内执行 `ci/install-android-toolchain.sh`，按固定版本安装 JDK 17 与五个 SDK 组件（下载物带 sha256 / sha1 校验），结果缓存在 `.android-toolchain/`。之所以不用预装镜像——本项目未启用 Container Registry（`/<项目>/container_registry` 返回 404），校内也没有可推送的镜像仓库，拿不到一个带 digest 的镜像引用。
+Android 工具链**不依赖任何镜像仓库**：`app:verify` 在 job 内执行 `ci/install-android-toolchain.sh`，按固定版本安装 JDK 17 与五个 SDK 组件（下载物带 sha256 / sha1 校验），安装到 `.android-toolchain/`；该目录不进入 GitLab cache。之所以不用预装镜像——本项目未启用 Container Registry（`/<项目>/container_registry` 返回 404），校内也没有可推送的镜像仓库，拿不到一个带 digest 的镜像引用。
 
 将来若有可用镜像，把 CI/CD Variable `ANDROID_BUILDER_IMAGE` 覆盖成 `image@sha256:...` 即可：安装脚本检测到工具链完整会自动跳过，不下载任何东西。镜像的可复现构建定义保留在 `ci/android-builder.Dockerfile`，版本号与安装脚本保持一致。
 
 `db:migration-verify` 的 MySQL 也用不可变摘要：`.gitlab-ci.yml` 的 `MYSQL_SERVICE_IMAGE` 默认值与 `server/scripts/db/mysql-image.json` 是同一个 `image@sha256` 引用，job 的 `before_script` 会比对两者；换成内网 registry 时必须保留同一摘要，否则直接失败——只写 tag 时 `@@version` 只能证明版本号相同，证明不了镜像内容一致。
 
-`db:migration-verify` **不需要** Docker socket。MySQL 由 GitLab services 提供（别名 `mysql`），Runner 负责把它接入同一网络。若 Runner 访问不了 Docker Hub，把 CI/CD Variable `MYSQL_SERVICE_IMAGE` 改成内网 registry 的同版本镜像即可（如 `registry.example.com/library/mysql:8.4.11`），不需要改代码或重新评审。
+`db:migration-verify` **不需要** Docker socket。MySQL 由 GitLab services 提供（别名 `mysql`），Runner 负责把它接入同一网络。若 Runner 访问不了 Docker Hub，把 CI/CD Variable `MYSQL_SERVICE_IMAGE` 改成保留同一摘要的内网镜像引用（如 `registry.example.com/library/mysql:8.4.11@sha256:<锁定摘要>`），不需要改代码。
 
 该 job 的 `before_script` 先分辨失败层级：变量未展开、service 别名解析不到，都会直接报出原因，不会退化成迁移测试里的 `Access denied` 或 `ECONNREFUSED`。也不要在 job 内用 `docker run -p 127.0.0.1` 起实例——端口绑在宿主机回环上，job 容器从 `127.0.0.1` 连不到（已实测）。
 
@@ -273,6 +275,8 @@ npm run android    :: 装到已连接设备/模拟器并启动
 ### 项目路径与构建注意（Windows）
 
 全英文真实路径已通过本项目的 APK 构建、安装和 Android 模拟器运行验证。
+
+物理路径也应足够短：CMake 3.22.1 配套的 Windows Ninja 在原生对象文件路径超过 260 字符时会报 `Filename longer than 260 characters`，深层 `.worktrees/` 中的 release 构建可能触发。遇到此错误，请按下述方式使用 `D:\cl12` 一类短路径的干净物理工作树；不要复制旧的 CMake/autolink 缓存。含空格的路径和参数由根构建入口正确引用，但这不取消原生工具的路径长度限制。
 
 中文真实路径和指向它的 ASCII junction 均已复现 autolink 失败：CLI 仍返回中文物理路径，Gradle 报依赖 projectDirectory 不存在。`settings.gradle` 的直接 node 调用未解决此问题。请从**新建的纯 ASCII 物理 worktree**构建。移动旧 worktree 会携带包含绝对路径的 autolink/CMake 缓存，因此这里使用干净工作树：
 

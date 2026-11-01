@@ -17,6 +17,7 @@
 #   bash ci/install-android-toolchain.sh
 #   . .android-toolchain/env.sh
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/sdkmanager.sh"
 
 # ---------------------------------------------------------------- 固定版本
 JDK_VERSION='17.0.21+9'
@@ -30,13 +31,8 @@ CMDLINE_TOOLS_SHA1='e025545c62a8e64c7559119566a569fb1dec5f60'
 
 # Gradle 发行包：wrapper 的默认读超时只有 10 秒，runner 到 services.gradle.org 稍慢
 # 就会以 `Downloading ... failed: timeout (10000ms)` 失败。这里改用 curl 预取，
-# 放到 wrapper 期望的目录里，wrapper 发现文件已存在就不再联网。
-GRADLE_DIST_VERSION='9.4.1'
-GRADLE_DIST_OFFICIAL='https://services.gradle.org/distributions/gradle-9.4.1-bin.zip'
-# 默认走国内镜像，官方源作为兜底；两者下到的必须是同一个文件，用下面的校验值把关。
-GRADLE_DIST_SOURCE="${GRADLE_DIST_SOURCE:-https://mirrors.cloud.tencent.com/gradle/gradle-9.4.1-bin.zip}"
-# 取自 https://services.gradle.org/distributions/gradle-9.4.1-bin.zip.sha256
-GRADLE_DIST_SHA256='2ab2958f2a1e51120c326cad6f385153bb11ee93b3c216c5fccebfdfbb7ec6cb'
+# 放到 wrapper 期望的目录里。URL 和 SHA-256 唯一取自 wrapper 配置；
+# 缓存命中也要验证，禁止把另一版本或未经校验的 ZIP 交给 wrapper。
 
 # build-tools 36.0.0 是 AGP 9.2 的默认值，library 模块会用到，必须一起装。
 SDK_PACKAGES=(
@@ -48,11 +44,11 @@ SDK_PACKAGES=(
   'cmake;3.22.1'
 )
 REQUIRED_PATHS=(
-  'platforms/android-37.0'
-  'build-tools/37.0.0'
-  'build-tools/36.0.0'
-  'ndk/27.1.12297006'
-  'cmake/3.22.1'
+  'platforms/android-37.0/android.jar'
+  'build-tools/37.0.0/aapt2'
+  'build-tools/36.0.0/aapt2'
+  'ndk/27.1.12297006/ndk-build'
+  'cmake/3.22.1/bin/cmake'
 )
 
 ROOT="${CI_PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -77,13 +73,13 @@ java_major() {
   "$home/bin/java" -version 2>&1 | sed -n 's/.*version "\([0-9][0-9]*\).*/\1/p' | head -1
 }
 
-# 目录里是否五个组件齐全。
+# 检查组件的必要文件，残留空目录不能代表安装成功。
 sdk_complete() {
   local dir="${1:-}"
   [ -n "$dir" ] || return 1
   local p
   for p in "${REQUIRED_PATHS[@]}"; do
-    [ -e "$dir/$p" ] || return 1
+    [ -s "$dir/$p" ] || return 1
   done
   return 0
 }
@@ -91,13 +87,13 @@ sdk_complete() {
 write_env() {
   local java_home="$1" sdk_dir="$2"
   mkdir -p "$(dirname "$ENV_FILE")"
-  cat > "$ENV_FILE" <<EOF
-# 由 ci/install-android-toolchain.sh 生成，勿手工编辑。
-export JAVA_HOME='$java_home'
-export ANDROID_HOME='$sdk_dir'
-export ANDROID_SDK_ROOT='$sdk_dir'
-export PATH="\$JAVA_HOME/bin:\$ANDROID_HOME/platform-tools:\$ANDROID_HOME/cmdline-tools/latest/bin:\$PATH"
-EOF
+  {
+    printf '%s\n' '# 由 ci/install-android-toolchain.sh 生成，供 Bash source 使用。'
+    printf 'export JAVA_HOME=%q\n' "$java_home"
+    printf 'export ANDROID_HOME=%q\n' "$sdk_dir"
+    printf 'export ANDROID_SDK_ROOT=%q\n' "$sdk_dir"
+    printf '%s\n' 'export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"'
+  } > "$ENV_FILE"
   log "环境文件：$ENV_FILE"
 }
 
@@ -108,38 +104,46 @@ EOF
 # （见 Gradle 的 PathAssembler.getHash）。这里复现同一算法，保证路径一致；
 # 已用本地实际目录名核对过结果。
 ensure_gradle_dist() {
-  if [ ! -f "$GRADLE_PROPS" ]; then
-    log "找不到 $GRADLE_PROPS，跳过 Gradle 发行包预取"
-    return 0
-  fi
+  [ -f "$GRADLE_PROPS" ] || fail "找不到 Gradle wrapper 配置：$GRADLE_PROPS"
 
-  local url name hash dir target
-  url="$(sed -n 's/^distributionUrl=//p' "$GRADLE_PROPS" | tr -d '\r' | tr -d '\\')"
+  local url expected metadata name hash dir target source actual
+  url="$(sed -n 's/^distributionUrl=//p' "$GRADLE_PROPS" | tr -d '\r' | sed 's/\\:/:/g')"
   [ -n "$url" ] || fail "无法从 $GRADLE_PROPS 读出 distributionUrl"
-  name="$(basename "$url")"
-  hash="$(node -e '
+  expected="$(sed -n 's/^distributionSha256Sum=//p' "$GRADLE_PROPS" | tr -d '\r')"
+  [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]] || fail 'wrapper 必须配置合法的 distributionSha256Sum'
+  expected="$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')"
+  metadata="$(node -e '
     const c = require("node:crypto");
     const u = process.argv[1];
-    console.log(BigInt("0x" + c.createHash("md5").update(u, "utf8").digest("hex")).toString(36));
-  ' "$url")" || fail "计算 Gradle 缓存目录哈希失败"
+    let parsed;
+    try { parsed = new URL(u); } catch { process.exit(1); }
+    const name = parsed.pathname.split("/").at(-1);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash || !/^gradle-[A-Za-z0-9.-]+-(bin|all)\.zip$/.test(name)) process.exit(1);
+    const hash = BigInt("0x" + c.createHash("md5").update(u, "utf8").digest("hex")).toString(36);
+    console.log(name + "\t" + hash);
+  ' "$url")" || fail 'Gradle distributionUrl 无效：需要无凭据、无参数的 HTTPS 发行包 URL'
+  IFS=$'\t' read -r name hash <<< "$metadata"
 
   dir="${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists/${name%.zip}/$hash"
   target="$dir/$name"
   if [ -f "$target" ]; then
-    log "Gradle 发行包已存在，跳过下载（$name）"
+    actual="$(sha256sum "$target" | cut -d' ' -f1)"
+    if [ "$actual" != "$expected" ]; then
+      rm -f -- "$target"
+      fail "Gradle 缓存校验失败，已移除无效 ZIP：$name；请重试"
+    fi
+    log "Gradle 缓存校验通过（$name）"
     return 0
   fi
 
   mkdir -p "$dir"
   local staging="$dir/download.tmp"
-  local source
-  for source in "$GRADLE_DIST_SOURCE" "$GRADLE_DIST_OFFICIAL"; do
-    log "下载 Gradle $GRADLE_DIST_VERSION：$source"
+  for source in "${GRADLE_DIST_SOURCE:-https://mirrors.cloud.tencent.com/gradle/$name}" "$url"; do
+    log "下载 Gradle 发行包：$name"
     # 不用 wrapper 自己下载：它的读超时是 10 秒，慢一点就失败。
     if curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 900 -o "$staging" "$source"; then
-      local actual
       actual="$(sha256sum "$staging" | cut -d' ' -f1)"
-      if [ "$actual" = "$GRADLE_DIST_SHA256" ]; then
+      if [ "$actual" = "$expected" ]; then
         mv "$staging" "$target"
         log "Gradle 发行包校验通过"
         return 0
@@ -151,7 +155,7 @@ ensure_gradle_dist() {
   done
 
   rm -f "$staging"
-  fail "Gradle $GRADLE_DIST_VERSION 发行包下载或校验失败"
+  fail "Gradle 发行包下载或校验失败：$name"
 }
 
 # ------------------------------------------------- 1. 已有完整工具链则直接复用
@@ -237,16 +241,15 @@ if sdk_complete "$SDK"; then
   log 'SDK 组件已齐全，跳过安装'
 else
   log '接受许可协议'
-  # sdkmanager 在 stdin 关闭时会非零退出，这里不视为失败：真正的判据是下面的组件检查。
-  (yes | "$sdkmanager" --sdk_root="$SDK" --licenses > /dev/null 2>&1) || true
+  sdkmanager_with_yes "$sdkmanager" --sdk_root="$SDK" --licenses
 
   log "安装 SDK 组件：${SDK_PACKAGES[*]}"
-  (yes | "$sdkmanager" --sdk_root="$SDK" --install "${SDK_PACKAGES[@]}") || true
+  sdkmanager_with_yes "$sdkmanager" --sdk_root="$SDK" --install "${SDK_PACKAGES[@]}"
 fi
 
 missing=()
 for p in "${REQUIRED_PATHS[@]}"; do
-  [ -e "$SDK/$p" ] || missing+=("$p")
+  [ -s "$SDK/$p" ] || missing+=("$p")
 done
 if [ "${#missing[@]}" -gt 0 ]; then
   fail "SDK 组件缺失：${missing[*]}（sdkmanager 输出见上方日志）"

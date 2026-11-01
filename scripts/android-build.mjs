@@ -1,11 +1,11 @@
 /**
  * Android 构建入口（本地 preflight 与 CI 共用）。
  *
- * 为什么构建 release 而不是 debug：
+ * 同时构建 debug 与 release：
  * React Native 把 debug 变体列为 debuggable，默认跳过 JS bundle 任务，
  * 产出的 APK 不含 assets/index.android.bundle，运行时仍然依赖 Metro。
- * #17 要求产物不依赖 Metro，所以这里构建 release（本工程用 debug keystore
- * 签名，可直接安装），并在构建后检查 APK 内确实存在 bundle。
+ * #17 要求 debug 构建检查及不依赖 Metro 的产物，所以保留 assembleDebug，
+ * 再构建 release（使用 debug keystore 签名），检查 release APK 的 bundle。
  *
  * 为什么不直接写 `cd app/android && ./gradlew assembleRelease`：
  * - Windows 是 `gradlew.bat`、Linux 是 `./gradlew`，两边写法不同；
@@ -19,6 +19,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runGradle } from './run-gradle.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const ANDROID_DIR = join(ROOT, 'app', 'android');
@@ -55,7 +56,7 @@ function fail(lines) {
 function run(command, args, options = {}) {
   return spawnSync(command, args, {
     encoding: 'utf8',
-    shell: process.platform === 'win32',
+    shell: false,
     ...options,
   });
 }
@@ -118,7 +119,7 @@ function assertBundlePacked(javaHome) {
   if (listing.error !== undefined || listing.status !== 0) {
     fail([`读取 APK 失败（jar tf 退出码 ${listing.status ?? '未知'}）`, '无法确认产物是否自带 JS bundle']);
   }
-  if (!listing.stdout.includes(BUNDLE_ENTRY)) {
+  if (!listing.stdout.split(/\r?\n/).includes(BUNDLE_ENTRY)) {
     fail([
       `产物 ${APK_PATH} 内没有 ${BUNDLE_ENTRY}`,
       '说明该变体跳过了 JS bundle 任务，产物仍依赖 Metro，不满足 #17 的验收项',
@@ -138,12 +139,12 @@ if (!existsSync(wrapper)) {
 }
 
 const extraArgs = process.argv.slice(2);
-const args = [`assemble${VARIANT[0].toUpperCase()}${VARIANT.slice(1)}`, '--no-daemon', ...extraArgs];
+const args = ['assembleDebug', 'assembleRelease', '--no-daemon', ...extraArgs];
 
-console.log(`Android ${VARIANT} 构建：${wrapper} ${args.join(' ')}`);
+console.log(`Android debug + release 构建：${wrapper} ${args.join(' ')}`);
 console.log(`SDK=${sdkRoot()}  JAVA_HOME=${process.env['JAVA_HOME']}`);
 
-const result = run(wrapper, args, { cwd: ANDROID_DIR, stdio: 'inherit' });
+const result = runGradle(wrapper, args, { cwd: ANDROID_DIR, stdio: 'inherit' });
 if (result.error !== undefined) {
   fail([`启动 Gradle 失败：${result.error.message}`]);
 }
