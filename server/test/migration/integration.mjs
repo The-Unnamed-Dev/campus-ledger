@@ -3,9 +3,30 @@ import { mkdtemp, cp, mkdir, writeFile, rm, rmdir, readFile, symlink } from 'nod
 import { fileURLToPath } from 'node:url';
 import { resolve, join, dirname } from 'node:path';
 import net from 'node:net';
+import { lookup } from 'node:dns/promises';
 import mariadb from 'mariadb';
 import { startInstance } from '../../scripts/db/instance.mjs';
 import { migrate, command, sanitize, lockKey } from '../../scripts/db/command.mjs';
+
+/**
+ * 取「同一实例的另一个可达地址」，用于验证别名不能绕过影子库身份校验。
+ *
+ * 数据库不一定和测试进程共享回环：CI 里它是独立容器（别名 mysql），
+ * 此时把主机写成 localhost 只会得到 ECONNREFUSED，测不到身份校验。
+ * 回环互换、外部主机解析为 IPv4，两种写法都指向同一个实例。
+ */
+async function aliasHostFor(hostname) {
+  if (hostname === '127.0.0.1') return 'localhost';
+  if (hostname === 'localhost') return '127.0.0.1';
+  try { return (await lookup(hostname, { family: 4 })).address; }
+  catch { return hostname; }
+}
+
+function encodedPathAlias(raw) {
+  const alias = new URL(raw);
+  alias.pathname = `/%${alias.pathname.charCodeAt(1).toString(16)}${alias.pathname.slice(2)}`;
+  return alias;
+}
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const base = resolve(root, 'test/migration');
@@ -129,7 +150,12 @@ try {
     const sockets = new Set();
     const blackhole = net.createServer((socket) => { sockets.add(socket); socket.on('error', () => {}); socket.on('close', () => sockets.delete(socket)); });
     await new Promise((r) => blackhole.listen(0, '127.0.0.1', r));
-    const target = new URL(env.DATABASE_URL); target.port = String(blackhole.address().port);
+    // 黑洞监听在本测试进程里，所以必须连本进程的回环。
+    // 沿用 DATABASE_URL 的主机（外部实例下是 mysql）只会得到 ECONNREFUSED，
+    // 那样测到的是「连不上」，而不是「已建连但不响应」的超时预算。
+    const target = new URL(env.DATABASE_URL);
+    target.hostname = '127.0.0.1';
+    target.port = String(blackhole.address().port);
     const start = Date.now();
     try { const result = await run({ env: { ...env, DATABASE_URL: target.toString() }, timeout: 1500 });
       assert.equal(result.code, 124); assert.ok(result.timedOut); assert.ok(Date.now() - start < 7500);
@@ -160,9 +186,18 @@ try {
     assert.notEqual((await migrate({ root, config: configPath, env: targetEnv })).code, 0);
     assert.equal((await first).code, 0);
   });
-  await check('影子库使用主机别名指回目标时，真实身份核验拒绝', async () => {
-    const alias = new URL(env.DATABASE_URL); alias.hostname = 'localhost';
+  await check('影子库使用同实例别名指回目标时，真实身份核验拒绝', async () => {
+    let alias = new URL(env.DATABASE_URL);
+    alias.hostname = await aliasHostFor(alias.hostname);
+    // 数字 IP 解析后可能没有另一种主机写法。改用同库的编码路径，
+    // 仍要经过真实身份核验，不能被 URL 字面相等的前置校验提前截断。
+    if (alias.hostname === new URL(env.DATABASE_URL).hostname) alias = encodedPathAlias(env.DATABASE_URL);
     const result = await migrate({ root, config, env: { ...env, NODE_ENV: 'development', SHADOW_DATABASE_URL: alias.toString() }, mode: 'dev', createOnly: true, name: 'alias' });
+    assert.notEqual(result.code, 0); assert.ok(result.output.includes('实际身份'));
+  });
+  await check('影子库使用编码路径指回目标时，真实身份核验拒绝', async () => {
+    const alias = encodedPathAlias(env.DATABASE_URL);
+    const result = await migrate({ root, config, env: { ...env, NODE_ENV: 'development', SHADOW_DATABASE_URL: alias.toString() }, mode: 'dev', createOnly: true, name: 'encoded_alias' });
     assert.notEqual(result.code, 0); assert.ok(result.output.includes('实际身份'));
   });
   await check('真实 dev --create-only 生成后不应用新迁移，再 dev 应用', async () => {

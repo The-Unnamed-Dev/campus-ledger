@@ -20,24 +20,77 @@ async function freePort() {
   return port;
 }
 
+/** IPv6 主机在连接串里必须加方括号。 */
+const formatHost = (host) => (host.includes(':') ? `[${host}]` : host);
+
+/**
+ * 外部实例（CI 里由 GitLab services 提供）只提供「一台可连的 MySQL」，
+ * 生命周期和端口都归 Runner 管，这里只接管自己创建的临时库。
+ *
+ * 拒绝带库名或参数的 URL：避免误连既有业务库，也避免把连接安全设置藏进 URL。
+ */
+function parseExternalUrl(raw) {
+  let url;
+  try { url = new URL(raw); } catch { throw new Error('MIGRATION_MYSQL_URL 不是合法 URL'); }
+  if (url.protocol !== 'mysql:') throw new Error('MIGRATION_MYSQL_URL 必须是 mysql:// 连接串');
+  if (url.pathname !== '' && url.pathname !== '/') throw new Error('MIGRATION_MYSQL_URL 不得携带库名；测试只使用自建临时库');
+  if (url.search !== '' || url.hash !== '') throw new Error('MIGRATION_MYSQL_URL 不得携带查询参数');
+  // URL.hostname 对 IPv6 会自带方括号（"[::1]"）。连接参数要用裸地址，
+  // 拼连接串时再由 formatHost 补回，否则会拼成 "[[::1]]"。
+  const hostname = url.hostname.startsWith('[') && url.hostname.endsWith(']')
+    ? url.hostname.slice(1, -1) : url.hostname;
+  const port = Number(url.port === '' ? 3306 : url.port);
+  const username = decodeURIComponent(url.username);
+  const password = decodeURIComponent(url.password);
+  if (!hostname || !username || !password) throw new Error('MIGRATION_MYSQL_URL 必须包含主机、账号与密码');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('MIGRATION_MYSQL_URL 端口无效');
+  return { hostname, port, username, password };
+}
+
 export async function startInstance() {
   const owner = token();
-  const adminPassword = token();
+  // 三种来源互斥，优先级从「不碰本机 Docker」开始：外部实例 > 原生 mysqld > 本机 docker。
+  const externalUrl = process.env.MIGRATION_MYSQL_URL;
+  const external = externalUrl === undefined || externalUrl === '' ? null : parseExternalUrl(externalUrl);
+  const adminPassword = external === null ? token() : external.password;
+  const dbHost = external === null ? '127.0.0.1' : external.hostname;
+  const adminUser = external === null ? 'root' : external.username;
   let port, child, scratch, container;
   let startupOutput = '';
   let initialized = false;
   let instanceUuid;
   let connection;
   const databases = new Set();
+  // 本次创建的账号。外部实例不会随任务消失，必须自己回收，否则重复借用会累积账号。
+  const createdUsers = new Set();
   const user = `m_${owner.slice(0, 12)}`;
   const password = `probe!@'${token()}`;
   const driver = async (pwd = adminPassword) => {
-    const db = await mariadb.createConnection({ host: '127.0.0.1', port,
-      user: 'root', password: pwd, connectTimeout: 1000, socketTimeout: 30000, allowPublicKeyRetrieval: true });
+    const db = await mariadb.createConnection({ host: dbHost, port,
+      user: adminUser, password: pwd, connectTimeout: 1000, socketTimeout: 30000, allowPublicKeyRetrieval: true });
     db.on('error', () => {}); // Queries still reject; idle shutdown errors must not become uncaught exceptions.
     return db;
   };
   async function dispose() {
+    // 外部实例在本任务结束后仍然存活，必须自己删掉建过的库与账号，否则会污染 Runner 的 service 容器。
+    // 清理失败不能吞掉：仓库约定「任何清理失败，命令均失败」，否则残留资源会被下一个任务看到。
+    let dropFailure = null;
+    const fail = (message) => { if (dropFailure === null) dropFailure = new Error(message); };
+    if (external !== null && connection) {
+      // 先离开待删库：当前连接可能正停在被删的那个库上。
+      await connection.query('USE `information_schema`').catch(() => {});
+      for (const name of databases) {
+        try { await connection.query(`DROP DATABASE IF EXISTS \`${name}\``); }
+        catch { fail('外部实例上的临时库清理失败'); }
+      }
+      // 库之后删账号：库级授权随库消失，残留账号本身同样是污染。
+      // 账号名由本模块生成（m_/r_ + 12 位十六进制），不满足该形状就拒绝拼接。
+      for (const name of createdUsers) {
+        if (!/^[mr]_[a-f0-9]{12}$/.test(name)) { fail('临时账号名异常，拒绝删除'); continue; }
+        try { await connection.query(`DROP USER IF EXISTS '${name}'@'%'`); }
+        catch { fail('外部实例上的临时账号清理失败'); }
+      }
+    }
     await connection?.end().catch(() => {});
     if (child && child.exitCode === null && child.signalCode === null) {
       let control;
@@ -70,9 +123,16 @@ export async function startInstance() {
       }
       await rm(actual, { recursive: true, force: true, maxRetries: 20, retryDelay: 300 });
     }
+    if (dropFailure !== null) throw dropFailure;
   }
   try {
-    if (process.env.MIGRATION_MYSQLD) {
+    if (external !== null) {
+      // 与 README 和 Runbook 声明的顺序一致：外部实例 > 原生 mysqld > 本机 docker。
+      // 外部实例由 Runner（GitLab services）启动，这里只借用、不接管生命周期；
+      // 不启动容器也就不需要 docker.sock。显式优先于 MIGRATION_MYSQLD，
+      // 避免两个变量同时存在时把外部主机和原生端口混在一起。
+      port = external.port;
+    } else if (process.env.MIGRATION_MYSQLD) {
       const executable = resolve(process.env.MIGRATION_MYSQLD);
       const version = await command(executable, ['--no-defaults', '--version'], { timeout: 10000 });
       if (version.code !== 0 || !version.output.includes(`Ver ${MYSQL_VERSION}`)) throw new Error(`原生 MySQL 必须为 ${MYSQL_VERSION}`);
@@ -114,6 +174,7 @@ export async function startInstance() {
     instanceUuid = meta.uuid;
     initialized = true;
     await connection.query(`CREATE USER ?@'%' IDENTIFIED BY ?`, [user, password]);
+    createdUsers.add(user);
     async function assertOwner() {
       if (!initialized || (child && child.exitCode !== null)) throw new Error('实例不再属于本任务');
       if ((await connection.query('SELECT @@server_uuid AS uuid'))[0].uuid !== meta.uuid) throw new Error('实例身份改变，停止操作');
@@ -127,20 +188,21 @@ export async function startInstance() {
       await connection.query(`GRANT ALL ON \`${name}\`.* TO ?@'%'`, [user]);
       return name;
     }
-    const url = (db, suppliedPassword = password) => `mysql://${encodeURIComponent(user)}:${encodeURIComponent(suppliedPassword)}@127.0.0.1:${port}/${db}`;
+    const url = (db, suppliedPassword = password) => `mysql://${encodeURIComponent(user)}:${encodeURIComponent(suppliedPassword)}@${formatHost(dbHost)}:${port}/${db}`;
     return { version: meta.version, uuid: meta.uuid, port, user, password, createDatabase, url,
       async runtimeUrl(db) {
         await assertOwner();
         if (!databases.has(db)) throw new Error('非本任务库');
         const runtimeUser = `r_${token().slice(0, 12)}`, runtimePassword = token();
         await connection.query(`CREATE USER ?@'%' IDENTIFIED BY ?`, [runtimeUser, runtimePassword]);
+        createdUsers.add(runtimeUser);
         const tables = await connection.query("SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE'", [db]);
         for (const table of tables) {
           if (table.name.toLowerCase() === '_prisma_migrations') continue;
           const identifier = table.name.replaceAll('`', '``');
           await connection.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON \`${db}\`.\`${identifier}\` TO ?@'%'`, [runtimeUser]);
         }
-        return `mysql://${runtimeUser}:${runtimePassword}@127.0.0.1:${port}/${db}`;
+        return `mysql://${runtimeUser}:${runtimePassword}@${formatHost(dbHost)}:${port}/${db}`;
       },
       async query(db, sql, params = []) {
         await assertOwner();

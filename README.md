@@ -86,7 +86,7 @@ npm.cmd ci --registry=https://registry.npmjs.org
 
 `db:generate` 与 `db:validate` 只处理 schema，无需 `DATABASE_URL`。迁移命令必须显式提供 `MIGRATION_DATABASE_URL`，不回退到运行时的 `DATABASE_URL`，local dev 还需独立影子库 `SHADOW_DATABASE_URL`。命令使用本地锁定的 Prisma CLI；连接与总预算、审阅顺序、一次性库准备和失败恢复步骤见 [数据库迁移 Runbook](docs/runbooks/数据库迁移.md)。
 
-MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。默认使用 Docker 启动一次性实例；没有 Docker 时，可按 Runbook 提供经校验的同版本 `mysqld`，由工具创建临时数据目录。集成测试不会读取应用数据库 URL 或连接既有 local/test/prod 库。数据库服务未准备好、任何断言或清理失败，命令均失败，不静默跳过。
+MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实例来源按优先级三选一：`MIGRATION_MYSQL_URL` 指向的外部实例（CI 的 GitLab services 走这条，只借用实例、不接管生命周期，结束时删除自建临时库）、`MIGRATION_MYSQLD` 指向的原生 `mysqld`（由工具创建临时数据目录）、以及默认的 Docker 一次性容器。集成测试不会读取应用数据库 URL，也不会连接既有 local/test/prod 库；外部实例 URL 禁止携带库名与查询参数，版本不符（非 8.4.11）直接失败。数据库服务未准备好、任何断言或清理失败，命令均失败，不静默跳过。
 
 ### 接口约定
 
@@ -122,6 +122,72 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。默
 调参依据、现象对照与实测数据见 `docs/runbooks/数据库超时与就绪.md`。
 
 日志侧：连接串、账号、密码、邮箱在写日志前统一擦除（`src/common/logging/redact.ts`），堆栈保留以便定位未处理异常。
+
+## 本地 preflight 与 CI（issue #17）
+
+推送前跑仓库根的统一入口，它与 CI 调用同一组命令（`npm --prefix ...` 转发到各子项目已有脚本，不复制检查逻辑）：
+
+| 命令 | 做什么 | 对应 CI job |
+|---|---|---|
+| `npm run preflight:server` | server：`lint` + 全部单元测试（含迁移命令单测）+ `build`（内含 `tsc --noEmit`） | `server:verify` |
+| `npm run preflight:app` | 工具链回归测试 + app `lint` + Jest + `tsc --noEmit` + `test:config-build` + `test:api-http` + Android debug/release build（release 带 JS bundle） | `app:verify` |
+| `npm run preflight:db` | server：`test:migration`（对一台独占的 MySQL 8.4.11 跑真实迁移与恢复；实例来源见「前置」） | `db:migration-verify` |
+| `npm run preflight` | 以上三项全跑 | 全部 |
+
+按 `AGENTS.md` 第 6 节选择范围：只改后端代码跑 `preflight:server`；只改前端跑 `preflight:app`；改构建脚本、依赖清单或 CI 配置则全跑。
+
+### 前置
+
+| 命令 | 需要什么 |
+|---|---|
+| `preflight:server` | Node 22.23.4（根 `.nvmrc`）、`server` 依赖已按 lockfile 安装 |
+| `preflight:app` | 同上；工具链回归测试使用 Bash（Windows 从已安装的 Git for Windows 定位 Bash）；另需 `JAVA_HOME` 指向 JDK 17、`ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）指向含 platform 37（目录名 `platforms/android-37.0`）、build-tools 37.0.0 与 36.0.0、NDK 27.1.12297006、CMake 3.22.1 的 SDK |
+| `preflight:db` | 三选一：Docker 引擎（自动起一次性 MySQL 8.4.11，tag 与摘要锁定在 `server/scripts/db/mysql-image.json`）；`MIGRATION_MYSQL_URL` 指向一台已存在且同版本的 MySQL（CI 用 GitLab services 走这条）；`MIGRATION_MYSQLD` 指向原生 mysqld（见 `docs/runbooks/数据库迁移.md`） |
+
+Android 那步走 `scripts/android-build.mjs`：先检查 `JAVA_HOME`、`ANDROID_HOME` 与五个 SDK 组件是否存在，缺什么直接列出，再调用 `gradlew assembleDebug assembleRelease --no-daemon`（Windows 用 `gradlew.bat`，正确引用含空格的路径和参数），最后用 JDK 自带的 `jar tf` 检查 release APK 内确有 `assets/index.android.bundle`。工具链不全、或 release 产物没带 bundle，都会**失败**，不会静默跳过。
+
+`npm run test:tooling` 可单独运行工具链与 wrapper 调用的回归测试，覆盖缓存命中/冷下载校验、版本变更、SDK 许可/安装失败、残留目录和含空格/特殊字符的路径参数。测试只使用合成夹具，不下载 SDK，不运行完整 Android 构建；完整 preflight 仍会执行真实构建。
+
+Linux 上不想手工装 SDK 时，可以直接用 CI 同一套脚本准备：
+
+```bash
+bash ci/install-android-toolchain.sh && . .android-toolchain/env.sh
+```
+
+它按固定版本装 JDK 17 与五个 SDK 组件，下载物带校验值；已有完整 SDK/JDK 时复用必要组件文件，残留空目录不算安装成功。SDK 许可与安装失败均传递非零退出码，只接受输入生产者 `yes` 的预期 SIGPIPE。脚本还会把 Gradle 发行包预置到 wrapper 的缓存目录——wrapper 自己的读超时只有 10 秒，网络稍慢就会以 `timeout (10000ms)` 失败。Gradle URL 和 SHA-256 唯一取自 `app/android/gradle/wrapper/gradle-wrapper.properties`；缓存 ZIP 与新下载 ZIP 都要校验。不匹配的缓存会被移除并明确失败，修正后重新执行；不会直接交给 wrapper。
+
+debug 构建用于验证日常开发变体；React Native 默认不为 debug 打 JS bundle，所以另构建 release 来验证「产物不依赖 Metro」。本工程 release 使用 debug keystore 签名，仅作为 CI 验证产物，不是生产签名发布。两项构建都必须成功，CI 同时保留两个 APK。
+
+platform 37 的包名要注意：Google 仓库里只有 `platforms;android-37.0`，没有裸的 `platforms;android-37`。目录名对不上时 AGP 会报 `Failed to find Platform SDK with path: platforms;android-37`，所以检查逻辑接受 `android-37.0` 与 `android-37` 两种目录。
+
+### CI 侧的平台前置
+
+`.gitlab-ci.yml` 里三个 job 都没有 `allow_failure`、`|| true` 或跳过开关。
+
+Android 工具链**不依赖任何镜像仓库**：`app:verify` 在 job 内执行 `ci/install-android-toolchain.sh`，按固定版本安装 JDK 17 与五个 SDK 组件（下载物带 sha256 / sha1 校验），安装到 `.android-toolchain/`；该目录不进入 GitLab cache。之所以不用预装镜像——本项目未启用 Container Registry（`/<项目>/container_registry` 返回 404），校内也没有可推送的镜像仓库，拿不到一个带 digest 的镜像引用。
+
+将来若有可用镜像，把 CI/CD Variable `ANDROID_BUILDER_IMAGE` 覆盖成 `image@sha256:...` 即可：安装脚本检测到工具链完整会自动跳过，不下载任何东西。镜像的可复现构建定义保留在 `ci/android-builder.Dockerfile`，版本号与安装脚本保持一致。
+
+`db:migration-verify` 的 MySQL 也用不可变摘要：`.gitlab-ci.yml` 的 `MYSQL_SERVICE_IMAGE` 默认值与 `server/scripts/db/mysql-image.json` 是同一个 `image@sha256` 引用，job 的 `before_script` 会比对两者；换成内网 registry 时必须保留同一摘要，否则直接失败——只写 tag 时 `@@version` 只能证明版本号相同，证明不了镜像内容一致。
+
+`db:migration-verify` **不需要** Docker socket。MySQL 由 GitLab services 提供（别名 `mysql`），Runner 负责把它接入同一网络。若 Runner 访问不了 Docker Hub，把 CI/CD Variable `MYSQL_SERVICE_IMAGE` 改成保留同一摘要的内网镜像引用（如 `registry.example.com/library/mysql:8.4.11@sha256:<锁定摘要>`），不需要改代码。
+
+该 job 的 `before_script` 先分辨失败层级：变量未展开、service 别名解析不到，都会直接报出原因，不会退化成迁移测试里的 `Access denied` 或 `ECONNREFUSED`。也不要在 job 内用 `docker run -p 127.0.0.1` 起实例——端口绑在宿主机回环上，job 容器从 `127.0.0.1` 连不到（已实测）。
+
+缓存只覆盖 npm 下载缓存与 Gradle 缓存，从不缓存 `node_modules`：缓存未命中只会变慢，安装与检查每次都真实执行。
+
+### 失败实验（验收用）
+
+在独立探针分支上逐项临时破坏，确认流水线变红后回滚，破坏不进入最终 diff：
+
+```bash
+# 1. lint：在 server/src 里留一个未使用变量
+# 2. 单测：把某个 expect 改成必然失败
+# 3. Android build：把 app/android/app/build.gradle 里的 compileSdk 改成不存在的值
+# 4. 迁移：让一个迁移 SQL 语句失败
+```
+
+每一项都应让对应 job 与整条流水线失败（非零退出码），且日志能定位到具体步骤。
 
 ## 技术栈与选型说明
 
@@ -185,7 +251,7 @@ cd android
 
 产物：`app/android/app/build/outputs/apk/debug/app-debug.apk`。
 
-上述是 PowerShell 命令（`.cmd` 避免 npm.ps1 的执行策略限制）；cmd 中将 `.\gradlew.bat` 写为 `gradlew.bat`。Linux/macOS 使用 `npm`、`npx` 和 `./gradlew`。前端 preflight 对应上述 lint、单元测试、类型检查、配置打包集成测试、真实 HTTP 验证和 Android build；根统一入口与 CI 属于 #17。涉及共享工具链或依赖清单时，还须执行上文 server 检查。
+上述是 PowerShell 命令（`.cmd` 避免 npm.ps1 的执行策略限制）；cmd 中将 `.\gradlew.bat` 写为 `gradlew.bat`。Linux/macOS 使用 `npm`、`npx` 和 `./gradlew`。前端 preflight 对应上述 lint、单元测试、类型检查、配置打包集成测试、真实 HTTP 验证和 Android build，根入口 `npm run preflight:app` 一次执行完这些步骤（见「本地 preflight 与 CI」）。涉及共享工具链或依赖清单时，还须执行上文 server 检查。
 
 字体缩放重建与状态栏的设备回归步骤见 [app 骨架原生回归](docs/runbooks/app骨架原生回归.md)。Jest 的 screens mock 不能替代此项验证。
 
@@ -209,6 +275,8 @@ npm run android    :: 装到已连接设备/模拟器并启动
 ### 项目路径与构建注意（Windows）
 
 全英文真实路径已通过本项目的 APK 构建、安装和 Android 模拟器运行验证。
+
+物理路径也应足够短：CMake 3.22.1 配套的 Windows Ninja 在原生对象文件路径超过 260 字符时会报 `Filename longer than 260 characters`，深层 `.worktrees/` 中的 release 构建可能触发。遇到此错误，请按下述方式使用 `D:\cl12` 一类短路径的干净物理工作树；不要复制旧的 CMake/autolink 缓存。含空格的路径和参数由根构建入口正确引用，但这不取消原生工具的路径长度限制。
 
 中文真实路径和指向它的 ASCII junction 均已复现 autolink 失败：CLI 仍返回中文物理路径，Gradle 报依赖 projectDirectory 不存在。`settings.gradle` 的直接 node 调用未解决此问题。请从**新建的纯 ASCII 物理 worktree**构建。移动旧 worktree 会携带包含绝对路径的 autolink/CMake 缓存，因此这里使用干净工作树：
 

@@ -1,2 +1,4 @@
 # Keep migration checksums identical across Windows and Linux checkouts.
 *.sql text eol=lf
+*.sh text eol=lf
+app/android/gradlew text eol=lf
