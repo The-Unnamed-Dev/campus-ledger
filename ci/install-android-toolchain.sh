@@ -60,6 +60,69 @@ GRADLE_PROPS="$ROOT/app/android/gradle/wrapper/gradle-wrapper.properties"
 log() { printf '[toolchain] %s\n' "$*"; }
 fail() { printf '[toolchain] 失败：%s\n' "$*" >&2; exit 1; }
 
+# ---------------------------------------------------------------- 空间诊断
+# main 流水线 #143002 的 app:verify 在装 build-tools 36.0.0 时报 ENOSPC，
+# 但当时的日志里没有任何容量/inode 数据，无法判断是工作区、临时目录、容器可写层
+# 还是 Runner 配额耗尽。这里在每个阶段前后打印同一组指标，失败时再补一份现场，
+# 让「到底是哪儿满了」可以从日志直接读出来。
+DISK_LOG="$ROOT/.disk-report.txt"
+# 本任务一次完整安装的实测峰值（见 README「磁盘占用」），留出安全余量。
+MIN_FREE_MB="${ANDROID_MIN_FREE_MB:-4096}"
+STAGE='启动'
+
+stage() { STAGE="$1"; log "阶段：$1"; }
+
+df_capacity() {
+  df -Pk "$1" 2>/dev/null | awk 'NR==2 {printf "总=%dMB 可用=%dMB 使用率=%s", $2/1024, $4/1024, $5}'
+}
+
+df_inodes() {
+  df -Pi "$1" 2>/dev/null | awk 'NR==2 {printf "inode 可用=%s/%s", $4, $2}'
+}
+
+usage_mb() {
+  if [ -e "$1" ]; then du -sm "$1" 2>/dev/null | awk '{print $1}'; else printf '0'; fi
+}
+
+# 同时写到 stdout（job 日志）和文件（作为 artifact 供复核）。
+disk_report() {
+  local title="$1" path
+  {
+    printf '[toolchain] 空间诊断（%s）\n' "$title"
+    for path in "$ROOT" "$PREFIX" "${GRADLE_USER_HOME:-$HOME/.gradle}" "${TMPDIR:-/tmp}"; do
+      [ -e "$path" ] || continue
+      printf '  %s\n    %s %s\n' "$path" "$(df_capacity "$path")" "$(df_inodes "$path")"
+    done
+    printf '  占用(MB)：sdk=%s jdk=%s downloads=%s npm-cache=%s gradle=%s\n' \
+      "$(usage_mb "$SDK")" "$(usage_mb "$PREFIX/jdk")" "$(usage_mb "$PREFIX/downloads")" \
+      "$(usage_mb "$ROOT/.npm-cache")" "$(usage_mb "${GRADLE_USER_HOME:-$HOME/.gradle}")"
+  } | tee -a "$DISK_LOG"
+}
+
+free_mb() {
+  df -Pk "$1" 2>/dev/null | awk 'NR==2 {print int($4/1024)}'
+}
+
+# 空间不够就别开始：半途 ENOSPC 会留下装了一半的 SDK，错误信息还指向具体的包，
+# 反而掩盖真正原因。
+require_space() {
+  local path="${2:-$ROOT}" avail
+  avail="$(free_mb "$path")"
+  [ -n "$avail" ] || return 0
+  if [ "$avail" -lt "$MIN_FREE_MB" ]; then
+    disk_report "容量不足（$1）"
+    fail "可用空间不足：$path 只剩 ${avail}MB，本阶段至少需要 ${MIN_FREE_MB}MB。请清理该文件系统，或把 job 定向到容量足够的 Runner（阈值可用 ANDROID_MIN_FREE_MB 调整）"
+  fi
+}
+
+# set -e 触发失败时补一份现场，任何非零退出都会带上当时各文件系统的余量。
+on_error() {
+  local code=$?
+  disk_report "失败现场（阶段：$STAGE，退出码 $code）"
+  exit "$code"
+}
+trap on_error ERR
+
 # 网络受限时的可选覆盖：cmdline-tools 压缩包由本脚本用 curl 下载，地址可以换。
 # 注意：SDK 组件由 sdkmanager 下载，新版 sdkmanager 只是转调 Android CLI，
 # 实测忽略 SDK_TEST_BASE_URL，这里不提供无效的开关。若 runner 访问不了
@@ -167,11 +230,15 @@ if [ "$(java_major "$existing_java_home")" = '17' ] && sdk_complete "$existing_s
   log "ANDROID_HOME=$existing_sdk"
   write_env "$existing_java_home" "$existing_sdk"
   ensure_gradle_dist
+  disk_report '复用现有工具链'
   log '构建环境就绪'
   exit 0
 fi
 
+stage '工具链安装'
 log "开始准备工具链（目标目录：$PREFIX）"
+require_space '安装前'
+disk_report '安装前'
 mkdir -p "$PREFIX" "$PREFIX/downloads"
 
 # ------------------------------------------------- 2. 依赖的外部命令
@@ -185,6 +252,7 @@ command -v sha256sum > /dev/null 2>&1 || fail '缺少 sha256sum'
 command -v node > /dev/null 2>&1 || fail '缺少 node（用于计算 Gradle 缓存目录）'
 
 # ------------------------------------------------- 3. JDK 17
+stage 'JDK'
 if [ "$(java_major "$PREFIX/jdk")" = '17' ]; then
   log "JDK $JDK_VERSION 已存在，跳过下载"
 else
@@ -209,6 +277,7 @@ fi
 [ "$(java_major "$PREFIX/jdk")" = '17' ] || fail '解压后的 JDK 不是 17'
 
 # ------------------------------------------------- 4. Android cmdline-tools
+stage 'cmdline-tools'
 sdkmanager="$SDK/cmdline-tools/latest/bin/sdkmanager"
 if [ -x "$sdkmanager" ]; then
   log 'cmdline-tools 已存在，跳过下载'
@@ -237,6 +306,10 @@ export JAVA_HOME="$PREFIX/jdk"
 export PATH="$JAVA_HOME/bin:$PATH"
 
 # ------------------------------------------------- 5. SDK 组件
+stage 'SDK 组件'
+# NDK 解压后约 2.5GB，是这一步的主要占用；装之前必须有足够余量，
+# 否则会出现「装了一半 + ENOSPC」这种最难定位的失败。
+require_space 'SDK 组件安装前'
 if sdk_complete "$SDK"; then
   log 'SDK 组件已齐全，跳过安装'
 else
@@ -255,10 +328,17 @@ if [ "${#missing[@]}" -gt 0 ]; then
   fail "SDK 组件缺失：${missing[*]}（sdkmanager 输出见上方日志）"
 fi
 
+# sdkmanager 会在 SDK 根目录留解压暂存；装完确认无误后再删，避免留下半个包。
+rm -rf "$SDK/.temp" "$SDK/.downloadIntermediates" 2>/dev/null || true
+disk_report 'SDK 组件安装完成'
+
 # ------------------------------------------------- 6. Gradle 发行包
+stage 'Gradle 发行包'
+require_space 'Gradle 发行包预取前'
 ensure_gradle_dist
 
 # ------------------------------------------------- 7. 写出环境并自检
+stage '自检'
 write_env "$PREFIX/jdk" "$SDK"
 log '自检：'
 "$JAVA_HOME/bin/java" -version 2>&1 | sed 's/^/[toolchain]   /'
@@ -266,4 +346,7 @@ log "  platform : $(ls "$SDK/platforms" | tr '\n' ' ')"
 log "  build-tools: $(ls "$SDK/build-tools" | tr '\n' ' ')"
 log "  ndk      : $(ls "$SDK/ndk" | tr '\n' ' ')"
 log "  cmake    : $(ls "$SDK/cmake" | tr '\n' ' ')"
+# 下载暂存目录只服务本次安装，装完就是纯占用。
+rm -rf "$PREFIX/downloads"
+disk_report '完成'
 log '构建环境就绪'

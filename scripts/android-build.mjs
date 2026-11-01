@@ -133,6 +133,46 @@ if (problems.length > 0) {
   fail(problems);
 }
 
+// 磁盘诊断：main 流水线 #143002 的失败是 ENOSPC，但当时日志里没有容量数据。
+// 构建阶段再缺空间时，至少要能从日志读出「开始构建时还剩多少」。
+// 阈值分两档：低于 2GB 直接失败（这个量级不可能完成构建），低于 6GB 只告警。
+const BUILD_MIN_FREE_MB = 2048;
+const BUILD_WARN_FREE_MB = 6144;
+
+function diskSnapshot(label) {
+  const gradleHome = process.env['GRADLE_USER_HOME'] ?? join(ROOT, '.gradle-home');
+  const seen = new Set();
+  for (const target of [ROOT, join(ROOT, '.android-toolchain'), gradleHome, join(ANDROID_DIR, 'app', 'build')]) {
+    if (target === undefined || seen.has(target) || !existsSync(target)) continue;
+    seen.add(target);
+    const df = spawnSync('df', ['-Pk', target], { encoding: 'utf8' });
+    const line = (df.stdout ?? '').split('\n')[1];
+    const columns = line === undefined ? [] : line.trim().split(/\s+/);
+    const avail = columns.length >= 4 ? Math.floor(Number(columns[3]) / 1024) : Number.NaN;
+    console.log(`[disk] ${label} ${target} 可用=${Number.isNaN(avail) ? '未知' : `${avail}MB`}`);
+  }
+}
+
+diskSnapshot('构建前');
+
+const freeMb = () => {
+  const df = spawnSync('df', ['-Pk', ROOT], { encoding: 'utf8' });
+  const columns = (df.stdout ?? '').split('\n')[1]?.trim().split(/\s+/) ?? [];
+  return columns.length >= 4 ? Math.floor(Number(columns[3]) / 1024) : Number.NaN;
+};
+
+const free = freeMb();
+if (!Number.isNaN(free) && free < BUILD_MIN_FREE_MB) {
+  fail([
+    `可用空间不足：${ROOT} 只剩 ${free}MB，低于构建下限 ${BUILD_MIN_FREE_MB}MB`,
+    '完整构建（debug + release）实测峰值约 11.4GB，其中构建阶段约需 7GB',
+    '请清理该文件系统，或把 job 定向到容量足够的 Runner',
+  ]);
+}
+if (!Number.isNaN(free) && free < BUILD_WARN_FREE_MB) {
+  console.warn(`警告：可用空间 ${free}MB 低于建议值 ${BUILD_WARN_FREE_MB}MB，构建可能在链接/打包阶段失败`);
+}
+
 const wrapper = join(ANDROID_DIR, process.platform === 'win32' ? 'gradlew.bat' : 'gradlew');
 if (!existsSync(wrapper)) {
   fail([`找不到 Gradle wrapper：${wrapper}`]);
@@ -150,7 +190,9 @@ if (result.error !== undefined) {
 }
 if ((result.status ?? 1) !== 0) {
   // 构建失败时不检查产物：Gradle 的报错已经说明了原因。
+  diskSnapshot('构建失败');
   process.exit(result.status ?? 1);
 }
 
+diskSnapshot('构建完成');
 assertBundlePacked(process.env['JAVA_HOME']);

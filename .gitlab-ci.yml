@@ -67,6 +67,11 @@ server:verify:
 app:verify:
   stage: verify
   image: $ANDROID_BUILDER_IMAGE
+  # 定向到历史上构建成功过的那台 Runner。注意这只是**调度假设**，不是修复：
+  # 两个 Runner 注册项的 system ID 相同，可能共用宿主机存储，空间瓶颈未必不同。
+  # 真正的判据是下面空间诊断输出的容量/inode，以及修复后的 main 流水线结果。
+  tags:
+    - unicom-docker
   # 冷启动要装 JDK/SDK（约 1.6GB）再跑一次四 ABI 构建；有缓存时 15 分钟内。
   timeout: 90 minutes
   cache:
@@ -92,6 +97,9 @@ app:verify:
   # 缓存反而让每个 job 多搬 2GB 以上。这里选择每次重装（约 4 分钟），
   # 换来「缓存未命中也会通过」的确定性。
   before_script:
+    # 先记录实际接单的 Runner 与宿主机，避免事后无法判断「这次是谁跑的」。
+    - echo "runner id=$CI_RUNNER_ID desc=$CI_RUNNER_DESCRIPTION tags=$CI_RUNNER_TAGS"
+    - echo "host=$(uname -n) kernel=$(uname -r)"
     # 先保证工具链与 Gradle 发行包到位（幂等：镜像自带完整工具链时直接跳过），
     # 再把它写进本 job 的环境。
     - bash ci/install-android-toolchain.sh
@@ -109,6 +117,8 @@ app:verify:
       - app/android/app/build/reports/
       - app/android/app/build/outputs/apk/debug/app-debug.apk
       - app/android/app/build/outputs/apk/release/app-release.apk
+      # 各阶段的空间诊断（容量/inode/占用），失败时也保留，便于复核 ENOSPC 归因。
+      - .disk-report.txt
 
 # ---------------------------------------------------------------- db
 

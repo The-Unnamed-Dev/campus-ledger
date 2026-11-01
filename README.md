@@ -131,7 +131,7 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实
 |---|---|---|
 | `npm run preflight:server` | server：`lint` + 全部单元测试（含迁移命令单测）+ `build`（内含 `tsc --noEmit`） | `server:verify` |
 | `npm run preflight:app` | 工具链回归测试 + app `lint` + Jest + `tsc --noEmit` + `test:config-build` + `test:api-http` + Android debug/release build（release 带 JS bundle） | `app:verify` |
-| `npm run preflight:db` | server：`test:migration`（对一台独占的 MySQL 8.4.11 跑真实迁移与恢复；实例来源见「前置」） | `db:migration-verify` |
+| `npm run preflight:db` | server：`test:migration`（对一台独占的 MySQL 8.4.11 跑真实迁移与恢复；实例来源见「前置」）+ `test:migration:lifecycle`（外部实例资源回收的正式回归，见下） | `db:migration-verify` |
 | `npm run preflight` | 以上三项全跑 | 全部 |
 
 按 `AGENTS.md` 第 6 节选择范围：只改后端代码跑 `preflight:server`；只改前端跑 `preflight:app`；改构建脚本、依赖清单或 CI 配置则全跑。
@@ -174,7 +174,29 @@ Android 工具链**不依赖任何镜像仓库**：`app:verify` 在 job 内执�
 
 该 job 的 `before_script` 先分辨失败层级：变量未展开、service 别名解析不到，都会直接报出原因，不会退化成迁移测试里的 `Access denied` 或 `ECONNREFUSED`。也不要在 job 内用 `docker run -p 127.0.0.1` 起实例——端口绑在宿主机回环上，job 容器从 `127.0.0.1` 连不到（已实测）。
 
+外部实例的资源回收由 `server/test/migration/external-lifecycle.test.mjs` 守护，用**独立连接**核对结果（不复用被测实例自己的连接）：自建库、迁移账号、运行时账号在 `dispose` 后必须消失；同前缀但不属于本任务的库与无关账号必须原样保留；建库成功但授权失败、账号删除失败、控制连接被中断这三种异常路径都必须让清理明确失败，而不是报成功。CI 复用 services 实例，本地没有 `MIGRATION_MYSQL_URL` 时自己起一台带归属标签的独占 Docker 实例。
+
+这套断言是补上上一轮的缺口：把 `createdUsers` 的删除循环临时停用后，原有的迁移套件仍然全绿，而本套件会直接报「账号未回收」。
+
 缓存只覆盖 npm 下载缓存与 Gradle 缓存，从不缓存 `node_modules`：缓存未命中只会变慢，安装与检查每次都真实执行。
+
+### 磁盘空间与 Runner 选择
+
+`app:verify` 要在 job 内装 JDK + SDK + Gradle 发行包再构建，对磁盘余量敏感。main 流水线 #143002 就是在这里报 `No space left on device`（`build-tools/36.0.0` 下载阶段）。
+
+安装脚本现在在每个阶段前后打印同一组指标，失败时再补一份现场：工作区、工具链目录、`GRADLE_USER_HOME`、`TMPDIR` 所在文件系统的**可用容量与 inode**，以及各目录占用。这些同时写入 `.disk-report.txt`，作为 artifact 保留一周，便于事后复核而不是只看到一句 ENOSPC。
+
+实测占用（Linux 容器、冷缓存、`assembleDebug + assembleRelease` 全跑）：
+
+| 阶段 | 占用 |
+|---|---|
+| 工具链安装峰值 | **3831 MB**（NDK 解压时最高；收尾 3016 MB，其中 JDK 319、SDK 2698、Gradle 包 132） |
+| 完整 job 峰值 | **约 11.4 GB** |
+| 结束后工作区 | 11.1 GB：`.gradle-home` 4347、`.android-toolchain` 3016、`app/android/app/build` 2621、`node_modules` 559、`.cxx` 528 |
+
+也就是说，跑完一个 `app:verify` 至少要有 **12 GB** 级余量；空间不足时**在开始下载前就失败**：`ANDROID_MIN_FREE_MB`（默认 4096，对应安装阶段）低于阈值会直接报出还差多少、是哪个文件系统，避免装到一半留下半成品 SDK。构建阶段另有兜底：`scripts/android-build.mjs` 在低于 2048MB 时失败、低于 6144MB 时告警，并在构建前后打印各目录可用容量。
+
+`app:verify` 通过 `tags: [unicom-docker]` 定向到历史上构建成功过的 Runner。**这只是调度假设，不是修复**：两个 Runner 注册项的 system ID 相同，可能共用宿主机存储，换过去未必避开瓶颈。job 开头会打印 `CI_RUNNER_ID` / `CI_RUNNER_DESCRIPTION` / `CI_RUNNER_TAGS` 与 `uname -n`，确保"这次到底是谁跑的"有据可查；真正的判据仍是空间诊断里的数字和修复后的 main 流水线结果。
 
 ### 失败实验（验收用）
 
