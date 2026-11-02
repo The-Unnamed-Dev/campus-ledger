@@ -95,6 +95,7 @@ US-xxx（引用《用户故事》编号与原文）
 ```markdown
 ## 关联 issue
 Closes #N（Epic: [EPIC-x]）
+<!-- 按根目录 AGENTS.md §3.3 选择关联方式；功能 issue 下的先行 Spec 或分批交付改用 Refs #N，并写明本批范围和剩余验收。 -->
 
 ## 改动说明
 做了什么、为什么这样做
@@ -110,13 +111,13 @@ Closes #N（Epic: [EPIC-x]）
 ## 7. 生命周期
 
 ```
-打开（分级完成）→ 认领（自派 assignee）→ 开发（feature 分支）→ MR → Owner 评审 → 合并自动关闭
+打开（分级完成）→ 认领（自派 assignee）→ 开发（feature 分支）→ MR → Owner 评审 → 合并（完成判定见下文）
                         │
                         └─ 阻塞 → 打 status:* 标签、移除 Priority、在 issue 中说明阻塞点
 ```
 
 1. **认领**：在 issue 下评论认领并指派 assignee；认领前检查同 `area` 是否有进行中的 MR。
-2. **完成**：MR 合并即 issue 完成。
+2. **完成**：先行契约、分批 MR 与最终交付 MR 的关联及关闭语义以根目录 `AGENTS.md` §3.3 为准；本文件不另设完成规则。
 3. **新需求**：不在任何 Epic 范围内的想法，先开提案 issue（`status:needs-decision`），Owner 决定是否纳入 Epic；不得直接开工。
 4. **关闭非合并途径**：废弃、重复的 issue 由 Owner 关闭并注明原因。
 
