@@ -190,6 +190,50 @@ export async function sessionChecks({ root, instance, check }) {
         (error) => error.code === 'AUTHENTICATION_FAILED');
     });
 
+    await run('已有旧快照时登出或禁用后，写事务使用当前锁定数据拒绝授权', async () => {
+      const isolationSetting = await instance.query(database, 'SELECT @@global.transaction_isolation AS isolationLevel');
+      assert.equal(isolationSetting[0].isolationLevel, 'REPEATABLE-READ', '默认隔离级别不是 REPEATABLE READ');
+      for (const isolation of ['default', 'RepeatableRead', 'ReadCommitted']) {
+        for (const action of ['logout', 'disable']) {
+          const user = await makeUser(), logged = await post(user.account);
+          assert.equal(logged.status, 200);
+          const token = logged.body.data.token, identity = await sessions.authenticate(token);
+          const options = { timeout: 10000, ...(isolation === 'default' ? {} : { isolationLevel: isolation }) };
+          await prisma.$transaction(async (tx) => {
+            // Ordinary read establishes the transaction snapshot before the security change.
+            assert.equal((await tx.user.findUniqueOrThrow({ where: { id: user.userId } })).enabled, true);
+            if (action === 'logout') {
+              assert.equal((await logout(token)).status, 200);
+            } else {
+              await prisma.user.update({ where: { id: user.userId }, data: {
+                enabled: false, securityVersion: { increment: 1 },
+              } });
+            }
+            assert.equal((await me(token)).status, 401);
+            // Prove that ordinary reads in this transaction still observe the old snapshot.
+            if (isolation !== 'ReadCommitted') {
+              if (action === 'logout') {
+                const stale = await tx.authSession.findUniqueOrThrow({ where: { id: identity.sessionId } });
+                assert.equal(stale.revokedAt, null);
+              } else {
+                const stale = await tx.user.findUniqueOrThrow({ where: { id: user.userId } });
+                assert.equal(stale.enabled, true);
+              }
+            }
+            let refused = false;
+            try {
+              await sessions.authorizeWrite(tx, identity);
+              await tx.user.update({ where: { id: user.userId }, data: { role: 'forbidden' } });
+            } catch (error) {
+              assert.equal(error.code, 'AUTHENTICATION_FAILED');
+              refused = true;
+            }
+            assert.equal(refused, true, `${isolation}/${action}: revoked session authorized`);
+          }, options);
+          assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: user.userId } })).role, 'user');
+        }
+      }
+    });
     await run('独立服务进程重启后会话有效且撤销后失效', async () => {
       const user = await makeUser(), logged = await post(user.account); assert.equal(logged.status, 200);
       const token = logged.body.data.token;

@@ -16,7 +16,7 @@ function fixture() {
   const user = { id: 'a'.repeat(32), account: 'student_7', enabled: true, securityVersion: 2, passwordHash: 'hash' };
   const row = { id: 'b'.repeat(32), userId: user.id, tokenHash: sha256(token), securityVersion: 2,
     revokedAt: null as Date | null, expiresAt: new Date(now.getTime() + 10000), lastUsedAt: now, user };
-  const db = { $queryRaw: jest.fn(async () => []), $executeRaw: jest.fn(async () => 1),
+  const db = { $queryRaw: jest.fn(async (query: TemplateStringsArray) => query.join('').includes('FROM users') ? [user] : [row]), $executeRaw: jest.fn(async () => 1),
     authSession: { findUnique: jest.fn(async () => row), update: jest.fn(async () => row),
       updateMany: jest.fn(async () => ({ count: 1 })), create: jest.fn(async () => row) },
     user: { findUnique: jest.fn(async () => user) },
@@ -54,6 +54,11 @@ describe('持久会话鉴权', () => {
   });
   it('业务写入使用事务内会话与用户重检', async () => {
     const f = fixture(); f.row.revokedAt = now;
+    await expect(f.service.authorizeWrite(f.db as unknown as AuthTransaction,
+      { userId: f.user.id, sessionId: f.row.id })).rejects.toMatchObject({ code: 'AUTHENTICATION_FAILED' });
+  });
+  it('会话归属与锁定读取的账号不一致时拒绝', async () => {
+    const f = fixture(); f.row.userId = 'f'.repeat(32);
     await expect(f.service.authorizeWrite(f.db as unknown as AuthTransaction,
       { userId: f.user.id, sessionId: f.row.id })).rejects.toMatchObject({ code: 'AUTHENTICATION_FAILED' });
   });

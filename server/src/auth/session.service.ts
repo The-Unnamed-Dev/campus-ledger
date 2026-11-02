@@ -85,28 +85,35 @@ export class SessionService {
     const result = await this.store.transaction(async (tx) => {
       const session = await tx.authSession.findUnique({ where: { tokenHash: sha256(token) } });
       if (!session) return null;
-      await tx.$queryRaw`SELECT id FROM users WHERE id = ${session.userId} FOR UPDATE`;
-      await tx.$queryRaw`SELECT id FROM auth_sessions WHERE id = ${session.id} FOR UPDATE`;
-      return this.checkLocked(tx, session.id, true);
+      return this.checkLocked(tx, { userId: session.userId, sessionId: session.id }, true);
     });
     if (!result) throw invalid();
     return result;
   }
 
-  async checkLocked(tx: AuthTransaction, sessionId: string, touch = false): Promise<Identity | null> {
-    const session = await tx.authSession.findUnique({ where: { id: sessionId }, include: { user: true } });
-    const now = this.clock();
-    if (!session || session.revokedAt || session.expiresAt <= now || session.lastUsedAt.getTime() + DAY <= now.getTime() ||
-      !session.user.enabled || session.securityVersion !== session.user.securityVersion) return null;
+  private async checkLocked(tx: AuthTransaction, identity: Identity, touch = false): Promise<Identity | null> {
+    // Locking reads return current rows even if the caller already created a REPEATABLE READ snapshot.
+    // Always acquire the user lock before the session lock, matching logout and credential changes.
+    const users = await tx.$queryRaw<Array<{ id: string; enabled: boolean | number | bigint; securityVersion: number }>>`
+      SELECT id, enabled, security_version AS securityVersion FROM users
+      WHERE id = ${identity.userId} FOR UPDATE`;
+    const sessions = await tx.$queryRaw<Array<{
+      id: string; userId: string; securityVersion: number;
+      expiresAt: Date; lastUsedAt: Date; revokedAt: Date | null;
+    }>>`
+      SELECT id, user_id AS userId, security_version AS securityVersion,
+        expires_at AS expiresAt, last_used_at AS lastUsedAt, revoked_at AS revokedAt
+      FROM auth_sessions WHERE id = ${identity.sessionId} FOR UPDATE`;
+    const user = users[0], session = sessions[0], now = this.clock();
+    if (!user || !session || session.userId !== user.id || Number(user.enabled) !== 1 ||
+      session.revokedAt || session.expiresAt <= now || session.lastUsedAt.getTime() + DAY <= now.getTime() ||
+      session.securityVersion !== user.securityVersion) return null;
     if (touch) await tx.authSession.update({ where: { id: session.id }, data: { lastUsedAt: now } });
-    return { userId: session.userId, sessionId: session.id };
+    return { userId: user.id, sessionId: session.id };
   }
 
   async authorizeWrite(tx: AuthTransaction, identity: Identity): Promise<void> {
-    await tx.$queryRaw`SELECT id FROM users WHERE id = ${identity.userId} FOR UPDATE`;
-    await tx.$queryRaw`SELECT id FROM auth_sessions WHERE id = ${identity.sessionId} FOR UPDATE`;
-    const current = await this.checkLocked(tx, identity.sessionId);
-    if (!current || current.userId !== identity.userId) throw invalid();
+    if (!await this.checkLocked(tx, identity)) throw invalid();
   }
 
   async logout(token: string): Promise<{ loggedOut: true }> {
