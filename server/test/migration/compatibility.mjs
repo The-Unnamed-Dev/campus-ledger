@@ -1,10 +1,10 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { randomBytes, createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import mariadb from 'mariadb';
 import { startInstance } from '../../scripts/db/instance.mjs';
@@ -22,6 +22,10 @@ const previous = new Map(['NODE_ENV', 'PORT', 'DATABASE_URL'].map((name) => [nam
 try {
   if (!process.argv[2]) throw new Error('必须提供由旧 main 构建的目录（含 dist 与 node_modules）');
   const baseline = resolve(process.argv[2]);
+  // 旧模块、HTTP 适配器和异常必须共享旧目录的 NestJS 类型身份；独立 npm ci 不能混用当前依赖。
+  await access(resolve(baseline, 'node_modules/@nestjs/testing/package.json'));
+  const baselineRequire = createRequire(resolve(baseline, 'package.json'));
+  const { Test } = await import(pathToFileURL(baselineRequire.resolve('@nestjs/testing')).href);
   const artifact = await readFile(resolve(baseline, 'dist/app.module.js'), 'utf8');
   assert.ok(!artifact.includes('AuthModule'), '应使用账号实现前的真实骨架');
   const { AppModule } = await import(pathToFileURL(resolve(baseline, 'dist/app.module.js')).href);

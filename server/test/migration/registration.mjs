@@ -252,6 +252,56 @@ export async function registrationChecks({ root, instance, check }) {
       await app.close(); await open({ authConfig: { ...rotated, keys: new Map([['v2', rotated.keys.get('v2')]]) } });
       assert.equal((await post('registration-challenges', form('other_user', 'other@example.com'))).status, 503);
     });
+    await run('紧急撤钥按持久化期限恢复，新注册可用且旧请求和秘密不复活', async () => {
+      const sendKey = key(), registerKey = key();
+      const registered = await prepare(form(), sendKey);
+      assert.equal((await post('register', registered, registerKey)).status, 201);
+      const pending = await prepare(form('pending_user', 'pending@example.com'));
+      const snapshot = async () => JSON.stringify({
+        users: await prisma.user.findMany({ orderBy: { id: 'asc' } }),
+        challenges: await prisma.authChallenge.findMany({ orderBy: { id: 'asc' } }),
+        requests: await prisma.authRequest.findMany({ orderBy: { id: 'asc' } }),
+        buckets: await prisma.authRateBucket.findMany({ orderBy: { id: 'asc' } }),
+        events: await prisma.authRateEvent.findMany({ orderBy: { id: 'asc' } }),
+        versions: await prisma.authKeyVersion.findMany({ orderBy: { id: 'asc' } }),
+      });
+      // 对应恢复手册：停止旧实例后读取数据库登记期限，不缩短期限或删除预算换取可用。
+      // 原生驱动默认按宿主机时区解释 DATETIME；显式返回 UTC 字符串，避免本地 +08 改变边界。
+      const deadline = (await instance.query(database,
+        "SELECT DATE_FORMAT(MAX(retain_until), '%Y-%m-%dT%H:%i:%s.%fZ') AS resume_after_utc FROM auth_key_versions"))[0].resume_after_utc;
+      const recovery = new Date(deadline);
+      assert.ok(Number.isFinite(recovery.getTime()));
+      const before = await snapshot();
+      const replacement = { mode: 'test', activeKeyId: 'v2', keys: new Map([['v2', randomBytes(32)]]) };
+      await app.close(); await open({ authConfig: replacement });
+      const fresh = form('recovered_user', 'recovered@example.com');
+      for (const tick of [now + 300001, recovery.getTime() - 1]) {
+        now = tick;
+        assert.equal((await post('registration-challenges', fresh)).status, 503);
+        assert.equal((await post('register', pending)).status, 503);
+        assert.ok(await snapshot() === before, '提前恢复改变了既有用户、授权或预算');
+      }
+      now = recovery.getTime();
+      await app.close(); await open({ authConfig: replacement });
+      const response = await post('registration-challenges', fresh);
+      assert.equal(response.status, 202);
+      const message = inbox.take(response.body.data.challengeId);
+      assert.ok(message);
+      assert.equal((await post('register', { ...fresh, challengeId: message.challengeId, code: message.code })).status, 201);
+      assert.equal((await post('registration-challenges', form(), sendKey)).status, 400);
+      assert.equal((await post('register', registered, registerKey)).status, 400);
+      assert.equal((await post('register', pending)).status, 400);
+      assert.equal((await post('register', registered)).status, 400);
+      assert.equal(await prisma.user.count(), 2);
+      assert.equal((await prisma.authChallenge.findUniqueOrThrow({ where: { id: registered.challengeId } })).state, 'consumed');
+      assert.ok((await prisma.authChallenge.findUniqueOrThrow({ where: { id: pending.challengeId } })).expiresAt.getTime() <= now);
+      assert.equal(await prisma.authRateEvent.count({ where: { bucket: { keyId: 'v1' }, kind: 'request' } }), 3);
+      assert.equal(await prisma.authRateEvent.count({ where: { bucket: { keyId: 'v1' }, kind: 'send' } }), 2);
+      assert.equal(await prisma.authRateEvent.count({ where: { bucket: { keyId: 'v1' }, kind: 'verify' } }), 1);
+      assert.ok((await prisma.authRequest.findMany({ where: { keyId: 'v1' } })).every((row) => row.expiresAt.getTime() <= now));
+      assert.equal((await request(app.getHttpServer()).get('/healthz')).status, 200);
+      assert.equal((await request(app.getHttpServer()).get('/readyz')).status, 200);
+    });
     await run('同名密钥被替换不能静默重置验证和限流', async () => {
       const input = await prepare();
       await app.close(); await open({ authConfig: { ...config, keys: new Map([['v1', randomBytes(32)]]) } });
