@@ -6,7 +6,9 @@ import net from 'node:net';
 import { lookup } from 'node:dns/promises';
 import mariadb from 'mariadb';
 import { startInstance } from '../../scripts/db/instance.mjs';
-import { migrate, command, sanitize, lockKey } from '../../scripts/db/command.mjs';
+import { migrate, command, sanitize, lockKey, modelCovered } from '../../scripts/db/command.mjs';
+import { registrationChecks } from './registration.mjs';
+import { accountFailureChecks } from './account-failures.mjs';
 
 /**
  * 取「同一实例的另一个可达地址」，用于验证别名不能绕过影子库身份校验。
@@ -161,13 +163,37 @@ try {
       assert.equal(result.code, 124); assert.ok(result.timedOut); assert.ok(Date.now() - start < 7500);
     } finally { for (const socket of sockets) socket.destroy(); await new Promise((r) => blackhole.close(r)); }
   });
-  await check('主 schema 与主迁移目录没有业务表', async () => {
+  await check('首迁移拒绝非受管非空库，既有数据不被删除或自动 baseline', async () => {
+    const unmanaged = await instance.createDatabase();
+    await instance.query(unmanaged, 'CREATE TABLE unmanaged_probe(id INT PRIMARY KEY, value VARCHAR(100)) ENGINE=InnoDB');
+    await instance.query(unmanaged, 'INSERT INTO unmanaged_probe VALUES (1, ?)', ['不可自动覆盖的人工数据']);
+    const result = await migrate({ root, env: { ...env, DATABASE_URL: instance.url(unmanaged) } });
+    assert.notEqual(result.code, 0); assert.ok(result.output.includes('P3005'));
+    assert.equal((await instance.query(unmanaged, 'SELECT value FROM unmanaged_probe'))[0].value, '不可自动覆盖的人工数据');
+    assert.equal((await instance.query(unmanaged, "SHOW TABLES LIKE 'users'")).length, 0);
+  });
+  await check('首批业务迁移与模型一致，带数据重复 deploy 保留历史', async () => {
     const empty = await instance.createDatabase();
-    const result = await migrate({ root, env: { ...env, DATABASE_URL: instance.url(empty) } });
-    assert.equal(result.code, 0);
+    const shadow = await instance.createDatabase();
+    const businessEnv = { ...env, DATABASE_URL: instance.url(empty), SHADOW_DATABASE_URL: instance.url(shadow) };
+    const result = await migrate({ root, env: businessEnv });
+    assert.equal(result.code, 0, result.output);
+    await instance.query(empty, 'CREATE TABLE existing_probe(id INT PRIMARY KEY, value VARCHAR(100)) ENGINE=InnoDB');
+    await instance.query(empty, 'INSERT INTO existing_probe VALUES (1, ?)', ['已有人工中文数据']);
     const tables = await instance.query(empty, 'SHOW TABLES');
-    assert.ok(tables.every((row) => Object.values(row)[0] === '_prisma_migrations'));
-    assert.ok(!(await readFile(resolve(root, 'prisma/schema.prisma'), 'utf8')).match(/^model\s/m));
+    const schema = await readFile(resolve(root, 'prisma/schema.prisma'), 'utf8');
+    const expected = [...schema.matchAll(/@@map\("([a-z_]+)"\)/g)].map((match) => match[1]);
+    assert.ok(expected.length > 0); assert.match(schema, /model User\s*\{/);
+    for (const table of expected) assert.ok(tables.some((row) => Object.values(row)[0] === table));
+    assert.equal((await modelCovered({ root, env: businessEnv, timeout: 60000 })).code, 0);
+    const before = JSON.stringify(await instance.query(empty, 'SELECT migration_name, checksum, finished_at FROM _prisma_migrations'));
+    assert.equal((await migrate({ root, env: businessEnv })).code, 0);
+    assert.equal(JSON.stringify(await instance.query(empty, 'SELECT migration_name, checksum, finished_at FROM _prisma_migrations')), before);
+    assert.equal((await instance.query(empty, 'SELECT value FROM existing_probe WHERE id=1'))[0].value, '已有人工中文数据');
+    for (const table of expected) {
+      const metadata = await instance.query(empty, 'SELECT TABLE_COLLATION AS collation FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?', [empty, table]);
+      assert.equal(metadata[0].collation, 'utf8mb4_bin');
+    }
   });
   await check('慢迁移期间独占锁持续持有，第二个执行者失败', async () => {
     const concurrent = join(scratch, 'concurrent');
@@ -280,7 +306,17 @@ try {
       console.log('PASS 真实 CLI 数据错误隐藏人工私密值；运行时 INSERT/UPDATE/DELETE 历史被拒绝，失败历史仍阻止部署');
     } finally { await runtime.end(); }
   });
-  console.log(`RESULT ${passed.length}/${passed.length} 迁移集成检查通过`);
+  await accountFailureChecks({ root, base, instance, check });
+  await check('独立数据库检查入口编译真实注册服务，不依赖其他 CI job 产物', async () => {
+    const generate = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'), 'generate', '--config', 'prisma.config.ts'],
+      { cwd: root, env, timeout: 60000, secrets: [env.DATABASE_URL, instance.password, instance.user] });
+    assert.equal(generate.code, 0, 'Prisma 生成失败');
+    const build = await command(process.execPath, [resolve(root, 'node_modules/@nestjs/cli/bin/nest.js'), 'build'],
+      { cwd: root, env, timeout: 60000, secrets: [env.DATABASE_URL, instance.password, instance.user] });
+    assert.equal(build.code, 0, '服务编译失败');
+  });
+  await registrationChecks({ root, instance, check });
+  console.log(`RESULT ${passed.length}/${passed.length} 迁移与注册集成检查通过`);
 } catch (error) {
   console.error(`FAIL ${active}；测试未通过（不输出原始驱动异常或凭据）`);
   console.error(sanitize(error.message, [instance?.password, instance?.user]));

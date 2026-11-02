@@ -6,6 +6,7 @@ import { redactSensitive } from '../logging/redact.js';
 
 interface HttpResponseLike {
   status(code: number): { json(body: unknown): void };
+  setHeader?(name: string, value: string): unknown;
 }
 
 interface StructuredPayload {
@@ -20,6 +21,11 @@ const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.NOT_FOUND,
   ErrorCode.HTTP_ERROR,
   ErrorCode.NOT_READY,
+  ErrorCode.CHALLENGE_INVALID,
+  ErrorCode.REGISTRATION_UNAVAILABLE,
+  ErrorCode.IDEMPOTENCY_CONFLICT,
+  ErrorCode.REQUEST_IN_PROGRESS,
+  ErrorCode.RATE_LIMITED,
 ]);
 
 /**
@@ -79,6 +85,13 @@ export class AllExceptionsFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const response = host.switchToHttp().getResponse<HttpResponseLike>();
     const { status, body } = toErrorResponse(exception);
+    if (body.error.code === ErrorCode.RATE_LIMITED || body.error.code === ErrorCode.REQUEST_IN_PROGRESS) {
+      const details = body.error.details as { retryAfterSeconds?: unknown } | undefined;
+      const seconds = details?.retryAfterSeconds;
+      if (typeof seconds === 'number' && Number.isInteger(seconds) && seconds > 0 && seconds <= 86400) {
+        response.setHeader?.('Retry-After', String(seconds));
+      }
+    }
 
     if (status >= 500) {
       if (exception instanceof NotReadyException) {

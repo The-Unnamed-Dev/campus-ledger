@@ -1,5 +1,4 @@
-// Prisma 7 的 schema：本 issue 只建立最小骨架，不定义任何业务模型。
-// 业务表由后续 issue 按 docs/specs/spec_01_数据库迁移与恢复.md 的约定新增迁移。
+// #33：账号基础模型；认证行为遵循 Spec 02，迁移与恢复遵循 Spec 01。
 // 连接串不写在这里——由 prisma.config.ts 从环境变量注入。
 
 generator client {
@@ -9,4 +8,146 @@ generator client {
 
 datasource db {
   provider = "mysql"
+}
+
+enum ContactType {
+  phone
+  email
+}
+
+enum ChallengePurpose {
+  registration
+  password_reset
+}
+
+enum ChallengeState {
+  pending
+  active
+  consumed
+  superseded
+  failed
+  locked
+}
+
+enum RequestState {
+  pending
+  succeeded
+  failed
+}
+
+model User {
+  id              String          @id @db.Char(32)
+  account         String          @unique @db.VarChar(32)
+  passwordHash    String          @map("password_hash") @db.VarChar(256)
+  role            String          @default("user") @db.VarChar(16)
+  enabled         Boolean         @default(true)
+  securityVersion Int             @default(0) @map("security_version")
+  createdAt       DateTime        @default(now()) @map("created_at") @db.DateTime(3)
+  contacts        UserContact[]
+  sessions        AuthSession[]
+  challenges      AuthChallenge[]
+  requests        AuthRequest[]
+
+  @@map("users")
+}
+
+model UserContact {
+  id         String      @id @db.Char(32)
+  userId     String      @map("user_id") @db.Char(32)
+  type       ContactType
+  contact    String      @db.VarChar(254)
+  verifiedAt DateTime    @map("verified_at") @db.DateTime(3)
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([type, contact])
+  @@unique([userId, type])
+  @@map("user_contacts")
+}
+
+model AuthSession {
+  id              String    @id @db.Char(32)
+  userId          String    @map("user_id") @db.Char(32)
+  tokenHash       String    @unique @map("token_hash") @db.Char(64)
+  securityVersion Int       @map("security_version")
+  loginRequestId  String?   @unique @map("login_request_id") @db.Char(32)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.DateTime(3)
+  expiresAt       DateTime  @map("expires_at") @db.DateTime(3)
+  lastUsedAt      DateTime  @map("last_used_at") @db.DateTime(3)
+  revokedAt       DateTime? @map("revoked_at") @db.DateTime(3)
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@map("auth_sessions")
+}
+
+model AuthChallenge {
+  id                 String           @id @db.Char(32)
+  purpose            ChallengePurpose
+  account            String           @db.VarChar(32)
+  contactType        ContactType      @map("contact_type")
+  contact            String           @db.VarChar(254)
+  keyId              String           @map("key_id") @db.VarChar(32)
+  secretDigest       String           @map("secret_digest") @db.Char(64)
+  state              ChallengeState   @default(pending)
+  failedAttempts     Int              @default(0) @map("failed_attempts")
+  createdAt          DateTime         @map("created_at") @db.DateTime(3)
+  expiresAt          DateTime         @map("expires_at") @db.DateTime(3)
+  activationDeadline DateTime         @map("activation_deadline") @db.DateTime(3)
+  consumedAt         DateTime?        @map("consumed_at") @db.DateTime(3)
+  userId             String?          @map("user_id") @db.Char(32)
+  user               User?            @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([contactType, contact, purpose, state])
+  @@index([expiresAt])
+  @@map("auth_challenges")
+}
+
+model AuthRequest {
+  id          String       @id @db.Char(32)
+  keyHash     String       @unique @map("key_hash") @db.Char(64)
+  operation   String       @db.VarChar(32)
+  keyId       String       @map("key_id") @db.VarChar(32)
+  fingerprint String       @db.Char(64)
+  state       RequestState @default(pending)
+  ownerToken  String       @map("owner_token") @db.Char(32)
+  leaseUntil  DateTime     @map("lease_until") @db.DateTime(3)
+  statusCode  Int?         @map("status_code")
+  resultCode  String?      @map("result_code") @db.VarChar(40)
+  result      Json?
+  challengeId String?      @map("challenge_id") @db.Char(32)
+  userId      String?      @map("user_id") @db.Char(32)
+  createdAt   DateTime     @map("created_at") @db.DateTime(3)
+  expiresAt   DateTime     @map("expires_at") @db.DateTime(3)
+  user        User?        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, operation, keyHash])
+  @@index([expiresAt])
+  @@map("auth_requests")
+}
+
+model AuthKeyVersion {
+  id          String   @id @db.VarChar(32)
+  fingerprint String   @db.Char(64)
+  retainUntil DateTime @map("retain_until") @db.DateTime(3)
+
+  @@map("auth_key_versions")
+}
+
+model AuthRateBucket {
+  id     String          @id @db.Char(64)
+  keyId  String          @map("key_id") @db.VarChar(32)
+  events AuthRateEvent[]
+
+  @@map("auth_rate_buckets")
+}
+
+model AuthRateEvent {
+  id        String         @id @db.Char(32)
+  bucketId  String         @map("bucket_id") @db.Char(64)
+  kind      String         @db.VarChar(16)
+  createdAt DateTime       @map("created_at") @db.DateTime(3)
+  bucket    AuthRateBucket @relation(fields: [bucketId], references: [id], onDelete: Cascade)
+
+  @@index([bucketId, kind, createdAt])
+  @@map("auth_rate_events")
 }

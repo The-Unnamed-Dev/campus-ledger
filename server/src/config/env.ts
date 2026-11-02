@@ -8,6 +8,8 @@
  * （spec_01 第 6.1 节）：零值、负数、非法值一律拒绝，避免「无限等待」。
  */
 
+import { createPublicKey } from 'node:crypto';
+
 export type NodeEnv = 'development' | 'test' | 'production';
 
 /** 从 DATABASE_URL 解析出的连接参数，连同显式超时与池大小。 */
@@ -28,6 +30,8 @@ export interface DatabaseSettings {
    * 因此只能用 socketTimeout。服务端不收包、不响应时，它到期即断开该连接。
    */
   readonly socketTimeoutMs: number;
+  /** 从可信运维通道取得的 MySQL RSA 公钥；不允许在线自动拉取。 */
+  readonly authRsaPublicKey?: string;
   /**
    * 连接池已被占满时，请求等待可用连接的上限。
    *
@@ -83,6 +87,16 @@ interface ParsedDatabase {
 
 export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
   const issues: string[] = [];
+  let authRsaPublicKey: string | undefined;
+  const rawPublicKey = source['DB_AUTH_RSA_PUBLIC_KEY'];
+  if (rawPublicKey !== undefined) {
+    try {
+      if (rawPublicKey.length > 8192 || !/^-----BEGIN (?:RSA )?PUBLIC KEY-----/.test(rawPublicKey.trim())) throw new Error();
+      const publicKey = createPublicKey(rawPublicKey.replace(/\\n/g, '\n'));
+      if (publicKey.asymmetricKeyType !== 'rsa' || (publicKey.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) throw new Error();
+      authRsaPublicKey = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    } catch { issues.push('DB_AUTH_RSA_PUBLIC_KEY 必须是至少 2048 位的合法 RSA 公钥 PEM'); }
+  }
 
   const rawNodeEnv = source['NODE_ENV'];
   if (rawNodeEnv === undefined || rawNodeEnv.trim() === '') {
@@ -161,6 +175,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       acquireTimeoutMs,
       poolSize,
       socketTimeoutMs,
+      ...(authRsaPublicKey === undefined ? {} : { authRsaPublicKey }),
     },
   };
 }

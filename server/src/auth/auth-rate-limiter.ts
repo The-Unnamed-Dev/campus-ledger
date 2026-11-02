@@ -1,0 +1,85 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
+import { AuthKeys } from './auth-config.js';
+import { AUTH_CLOCK, AuthProblem, unavailable, type AuthClock } from './auth-error.js';
+import { AuthStore, type AuthTransaction } from './auth-store.js';
+
+export const authId = (): string => randomBytes(16).toString('hex');
+export const RECEIPT_MS = 24 * 60 * 60 * 1000;
+
+@Injectable()
+export class AuthRateLimiter {
+  constructor(private readonly store: AuthStore, private readonly keys: AuthKeys,
+    @Inject(AUTH_CLOCK) private readonly clock: AuthClock) {}
+
+  async source(ip: string): Promise<void> {
+    await this.store.transaction(async (tx) => {
+      const now = this.clock();
+      await this.checkKeyRing(tx, now);
+      const buckets = await this.lockSubject(tx, 'source', [ip]);
+      await this.take(tx, buckets, 'request', now, 60, 15 * 60 * 1000);
+    });
+  }
+
+  private async checkKeyRing(tx: AuthTransaction, now: Date): Promise<void> {
+    const active = this.keys.config.activeKeyId;
+    const fingerprint = this.keys.keyFingerprint(active);
+    // 每个版本的公开指纹防止同名换钥；保留期防止删掉旧版本后重置限流/回执保护。
+    await tx.$executeRaw`INSERT INTO auth_key_versions (id, fingerprint, retain_until)
+      VALUES (${active}, ${fingerprint}, ${new Date(now.getTime() + RECEIPT_MS)})
+      ON DUPLICATE KEY UPDATE id = id`;
+    const required = await tx.authKeyVersion.findMany({ where: { retainUntil: { gt: now } } });
+    for (const version of required) {
+      if (!this.keys.config.keys.has(version.id) || this.keys.keyFingerprint(version.id) !== version.fingerprint) throw unavailable();
+    }
+    const existing = await tx.authKeyVersion.findUniqueOrThrow({ where: { id: active } });
+    if (existing.fingerprint !== fingerprint) throw unavailable();
+    await tx.authKeyVersion.update({ where: { id: active }, data: {
+      retainUntil: new Date(Math.max(existing.retainUntil.getTime(), now.getTime() + RECEIPT_MS)),
+    } });
+  }
+
+  async lockTarget(tx: AuthTransaction, type: string, contact: string): Promise<string[]> {
+    return this.lockSubject(tx, 'target', [type, contact]);
+  }
+
+  private async lockSubject(tx: AuthTransaction, scope: string, identity: string[]): Promise<string[]> {
+    const buckets = [...this.keys.config.keys.keys()].map((keyId) => ({
+      keyId, id: this.keys.digest(keyId, 'rate', [scope, ...identity]),
+    })).sort((a, b) => a.id.localeCompare(b.id));
+    for (const bucket of buckets) {
+      // 此无副作用更新同时取得行锁；所有请求用同一顺序，包含轮换中的旧版本。
+      await tx.$executeRaw`INSERT INTO auth_rate_buckets (id, key_id) VALUES (${bucket.id}, ${bucket.keyId})
+        ON DUPLICATE KEY UPDATE id = id`;
+    }
+    return buckets.map((bucket) => bucket.id);
+  }
+
+  async send(tx: AuthTransaction, buckets: string[], now: Date): Promise<void> {
+    const last = await tx.authRateEvent.findFirst({ where: { bucketId: { in: buckets }, kind: 'send' },
+      orderBy: { createdAt: 'desc' } });
+    if (last && last.createdAt.getTime() + 60000 > now.getTime()) {
+      throw new AuthProblem('RATE_LIMITED', Math.ceil((last.createdAt.getTime() + 60000 - now.getTime()) / 1000));
+    }
+    await this.take(tx, buckets, 'send', now, 5, 60 * 60 * 1000);
+  }
+
+  async verify(tx: AuthTransaction, buckets: string[], now: Date): Promise<void> {
+    await this.take(tx, buckets, 'verify', now, 10, 15 * 60 * 1000);
+  }
+
+  private async take(tx: AuthTransaction, buckets: string[], kind: string, now: Date, limit: number, window: number): Promise<void> {
+    const events = await tx.authRateEvent.findMany({
+      where: { bucketId: { in: buckets }, kind, createdAt: { gt: new Date(now.getTime() - window) } },
+      orderBy: { createdAt: 'asc' }, take: limit,
+    });
+    if (events.length >= limit) {
+      throw new AuthProblem('RATE_LIMITED', Math.max(1, Math.ceil((events[0]!.createdAt.getTime() + window - now.getTime()) / 1000)));
+    }
+    // 只在活动桶记一次事件；读取时合并旧版本，不能复制事件造成翻倍。
+    const bucket = await tx.authRateBucket.findFirstOrThrow({
+      where: { id: { in: buckets }, keyId: this.keys.config.activeKeyId },
+    });
+    await tx.authRateEvent.create({ data: { id: authId(), bucketId: bucket.id, kind, createdAt: now } });
+  }
+}
