@@ -47,15 +47,21 @@ export class AuthRateLimiter {
     return this.lockSubject(tx, 'account', [account]);
   }
 
-  async reserveLogin(tx: AuthTransaction, buckets: string[], now: Date): Promise<string> {
+  async reserveLogin(tx: AuthTransaction, buckets: string[], now: Date, requestId: string): Promise<string> {
+    // A pending request owns one reservation across lease takeovers, including unknown commit outcomes.
+    const existing = await tx.authRateEvent.findUnique({ where: { id: requestId } });
+    if (existing) {
+      if (existing.kind !== 'login_fail' || !buckets.includes(existing.bucketId)) throw unavailable();
+      if (existing.createdAt.getTime() + 900000 > now.getTime()) return existing.id;
+      await tx.authRateEvent.delete({ where: { id: requestId } });
+    }
     const events = await tx.authRateEvent.findMany({ where: { bucketId: { in: buckets }, kind: 'login_fail',
       createdAt: { gt: new Date(now.getTime() - 900000) } }, orderBy: { createdAt: 'asc' }, take: 5 });
     if (events.length >= 5) throw new AuthProblem('RATE_LIMITED', Math.max(1,
       Math.ceil((events[0]!.createdAt.getTime() + 900000 - now.getTime()) / 1000)));
     const bucket = await tx.authRateBucket.findFirstOrThrow({ where: { id: { in: buckets }, keyId: this.keys.config.activeKeyId } });
-    const id = authId();
-    await tx.authRateEvent.create({ data: { id, bucketId: bucket.id, kind: 'login_fail', createdAt: now } });
-    return id;
+    await tx.authRateEvent.create({ data: { id: requestId, bucketId: bucket.id, kind: 'login_fail', createdAt: now } });
+    return requestId;
   }
 
   private async lockSubject(tx: AuthTransaction, scope: string, identity: string[]): Promise<string[]> {

@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { AuthKeys, equalDigest, sha256 } from './auth-config.js';
 import { AUTH_CLOCK, AuthProblem, type AuthClock } from './auth-error.js';
 import { authId, AuthRateLimiter, RECEIPT_MS } from './auth-rate-limiter.js';
-import { AuthStore, type AuthTransaction } from './auth-store.js';
+import { AuthDatabaseFailure, AuthStore, type AuthTransaction } from './auth-store.js';
 import { PasswordHasher } from './password-hasher.js';
 
 const DUMMY_HASH = `scrypt$1$131072$8$1$${'0'.repeat(32)}$${'0'.repeat(128)}`;
@@ -35,7 +35,7 @@ export class SessionService {
       if (row.state === 'pending' && row.ownerToken !== owner && row.leaseUntil > now)
         throw new AuthProblem('REQUEST_IN_PROGRESS', 1);
       const buckets = await this.rates.lockAccount(tx, account);
-      const eventId = await this.rates.reserveLogin(tx, buckets, now);
+      const eventId = await this.rates.reserveLogin(tx, buckets, now, row.id);
       await tx.authRequest.update({ where: { id: row.id }, data: { state: 'pending', ownerToken: owner,
         leaseUntil: new Date(now.getTime() + 30000) } });
       await tx.$executeRaw`UPDATE auth_key_versions SET retain_until = GREATEST(retain_until, ${row.expiresAt}) WHERE id = ${row.keyId}`;
@@ -49,34 +49,50 @@ export class SessionService {
     } catch (error) {
       // 派生容量或依赖故障不是密码失败；释放本次预算并允许原请求接管重试。
       await this.store.transaction(async (tx) => {
-        await tx.authRequest.updateMany({ where: {
+        const released = await tx.authRequest.updateMany({ where: {
           id: prepared.requestId, state: 'pending', ownerToken: prepared.owner,
         }, data: { leaseUntil: this.clock() } });
-        await tx.authRateEvent.deleteMany({ where: { id: prepared.eventId } });
+        if (released.count === 1) await tx.authRateEvent.deleteMany({ where: { id: prepared.eventId } });
       });
       throw error;
     }
     const token = randomBytes(32).toString('base64url');
-    const result = await this.store.transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM auth_requests WHERE id = ${prepared.requestId} FOR UPDATE`;
-      const request = await tx.authRequest.findUniqueOrThrow({ where: { id: prepared.requestId } });
-      if (request.state !== 'pending' || request.ownerToken !== prepared.owner) throw new AuthProblem('REQUEST_IN_PROGRESS', 1);
-      const snapshot = prepared.user;
-      if (snapshot) await tx.$queryRaw`SELECT id FROM users WHERE id = ${snapshot.id} FOR UPDATE`;
-      const current = snapshot ? await tx.user.findUnique({ where: { id: snapshot.id } }) : null;
-      if (!matches || !snapshot?.enabled || !current?.enabled || current.securityVersion !== snapshot.securityVersion ||
-        current.passwordHash !== snapshot.passwordHash) {
-        await tx.authRequest.update({ where: { id: request.id }, data: { state: 'failed', resultCode: 'AUTHENTICATION_FAILED', statusCode: 401 } });
-        return null;
+    let result: { token: string; expiresAt: string } | null;
+    try {
+      result = await this.store.transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM auth_requests WHERE id = ${prepared.requestId} FOR UPDATE`;
+        const request = await tx.authRequest.findUniqueOrThrow({ where: { id: prepared.requestId } });
+        if (request.state !== 'pending' || request.ownerToken !== prepared.owner) throw new AuthProblem('REQUEST_IN_PROGRESS', 1);
+        const snapshot = prepared.user;
+        if (snapshot) await tx.$queryRaw`SELECT id FROM users WHERE id = ${snapshot.id} FOR UPDATE`;
+        const current = snapshot ? await tx.user.findUnique({ where: { id: snapshot.id } }) : null;
+        if (!matches || !snapshot?.enabled || !current?.enabled || current.securityVersion !== snapshot.securityVersion ||
+          current.passwordHash !== snapshot.passwordHash) {
+          await tx.authRequest.update({ where: { id: request.id }, data: { state: 'failed', resultCode: 'AUTHENTICATION_FAILED', statusCode: 401 } });
+          return null;
+        }
+        const now = this.clock(), expiresAt = new Date(now.getTime() + 7 * DAY);
+        await tx.authSession.updateMany({ where: { loginRequestId: request.id }, data: { revokedAt: now, loginRequestId: null } });
+        await tx.authSession.create({ data: { id: authId(), userId: snapshot.id, tokenHash: sha256(token),
+          securityVersion: snapshot.securityVersion, loginRequestId: request.id, createdAt: now, lastUsedAt: now, expiresAt } });
+        await tx.authRateEvent.deleteMany({ where: { id: prepared.eventId } });
+        await tx.authRequest.update({ where: { id: request.id }, data: { state: 'succeeded', userId: snapshot.id, statusCode: 200 } });
+        return { token, expiresAt: expiresAt.toISOString() };
+      });
+    } catch (error) {
+      if (error instanceof AuthDatabaseFailure) {
+        try {
+          // This conditional update waits for the issuance transaction's row lock: pending means it did not commit.
+          await this.store.transaction(async (tx) => {
+            const released = await tx.authRequest.updateMany({ where: {
+              id: prepared.requestId, state: 'pending', ownerToken: prepared.owner,
+            }, data: { leaseUntil: this.clock() } });
+            if (released.count === 1) await tx.authRateEvent.deleteMany({ where: { id: prepared.eventId } });
+          });
+        } catch { /* Outcome is still unknown: retain the reservation and return the original 503. */ }
       }
-      const now = this.clock(), expiresAt = new Date(now.getTime() + 7 * DAY);
-      await tx.authSession.updateMany({ where: { loginRequestId: request.id }, data: { revokedAt: now, loginRequestId: null } });
-      await tx.authSession.create({ data: { id: authId(), userId: snapshot.id, tokenHash: sha256(token),
-        securityVersion: snapshot.securityVersion, loginRequestId: request.id, createdAt: now, lastUsedAt: now, expiresAt } });
-      await tx.authRateEvent.deleteMany({ where: { id: prepared.eventId } });
-      await tx.authRequest.update({ where: { id: request.id }, data: { state: 'succeeded', userId: snapshot.id, statusCode: 200 } });
-      return { token, expiresAt: expiresAt.toISOString() };
-    });
+      throw error;
+    }
     if (!result) throw invalid();
     return result;
   }

@@ -127,6 +127,13 @@ describe('登录验密与签发边界', () => {
     }));
     expect(f.db.authSession.create).not.toHaveBeenCalled();
   });
+  it('派生故障时已被其他执行者接管，不删除其预留预算', async () => {
+    const f = loginFixture(); f.verify.mockRejectedValue(new AuthProblem('SERVICE_UNAVAILABLE'));
+    f.db.authRequest.updateMany.mockResolvedValue({ count: 0 });
+    await expect(f.service.login('student_7', 'valid password', 'k'.repeat(32)))
+      .rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(f.db.authRateEvent.deleteMany).not.toHaveBeenCalled();
+  });
   it('未知账号仍执行同成本虚拟验密，禁用账号也不跳过验密', async () => {
     const unknown = loginFixture();
     unknown.db.user.findUnique.mockImplementation(async () => null as unknown as typeof unknown.user);
