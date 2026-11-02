@@ -43,6 +43,21 @@ export class AuthRateLimiter {
     return this.lockSubject(tx, 'target', [type, contact]);
   }
 
+  async lockAccount(tx: AuthTransaction, account: string): Promise<string[]> {
+    return this.lockSubject(tx, 'account', [account]);
+  }
+
+  async reserveLogin(tx: AuthTransaction, buckets: string[], now: Date): Promise<string> {
+    const events = await tx.authRateEvent.findMany({ where: { bucketId: { in: buckets }, kind: 'login_fail',
+      createdAt: { gt: new Date(now.getTime() - 900000) } }, orderBy: { createdAt: 'asc' }, take: 5 });
+    if (events.length >= 5) throw new AuthProblem('RATE_LIMITED', Math.max(1,
+      Math.ceil((events[0]!.createdAt.getTime() + 900000 - now.getTime()) / 1000)));
+    const bucket = await tx.authRateBucket.findFirstOrThrow({ where: { id: { in: buckets }, keyId: this.keys.config.activeKeyId } });
+    const id = authId();
+    await tx.authRateEvent.create({ data: { id, bucketId: bucket.id, kind: 'login_fail', createdAt: now } });
+    return id;
+  }
+
   private async lockSubject(tx: AuthTransaction, scope: string, identity: string[]): Promise<string[]> {
     const buckets = [...this.keys.config.keys.keys()].map((keyId) => ({
       keyId, id: this.keys.digest(keyId, 'rate', [scope, ...identity]),

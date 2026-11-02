@@ -5,6 +5,7 @@ import { unavailable } from './auth-error.js';
 import { AuthRateLimiter } from './auth-rate-limiter.js';
 import { ConfirmRegistrationDto, RegistrationDto, requestKey } from './registration.dto.js';
 import { RegistrationService } from './registration.service.js';
+import { Public } from './session.guard.js';
 
 const SOURCE_CHECKED = Symbol('AUTH_SOURCE_CHECKED');
 const RESERVED_INPUT_KEYS = new Set(['prototype', ...Object.getOwnPropertyNames(Object.prototype)]);
@@ -30,9 +31,9 @@ export class RegistrationGuard implements CanActivate {
     }
     return true;
   }
-  async checkRequest(request: AuthHttpRequest): Promise<boolean> {
+  async checkRequest(request: AuthHttpRequest, allowDisabledDelivery = false): Promise<boolean> {
     if (request[SOURCE_CHECKED]) return true;
-    if (this.config.mode === 'disabled') throw unavailable();
+    if (this.config.mode === 'disabled' && !allowDisabledDelivery) throw unavailable();
     let ip = request.socket.remoteAddress;
     if (ip?.startsWith('::ffff:') && isIP(ip.slice(7)) === 4) ip = ip.slice(7);
     if (!ip || !isIP(ip)) throw unavailable();
@@ -49,12 +50,14 @@ export class RegistrationController {
   constructor(private readonly registration: RegistrationService) {}
 
   @Post('registration-challenges')
+  @Public()
   @HttpCode(202)
   issue(@Body() body: RegistrationDto, @Headers('idempotency-key') key: unknown) {
     return this.registration.issue(body, requestKey(key));
   }
 
   @Post('register')
+  @Public()
   @HttpCode(201)
   register(@Body() body: ConfirmRegistrationDto, @Headers('idempotency-key') key: unknown) {
     return this.registration.register(body, requestKey(key));

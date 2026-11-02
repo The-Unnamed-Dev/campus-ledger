@@ -2,6 +2,7 @@ import { Controller, Get, Inject } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { APP_CONFIG, type AppConfig } from '../config/env.js';
 import { NotReadyException } from '../common/errors/not-ready.exception.js';
+import { Public } from '../auth/session.guard.js';
 
 interface LivenessBody {
   status: 'ok';
@@ -23,6 +24,7 @@ export class HealthController {
    * 数据库挂了这里也必须 200，否则编排器会把能自救的进程反复重启。
    */
   @Get('healthz')
+  @Public()
   healthz(): LivenessBody {
     return { status: 'ok' };
   }
@@ -35,6 +37,7 @@ export class HealthController {
    * 不同环境网络与数据库负载不同，预算必须可调且可测（spec_01 第 6.1 节）。
    */
   @Get('readyz')
+  @Public()
   async readyz(): Promise<ReadinessBody> {
     const ready = await this.prisma.isReady(this.config.dbReadyTimeoutMs);
     if (!ready) {

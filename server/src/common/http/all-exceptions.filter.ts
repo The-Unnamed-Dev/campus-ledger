@@ -20,6 +20,7 @@ const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.VALIDATION_ERROR,
   ErrorCode.NOT_FOUND,
   ErrorCode.HTTP_ERROR,
+  ErrorCode.AUTHENTICATION_FAILED,
   ErrorCode.NOT_READY,
   ErrorCode.CHALLENGE_INVALID,
   ErrorCode.REGISTRATION_UNAVAILABLE,

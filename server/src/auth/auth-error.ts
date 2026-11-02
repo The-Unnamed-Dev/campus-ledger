@@ -1,6 +1,7 @@
 import { HttpException } from '@nestjs/common';
 
 export const AUTH_PROBLEMS = {
+  AUTHENTICATION_FAILED: [401, '身份验证失败'],
   CHALLENGE_INVALID: [400, '验证信息无效或已失效，请重新获取'],
   IDEMPOTENCY_CONFLICT: [409, '请求标识与原操作不一致'],
   REQUEST_IN_PROGRESS: [409, '原请求尚未确认，请使用原请求重试'],
