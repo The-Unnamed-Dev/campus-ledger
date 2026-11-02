@@ -2,6 +2,7 @@ import { ValidationPipe, type INestApplication, type ValidationPipeOptions } fro
 import { AllExceptionsFilter } from './common/http/all-exceptions.filter.js';
 import { ResponseInterceptor } from './common/http/response.interceptor.js';
 import { validationExceptionFactory } from './common/http/validation.js';
+import { installAuthIngress } from './auth/auth-ingress.js';
 
 /**
  * 全局校验选项。单独导出，测试里断言「测试应用用的是同一套规则」。
@@ -23,6 +24,7 @@ export const VALIDATION_PIPE_OPTIONS: ValidationPipeOptions = {
  * 否则测试跑的是另一套没有校验和统一错误格式的应用，绿灯没有意义。
  */
 export function configureApp(app: INestApplication): void {
+  installAuthIngress(app);
   app.useGlobalPipes(new ValidationPipe(VALIDATION_PIPE_OPTIONS));
   app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalInterceptors(new ResponseInterceptor());

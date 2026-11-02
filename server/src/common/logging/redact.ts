@@ -19,10 +19,14 @@ const QUOTED_SHELL = String.raw`'(?:[^'\\]|\\.)*'`;
 const BARE = String.raw`[^\s&;,'")\]},]+`;
 
 /** 敏感键名：password / passwd / secret / token / apikey / api_key / pwd。 */
-const KEY = String.raw`[A-Za-z_]*(?:password|passwd|secret|token|apikey|api_key)|pwd`;
+const KEY = String.raw`[A-Za-z_]*(?:passwordHash|password_hash|secretDigest|secret_digest|password|passwd|secret|token|apikey|api_key)|pwd|contact|phone|email|AUTH_HMAC_KEYS`;
 
 /** 顺序有意义：先处理带 scheme 的连接串，再处理键值、认证头，最后才是裸露的账号@主机。 */
 const PATTERNS: readonly (readonly [RegExp, string])[] = [
+  [/(\bAUTH_HMAC_KEYS["']?\s*[:=]\s*)\{[^}]*\}/gi, '$1***'],
+  // 重置深链可能带秘密片段，整条 URL 擦除，不能只脱敏 query。
+  [/https?:\/\/[^\s"'<>]+#[^\s"'<>]+/gi, 'https://***'],
+  [/\b(code)(["']?\s*[:=]\s*)(["']?)[0-9]{6}\3(?![0-9])/gi, '$1$2***'],
   // mysql://user:p%40ss@host:3306/db  →  mysql://***@host:3306/db
   [/\b(mysql|mariadb|postgres|postgresql):\/\/[^\s/@]+@/gi, '$1://***@'],
 
@@ -47,6 +51,8 @@ const PATTERNS: readonly (readonly [RegExp, string])[] = [
 
   // 裸露的 user@host 与邮箱地址
   [/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g, '***@***'],
+  [/(?<![A-Za-z0-9])(?:\+86[- ]?)?1[0-9]{10}(?![0-9])/g, '***'],
+  [/\+[1-9][0-9]{7,14}(?![0-9])/g, '***'],
 ];
 
 export function redactSensitive(input: string): string {

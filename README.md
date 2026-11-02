@@ -123,6 +123,12 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实
 
 日志侧：连接串、账号、密码、邮箱在写日志前统一擦除（`src/common/logging/redact.ts`），堆栈保留以便定位未处理异常。
 
+## 注册服务（issue #33）
+
+账号安全规则见 [Spec 02](docs/specs/spec_02_账号认证与资料边界.md)，配置、测试驱动与失败恢复步骤见[注册验证与恢复手册](docs/runbooks/注册验证与恢复.md)。注册路由已接入统一 DTO、响应和错误出口，账号基础模型与版本化迁移位于 `server/prisma/`；登录、找回、改密和客户端页面仍按对应 issue 交付。
+
+测试投递由 local/test 同进程驱动接收，默认禁用且 prod 拒绝测试模式；公开 API 与日志不提供取码。`preflight:db` 除原有迁移/恢复检查外，还执行真实 MySQL 的注册、并发、限流、投递/事务中断与数据保留验证。
+
 ## 本地 preflight 与 CI（issue #17）
 
 推送前跑仓库根的统一入口，它与 CI 调用同一组命令（`npm --prefix ...` 转发到各子项目已有脚本，不复制检查逻辑）：

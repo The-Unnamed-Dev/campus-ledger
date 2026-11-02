@@ -24,5 +24,11 @@ export function toPoolConfig(db: DatabaseSettings): PoolConfig {
     acquireTimeout: db.acquireTimeoutMs,
     connectionLimit: db.poolSize,
     socketTimeout: db.socketTimeoutMs,
+    allowPublicKeyRetrieval: false,
+    ...(db.authRsaPublicKey === undefined ? {} : {
+      // mariadb 3.5.4 按 PEM 头区分内联公钥与文件路径。
+      cachingRsaPublicKey: db.authRsaPublicKey,
+      rsaPublicKey: db.authRsaPublicKey,
+    }),
   };
 }
