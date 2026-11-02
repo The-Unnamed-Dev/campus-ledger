@@ -601,24 +601,21 @@
 
   ### 12.1 登录、登出和可撤销会话实现
 
-  责任范围为 [#30](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/
-  issues/30)。
+  责任范围为[#30](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/30)
 
   在该能力完成前，记账不得接受客户端提供的归属主体，不得使用假身份或匿名写入。受保护
   的记账 API 合入前必须复用真实鉴权。
 
   ### 12.2 分类模型和分类 API
 
-  责任范围为 [#38](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/
-  issues/38)。
+  责任范围为 [#38](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues38)
 
   本契约不复制分类结构。受保护的记账 API 合入前必须复用真实分类、归属和方向规则，不得
   创建临时分类表、假分类或共享兜底分类。
 
   ### 12.3 分期记账
 
-  责任范围为 [#52](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/
-  issues/52)。
+  责任范围为 [#52](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/52)。
 
   分期细则推迟期间，不得改变单条账目的精确金额、真实归属、业务日期、并发控制和幂等拓
   扑。
