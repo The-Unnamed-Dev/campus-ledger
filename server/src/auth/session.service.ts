@@ -43,7 +43,19 @@ export class SessionService {
       return { failed: false as const, requestId: row.id, owner, eventId, user };
     });
     if (prepared.failed) throw invalid();
-    const matches = await this.hasher.verify(password, prepared.user?.passwordHash ?? DUMMY_HASH);
+    let matches: boolean;
+    try {
+      matches = await this.hasher.verify(password, prepared.user?.passwordHash ?? DUMMY_HASH);
+    } catch (error) {
+      // 派生容量或依赖故障不是密码失败；释放本次预算并允许原请求接管重试。
+      await this.store.transaction(async (tx) => {
+        await tx.authRequest.updateMany({ where: {
+          id: prepared.requestId, state: 'pending', ownerToken: prepared.owner,
+        }, data: { leaseUntil: this.clock() } });
+        await tx.authRateEvent.deleteMany({ where: { id: prepared.eventId } });
+      });
+      throw error;
+    }
     const token = randomBytes(32).toString('base64url');
     const result = await this.store.transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM auth_requests WHERE id = ${prepared.requestId} FOR UPDATE`;

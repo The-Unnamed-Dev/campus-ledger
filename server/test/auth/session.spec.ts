@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals';
 import { randomBytes } from 'node:crypto';
 import { AuthKeys, sha256 } from '../../src/auth/auth-config.js';
+import { AuthProblem } from '../../src/auth/auth-error.js';
 import { AuthRateLimiter } from '../../src/auth/auth-rate-limiter.js';
 import { AuthStore, type AuthTransaction } from '../../src/auth/auth-store.js';
 import { PasswordHasher } from '../../src/auth/password-hasher.js';
@@ -76,7 +77,7 @@ describe('登录验密与签发边界', () => {
         }
         return 1;
       }),
-      authRequest: { findUniqueOrThrow: jest.fn(async () => row), update: jest.fn(async () => row) },
+      authRequest: { findUniqueOrThrow: jest.fn(async () => row), update: jest.fn(async () => row), updateMany: jest.fn(async () => ({ count: 1 })) },
       authSession: { updateMany: jest.fn(async () => ({ count: 1 })), create: jest.fn(async () => ({})) },
       user: { findUnique: jest.fn(async () => ({ ...user })) },
       authRateEvent: { deleteMany: jest.fn(async () => ({ count: 1 })) } };
@@ -111,6 +112,16 @@ describe('登录验密与签发边界', () => {
     expect(f.db.authRateEvent.deleteMany).not.toHaveBeenCalled();
   });
 
+  it('派生故障释放失败预算和请求执行权，返回 503', async () => {
+    const f = loginFixture(); f.verify.mockRejectedValue(new AuthProblem('SERVICE_UNAVAILABLE'));
+    await expect(f.service.login('student_7', 'valid password', 'k'.repeat(32)))
+      .rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(f.db.authRateEvent.deleteMany).toHaveBeenCalledWith({ where: { id: 'event' } });
+    expect(f.db.authRequest.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ state: 'pending' }), data: { leaseUntil: now },
+    }));
+    expect(f.db.authSession.create).not.toHaveBeenCalled();
+  });
   it('未知账号仍执行同成本虚拟验密，禁用账号也不跳过验密', async () => {
     const unknown = loginFixture();
     unknown.db.user.findUnique.mockImplementation(async () => null as unknown as typeof unknown.user);
