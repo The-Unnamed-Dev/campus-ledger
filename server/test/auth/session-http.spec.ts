@@ -39,15 +39,44 @@ describe('登录及受保护接口 HTTP 契约', () => {
   it('缺失或无效凭据统一 401，保护接口不返回用户数据', async () => {
     const response = await request(app.getHttpServer()).get('/auth/me');
     expect(response.status).toBe(401); expect(response.body.error.code).toBe('AUTHENTICATION_FAILED');
+    expect(response.headers['www-authenticate']).toBe('Bearer');
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(sessions.authenticate).not.toHaveBeenCalled();
+    const malformed = await request(app.getHttpServer()).get('/auth/me').set('Authorization', 'Bearer short');
+    expect(malformed.status).toBe(401); expect(malformed.body).toEqual(response.body);
+    expect(malformed.headers['www-authenticate']).toBe('Bearer');
     expect(sessions.authenticate).not.toHaveBeenCalled();
     sessions.authenticate.mockRejectedValueOnce(new AuthProblem('AUTHENTICATION_FAILED'));
     const revoked = await request(app.getHttpServer()).get('/auth/me').set('Authorization', `Bearer ${token}`);
     expect(revoked.status).toBe(401); expect(revoked.body.error.code).toBe('AUTHENTICATION_FAILED');
+    expect(revoked.headers['www-authenticate']).toBe('Bearer');
+    expect(revoked.headers['cache-control']).toBe('no-store');
+  });
+  it.each(['Bearer ', 'bearer ', 'BEARER ', 'bEaReR   '])('保护接口和登出接受合法认证头且不改变令牌：%s', async (prefix) => {
+    const me = await request(app.getHttpServer()).get('/auth/me').set('Authorization', `${prefix}${token}`);
+    expect(me.status).toBe(200); expect(me.body).toEqual({ data: { userId: 'user-id' } });
+    expect(sessions.authenticate).toHaveBeenCalledWith(token);
+    expect(me.headers['www-authenticate']).toBeUndefined();
+    const out = await request(app.getHttpServer()).post('/auth/logout').set('Authorization', `${prefix}${token}`);
+    expect(out.status).toBe(200); expect(out.body).toEqual({ data: { loggedOut: true } });
+    expect(sessions.logout).toHaveBeenCalledWith(token);
+    expect(out.headers['www-authenticate']).toBeUndefined();
+  });
+  it('登出缺失或无效凭据也返回认证挑战，不执行撤销', async () => {
+    const missing = await request(app.getHttpServer()).post('/auth/logout');
+    const malformed = await request(app.getHttpServer()).post('/auth/logout').set('Authorization', 'Bearer short');
+    for (const response of [missing, malformed]) {
+      expect(response.status).toBe(401); expect(response.body.error.code).toBe('AUTHENTICATION_FAILED');
+      expect(response.headers['www-authenticate']).toBe('Bearer');
+      expect(response.headers['cache-control']).toBe('no-store');
+    }
+    expect(sessions.logout).not.toHaveBeenCalled();
   });
   it('鉴权存储故障返回 503，成功只使用服务端身份', async () => {
     sessions.authenticate.mockRejectedValueOnce(new AuthProblem('SERVICE_UNAVAILABLE'));
     const failed = await request(app.getHttpServer()).get('/auth/me').set('Authorization', `Bearer ${token}`);
     expect(failed.status).toBe(503); expect(failed.body.error.code).toBe('SERVICE_UNAVAILABLE');
+    expect(failed.headers['www-authenticate']).toBeUndefined();
     const ok = await request(app.getHttpServer()).get('/auth/me').set('Authorization', `Bearer ${token}`);
     expect(ok.body).toEqual({ data: { userId: 'user-id' } });
   });

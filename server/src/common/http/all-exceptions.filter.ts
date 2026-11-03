@@ -86,6 +86,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const response = host.switchToHttp().getResponse<HttpResponseLike>();
     const { status, body } = toErrorResponse(exception);
+    if (status === 401 && body.error.code === ErrorCode.AUTHENTICATION_FAILED) {
+      response.setHeader?.('WWW-Authenticate', 'Bearer');
+    }
     if (body.error.code === ErrorCode.RATE_LIMITED || body.error.code === ErrorCode.REQUEST_IN_PROGRESS) {
       const details = body.error.details as { retryAfterSeconds?: unknown } | undefined;
       const seconds = details?.retryAfterSeconds;

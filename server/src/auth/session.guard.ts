@@ -8,8 +8,9 @@ export const Public = () => SetMetadata(PUBLIC, true);
 export interface AuthenticatedRequest { headers: { authorization?: string }; identity?: Identity }
 
 export function bearer(value: unknown): string {
-  if (typeof value !== 'string' || !/^Bearer [A-Za-z0-9_-]{43}$/.test(value)) throw new AuthProblem('AUTHENTICATION_FAILED');
-  const token = value.slice(7);
+  const match = typeof value === 'string' ? /^Bearer +([A-Za-z0-9_-]{43})$/i.exec(value) : null;
+  if (!match || match[0] !== value) throw new AuthProblem('AUTHENTICATION_FAILED');
+  const token = match[1]!;
   if (Buffer.from(token, 'base64url').toString('base64url') !== token) throw new AuthProblem('AUTHENTICATION_FAILED');
   return token;
 }

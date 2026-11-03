@@ -62,9 +62,14 @@ describe('持久会话鉴权', () => {
     await expect(f.service.authorizeWrite(f.db as unknown as AuthTransaction,
       { userId: f.user.id, sessionId: f.row.id })).rejects.toMatchObject({ code: 'AUTHENTICATION_FAILED' });
   });
-  it('只接受规范 32 字节 Bearer 令牌', () => {
-    expect(bearer(`Bearer ${token}`)).toBe(token);
-    for (const value of [undefined, 'Bearer short', `Basic ${token}`, `Bearer ${token}=`])
+  it.each(['Bearer ', 'bearer ', 'BEARER ', 'bEaReR   '])('接受合法认证方案和空格且保留令牌原文：%s', (prefix) => {
+    const mixedCaseToken = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 32)).toString('base64url');
+    expect(bearer(`${prefix}${mixedCaseToken}`)).toBe(mixedCaseToken);
+  });
+  it('拒绝非法方案、分隔符和非规范 32 字节令牌', () => {
+    for (const value of [undefined, null, 1, {}, ['Bearer', token], 'Bearer short', `Basic ${token}`,
+      `Bearer${token}`, `Bearer\t${token}`, `Bearer\u00a0${token}`, ` Bearer ${token}`,
+      `Bearer ${token} `, `Bearer ${token}\n`, `Bearer ${token}=`, `Bearer ${'A'.repeat(42)}B`])
       expect(() => bearer(value)).toThrow();
   });
 });
