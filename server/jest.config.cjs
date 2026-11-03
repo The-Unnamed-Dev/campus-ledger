@@ -35,6 +35,7 @@ module.exports = {
   },
   collectCoverageFrom: [
     'src/**/*.ts',
+    'src/users/avatar-volume.mjs',
     // Prisma 生成物与进程入口不计入：前者不是我们的代码，后者只能在真实启动路径覆盖
     '!src/generated/**',
     '!src/main.ts',

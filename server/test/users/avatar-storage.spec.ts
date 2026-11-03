@@ -1,5 +1,5 @@
 import { randomBytes, createHash } from 'node:crypto';
-import { mkdir, writeFile, readFile, rm, lstat } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, rm, lstat, mkdtemp, cp } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -101,6 +101,32 @@ describe('私有头像卷的真实文件边界', () => {
     const fake = randomBytes(16).toString('hex'); await mkdir(join(root, `${fake}.png`));
     await expect(storage.read(config, fake, checksum)).rejects.toMatchObject({ status: 503 });
     await expect(storage.remove(config, fake)).rejects.toMatchObject({ status: 503 });
+  });
+  it('真实 CLI 的 init/check 在无 dist、无 node_modules 的独立源码夹具中可用', async () => {
+    const repo = fileURLToPath(new URL('../../../', import.meta.url));
+    const fixture = await mkdtemp(join(repo, '.avatar-cli-'));
+    const target = join(parent, `.avatar-cli-volume-${randomBytes(16).toString('hex')}`);
+    try {
+      await mkdir(join(fixture, 'server/scripts'), { recursive: true });
+      await mkdir(join(fixture, 'server/src/users'), { recursive: true });
+      await cp(join(repo, 'server/scripts/avatar-storage.mjs'), join(fixture, 'server/scripts/avatar-storage.mjs'));
+      await cp(join(repo, 'server/src/users/avatar-volume.mjs'), join(fixture, 'server/src/users/avatar-volume.mjs'));
+      for (const folder of ['dist', 'node_modules'])
+        await expect(lstat(join(fixture, 'server', folder))).rejects.toMatchObject({ code: 'ENOENT' });
+      const env = { ...process.env, AVATAR_STORAGE_ROOT: target };
+      const cli = join(fixture, 'server/scripts/avatar-storage.mjs');
+      for (const mode of ['init', 'check']) await promisify(execFile)(process.execPath, [cli, mode], { env, windowsHide: true });
+      const before = await readFile(join(target, '.avatar-volume.json'), 'utf8');
+      expect(JSON.parse(before)).toMatchObject({ environment: 'test', id: expect.stringMatching(/^[a-f0-9]{32}$/) });
+      await expect(promisify(execFile)(process.execPath, [cli, 'init'], { env, windowsHide: true })).rejects.toMatchObject({ code: 1 });
+      expect(await readFile(join(target, '.avatar-volume.json'), 'utf8')).toBe(before);
+      for (const folder of ['dist', 'node_modules'])
+        await expect(lstat(join(fixture, 'server', folder))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      assert.equal(dirname(fixture), resolve(repo)); assert.equal(dirname(target), resolve(parent));
+      await rm(fixture, { recursive: true, force: true });
+      await rm(target, { recursive: true, force: true });
+    }
   });
   it('写入失败不覆盖已有暂存，资源大小不合法时不发布', async () => {
     const config = await storage.config(), other = randomBytes(16).toString('hex');

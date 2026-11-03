@@ -4,6 +4,7 @@ import { resolve, join, isAbsolute, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { readAvatarVolume } from '../src/users/avatar-volume.mjs';
 
 const serverRoot = fileURLToPath(new URL('../', import.meta.url));
 
@@ -31,9 +32,7 @@ try {
     const marker = { id: randomBytes(16).toString('hex'), environment: process.env.NODE_ENV };
     await writeFile(join(root, '.avatar-volume.json'), JSON.stringify(marker), { flag: 'wx', mode: 0o600 });
   }
-  const { AvatarStorage } = await import(pathToFileURL(resolve(serverRoot, 'dist/users/avatar-storage.js')));
-  const storage = new AvatarStorage();
-  const config = await storage.config();
+  const config = await readAvatarVolume();
   if (mode === 'collect') {
     const { NestFactory } = await import('@nestjs/core');
     const { AppModule } = await import(pathToFileURL(resolve(serverRoot, 'dist/app.module.js')));
