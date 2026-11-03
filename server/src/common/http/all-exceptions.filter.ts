@@ -27,6 +27,7 @@ const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.IDEMPOTENCY_CONFLICT,
   ErrorCode.REQUEST_IN_PROGRESS,
   ErrorCode.RATE_LIMITED,
+  ErrorCode.CATEGORY_NAME_CONFLICT,
 ]);
 
 /**

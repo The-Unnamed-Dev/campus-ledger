@@ -105,7 +105,13 @@ export async function registrationChecks({ root, instance, check }) {
         const result = {};
         for (const row of await instance.query(database, 'SHOW TABLES')) {
           const table = Object.values(row)[0]; assert.match(table, /^[a-z_]+$/);
-          result[table] = await instance.query(database, `SELECT * FROM \`${table}\` ORDER BY id`);
+          const primary = await instance.query(database,
+            "SELECT COLUMN_NAME AS name FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND CONSTRAINT_NAME='PRIMARY' ORDER BY ORDINAL_POSITION",
+            [database, table]);
+          assert.ok(primary.length > 0, '快照表必须有稳定主键');
+          for (const column of primary) assert.match(column.name, /^[a-z_]+$/);
+          const order = primary.map((column) => `\`${column.name}\``).join(', ');
+          result[table] = await instance.query(database, `SELECT * FROM \`${table}\` ORDER BY ${order}`);
         }
         return JSON.stringify(result, (_name, value) => typeof value === 'bigint' ? value.toString() : value);
       };
