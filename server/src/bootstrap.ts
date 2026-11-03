@@ -24,6 +24,10 @@ export const VALIDATION_PIPE_OPTIONS: ValidationPipeOptions = {
  * 否则测试跑的是另一套没有校验和统一错误格式的应用，绿灯没有意义。
  */
 export function configureApp(app: INestApplication): void {
+  app.use((req: { url: string }, res: { setHeader(name: string, value: string): void }, next: () => void) => {
+    if (/^\/users(?:\/|\?|$)/i.test(req.url)) res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
   installAuthIngress(app);
   app.useGlobalPipes(new ValidationPipe(VALIDATION_PIPE_OPTIONS));
   app.useGlobalFilters(new AllExceptionsFilter());

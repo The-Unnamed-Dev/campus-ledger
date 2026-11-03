@@ -12,6 +12,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { LoginIngressGuard, SessionController } from './session.controller.js';
 import { SessionGuard } from './session.guard.js';
 import { SessionService } from './session.service.js';
+import { AuthKeyRing } from './auth-key-ring.js';
 
 @Module({
   controllers: [RegistrationController, SessionController],
@@ -21,9 +22,9 @@ import { SessionService } from './session.service.js';
     { provide: PASSWORD_ENGINE, useValue: scryptEngine },
     { provide: AUTH_DELIVERY, inject: [AUTH_CONFIG], useFactory: (config: AuthConfig) =>
       config.mode === 'test' ? new TestInbox() : new DisabledDelivery() },
-    AuthKeys, AuthStore, AuthRateLimiter, AuthRequests, PasswordHasher, RegistrationService, RegistrationGuard,
+    AuthKeys, AuthKeyRing, AuthStore, AuthRateLimiter, AuthRequests, PasswordHasher, RegistrationService, RegistrationGuard,
     SessionService, LoginIngressGuard, { provide: APP_GUARD, useClass: SessionGuard },
   ],
-  exports: [AuthKeys, PasswordHasher, SessionService, AUTH_CONFIG],
+  exports: [AuthKeys, AuthKeyRing, PasswordHasher, SessionService, AUTH_CONFIG],
 })
 export class AuthModule {}

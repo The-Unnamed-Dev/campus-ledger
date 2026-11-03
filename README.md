@@ -90,6 +90,8 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实
 
 ### 接口约定
 
+本人学校/年级和头像接口、持久化目录准备、权限及恢复步骤见[个人资料与头像手册](docs/runbooks/个人资料与头像.md)。接口复用已有会话鉴权；头像目录未就绪时拒绝图片操作，不影响登录和学校/年级读写。
+
 - 成功：`{ "data": ... }`；204 无响应体，不做包装。
 - 错误：`{ "error": { "code": "...", "message": "...", "details"?: ... } }`。
 - 错误码：`VALIDATION_ERROR`（输入校验失败，由全局校验管道产出）、`NOT_FOUND`（404）、`INTERNAL_ERROR`（500）、`NOT_READY`（就绪探针失败，503）、`SERVICE_UNAVAILABLE`（其余 503），其余 4xx 一律 `HTTP_ERROR` 并保留业务抛出的原始文案（包含业务主动抛出的 400，避免真实原因被「校验失败」吞掉）。

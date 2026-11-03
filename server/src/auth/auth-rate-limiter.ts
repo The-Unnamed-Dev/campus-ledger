@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { AuthKeys } from './auth-config.js';
 import { AUTH_CLOCK, AuthProblem, unavailable, type AuthClock } from './auth-error.js';
+import { AuthKeyRing } from './auth-key-ring.js';
 import { AuthStore, type AuthTransaction } from './auth-store.js';
 
 export const authId = (): string => randomBytes(16).toString('hex');
@@ -10,33 +11,15 @@ export const RECEIPT_MS = 24 * 60 * 60 * 1000;
 @Injectable()
 export class AuthRateLimiter {
   constructor(private readonly store: AuthStore, private readonly keys: AuthKeys,
-    @Inject(AUTH_CLOCK) private readonly clock: AuthClock) {}
+    @Inject(AUTH_CLOCK) private readonly clock: AuthClock, private readonly keyRing: AuthKeyRing) {}
 
   async source(ip: string): Promise<void> {
     await this.store.transaction(async (tx) => {
       const now = this.clock();
-      await this.checkKeyRing(tx, now);
+      await this.keyRing.ensure(tx, now, new Date(now.getTime() + RECEIPT_MS));
       const buckets = await this.lockSubject(tx, 'source', [ip]);
       await this.take(tx, buckets, 'request', now, 60, 15 * 60 * 1000);
     });
-  }
-
-  private async checkKeyRing(tx: AuthTransaction, now: Date): Promise<void> {
-    const active = this.keys.config.activeKeyId;
-    const fingerprint = this.keys.keyFingerprint(active);
-    // 每个版本的公开指纹防止同名换钥；保留期防止删掉旧版本后重置限流/回执保护。
-    await tx.$executeRaw`INSERT INTO auth_key_versions (id, fingerprint, retain_until)
-      VALUES (${active}, ${fingerprint}, ${new Date(now.getTime() + RECEIPT_MS)})
-      ON DUPLICATE KEY UPDATE id = id`;
-    const required = await tx.authKeyVersion.findMany({ where: { retainUntil: { gt: now } } });
-    for (const version of required) {
-      if (!this.keys.config.keys.has(version.id) || this.keys.keyFingerprint(version.id) !== version.fingerprint) throw unavailable();
-    }
-    const existing = await tx.authKeyVersion.findUniqueOrThrow({ where: { id: active } });
-    if (existing.fingerprint !== fingerprint) throw unavailable();
-    await tx.authKeyVersion.update({ where: { id: active }, data: {
-      retainUntil: new Date(Math.max(existing.retainUntil.getTime(), now.getTime() + RECEIPT_MS)),
-    } });
   }
 
   async lockTarget(tx: AuthTransaction, type: string, contact: string): Promise<string[]> {

@@ -10,6 +10,8 @@
 module.exports = {
   rootDir: '.',
   testEnvironment: 'node',
+  // scrypt、真实解码子进程和文件 ACL 检查均占原生资源，避免按宿主机核心数无界放大测试进程。
+  maxWorkers: 2,
   roots: ['<rootDir>/src', '<rootDir>/test'],
   setupFiles: ['<rootDir>/test/setup-env.ts'],
   testTimeout: 15000,

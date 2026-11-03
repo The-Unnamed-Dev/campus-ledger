@@ -5,6 +5,7 @@ import type { PrismaService } from '../../src/prisma/prisma.service.js';
 import { AuthKeys } from '../../src/auth/auth-config.js';
 import { AuthProblem } from '../../src/auth/auth-error.js';
 import { AuthRateLimiter } from '../../src/auth/auth-rate-limiter.js';
+import { AuthKeyRing } from '../../src/auth/auth-key-ring.js';
 import { AuthDatabaseFailure, AuthStore, type AuthTransaction } from '../../src/auth/auth-store.js';
 
 describe('认证数据库失败语义', () => {
@@ -45,7 +46,7 @@ function rateFixture() {
       findMany: jest.fn(async (): Promise<{ createdAt: Date }[]> => []), create: jest.fn(async () => ({})) } };
   const tx = db as unknown as AuthTransaction;
   const store = { transaction: async <T>(work: (input: AuthTransaction) => Promise<T>): Promise<T> => work(tx) } as AuthStore;
-  return { now, keys, db, tx, version, rates: new AuthRateLimiter(store, keys, () => now) };
+  return { now, keys, db, tx, version, rates: new AuthRateLimiter(store, keys, () => now, new AuthKeyRing(keys)) };
 }
 
 describe('持久化预算与轮换保护', () => {
@@ -54,7 +55,10 @@ describe('持久化预算与轮换保护', () => {
     const required = new Date(f.now.getTime() + 86400000 + 10000);
     f.version.retainUntil = required;
     await f.rates.source('127.0.0.1');
-    expect(f.db.authKeyVersion.update).toHaveBeenCalledWith(expect.objectContaining({ data: { retainUntil: required } }));
+    const update = f.db.$executeRaw.mock.calls.find((call) => String(call[0]).includes('GREATEST'));
+    expect(update).toBeDefined();
+    expect(update?.[1]).toEqual(new Date(f.now.getTime() + 86400000));
+    expect(f.db.authKeyVersion.update).not.toHaveBeenCalled();
   });
   it('来源预算只写活动版本一个事件，数据库参数不含原始 IP', async () => {
     const f = rateFixture();
@@ -62,7 +66,7 @@ describe('持久化预算与轮换保护', () => {
     expect(f.db.authRateEvent.create).toHaveBeenCalledTimes(1);
     expect(f.db.authRateEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ kind: 'request' }) }));
     expect(JSON.stringify(f.db.$executeRaw.mock.calls)).not.toContain('203.0.113.44');
-    expect(f.db.authKeyVersion.update).toHaveBeenCalled();
+    expect(f.db.$executeRaw.mock.calls.some((call) => String(call[0]).includes('GREATEST'))).toBe(true);
   });
   it('旧版本仍在保留期但未配置、同名换钥或当前指纹不符时拒绝', async () => {
     const f = rateFixture();
