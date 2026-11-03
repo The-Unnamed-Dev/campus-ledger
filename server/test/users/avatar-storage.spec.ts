@@ -4,6 +4,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { join, resolve, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import assert from 'node:assert/strict';
 import { AvatarStorage } from '../../src/users/avatar-storage.js';
 
 describe('私有头像卷的真实文件边界', () => {
@@ -54,6 +56,42 @@ describe('私有头像卷的真实文件边界', () => {
     await writeFile(join(root, `${asset}.png`), corrupted);
     await expect(storage.read(config, asset, checksum)).rejects.toMatchObject({ status: 503 });
     await writeFile(join(root, `${asset}.png`), bytes);
+  });
+  it('运行时及 init 拒绝仓库/临时目录普通与 ..foo 子目录，接受外部兄弟目录', async () => {
+    const repo = fileURLToPath(new URL('../../../', import.meta.url));
+    const script = join(repo, 'server/scripts/avatar-storage.mjs');
+    for (const base of [repo, tmpdir()]) for (const prefix of ['avatar-probe-', '..avatars-']) {
+      const candidate = join(base, `${prefix}${randomBytes(16).toString('hex')}`);
+      await mkdir(candidate, { mode: 0o700 });
+      try {
+        process.env['AVATAR_STORAGE_ROOT'] = candidate;
+        // Fully prepare a private valid volume so rejection cannot be attributed to a missing marker/ACL.
+        if (process.platform === 'win32') {
+          const who = await promisify(execFile)('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { windowsHide: true });
+          const sid = who.stdout.match(/S-1-5-[\d-]+/)![0];
+          await promisify(execFile)('icacls.exe', [candidate, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)(F)`], { windowsHide: true });
+        }
+        await writeFile(join(candidate, '.avatar-volume.json'), JSON.stringify({ id: volume, environment: 'test' }));
+        await expect(storage.config()).rejects.toMatchObject({ status: 503 });
+        await rm(join(candidate, '.avatar-volume.json'));
+        await expect(promisify(execFile)(process.execPath, [script, 'init'], { env: process.env, windowsHide: true })).rejects.toMatchObject({ code: 1 });
+        await expect(lstat(join(candidate, '.avatar-volume.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        assert.equal(dirname(candidate), resolve(base));
+        await rm(candidate, { recursive: true, force: true });
+        process.env['AVATAR_STORAGE_ROOT'] = root;
+      }
+    }
+    const sibling = join(parent, `..avatars-${randomBytes(16).toString('hex')}`);
+    try {
+      process.env['AVATAR_STORAGE_ROOT'] = sibling;
+      await promisify(execFile)(process.execPath, [script, 'init'], { env: process.env, windowsHide: true });
+      await expect(storage.config()).resolves.toMatchObject({ root: sibling });
+    } finally {
+      assert.equal(dirname(sibling), resolve(parent));
+      await rm(sibling, { recursive: true, force: true });
+      process.env['AVATAR_STORAGE_ROOT'] = root;
+    }
   });
   it('不存在、路径穿越、错误摘要及伪文件目录均拒绝', async () => {
     const config = await storage.config();

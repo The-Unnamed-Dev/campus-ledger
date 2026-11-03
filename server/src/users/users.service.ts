@@ -166,7 +166,8 @@ export class UsersService {
 
   async collect(config: AvatarVolumeConfig): Promise<number> {
     const candidates = await this.prisma.avatarResource.findMany({ where: { volumeId: config.id,
-      retainUntil: { lt: new Date() }, state: { not: 'deleted' } }, take: 100, orderBy: { createdAt: 'asc' } });
+      retainUntil: { lt: new Date() }, state: { not: 'deleted' }, profile: null,
+      request: { expiresAt: { lt: new Date() } } }, take: 100, orderBy: { createdAt: 'asc' } });
     let count = 0;
     for (const candidate of candidates) {
       await this.transaction(async (tx) => {

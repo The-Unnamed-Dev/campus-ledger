@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { lstat, realpath, readFile, open, rename, unlink, statfs } from 'node:fs/promises';
-import { join, resolve, isAbsolute, relative } from 'node:path';
+import { join, resolve, isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -12,7 +12,7 @@ export const AVATAR_RESERVATION = 2097152;
 export interface AvatarVolumeConfig { root: string; id: string; capacity: bigint }
 const within = (parent: string, child: string) => {
   const name = relative(parent, child);
-  return name === '' || (!name.startsWith('..') && !isAbsolute(name));
+  return name === '' || (name !== '..' && !name.startsWith(`..${sep}`) && !isAbsolute(name));
 };
 
 @Injectable()

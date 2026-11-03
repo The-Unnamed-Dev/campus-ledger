@@ -224,6 +224,47 @@ export async function profileChecks({ root, instance, check }) {
       const resources = await prisma.avatarResource.findMany({ where: { state: { not: 'deleted' } } });
       assert.equal(resources.length, 1); assert.equal(resources[0].id, imageId);
     });
+    await check('超过 100 个较早当前头像不阻塞孤儿回收，配额恢复且当前文件不误删', async () => {
+      const config = await storage.config();
+      const imageId = currentUrl.split('/').at(-1);
+      const bytes = await readFile(join(storagePath, `${imageId}.png`));
+      const currentIds = [];
+      // Distinct real FK-linked users and current references precede the orphan in creation order.
+      for (let index = 0; index < 101; index++) {
+        const userId = id(), requestId = id(), resourceId = id(); currentIds.push(resourceId);
+        await prisma.user.create({ data: { id: userId, account: `gc_${userId.slice(0, 20)}`, passwordHash: 'synthetic-gc-fixture' } });
+        await prisma.profileRequest.create({ data: { id: requestId, userId, keyHash: id() + id(), keyId: 'v1',
+          fingerprint: id() + id(), operation: 'avatar', state: 'succeeded', expiresAt: new Date(0) } });
+        await prisma.avatarResource.create({ data: { id: resourceId, userId, requestId, volumeId: config.id,
+          bytes: 2097152, checksum: (await prisma.avatarResource.findUniqueOrThrow({ where: { id: imageId } })).checksum,
+          state: 'published', createdAt: new Date(0), retainUntil: new Date(0) } });
+        await prisma.userProfile.create({ data: { userId, avatarId: resourceId } });
+        await writeFile(join(storagePath, `${resourceId}.png`), bytes);
+      }
+      const requestId = id(), orphanId = id();
+      await prisma.profileRequest.create({ data: { id: requestId, userId: person.userId, keyHash: id() + id(), keyId: 'v1',
+        fingerprint: id() + id(), operation: 'avatar', state: 'pending', expiresAt: new Date(0) } });
+      await prisma.avatarResource.create({ data: { id: orphanId, userId: person.userId, requestId, volumeId: config.id,
+        bytes: 2097152, state: 'reserved', createdAt: new Date(1), retainUntil: new Date(0) } });
+      await writeFile(join(storagePath, `${orphanId}.pending`), bytes);
+      const reserved = BigInt(103 * 2097152);
+      await prisma.avatarVolume.update({ where: { id: config.id }, data: { reserved } });
+      process.env.AVATAR_STORAGE_CAPACITY_BYTES = String(reserved);
+      const oldCandidates = await prisma.avatarResource.findMany({ where: { volumeId: config.id,
+        retainUntil: { lt: new Date() }, state: { not: 'deleted' } }, take: 100, orderBy: { createdAt: 'asc' } });
+      assert.equal(oldCandidates.length, 100);
+      assert.ok(oldCandidates.every((resource) => currentIds.includes(resource.id)));
+      assert.ok(!oldCandidates.some((resource) => resource.id === orphanId));
+      assert.equal((await upload(person.token, png, 7)).status, 503);
+      assert.equal(await users.collect(await storage.config()), 1);
+      assert.equal((await prisma.avatarVolume.findUniqueOrThrow({ where: { id: config.id } })).reserved, reserved - 2097152n);
+      assert.equal((await prisma.avatarResource.findUniqueOrThrow({ where: { id: orphanId } })).state, 'deleted');
+      await assert.rejects(readFile(join(storagePath, `${orphanId}.pending`)), { code: 'ENOENT' });
+      for (const resourceId of currentIds) assert.deepEqual(await readFile(join(storagePath, `${resourceId}.png`)), bytes);
+      assert.equal((await avatar(person.token, currentUrl)).status, 200);
+      assert.equal(await users.collect(await storage.config()), 0);
+      assert.equal((await upload(person.token, png, 7)).status, 200);
+    });
   } finally {
     await app?.close();
     for (const [name, value] of previous) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }

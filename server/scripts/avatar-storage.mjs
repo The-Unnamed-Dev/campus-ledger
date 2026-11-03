@@ -1,6 +1,6 @@
 import { mkdir, writeFile, lstat, readdir, realpath } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
-import { resolve, join, isAbsolute, relative } from 'node:path';
+import { resolve, join, isAbsolute, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -15,7 +15,7 @@ try {
   const root = resolve(raw);
   for (const forbidden of [resolve(serverRoot, '..'), tmpdir()]) {
     const name = relative(forbidden, root);
-    if (name === '' || (!name.startsWith('..') && !isAbsolute(name))) throw new Error();
+    if (name === '' || (name !== '..' && !name.startsWith(`..${sep}`) && !isAbsolute(name))) throw new Error();
   }
   if (mode === 'init') {
     if (!['development', 'test', 'production'].includes(process.env.NODE_ENV)) throw new Error();

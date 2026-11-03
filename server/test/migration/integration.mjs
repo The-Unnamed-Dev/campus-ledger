@@ -11,6 +11,7 @@ import { registrationChecks } from './registration.mjs';
 import { accountFailureChecks } from './account-failures.mjs';
 import { sessionChecks } from './session.mjs';
 import { profileChecks } from './profile.mjs';
+import { profileMigrationChecks } from './profile-migration.mjs';
 import { categoryChecks, categoryMigrationChecks } from './categories.mjs';
 
 /**
@@ -311,6 +312,7 @@ try {
   });
   await accountFailureChecks({ root, base, instance, check });
   await categoryMigrationChecks({ root, base, instance, check });
+  await profileMigrationChecks({ root, base, instance, check });
   await check('独立数据库检查入口编译真实注册服务，不依赖其他 CI job 产物', async () => {
     const generate = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'), 'generate', '--config', 'prisma.config.ts'],
       { cwd: root, env, timeout: 60000, secrets: [env.DATABASE_URL, instance.password, instance.user] });
