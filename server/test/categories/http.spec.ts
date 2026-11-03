@@ -68,6 +68,13 @@ describe('本人分类 HTTP 契约', () => {
   '非法查询拒绝：%s', async (query) => {
     const response = await get(query); expect(response.status).toBe(400); expect(categories.list).not.toHaveBeenCalled();
   });
+  it.each(['?userId=victim', '?ownerId=victim', '?userId=', '?direction=income', '?unexpected=value'])(
+  '创建时拒绝查询参数且不进入分类服务：%s', async (query) => {
+    const response = await request(app.getHttpServer()).post(`/categories${query}`)
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', 'k'.repeat(32)).send(body);
+    expect(response.status).toBe(400); expect(response.body.error.code).toBe('VALIDATION_ERROR');
+    expect(categories.create).not.toHaveBeenCalled();
+  });
   it('缺失、短、超长及重复请求头拒绝', async () => {
     for (const key of ['', 'x'.repeat(31), 'x'.repeat(129), 'x'.repeat(32) + ', ' + 'y'.repeat(32)]) {
       expect((await post(body, key)).status).toBe(400);

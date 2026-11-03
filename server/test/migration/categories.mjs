@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { fork } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -145,6 +146,11 @@ export async function categoryChecks({ root, instance, check }) {
       assert.deepEqual((await get(tokenA)).body, { data: [a.body.data] });
       assert.deepEqual((await get(tokenB)).body, { data: [b.body.data] });
       assert.equal((await get(tokenB, `?userId=${userA.id}`)).status, 400);
+      for (const field of ['userId', 'ownerId']) {
+        const rejected = await request(app.getHttpServer()).post(`/categories?${field}=${userA.id}`)
+          .set('Authorization', `Bearer ${tokenB}`).set('Idempotency-Key', key()).send(input('查询参数拒绝'));
+        assert.equal(rejected.status, 400); assert.equal(rejected.body.error.code, 'VALIDATION_ERROR');
+      }
       const duplicate = await post(tokenA, input()); assert.equal(duplicate.status, 409);
       assert.equal(duplicate.body.error.code, 'CATEGORY_NAME_CONFLICT');
       assert.deepEqual(await count(), { categories: 2, receipts: 2 });
@@ -229,13 +235,39 @@ export async function categoryChecks({ root, instance, check }) {
       assert.equal((await post(expiredToken, input('过期后的写入'))).status, 401);
       assert.equal((await get(expiredToken)).status, 401);
     });
-    await check('进程重启后回执持久有效，后来编辑不改变首次重放结果', async () => {
+    await check('独立服务进程重启后回执持久有效，后来编辑不改变首次重放结果', async () => {
       const requestKey = key(), first = await post(tokenA, input('持久回执'), requestKey); assert.equal(first.status, 201);
       await prisma.category.update({ where: { id: first.body.data.id }, data: { name: '人工模拟后续编辑' } });
-      await app.close(); app = undefined; await open();
-      const replay = await post(tokenA, input('持久回执'), requestKey); assert.equal(replay.status, 201); assert.deepEqual(replay.body, first.body);
-      const conflict = await post(tokenA, { ...input('持久回执'), icon: 'other' }, requestKey);
-      assert.equal(conflict.status, 409); assert.equal(conflict.body.error.code, 'IDEMPOTENCY_CONFLICT');
+      const persisted = await count();
+      await app.close(); app = undefined;
+      const child = fork(resolve(root, 'test/migration/category-child.mjs'), [], {
+        cwd: root, env: { ...process.env, CATEGORY_TEST_KEY: config.keys.get('v1').toString('base64url') },
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'], timeout: 20000,
+      });
+      try {
+        const result = await new Promise((resolveResult, reject) => {
+          let response;
+          child.on('message', (message) => {
+            if (message?.ready) {
+              child.send({ token: tokenA, key: requestKey, input: input('持久回执') }, (error) => {
+                if (error) reject(new Error('分类重启子进程通信失败'));
+              });
+            } else response = message;
+          });
+          child.once('error', () => reject(new Error('分类重启子进程启动失败')));
+          child.once('exit', (code) => {
+            if (code !== 0 || !response) reject(new Error('分类重启子进程失败或超时'));
+            else resolveResult(response);
+          });
+        });
+        assert.equal(result.pid, child.pid); assert.notEqual(result.pid, process.pid);
+        assert.equal(result.replay.status, 201); assert.deepEqual(result.replay.body, first.body);
+        assert.equal(result.conflict.status, 409); assert.equal(result.conflict.body.error.code, 'IDEMPOTENCY_CONFLICT');
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+      }
+      await open();
+      assert.deepEqual(await count(), persisted);
       assert.equal(await prisma.category.count({ where: { userId: userA.id, name: '持久回执' } }), 0);
       assert.equal(await prisma.category.count({ where: { userId: userA.id, name: '人工模拟后续编辑' } }), 1);
     });
