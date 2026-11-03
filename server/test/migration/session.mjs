@@ -1,0 +1,408 @@
+import 'reflect-metadata';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { fork } from 'node:child_process';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { migrate } from '../../scripts/db/command.mjs';
+
+const id = () => randomBytes(16).toString('hex');
+const requestKey = () => randomBytes(24).toString('base64url');
+const password = 'test session password';
+
+// This is called only with the disposable instance and database created by the migration suite.
+export async function sessionChecks({ root, instance, check }) {
+  const code = (file) => import(pathToFileURL(resolve(root, 'dist', file)).href);
+  const { AppModule } = await code('app.module.js');
+  const { configureApp } = await code('bootstrap.js');
+  const { AUTH_CONFIG } = await code('auth/auth-config.js');
+  const { AUTH_CLOCK, AuthProblem } = await code('auth/auth-error.js');
+  const { PasswordHasher } = await code('auth/password-hasher.js');
+  const { SessionService } = await code('auth/session.service.js');
+  const { AuthDatabaseFailure, AuthStore } = await code('auth/auth-store.js');
+  const { PrismaService } = await code('prisma/prisma.service.js');
+  const database = await instance.createDatabase();
+  const migrationEnv = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(database) };
+  delete migrationEnv.MIGRATION_DATABASE_URL;
+  delete migrationEnv.SHADOW_DATABASE_URL;
+  const migrated = await migrate({ root, env: migrationEnv });
+  assert.equal(migrated.code, 0, '会话测试数据库迁移失败');
+  const vars = ['NODE_ENV', 'PORT', 'DATABASE_URL', 'DB_AUTH_RSA_PUBLIC_KEY',
+    'DB_CONNECT_TIMEOUT_MS', 'DB_POOL_ACQUIRE_TIMEOUT_MS', 'DB_SOCKET_TIMEOUT_MS', 'DB_READY_TIMEOUT_MS'];
+  const previous = new Map(vars.map((name) => [name, process.env[name]]));
+  process.env.NODE_ENV = 'test';
+  process.env.PORT = '3001';
+  process.env.DATABASE_URL = await instance.runtimeUrl(database);
+  const publicKey = (await instance.query(database, "SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'"))[0]?.Value;
+  assert.equal(typeof publicKey, 'string');
+  process.env.DB_AUTH_RSA_PUBLIC_KEY = publicKey;
+  const secret = randomBytes(32);
+  const config = { mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', secret]]) };
+  let app, prisma, hasher, sessions;
+  let now = Date.now();
+  async function open() {
+    const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(AUTH_CONFIG).useValue(config)
+      .overrideProvider(AUTH_CLOCK).useValue(() => new Date(now)).compile();
+    app = module.createNestApplication();
+    app.useLogger(false); configureApp(app); await app.init();
+    prisma = app.get(PrismaService); hasher = app.get(PasswordHasher); sessions = app.get(SessionService);
+  }
+  async function reset() {
+    await app?.close(); app = undefined; now = Date.now();
+    for (const table of ['auth_sessions', 'auth_requests', 'auth_challenges', 'users',
+      'auth_rate_events', 'auth_rate_buckets', 'auth_key_versions']) {
+      await instance.query(database, `DELETE FROM ${table}`);
+    }
+    await open();
+  }
+  const run = (name, work) => check(name, async () => { await reset(); await work(); });
+  const post = (account, secretPassword = password, key = requestKey()) =>
+    request(app.getHttpServer()).post('/auth/login').set('Idempotency-Key', key).send({ account, password: secretPassword });
+  const me = (token) => request(app.getHttpServer()).get('/auth/me').set('Authorization', `Bearer ${token}`);
+  const logout = (token) => request(app.getHttpServer()).post('/auth/logout').set('Authorization', `Bearer ${token}`);
+  const makeUser = async () => {
+    const userId = id(), account = `s_${randomBytes(8).toString('hex')}`;
+    await prisma.user.create({ data: { id: userId, account, passwordHash: await hasher.hash(password) } });
+    return { userId, account };
+  };
+  async function within(promise, ms, message) {
+    let timer;
+    try {
+      return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); })]);
+    } finally { clearTimeout(timer); }
+  }
+  try {
+    await run('MySQL 登录、幂等冲突、替代签发、多会话、并发登出及期限', async () => {
+      const user = await makeUser(), loginKey = requestKey();
+      const wrong = await post(user.account, 'wrong test password');
+      assert.equal(wrong.status, 401);
+      await prisma.user.update({ where: { id: user.userId }, data: { enabled: false, securityVersion: { increment: 1 } } });
+      const disabled = await post(user.account);
+      assert.equal(disabled.status, 401); assert.deepEqual(disabled.body, wrong.body);
+      await prisma.user.update({ where: { id: user.userId }, data: { enabled: true } });
+      const first = await post(user.account, password, loginKey); assert.equal(first.status, 200);
+      assert.equal((await post(user.account, 'different password', loginKey)).status, 409);
+      const other = await post(user.account); assert.equal(other.status, 200);
+      const replacement = await post(user.account, password, loginKey); assert.equal(replacement.status, 200);
+      const oldToken = first.body.data.token, token = replacement.body.data.token, otherToken = other.body.data.token;
+      assert.notEqual(oldToken, token);
+      assert.equal((await me(oldToken)).status, 401);
+      assert.equal((await me(token)).status, 200);
+      assert.equal((await me(otherToken)).status, 200);
+      const results = await Promise.all([logout(token), logout(token), me(token)]);
+      assert.equal(results[0].status, 200); assert.equal(results[1].status, 200);
+      assert.ok([200, 401].includes(results[2].status));
+      assert.equal((await me(token)).status, 401);
+      assert.equal((await me(otherToken)).status, 200);
+      now += 86400000;
+      assert.equal((await me(otherToken)).status, 401);
+      const absolute = await post(user.account); assert.equal(absolute.status, 200);
+      const issuedAt = now;
+      for (let interval = 1; interval <= 7; interval++) {
+        now = issuedAt + interval * 23 * 3600000;
+        assert.equal((await me(absolute.body.data.token)).status, 200);
+      }
+      // The last successful use is only seven hours earlier: this isolates the absolute deadline.
+      now = issuedAt + 7 * 86400000;
+      assert.equal((await me(absolute.body.data.token)).status, 401);
+    });
+
+    await run('未知账号失败预算持久化，拒绝尝试不延长冷却', async () => {
+      const account = `u_${randomBytes(8).toString('hex')}`;
+      for (let i = 0; i < 5; i++) assert.equal((await post(account, `wrong password ${i}`)).status, 401);
+      const first = await post(account); assert.equal(first.status, 429);
+      assert.equal(await prisma.authRateEvent.count({ where: { kind: 'login_fail' } }), 5);
+      now += 1000;
+      const retry = await post(account); assert.equal(retry.status, 429);
+      assert.ok(Number(retry.headers['retry-after']) < Number(first.headers['retry-after']));
+      assert.equal(await prisma.authRateEvent.count({ where: { kind: 'login_fail' } }), 5);
+      now += 900000;
+      assert.equal((await post(account)).status, 401);
+    });
+
+    await run('密码派生不可用不消耗失败预算，原请求恢复后可重试', async () => {
+      const user = await makeUser(), key = requestKey(), original = hasher.verify.bind(hasher);
+      hasher.verify = async () => { throw new AuthProblem('SERVICE_UNAVAILABLE'); };
+      try {
+        for (let i = 0; i < 5; i++) {
+          const result = await post(user.account, password, key);
+          assert.equal(result.status, 503); assert.equal(result.body.error.code, 'SERVICE_UNAVAILABLE');
+          assert.equal(await prisma.authRateEvent.count({ where: { kind: 'login_fail' } }), 0);
+        }
+      } finally { hasher.verify = original; }
+      assert.equal((await post(user.account, password, key)).status, 200);
+      assert.equal(await prisma.authSession.count({ where: { userId: user.userId } }), 1);
+    });
+    await run('签发权限故障确认回滚后释放预算，恢复后可登录', async () => {
+      const user = await makeUser(), key = requestKey();
+      const runtimeUser = decodeURIComponent(new URL(process.env.DATABASE_URL).username);
+      assert.match(runtimeUser, /^r_[a-f0-9]{12}$/);
+      await instance.query(database, `REVOKE INSERT ON \`${database}\`.\`auth_sessions\` FROM ?@'%'`, [runtimeUser]);
+      try {
+        for (let i = 0; i < 6; i++) {
+          const result = await post(user.account, password, key);
+          assert.equal(result.status, 503); assert.equal(result.body.error.code, 'SERVICE_UNAVAILABLE');
+          assert.equal(await prisma.authRateEvent.count({ where: { kind: 'login_fail' } }), 0);
+          now += 31000;
+        }
+        for (let i = 0; i < 5; i++) {
+          assert.equal((await post(user.account)).status, 503);
+          assert.equal(await prisma.authRateEvent.count({ where: { kind: 'login_fail' } }), 0);
+        }
+      } finally {
+        await instance.query(database, `GRANT INSERT ON \`${database}\`.\`auth_sessions\` TO ?@'%'`, [runtimeUser]);
+      }
+      assert.equal((await post(user.account, password, key)).status, 200);
+      assert.equal(await prisma.authRateEvent.count({ where: { kind: 'login_fail' } }), 0);
+      assert.equal(await prisma.authSession.count({ where: { userId: user.userId } }), 1);
+    });
+
+    await run('签发故障且无法确认清理时，同请求重试只保留一次预算', async () => {
+      const user = await makeUser(), key = requestKey();
+      const runtimeUser = decodeURIComponent(new URL(process.env.DATABASE_URL).username);
+      assert.match(runtimeUser, /^r_[a-f0-9]{12}$/);
+      await instance.query(database, `REVOKE INSERT ON \`${database}\`.\`auth_sessions\` FROM ?@'%'`, [runtimeUser]);
+      await instance.query(database, `REVOKE DELETE ON \`${database}\`.\`auth_rate_events\` FROM ?@'%'`, [runtimeUser]);
+      try {
+        for (let i = 0; i < 6; i++) {
+          assert.equal((await post(user.account, password, key)).status, 503);
+          assert.equal(await prisma.authRateEvent.count({ where: { kind: 'login_fail' } }), 1);
+          now += 31000;
+        }
+      } finally {
+        await instance.query(database, `GRANT INSERT ON \`${database}\`.\`auth_sessions\` TO ?@'%'`, [runtimeUser]);
+        await instance.query(database, `GRANT DELETE ON \`${database}\`.\`auth_rate_events\` TO ?@'%'`, [runtimeUser]);
+      }
+      assert.equal((await post(user.account, password, key)).status, 200);
+      assert.equal(await prisma.authRateEvent.count({ where: { kind: 'login_fail' } }), 0);
+    });
+
+    await run('签发提交后响应丢失时，同请求替代签发并撤销旧会话', async () => {
+      const user = await makeUser(), key = requestKey(), store = app.get(AuthStore);
+      const original = store.transaction.bind(store);
+      let lostToken;
+      store.transaction = async (...args) => {
+        const result = await original(...args);
+        if (result?.token && !lostToken) { lostToken = result.token; throw new AuthDatabaseFailure(false); }
+        return result;
+      };
+      try {
+        assert.equal((await post(user.account, password, key)).status, 503);
+        assert.equal((await me(lostToken)).status, 200);
+        const retry = await post(user.account, password, key);
+        assert.equal(retry.status, 200); assert.equal((await me(lostToken)).status, 401);
+        assert.equal((await me(retry.body.data.token)).status, 200);
+        assert.equal(await prisma.authRateEvent.count({ where: { kind: 'login_fail' } }), 0);
+      } finally { store.transaction = original; }
+    });
+
+    await run('旧执行者派生故障不能删除接管者的预留预算', async () => {
+      const user = await makeUser(), key = requestKey(), original = hasher.verify.bind(hasher);
+      let firstEntered, secondEntered, releaseFirst, releaseSecond, calls = 0;
+      const firstStarted = new Promise((resolveStarted) => { firstEntered = resolveStarted; });
+      const secondStarted = new Promise((resolveStarted) => { secondEntered = resolveStarted; });
+      const firstGate = new Promise((resolveGate) => { releaseFirst = resolveGate; });
+      const secondGate = new Promise((resolveGate) => { releaseSecond = resolveGate; });
+      hasher.verify = async (...args) => {
+        if (++calls === 1) { firstEntered(); await firstGate; throw new AuthProblem('SERVICE_UNAVAILABLE'); }
+        secondEntered(); await secondGate; return original(...args);
+      };
+      const first = post(user.account, password, key).then((response) => response);
+      let second;
+      try {
+        await within(firstStarted, 10000, '第一次验密未进入'); now += 31000;
+        second = post(user.account, password, key).then((response) => response);
+        await within(secondStarted, 10000, '接管验密未进入');
+        releaseFirst(); assert.equal((await first).status, 503);
+        assert.equal(await prisma.authRateEvent.count({ where: { kind: 'login_fail' } }), 1);
+        releaseSecond(); assert.equal((await second).status, 200);
+        assert.equal(await prisma.authRateEvent.count({ where: { kind: 'login_fail' } }), 0);
+      } finally { releaseFirst(); releaseSecond(); await Promise.allSettled([first, second]); hasher.verify = original; }
+    });
+
+    await run('过期预留重新计入窗口，不能绕过其他失败记录的限流', async () => {
+      const user = await makeUser(), key = requestKey(), original = hasher.verify.bind(hasher);
+      let entered, resume;
+      const started = new Promise((resolveStarted) => { entered = resolveStarted; });
+      const gate = new Promise((resolveGate) => { resume = resolveGate; });
+      hasher.verify = async (...args) => { entered(); await gate; return original(...args); };
+      const pending = post(user.account, password, key).then((response) => response);
+      try {
+        await within(started, 10000, '验密未进入'); now += 900000;
+        hasher.verify = original;
+        for (let i = 0; i < 5; i++) assert.equal((await post(user.account, `wrong password ${i}`)).status, 401);
+        assert.equal((await post(user.account, password, key)).status, 429);
+      } finally { resume(); await pending; hasher.verify = original; }
+    });
+    await run('首次和替代签发期间改密、禁用或安全版本变化均拒绝', async () => {
+      for (const replacement of [false, true]) for (const change of ['version', 'password', 'disabled']) {
+        const user = await makeUser(), key = requestKey();
+        if (replacement) assert.equal((await post(user.account, password, key)).status, 200);
+        const before = await prisma.authSession.count({ where: { userId: user.userId } });
+        let entered, resume;
+        const started = new Promise((resolveStarted) => { entered = resolveStarted; });
+        const gate = new Promise((resolveGate) => { resume = resolveGate; });
+        const original = hasher.verify.bind(hasher);
+        hasher.verify = async (...args) => { const valid = await original(...args); entered(); await gate; return valid; };
+        const pending = post(user.account, password, key).then((response) => response);
+        try {
+          await within(started, 10000, '验密未进入');
+          if (change === 'password') {
+            await prisma.user.update({ where: { id: user.userId }, data: {
+              passwordHash: await hasher.hash('replacement test password'), securityVersion: { increment: 1 },
+            } });
+          } else if (change === 'disabled') {
+            await prisma.user.update({ where: { id: user.userId }, data: { enabled: false, securityVersion: { increment: 1 } } });
+            await prisma.user.update({ where: { id: user.userId }, data: { enabled: true } });
+          } else {
+            await prisma.user.update({ where: { id: user.userId }, data: { securityVersion: { increment: 1 } } });
+          }
+        } finally { resume(); }
+        try {
+          assert.equal((await pending).status, 401, `${replacement}/${change}`);
+          assert.equal(await prisma.authSession.count({ where: { userId: user.userId } }), before);
+        } finally { hasher.verify = original; }
+      }
+    });
+
+    await run('业务事务与登出按用户及会话锁串行，已提交写入不回滚', async () => {
+      const user = await makeUser(), logged = await post(user.account); assert.equal(logged.status, 200);
+      const token = logged.body.data.token, identity = await sessions.authenticate(token);
+      let entered, resume;
+      const locked = new Promise((resolveLocked) => { entered = resolveLocked; });
+      const gate = new Promise((resolveGate) => { resume = resolveGate; });
+      const write = prisma.$transaction(async (tx) => {
+        await sessions.authorizeWrite(tx, identity); entered(); await gate;
+        await tx.user.update({ where: { id: user.userId }, data: { role: 'tested' } });
+      }, { timeout: 5000 });
+      await within(locked, 3000, '写事务未取得授权锁');
+      let done = false;
+      const out = logout(token).then((response) => { done = true; return response; });
+      try {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 200));
+        assert.equal(done, false, '登出不能在持有授权锁的写事务之前提交');
+      } finally { resume(); }
+      await write;
+      assert.equal((await out).status, 200);
+      assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: user.userId } })).role, 'tested');
+      await assert.rejects(prisma.$transaction((tx) => sessions.authorizeWrite(tx, identity)),
+        (error) => error.code === 'AUTHENTICATION_FAILED');
+    });
+
+    await run('已有旧快照时登出或禁用后，写事务使用当前锁定数据拒绝授权', async () => {
+      const isolationSetting = await instance.query(database, 'SELECT @@global.transaction_isolation AS isolationLevel');
+      assert.equal(isolationSetting[0].isolationLevel, 'REPEATABLE-READ', '默认隔离级别不是 REPEATABLE READ');
+      for (const isolation of ['default', 'RepeatableRead', 'ReadCommitted']) {
+        for (const action of ['logout', 'disable']) {
+          const user = await makeUser(), logged = await post(user.account);
+          assert.equal(logged.status, 200);
+          const token = logged.body.data.token, identity = await sessions.authenticate(token);
+          const options = { timeout: 10000, ...(isolation === 'default' ? {} : { isolationLevel: isolation }) };
+          await prisma.$transaction(async (tx) => {
+            // Ordinary read establishes the transaction snapshot before the security change.
+            assert.equal((await tx.user.findUniqueOrThrow({ where: { id: user.userId } })).enabled, true);
+            if (action === 'logout') {
+              assert.equal((await logout(token)).status, 200);
+            } else {
+              await prisma.user.update({ where: { id: user.userId }, data: {
+                enabled: false, securityVersion: { increment: 1 },
+              } });
+            }
+            assert.equal((await me(token)).status, 401);
+            // Prove that ordinary reads in this transaction still observe the old snapshot.
+            if (isolation !== 'ReadCommitted') {
+              if (action === 'logout') {
+                const stale = await tx.authSession.findUniqueOrThrow({ where: { id: identity.sessionId } });
+                assert.equal(stale.revokedAt, null);
+              } else {
+                const stale = await tx.user.findUniqueOrThrow({ where: { id: user.userId } });
+                assert.equal(stale.enabled, true);
+              }
+            }
+            let refused = false;
+            try {
+              await sessions.authorizeWrite(tx, identity);
+              await tx.user.update({ where: { id: user.userId }, data: { role: 'forbidden' } });
+            } catch (error) {
+              assert.equal(error.code, 'AUTHENTICATION_FAILED');
+              refused = true;
+            }
+            assert.equal(refused, true, `${isolation}/${action}: revoked session authorized`);
+          }, options);
+          assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: user.userId } })).role, 'user');
+        }
+      }
+    });
+    await run('独立服务进程重启后会话有效且撤销后失效', async () => {
+      const user = await makeUser(), logged = await post(user.account); assert.equal(logged.status, 200);
+      const token = logged.body.data.token;
+      const child = fork(resolve(root, 'test/migration/session-child.mjs'), [], {
+        cwd: root, env: { ...process.env, SESSION_TEST_KEY: secret.toString('base64url') },
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      });
+      try {
+        const exited = new Promise((resolveExit) => child.once('exit', resolveExit));
+        const response = new Promise((resolveResponse, reject) => {
+          child.on('message', (message) => {
+            if (message?.ready) child.send({ token });
+            else resolveResponse(message);
+          });
+          child.once('error', reject);
+          child.once('exit', (code) => { if (code !== 0) reject(new Error('会话重启子进程失败')); });
+        });
+        assert.deepEqual(await within(response, 15000, '会话重启子进程超时'), { before: 200, logout: 200, after: 401 });
+        assert.equal(await within(exited, 5000, '会话重启子进程未退出'), 0);
+      } finally {
+        if (child.exitCode === null) child.kill();
+      }
+      assert.equal((await me(token)).status, 401);
+    });
+
+    await run('数据库表权限故障有界拒绝，探针保持独立', async () => {
+      const user = await makeUser(), logged = await post(user.account); assert.equal(logged.status, 200);
+      const token = logged.body.data.token;
+      const runtimeUser = decodeURIComponent(new URL(process.env.DATABASE_URL).username);
+      assert.match(runtimeUser, /^r_[a-f0-9]{12}$/);
+      await instance.query(database, `REVOKE SELECT ON \`${database}\`.\`auth_sessions\` FROM ?@'%'`, [runtimeUser]);
+      try {
+        const start = Date.now();
+        const auth = await me(token), out = await logout(token);
+        assert.equal(auth.status, 503); assert.equal(auth.body.error.code, 'SERVICE_UNAVAILABLE');
+        assert.equal(out.status, 503); assert.equal(out.body.error.code, 'SERVICE_UNAVAILABLE');
+        assert.ok(Date.now() - start < 10000);
+        assert.equal((await request(app.getHttpServer()).get('/healthz')).status, 200);
+        assert.equal((await request(app.getHttpServer()).get('/readyz')).status, 200);
+      } finally {
+        await instance.query(database, `GRANT SELECT ON \`${database}\`.\`auth_sessions\` TO ?@'%'`, [runtimeUser]);
+      }
+    });
+
+    await run('数据库不可达时登录、鉴权、登出有界返回 503，健康探针语义不变', async () => {
+      const oldUrl = process.env.DATABASE_URL;
+      await app.close(); app = undefined;
+      const target = new URL(oldUrl); target.hostname = '127.0.0.1'; target.port = '1';
+      process.env.DATABASE_URL = target.toString();
+      process.env.DB_CONNECT_TIMEOUT_MS = '500'; process.env.DB_POOL_ACQUIRE_TIMEOUT_MS = '1000';
+      process.env.DB_SOCKET_TIMEOUT_MS = '1000'; process.env.DB_READY_TIMEOUT_MS = '1000';
+      try {
+        await open();
+        const token = randomBytes(32).toString('base64url'), start = Date.now();
+        for (const response of [await post('unknown_user'), await me(token), await logout(token)]) {
+          assert.equal(response.status, 503); assert.equal(response.body.error.code, 'SERVICE_UNAVAILABLE');
+        }
+        assert.ok(Date.now() - start < 10000);
+        assert.equal((await request(app.getHttpServer()).get('/healthz')).status, 200);
+        const ready = await request(app.getHttpServer()).get('/readyz');
+        assert.equal(ready.status, 503); assert.equal(ready.body.error.code, 'NOT_READY');
+      } finally { await app?.close(); app = undefined; process.env.DATABASE_URL = oldUrl; }
+    });
+  } finally {
+    await app?.close();
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  }
+}
