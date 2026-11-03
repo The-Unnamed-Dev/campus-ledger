@@ -1,0 +1,75 @@
+import { ConflictException, HttpException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { createHash, randomBytes } from 'node:crypto';
+import { SessionService, type Identity } from '../auth/session.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { type Category, type Prisma } from '../generated/prisma/client.js';
+import { ErrorCode } from '../common/errors/error-codes.js';
+import { type CategoryQueryDto, type CreateCategoryDto } from './category.dto.js';
+
+export type CategoryResult = Pick<Category, 'id' | 'name' | 'icon' | 'direction'> & {
+  createdAt: string; updatedAt: string;
+};
+
+function present(category: Category): CategoryResult {
+  return { id: category.id, name: category.name, icon: category.icon, direction: category.direction,
+    createdAt: category.createdAt.toISOString(), updatedAt: category.updatedAt.toISOString() };
+}
+
+const digest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+@Injectable()
+export class CategoriesService {
+  private readonly logger = new Logger(CategoriesService.name);
+  constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService) {}
+
+  private async transaction<T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    try {
+      return await this.prisma.$transaction(work, { isolationLevel: 'ReadCommitted', maxWait: 1500, timeout: 5000 });
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+      if (code === 'P2002') {
+        throw new ConflictException({ code: ErrorCode.CATEGORY_NAME_CONFLICT, message: '该收支类型下已存在同名分类' });
+      }
+      // SQL 参数、分类名称、请求标识及原始驱动异常均不进入日志。
+      this.logger.warn(`分类事务未确认（code=${typeof code === 'string' && /^P\d{4}$/.test(code) ? code : 'UNKNOWN'}），使用原请求核对结果`);
+      throw new ServiceUnavailableException();
+    }
+  }
+
+  create(identity: Identity, input: CreateCategoryDto, key: string): Promise<CategoryResult> {
+    const keyHash = digest(['category:create:key:v1', key]);
+    const fingerprint = digest(['category:create:payload:v1', input.name, input.icon, input.direction]);
+    return this.transaction(async (tx) => {
+      // 用户→会话的锁顺序与登出一致，撤销/禁用先提交时不能新增分类。
+      await this.sessions.authorizeWrite(tx, identity);
+      // MySQL 唯一键锁串行同键请求；失败会连同未完成回执一起回滚。
+      await tx.$executeRaw`INSERT INTO category_creations (user_id, key_hash, fingerprint)
+        VALUES (${identity.userId}, ${keyHash}, ${fingerprint})
+        ON DUPLICATE KEY UPDATE key_hash = key_hash`;
+      const where = { userId_keyHash: { userId: identity.userId, keyHash } };
+      const receipt = await tx.categoryCreation.findUniqueOrThrow({ where });
+      if (receipt.fingerprint !== fingerprint) {
+        throw new ConflictException({ code: ErrorCode.IDEMPOTENCY_CONFLICT, message: '请求标识与原操作不一致' });
+      }
+      if (receipt.result !== null) return receipt.result as unknown as CategoryResult;
+      const now = new Date();
+      const category = await tx.category.create({ data: { id: randomBytes(16).toString('hex'),
+        userId: identity.userId, name: input.name, icon: input.icon, direction: input.direction,
+        createdAt: now, updatedAt: now } });
+      const result = present(category);
+      await tx.categoryCreation.update({ where, data: { result } });
+      return result;
+    });
+  }
+
+  list(identity: Identity, query: CategoryQueryDto): Promise<CategoryResult[]> {
+    return this.transaction(async (tx) => {
+      await this.sessions.authorizeWrite(tx, identity);
+      const rows = await tx.category.findMany({ where: { userId: identity.userId,
+        ...(query.direction === undefined ? {} : { direction: query.direction }) },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+      return rows.map(present);
+    });
+  }
+}

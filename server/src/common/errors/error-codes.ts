@@ -18,6 +18,7 @@ export const ErrorCode = {
   IDEMPOTENCY_CONFLICT: 'IDEMPOTENCY_CONFLICT',
   REQUEST_IN_PROGRESS: 'REQUEST_IN_PROGRESS',
   RATE_LIMITED: 'RATE_LIMITED',
+  CATEGORY_NAME_CONFLICT: 'CATEGORY_NAME_CONFLICT',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

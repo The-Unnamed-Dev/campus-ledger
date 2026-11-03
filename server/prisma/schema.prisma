@@ -50,6 +50,8 @@ model User {
   profile         UserProfile?
   profileRequests ProfileRequest[]
   avatarResources AvatarResource[]
+  categories        Category[]
+  categoryCreations CategoryCreation[]
 
   @@map("users")
 }
@@ -208,4 +210,52 @@ model AvatarVolume {
   reserved BigInt @default(0)
 
   @@map("avatar_volumes")
+}
+enum LedgerDirection {
+  income
+  expense
+}
+
+enum CategoryIcon {
+  food
+  transport
+  shopping
+  study
+  entertainment
+  housing
+  health
+  salary
+  scholarship
+  gift
+  other
+}
+
+model Category {
+  id        String          @id @db.Char(32)
+  userId    String          @map("user_id") @db.Char(32)
+  name      String          @db.VarChar(32)
+  icon      CategoryIcon
+  direction LedgerDirection
+  createdAt DateTime        @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt DateTime        @updatedAt @map("updated_at") @db.DateTime(3)
+  user      User            @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, direction, name])
+  // #38：供后续账目用复合外键同时保护分类身份、归属和方向。
+  @@unique([id, userId, direction])
+  @@map("categories")
+}
+
+// #38：持久去重与首次响应；无 TTL，不复用认证回执。
+// 保留响应快照而不外键关联分类，后续合法编辑/删除不改变原操作结果。
+model CategoryCreation {
+  userId      String   @map("user_id") @db.Char(32)
+  keyHash     String   @map("key_hash") @db.Char(64)
+  fingerprint String   @db.Char(64)
+  result      Json?
+  createdAt   DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@id([userId, keyHash])
+  @@map("category_creations")
 }
