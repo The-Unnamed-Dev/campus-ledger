@@ -14,6 +14,7 @@ import { profileChecks } from './profile.mjs';
 import { profileRotationChecks } from './profile-rotation.mjs';
 import { profileMigrationChecks } from './profile-migration.mjs';
 import { categoryChecks, categoryMigrationChecks } from './categories.mjs';
+import { ledgerChecks, ledgerMigrationChecks } from './ledger.mjs';
 
 /**
  * 取「同一实例的另一个可达地址」，用于验证别名不能绕过影子库身份校验。
@@ -314,6 +315,7 @@ try {
   await accountFailureChecks({ root, base, instance, check });
   await categoryMigrationChecks({ root, base, instance, check });
   await profileMigrationChecks({ root, base, instance, check });
+  await ledgerMigrationChecks({ root, base, instance, check });
   await check('独立数据库检查入口编译真实注册服务，不依赖其他 CI job 产物', async () => {
     const generate = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'), 'generate', '--config', 'prisma.config.ts'],
       { cwd: root, env, timeout: 60000, secrets: [env.DATABASE_URL, instance.password, instance.user] });
@@ -327,7 +329,8 @@ try {
   await profileChecks({ root, instance, check });
   await profileRotationChecks({ root, instance, check });
   await categoryChecks({ root, instance, check });
-  console.log(`RESULT ${passed.length}/${passed.length} 迁移、注册、会话、分类与资料头像集成检查通过`);
+  await ledgerChecks({ root, instance, check });
+  console.log(`RESULT ${passed.length}/${passed.length} ?????????????????????????`);
 } catch (error) {
   console.error(`FAIL ${active}；测试未通过（不输出原始驱动异常或凭据）`);
   console.error(sanitize(error.message, [instance?.password, instance?.user]));
