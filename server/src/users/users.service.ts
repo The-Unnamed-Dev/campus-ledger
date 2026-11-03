@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import type { Prisma, ProfileRequest } from '../generated/prisma/client.js';
 import { AuthKeys, equalDigest, sha256 } from '../auth/auth-config.js';
 import { AuthProblem } from '../auth/auth-error.js';
+import { AuthKeyRing } from '../auth/auth-key-ring.js';
 import { SessionService, type Identity } from '../auth/session.service.js';
 import { AvatarDecoder } from './avatar-decoder.js';
 import { AVATAR_RESERVATION, AvatarStorage, type AvatarVolumeConfig } from './avatar-storage.js';
@@ -18,7 +19,8 @@ const DAY = 86400000;
 @Injectable()
 export class UsersService {
   constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService,
-    private readonly keys: AuthKeys, private readonly storage: AvatarStorage, private readonly decoder: AvatarDecoder) {}
+    private readonly keys: AuthKeys, private readonly storage: AvatarStorage, private readonly decoder: AvatarDecoder,
+    private readonly keyRing: AuthKeyRing) {}
 
   private async transaction<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
     try { return await this.prisma.$transaction(work, { isolationLevel: 'ReadCommitted', maxWait: 1500, timeout: 5000 }); }
@@ -31,22 +33,21 @@ export class UsersService {
   }
 
   private async claim(tx: Tx, identity: Identity, key: string, operation: string, semantic: unknown[]) {
+    const now = new Date(), expiresAt = new Date(now.getTime() + DAY);
+    await this.keyRing.ensure(tx, now, expiresAt);
     const keyHash = sha256(key);
     const existing = await tx.profileRequest.findUnique({ where: { keyHash } });
     if (existing) {
-      if (existing.expiresAt.getTime() <= Date.now()) throw profileMissing();
+      if (existing.expiresAt.getTime() <= now.getTime()) throw profileMissing();
       if (existing.userId !== identity.userId || existing.operation !== operation) throw new AuthProblem('IDEMPOTENCY_CONFLICT');
       if (!equalDigest(existing.fingerprint, this.keys.digest(existing.keyId, 'request', [identity.userId, operation, ...semantic])))
         throw new AuthProblem('IDEMPOTENCY_CONFLICT');
+      const version = await tx.authKeyVersion.findUniqueOrThrow({ where: { id: existing.keyId } });
+      if (version.fingerprint !== this.keys.keyFingerprint(existing.keyId) || version.retainUntil < existing.expiresAt) throw profileUnavailable();
       return { row: existing, fresh: false };
     }
     const keyId = this.keys.config.activeKeyId;
     const fingerprint = this.keys.digest(keyId, 'request', [identity.userId, operation, ...semantic]);
-    const expiresAt = new Date(Date.now() + DAY);
-    await tx.$executeRaw`UPDATE auth_key_versions SET retain_until = GREATEST(retain_until, ${expiresAt})
-      WHERE id = ${keyId} AND fingerprint = ${this.keys.keyFingerprint(keyId)}`;
-    const held = await tx.authKeyVersion.findUnique({ where: { id: keyId } });
-    if (!held || held.fingerprint !== this.keys.keyFingerprint(keyId) || held.retainUntil < expiresAt) throw profileUnavailable();
     const row = await tx.profileRequest.create({ data: { id: id(), userId: identity.userId, keyHash, keyId,
       fingerprint, operation, state: 'pending', expiresAt, createdAt: new Date() } });
     return { row, fresh: true };

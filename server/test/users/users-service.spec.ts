@@ -2,6 +2,7 @@ import { jest } from '@jest/globals';
 import { randomBytes } from 'node:crypto';
 import { UsersService } from '../../src/users/users.service.js';
 import { AuthKeys } from '../../src/auth/auth-config.js';
+import { AuthKeyRing } from '../../src/auth/auth-key-ring.js';
 import { AuthProblem } from '../../src/auth/auth-error.js';
 import type { SessionService } from '../../src/auth/session.service.js';
 import type { PrismaService } from '../../src/prisma/prisma.service.js';
@@ -11,7 +12,6 @@ import { profileInvalid, profileUnavailable } from '../../src/users/profile-erro
 
 const identity = { userId: 'a'.repeat(32), sessionId: 's'.repeat(32) };
 const operation = 'k'.repeat(32);
-const now = () => new Date();
 type Row = Record<string, unknown>;
 
 function harness() {
@@ -39,7 +39,10 @@ function harness() {
       create: jest.fn(async ({ data }: { data: Row }) => { request = data; return data; }),
       update: jest.fn(async ({ data }: { data: Row }) => { request = { ...request, ...data }; return request; }),
     },
-    authKeyVersion: { findUnique: jest.fn(async () => ({ fingerprint: keys.keyFingerprint('v1'), retainUntil: new Date(Date.now() + 2 * 86400000) })) },
+    authKeyVersion: {
+      findMany: jest.fn(async () => [{ id: 'v1', fingerprint: keys.keyFingerprint('v1'), retainUntil: new Date(Date.now() + 2 * 86400000) }]),
+      findUniqueOrThrow: jest.fn(async () => ({ id: 'v1', fingerprint: keys.keyFingerprint('v1'), retainUntil: new Date(Date.now() + 2 * 86400000) })),
+    },
     avatarResource: {
       findUnique: jest.fn(async () => asset as typeof asset | null), findUniqueOrThrow: jest.fn(async () => asset),
       create: jest.fn(async () => asset), update: jest.fn(async () => asset),
@@ -59,7 +62,7 @@ function harness() {
     read: jest.fn(async () => Buffer.from('PNG fixture')), remove: jest.fn(async () => {}) };
   const decoder = { decode: jest.fn(async () => Buffer.from('normalized PNG fixture')) };
   const service = new UsersService(database as unknown as PrismaService, sessions as unknown as SessionService,
-    keys, storage as unknown as AvatarStorage, decoder as unknown as AvatarDecoder);
+    keys, storage as unknown as AvatarStorage, decoder as unknown as AvatarDecoder, new AuthKeyRing(keys));
   return { service, tx, profile, asset, database, sessions, storage, config, decoder, request: () => request,
     setRequest: (value: Row | null) => { request = value; } };
 }
@@ -166,7 +169,7 @@ describe('资料服务的授权、回执和资源失败边界', () => {
     h.asset.state = 'deleted'; expect(await h.service.collect(h.config)).toBe(0);
   });
   it('请求签名密钥未按保留期准备时失败关闭', async () => {
-    const h = harness(); h.tx.authKeyVersion.findUnique.mockResolvedValueOnce({ fingerprint: 'wrong', retainUntil: now() });
+    const h = harness(); h.tx.authKeyVersion.findUniqueOrThrow.mockResolvedValueOnce({ id: 'v1', fingerprint: 'wrong', retainUntil: new Date() });
     await expect(h.service.patch(identity, operation, { version: 0, school: '学校' })).rejects.toMatchObject({ status: 503 });
     expect(h.tx.userProfile.update).not.toHaveBeenCalled();
   });

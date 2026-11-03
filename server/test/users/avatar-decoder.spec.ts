@@ -4,6 +4,7 @@ import { fork, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { EventEmitter } from 'node:events';
 import { jest } from '@jest/globals';
+import { crc32 } from 'node:zlib';
 
 describe('真实独立进程图片规范化', () => {
   const decoder = new AvatarDecoder();
@@ -29,6 +30,22 @@ describe('真实独立进程图片规范化', () => {
       await expect(decoder.decode(input, mime)).rejects.toMatchObject({ status: 400 });
     const wide = await sharp({ create: { width: 4097, height: 1, channels: 3, background: 'red' } }).png().toBuffer();
     await expect(decoder.decode(wide, 'image/png')).rejects.toMatchObject({ status: 400 });
+  });
+  it('拒绝缺失或截断 IEND、残缺块边界和结束块后的尾随数据', async () => {
+    const png = await sharp({ create: { width: 20, height: 20, channels: 3, background: 'red' } }).png().toBuffer();
+    expect(png.toString('ascii', png.length - 8, png.length - 4)).toBe('IEND');
+    const withoutEnd = png.subarray(0, -12);
+    for (const bytes of [withoutEnd, ...Array.from({ length: 11 }, (_, index) => png.subarray(0, -index - 1)),
+      Buffer.concat([png, Buffer.from([0])])])
+      await expect(decoder.decode(bytes, 'image/png')).rejects.toMatchObject({ status: 400 });
+    expect((await decoder.decode(png, 'image/png')).length).toBeGreaterThan(0);
+    const corruptEnd = Buffer.from(png); corruptEnd[corruptEnd.length - 1] = corruptEnd[corruptEnd.length - 1]! ^ 1;
+    await expect(decoder.decode(corruptEnd, 'image/png')).rejects.toMatchObject({ status: 400 });
+    const invalidEnd = Buffer.alloc(13); invalidEnd.writeUInt32BE(1); invalidEnd.write('IEND', 4);
+    invalidEnd.writeUInt32BE(crc32(invalidEnd.subarray(4, 9)), 9);
+    await expect(decoder.decode(Buffer.concat([withoutEnd, invalidEnd]), 'image/png')).rejects.toMatchObject({ status: 400 });
+    const header = png.subarray(8, 33);
+    await expect(decoder.decode(Buffer.concat([png.subarray(0, 33), header, png.subarray(33)]), 'image/png')).rejects.toMatchObject({ status: 400 });
   });
   it('挂起解码进程 5 秒后被终止，期间拒绝超过两项并发', async () => {
     const children: ChildProcess[] = [];

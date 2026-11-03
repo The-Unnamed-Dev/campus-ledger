@@ -11,6 +11,7 @@ import { registrationChecks } from './registration.mjs';
 import { accountFailureChecks } from './account-failures.mjs';
 import { sessionChecks } from './session.mjs';
 import { profileChecks } from './profile.mjs';
+import { profileRotationChecks } from './profile-rotation.mjs';
 import { profileMigrationChecks } from './profile-migration.mjs';
 import { categoryChecks, categoryMigrationChecks } from './categories.mjs';
 
@@ -324,6 +325,7 @@ try {
   await registrationChecks({ root, instance, check });
   await sessionChecks({ root, instance, check });
   await profileChecks({ root, instance, check });
+  await profileRotationChecks({ root, instance, check });
   await categoryChecks({ root, instance, check });
   console.log(`RESULT ${passed.length}/${passed.length} 迁移、注册、会话、分类与资料头像集成检查通过`);
 } catch (error) {
