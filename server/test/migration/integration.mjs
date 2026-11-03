@@ -10,6 +10,7 @@ import { migrate, command, sanitize, lockKey, modelCovered } from '../../scripts
 import { registrationChecks } from './registration.mjs';
 import { accountFailureChecks } from './account-failures.mjs';
 import { sessionChecks } from './session.mjs';
+import { profileChecks } from './profile.mjs';
 
 /**
  * 取「同一实例的另一个可达地址」，用于验证别名不能绕过影子库身份校验。
@@ -318,6 +319,7 @@ try {
   });
   await registrationChecks({ root, instance, check });
   await sessionChecks({ root, instance, check });
+  await profileChecks({ root, instance, check });
   console.log(`RESULT ${passed.length}/${passed.length} 迁移、注册与会话集成检查通过`);
 } catch (error) {
   console.error(`FAIL ${active}；测试未通过（不输出原始驱动异常或凭据）`);

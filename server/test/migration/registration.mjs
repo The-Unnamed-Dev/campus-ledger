@@ -105,7 +105,10 @@ export async function registrationChecks({ root, instance, check }) {
         const result = {};
         for (const row of await instance.query(database, 'SHOW TABLES')) {
           const table = Object.values(row)[0]; assert.match(table, /^[a-z_]+$/);
-          result[table] = await instance.query(database, `SELECT * FROM \`${table}\` ORDER BY id`);
+          const primary = (await instance.query(database, `SHOW KEYS FROM \`${table}\` WHERE Key_name='PRIMARY'`))
+            .sort((a, b) => Number(a.Seq_in_index) - Number(b.Seq_in_index)).map((key) => key.Column_name);
+          assert.ok(primary.length > 0 && primary.every((field) => /^[a-z_]+$/.test(field)));
+          result[table] = await instance.query(database, `SELECT * FROM \`${table}\` ORDER BY ${primary.map((field) => `\`${field}\``).join(',')}`);
         }
         return JSON.stringify(result, (_name, value) => typeof value === 'bigint' ? value.toString() : value);
       };

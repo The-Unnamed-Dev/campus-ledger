@@ -47,6 +47,9 @@ model User {
   sessions        AuthSession[]
   challenges      AuthChallenge[]
   requests        AuthRequest[]
+  profile         UserProfile?
+  profileRequests ProfileRequest[]
+  avatarResources AvatarResource[]
 
   @@map("users")
 }
@@ -150,4 +153,59 @@ model AuthRateEvent {
 
   @@index([bucketId, kind, createdAt])
   @@map("auth_rate_events")
+}
+
+model UserProfile {
+  userId   String  @id @map("user_id") @db.Char(32)
+  school   String? @db.VarChar(100)
+  grade    String? @db.VarChar(32)
+  version  Int     @default(0)
+  avatarId String? @unique @map("avatar_id") @db.Char(32)
+  user     User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  avatar   AvatarResource? @relation(fields: [avatarId], references: [id], onDelete: Restrict)
+
+  @@map("user_profiles")
+}
+
+model ProfileRequest {
+  id          String   @id @db.Char(32)
+  userId      String   @map("user_id") @db.Char(32)
+  keyHash     String   @unique @map("key_hash") @db.Char(64)
+  keyId       String   @map("key_id") @db.VarChar(32)
+  fingerprint String   @db.Char(64)
+  operation   String   @db.VarChar(16)
+  state       String   @db.VarChar(16)
+  version     Int?
+  createdAt   DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  expiresAt   DateTime @map("expires_at") @db.DateTime(3)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resource    AvatarResource?
+
+  @@index([userId, expiresAt])
+  @@map("profile_requests")
+}
+
+model AvatarResource {
+  id          String   @id @db.Char(32)
+  userId      String   @map("user_id") @db.Char(32)
+  requestId   String   @unique @map("request_id") @db.Char(32)
+  volumeId    String   @map("volume_id") @db.Char(32)
+  bytes       Int
+  checksum    String?  @db.Char(64)
+  state       String   @db.VarChar(16)
+  createdAt   DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  retainUntil DateTime @map("retain_until") @db.DateTime(3)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  request     ProfileRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  profile     UserProfile?
+
+  @@index([volumeId, state, retainUntil])
+  @@map("avatar_resources")
+}
+
+model AvatarVolume {
+  id       String @id @db.Char(32)
+  reserved BigInt @default(0)
+
+  @@map("avatar_volumes")
 }

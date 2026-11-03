@@ -163,7 +163,7 @@
 | 登录、登出、可撤销鉴权 | [#30](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/30)，尚未实现 | 第 6 节；不能将 #33 的模型交付视为鉴权已经存在 |
 | 忘记密码与重置 | [#34](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/34)，尚未实现 | 受验证目标、单次授权、全部会话撤销及安全回执 |
 | 验证旧密码后改密 | [#35](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/35)，尚未实现 | 旧密码与当前安全版本均有效；成功后撤销全部会话 |
-| 个人资料与头像 API | [#36](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/36)，尚未实现 | 第 8 节的归属、私有持久化、文件/引用中断恢复 |
+| 个人资料与头像 API | [#36](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/36)，实现入口 [UsersModule](../../server/src/users/users.module.ts)，操作步骤见[个人资料与头像手册](../runbooks/个人资料与头像.md)；界面联调由 #40 承接 | 第 8 节的归属、私有持久化、文件/引用中断恢复 |
 | 账号页面、安全会话与真实联调 | [#40](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/40)，尚未实现 | 第 7、9 节；允许先按接口开发，mock 不计真实联调完成 |
 | 正式短信/邮件、生产密钥/HTTPS/App Links 域名关联/备份及发布演练 | EPIC-12 发布范围，尚未实现 | 配置与环境隔离，关联包名及实际分发签名；未验证不启用重置链接，供应商不可用不阻断既有记账，生产迁移和恢复须有独立证据 |
 | 管理员禁用/启用接口 | EPIC-11 管理范围，尚未实现 | 已有账号状态与授权检查可供复用；启用不恢复旧会话，不在注册开放角色输入 |

@@ -9,6 +9,7 @@
     "node": ">=22.23.4 <23"
   },
   "scripts": {
+    "avatar:storage": "node scripts/avatar-storage.mjs",
     "prebuild": "prisma generate",
     "build": "npm run typecheck && nest build",
     "pretypecheck": "prisma generate",
@@ -16,7 +17,7 @@
     "predev": "prisma generate",
     "dev": "nest start --watch",
     "start": "node dist/main.js",
-    "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\" \"scripts/db/**/*.mjs\" \"test/migration/**/*.mjs\" prisma.config.ts",
+    "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\" \"scripts/db/**/*.mjs\" \"test/migration/**/*.mjs\" \"src/users/*.mjs\" scripts/avatar-storage.mjs \"test/users/*.mjs\" prisma.config.ts",
     "pretest": "prisma generate",
     "test": "npm run test:migration:unit && node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "test:cov": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage",
@@ -43,7 +44,8 @@
     "dotenv": "18.0.9",
     "mariadb": "3.5.4",
     "reflect-metadata": "0.2.2",
-    "rxjs": "7.8.2"
+    "rxjs": "7.8.2",
+    "sharp": "0.35.5"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

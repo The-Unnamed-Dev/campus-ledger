@@ -4,6 +4,7 @@
   "sourceRoot": "src",
   "compilerOptions": {
     "deleteOutDir": true,
+    "assets": ["users/*.mjs"],
     "tsConfigPath": "tsconfig.build.json"
   }
 }
