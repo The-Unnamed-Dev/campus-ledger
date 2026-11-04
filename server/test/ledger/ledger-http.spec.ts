@@ -145,6 +145,33 @@ describe('添加记录 HTTP 契约', () => {
     expect(ledger.create).not.toHaveBeenCalled();
   });
 
+  it.each(([
+    ['amount', 'INVALID_AMOUNT'],
+    ['direction', 'INVALID_DIRECTION'],
+    ['occurredOn', 'INVALID_BUSINESS_DATE'],
+    ['categoryId', 'INVALID_REQUEST'],
+    ['note', 'INVALID_REQUEST'],
+  ] as const).flatMap(([field, code]) => ['array', 'object'].map((shape) => ({ field, code, shape }))))(
+    '深层 $shape 类型的 $field 返回 $code 且不进入账务服务',
+    async ({ field, code, shape }) => {
+      const fields: Record<string, unknown> = { ...valid };
+      delete fields[field];
+      const nested = shape === 'array'
+        ? '['.repeat(4000) + '"x"' + ']'.repeat(4000)
+        : '{"value":'.repeat(4000) + '"x"' + '}'.repeat(4000);
+      const body = `${JSON.stringify(fields).slice(0, -1)},"${field}":${nested}}`;
+      expect(Buffer.byteLength(body)).toBeLessThan(100 * 1024);
+      const response = await request(app.getHttpServer()).post('/ledger/entries')
+        .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', 'k'.repeat(32))
+        .set('Content-Type', 'application/json').send(body).expect(400);
+      expect(response.body.error.code).toBe(code);
+      expect(response.body.error.details).toEqual(expect.arrayContaining([
+        expect.objectContaining({ path: field }),
+      ]));
+      expect(ledger.create).not.toHaveBeenCalled();
+    },
+  );
+
   it('rejects non-JSON requests and invalid UTF-8', async () => {
     for (const [type, body] of [
       ['application/x-www-form-urlencoded', 'amount=1&direction=expense&occurredOn=2026-11-03'],

@@ -65,7 +65,8 @@ export function parseCreateEntry(value: unknown): CreateEntryDto {
   if (Object.keys(value).some((name) => !['amount', 'direction', 'categoryId', 'occurredOn', 'note'].includes(name))) {
     throw new LedgerProblem('INVALID_REQUEST');
   }
-  const dto = plainToInstance(CreateEntryDto, value);
+  // #46：先浅拷贝并校验字段，避免转换器递归遍历非法的嵌套对象或数组。
+  const dto = Object.assign(new CreateEntryDto(), value);
   const errors = validateSync(dto, { whitelist: true, forbidNonWhitelisted: true, forbidUnknownValues: true,
     validationError: { target: false, value: false } });
   if (errors.length > 0) {
@@ -77,7 +78,7 @@ export function parseCreateEntry(value: unknown): CreateEntryDto {
     const problem = new LedgerProblem(code);
     throw new BadRequestException({ ...problem.getResponse() as object, details: violations });
   }
-  return dto;
+  return plainToInstance(CreateEntryDto, dto);
 }
 
 export function normalizeCreateEntry(dto: CreateEntryDto): NormalizedCreateEntry {
