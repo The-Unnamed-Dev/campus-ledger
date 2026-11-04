@@ -149,6 +149,12 @@ export async function ledgerChecks({ root, instance, check }) {
         const rebuilt = await post(tokenA, quick, shared);
         assert.equal(rebuilt.status, 201); assert.deepEqual(rebuilt.body, first.body);
         assert.deepEqual(await counts(), afterFirst);
+        await instance.query(database, 'UPDATE ledger_entries SET occurred_on=? WHERE id=?',
+          ['2026-11-05', first.body.data.id]);
+        const changedDate = await post(tokenA, quick, shared);
+        assert.equal(changedDate.status, 409);
+        assert.equal(changedDate.body.error.code, 'IDEMPOTENCY_RESULT_UNAVAILABLE');
+        assert.deepEqual(await counts(), afterFirst);
 
         const concurrentKey = key(), beforeConcurrent = await counts();
         const concurrent = await Promise.all(Array.from({ length: 8 }, () => post(tokenA, quick, concurrentKey)));

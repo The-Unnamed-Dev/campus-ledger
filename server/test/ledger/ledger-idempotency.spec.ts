@@ -47,11 +47,13 @@ describe('记账幂等摘要', () => {
   });
 
   it('快速与手工日期模式以及快速模式的异载荷不会共用指纹', () => {
+    const shared = { amount: '12.30', direction: 'expense', categoryId: 'a'.repeat(32), note: '午餐' };
     const quick = normalizeCreateRequest(
-      plainToInstance(CreateEntryDto, { amount: '12.30', direction: 'expense' }),
+      plainToInstance(CreateEntryDto, shared),
       new Date('2026-11-03T12:00:00.000Z'),
     );
-    const manual = normalize(base);
+    const manual = normalize({ ...shared, occurredOn: quick.entry.occurredOn });
+    expect(quick.entry).toEqual(manual);
     expect(fingerprintCreateEntry(quick.entry, quick.mode)).not.toBe(fingerprintCreateEntry(manual));
     expect(fingerprintCreateEntry(quick.entry, quick.mode)).not.toBe(fingerprintCreateEntry({
       ...quick.entry,

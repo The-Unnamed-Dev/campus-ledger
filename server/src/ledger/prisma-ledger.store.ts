@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { SessionService } from '../auth/session.service.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { businessDateAt } from './business-date.js';
 import { formatMinorAmount } from './money.js';
 import { LedgerProblem } from './ledger-problem.js';
 import type {
@@ -83,8 +84,10 @@ class PrismaLedgerTransaction implements LedgerTransaction {
           const original = present(entry);
           const reconstructed = { amountMinor: entry.amountMinor, direction: entry.direction,
             categoryId: entry.categoryId, occurredOn: original.occurredOn, note: entry.note };
-          if (fingerprintCreateEntry(reconstructed) === row.fingerprint ||
-            fingerprintCreateEntry(reconstructed, 'quick') === row.fingerprint) {
+          const manualMatches = fingerprintCreateEntry(reconstructed) === row.fingerprint;
+          const quickMatches = fingerprintCreateEntry(reconstructed, 'quick') === row.fingerprint &&
+            original.occurredOn === businessDateAt(entry.createdAt);
+          if (manualMatches || quickMatches) {
             return { kind: 'replay', result: original };
           }
         }

@@ -24,7 +24,7 @@ try {
   assert.equal(execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: baseline, encoding: 'utf8', windowsHide: true }).trim(), '');
   const artifact = await readFile(resolve(baseline, 'dist/app.module.js'));
   assert.ok(artifact.includes('AuthModule') && artifact.includes('CategoriesModule') && artifact.includes('UsersModule'));
-  assert.ok(!artifact.includes('LedgerModule'));
+  assert.ok(artifact.includes('LedgerModule'), 'target main must include manual ledger and query capabilities');
   const oldRequire = createRequire(resolve(baseline, 'package.json'));
   const { Test: OldTest } = await import(pathToFileURL(oldRequire.resolve('@nestjs/testing')).href);
   const oldCode = (file) => import(pathToFileURL(resolve(baseline, 'dist', file)).href);
@@ -36,7 +36,7 @@ try {
   const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(database) };
   delete env.MIGRATION_DATABASE_URL; delete env.SHADOW_DATABASE_URL;
   assert.equal((await migrate({ root: baseline, env })).code, 0);
-  assert.equal((await instance.query(database, "SHOW TABLES LIKE 'ledger_entries'")).length, 0);
+  assert.equal((await instance.query(database, "SHOW TABLES LIKE 'ledger_entries'")).length, 1);
   const fixture = await seedLedgerHistory(instance, database);
   process.env.NODE_ENV = 'test'; process.env.PORT = '3001';
   const oldUrl = await instance.runtimeUrl(database);
@@ -78,15 +78,78 @@ try {
   process.env.DATABASE_URL = await instance.runtimeUrl(database);
   const { Test } = await import('@nestjs/testing');
   const code = (file) => import(pathToFileURL(resolve(root, 'dist', file)).href);
-  const { AppModule } = await code('app.module.js'), { configureApp } = await code('bootstrap.js'), { AUTH_CONFIG } = await code('auth/auth-config.js');
-  const module = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AUTH_CONFIG).useValue(config).compile();
-  newApp = module.createNestApplication(); newApp.useLogger(false); configureApp(newApp); await newApp.init();
+  const current = { ...await code('app.module.js'), ...await code('bootstrap.js'),
+    ...await code('auth/auth-config.js'), ...await code('prisma/prisma.service.js') };
+  async function openNew() {
+    process.env.DATABASE_URL = await instance.runtimeUrl(database);
+    const module = await Test.createTestingModule({ imports: [current.AppModule] })
+      .overrideProvider(current.AUTH_CONFIG).useValue(config).compile();
+    newApp = module.createNestApplication(); newApp.useLogger(false); current.configureApp(newApp); await newApp.init();
+  }
+  await openNew();
   const key = ledgerKey(), body = { amount: '12.30', direction: 'expense', categoryId: fixture.categoryId, occurredOn: '2026-11-04' };
   const create = () => request(newApp.getHttpServer()).post('/ledger/entries').set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send(body);
   const first = await create(); assert.equal(first.status, 201); assert.deepEqual((await create()).body, first.body);
   assert.equal(Number((await instance.query(database, 'SELECT COUNT(*) AS n FROM ledger_entries'))[0].n), 1);
+
+  // A quick request committed before its response was lost cannot be confirmed by the old
+  // manual-only version. It remains visible for reconciliation, and the quick-capable
+  // version confirms it with the original identity, key and omitted-date payload.
+  const quickKey = ledgerKey(), quickBody = { amount: '7.77', direction: 'expense' };
+  const currentPrisma = newApp.get(current.PrismaService);
+  const transaction = currentPrisma.$transaction.bind(currentPrisma);
+  let loseConfirmation = true;
+  currentPrisma.$transaction = async (...args) => {
+    const result = await transaction(...args);
+    if (loseConfirmation && result?.amount === '7.77') {
+      loseConfirmation = false;
+      throw new Error('simulated response loss after quick commit');
+    }
+    return result;
+  };
+  let unknown;
+  try {
+    unknown = await request(newApp.getHttpServer()).post('/ledger/entries')
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', quickKey).send(quickBody);
+  } finally {
+    currentPrisma.$transaction = transaction;
+  }
+  assert.equal(unknown.status, 503);
+  assert.equal(unknown.body.error.code, 'LEDGER_RESULT_UNKNOWN');
+  const committed = (await instance.query(database,
+    'SELECT id,CAST(occurred_on AS CHAR) AS occurredOn FROM ledger_entries WHERE user_id=? AND amount_minor=777 ORDER BY created_at DESC LIMIT 1',
+    [fixture.userId]))[0];
+  assert.ok(committed?.id, 'the quick entry must commit before the response is lost');
+  assert.equal(Number((await instance.query(database, 'SELECT COUNT(*) AS n FROM ledger_entries'))[0].n), 2);
+
+  await newApp.close(); newApp = undefined;
+  await openOld();
+  const oldQuick = await request(oldApp.getHttpServer()).post('/ledger/entries')
+    .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', quickKey).send(quickBody);
+  assert.equal(oldQuick.status, 400);
+  assert.equal(oldQuick.body.error.code, 'INVALID_BUSINESS_DATE');
+  const oldManual = await request(oldApp.getHttpServer()).post('/ledger/entries')
+    .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', quickKey)
+    .send({ ...quickBody, occurredOn: committed.occurredOn });
+  assert.equal(oldManual.status, 409);
+  assert.equal(oldManual.body.error.code, 'IDEMPOTENCY_CONFLICT');
+  const visibleDuringRollback = await request(oldApp.getHttpServer()).get(`/ledger/entries/${committed.id}`)
+    .set('Authorization', `Bearer ${token}`);
+  assert.equal(visibleDuringRollback.status, 200);
+  assert.equal(visibleDuringRollback.body.data.id, committed.id);
+  assert.equal(visibleDuringRollback.body.data.amount, '7.77');
+  assert.equal(Number((await instance.query(database, 'SELECT COUNT(*) AS n FROM ledger_entries'))[0].n), 2);
+
+  await oldApp.close(); oldApp = undefined;
+  await openNew();
+  const confirmed = await request(newApp.getHttpServer()).post('/ledger/entries')
+    .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', quickKey).send(quickBody);
+  assert.equal(confirmed.status, 201);
+  assert.equal(confirmed.body.data.id, committed.id);
+  assert.equal(confirmed.body.data.occurredOn, committed.occurredOn);
+  assert.equal(Number((await instance.query(database, 'SELECT COUNT(*) AS n FROM ledger_entries'))[0].n), 2);
   assert.deepEqual(await instance.query(database, 'SELECT migration_name,checksum,finished_at FROM _prisma_migrations ORDER BY migration_name'), upgradedHistory);
-  console.log(`PASS 实际旧 main ${expected}：带数据升级、旧会话、分类写入与重放、资料、健康、登录、重启及新记账兼容`);
+  console.log(`PASS 实际旧 main ${expected}：带数据升级、旧会话、登录、重启及快速未知结果的回退/恢复确认`);
   console.log(`BASELINE 原始 app.module.js SHA256=${createHash('sha256').update(artifact).digest('hex')}`);
 } catch (error) {
   console.error('FAIL 记账真实旧 main 兼容检查（不输出原始错误或凭据）');
