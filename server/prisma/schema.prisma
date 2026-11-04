@@ -52,6 +52,7 @@ model User {
   avatarResources AvatarResource[]
   categories        Category[]
   categoryCreations CategoryCreation[]
+  categoryMutations CategoryMutation[]
   ledgerEntries     LedgerEntry[]
   ledgerRequests    LedgerRequest[]
   ledgerAudits      LedgerAudit[]
@@ -327,4 +328,22 @@ model CategoryCreation {
 
   @@id([userId, keyHash])
   @@map("category_creations")
+}
+
+enum CategoryMutationOperation {
+  update
+  delete
+}
+
+model CategoryMutation {
+  userId      String                    @map("user_id") @db.Char(32)
+  operation   CategoryMutationOperation
+  keyHash     String                    @map("key_hash") @db.Char(64)
+  fingerprint String                    @db.Char(64)
+  result      Json
+  createdAt   DateTime                  @default(now()) @map("created_at") @db.DateTime(3)
+  user        User                      @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([userId, operation, keyHash])
+  @@map("category_mutations")
 }

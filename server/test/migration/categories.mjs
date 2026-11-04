@@ -2,12 +2,14 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { fork } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
-import { migrate } from '../../scripts/db/command.mjs';
+import { command, migrate } from '../../scripts/db/command.mjs';
+import { categoryMutationChecks } from './category-mutations.mjs';
+import { seedLedgerHistory, snapshotLedgerHistory } from './ledger-fixture.mjs';
 
 const id = () => randomBytes(16).toString('hex');
 const key = () => randomBytes(24).toString('base64url');
@@ -95,6 +97,81 @@ export async function categoryMigrationChecks({ root, base, instance, check }) {
       }
     });
   }
+}
+
+export async function categoryMutationMigrationChecks({ root, base, instance, check }) {
+  await check('分类操作回执带数据升级、重复部署及 DDL 完成后中断恢复', async () => {
+    const source = resolve(root, 'prisma/migrations');
+    const names = (await readdir(source, { withFileTypes: true })).filter((row) => row.isDirectory()).map((row) => row.name).sort();
+    const name = names.find((value) => value.endsWith('_category_mutations'));
+    assert.ok(name);
+    const scratch = await mkdtemp(join(base, '.work-category-mutations-'));
+    try {
+      await cp(join(base, 'fixtures/prisma.config.ts'), join(scratch, 'prisma.config.ts'));
+      await cp(resolve(root, 'prisma/schema.prisma'), join(scratch, 'schema.prisma'));
+      const migrations = join(scratch, 'migrations');
+      await mkdir(migrations);
+      for (const previous of names.filter((value) => value < name)) {
+        await cp(join(source, previous), join(migrations, previous), { recursive: true });
+      }
+      await cp(join(source, 'migration_lock.toml'), join(migrations, 'migration_lock.toml'));
+      const database = await instance.createDatabase();
+      const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(database) };
+      delete env.MIGRATION_DATABASE_URL; delete env.SHADOW_DATABASE_URL;
+      const run = () => migrate({ root, config: join(scratch, 'prisma.config.ts'), env });
+      assert.equal((await run()).code, 0);
+      const { userId, categoryId, now } = await seedLedgerHistory(instance, database);
+      await instance.query(database, `INSERT INTO ledger_entries (id,user_id,amount_minor,direction,category_id,occurred_on,created_at,updated_at)
+        VALUES (?,?,1230,'expense',?,'2026-11-01',?,?)`, [id(), userId, categoryId, now, now]);
+      const snapshot = () => snapshotLedgerHistory(instance, database);
+      const entries = () => instance.query(database, 'SELECT * FROM ledger_entries');
+      const history = () => instance.query(database, 'SELECT migration_name, checksum, finished_at FROM _prisma_migrations ORDER BY migration_name');
+      const before = await snapshot(), oldEntries = await entries(), oldHistory = await history();
+      await cp(join(source, name), join(migrations, name), { recursive: true });
+      const result = await run();
+      assert.equal(result.code, 0, result.output);
+      assert.equal(await snapshot(), before); assert.deepEqual(await entries(), oldEntries);
+      const upgraded = await history();
+      assert.deepEqual(upgraded.slice(0, -1), oldHistory);
+      assert.equal(upgraded.at(-1).migration_name, name); assert.ok(upgraded.at(-1).finished_at);
+      assert.equal((await instance.query(database, 'SELECT * FROM category_mutations')).length, 0);
+      assert.equal((await run()).code, 0);
+      assert.deepEqual(await history(), upgraded); assert.equal(await snapshot(), before); assert.deepEqual(await entries(), oldEntries);
+      await assert.rejects(instance.query(database, 'DELETE FROM categories WHERE id=?', [categoryId]),
+        (failure) => failure.errno === 1451);
+
+      const interrupted = await instance.createDatabase();
+      const interruptedEnv = { ...env, DATABASE_URL: instance.url(interrupted) };
+      const interruptedRun = () => migrate({ root, config: join(scratch, 'prisma.config.ts'), env: interruptedEnv });
+      const file = join(migrations, name, 'migration.sql');
+      const sql = await readFile(file, 'utf8');
+      await rm(file);
+      await rmdir(join(migrations, name));
+      assert.equal((await interruptedRun()).code, 0);
+      await seedLedgerHistory(instance, interrupted);
+      const preserved = await snapshotLedgerHistory(instance, interrupted);
+      await cp(join(source, name), join(migrations, name), { recursive: true });
+      await writeFile(file, sql + '\nINVALID_CATEGORY_MUTATION_DDL;\n');
+      assert.notEqual((await interruptedRun()).code, 0);
+      const blocked = await interruptedRun();
+      assert.notEqual(blocked.code, 0); assert.ok(blocked.output.includes('P3009'));
+      assert.deepEqual(await instance.query(interrupted, 'SHOW CREATE TABLE category_mutations'),
+        await instance.query(database, 'SHOW CREATE TABLE category_mutations'));
+      assert.equal(await snapshotLedgerHistory(instance, interrupted), preserved);
+      assert.equal((await instance.query(interrupted, 'SELECT * FROM category_mutations')).length, 0);
+      // DDL 已经生效且与评审后的定义一致，显式确认迁移后再部署。
+      await writeFile(file, sql);
+      const resolved = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'),
+        'migrate', 'resolve', '--applied', name, '--config', join(scratch, 'prisma.config.ts')],
+      { cwd: root, env: interruptedEnv, timeout: 30000, secrets: [instance.url(interrupted), instance.user, instance.password] });
+      assert.equal(resolved.code, 0, '核对结构后确认已应用失败');
+      assert.equal((await interruptedRun()).code, 0);
+      assert.equal(await snapshotLedgerHistory(instance, interrupted), preserved);
+    } finally {
+      assert.equal(dirname(resolve(scratch)), resolve(base)); assert.ok(basename(scratch).startsWith('.work-category-mutations-'));
+      await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
 }
 
 export async function categoryChecks({ root, instance, check }) {
@@ -221,6 +298,7 @@ export async function categoryChecks({ root, instance, check }) {
       assert.equal(replay.body.data.id, expected.id);
       assert.ok(!logs.join('\n').includes('synthetic private'));
     });
+    await categoryMutationChecks({ check, app, prisma, sessions, instance, database, post, get, tokenA, tokenB, userId: userA.id });
     await check('已通过 Guard 后撤销会话，事务复核拒绝新增', async () => {
       const original = sessions.authorizeWrite.bind(sessions), initial = await count();
       sessions.authorizeWrite = async (tx, identity) => {
