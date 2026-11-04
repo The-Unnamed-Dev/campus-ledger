@@ -125,6 +125,77 @@ export async function ledgerChecks({ root, instance, check }) {
       assert.ok(!JSON.stringify(await prisma.ledgerRequest.findMany()).includes(shared));
     });
 
+    await check('真实 MySQL 快速记账跨午夜、并发、断网重试及回滚保持安全', async () => {
+      const originalNow = ledgerNow, quick = { amount: '8.80', direction: 'expense' };
+      try {
+        const shared = key(), before = await counts();
+        ledgerNow = Date.parse('2026-11-03T15:59:59.999Z');
+        const first = await post(tokenA, quick, shared);
+        assert.equal(first.status, 201); assert.equal(first.body.data.occurredOn, '2026-11-03');
+        assert.equal(first.body.data.categoryId, null); assert.equal(first.body.data.note, null);
+        ledgerNow = Date.parse('2026-11-03T16:00:00.000Z');
+        const replay = await post(tokenA, quick, shared);
+        assert.equal(replay.status, 201); assert.deepEqual(replay.body, first.body);
+        const afterFirst = await counts();
+        assert.deepEqual(afterFirst, { entries: before.entries + 1, requests: before.requests + 1, audits: before.audits + 1 });
+        const conflict = await post(tokenA, { ...quick, amount: '8.81' }, shared);
+        assert.equal(conflict.status, 409); assert.equal(conflict.body.error.code, 'IDEMPOTENCY_CONFLICT');
+        const invalidCategory = await post(tokenA, { ...quick, categoryId: id() });
+        assert.equal(invalidCategory.status, 400); assert.equal(invalidCategory.body.error.code, 'CATEGORY_UNAVAILABLE');
+        assert.deepEqual(await counts(), afterFirst);
+
+        const receipt = await prisma.ledgerRequest.findFirstOrThrow({ where: { entryId: first.body.data.id } });
+        await prisma.ledgerRequest.update({ where: { id: receipt.id }, data: { result: null } });
+        const rebuilt = await post(tokenA, quick, shared);
+        assert.equal(rebuilt.status, 201); assert.deepEqual(rebuilt.body, first.body);
+        assert.deepEqual(await counts(), afterFirst);
+
+        const concurrentKey = key(), beforeConcurrent = await counts();
+        const concurrent = await Promise.all(Array.from({ length: 8 }, () => post(tokenA, quick, concurrentKey)));
+        assert.ok(concurrent.every((response) => response.status === 201 || response.status === 409));
+        const confirmed = await post(tokenA, quick, concurrentKey); assert.equal(confirmed.status, 201);
+        const afterConcurrent = await counts();
+        assert.deepEqual(afterConcurrent, {
+          entries: beforeConcurrent.entries + 1,
+          requests: beforeConcurrent.requests + 1,
+          audits: beforeConcurrent.audits + 1,
+        });
+
+        const rollbackKey = key(), beforeRollback = await counts();
+        await instance.query(database, `CREATE TRIGGER quick_ledger_audit_failure BEFORE INSERT ON ledger_audits FOR EACH ROW
+          SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='synthetic private quick ledger failure'`);
+        try {
+          const failed = await post(tokenA, { amount: '6.66', direction: 'income' }, rollbackKey);
+          assert.equal(failed.status, 503); assert.equal(failed.body.error.code, 'LEDGER_TEMPORARILY_UNAVAILABLE');
+          assert.deepEqual(await counts(), beforeRollback);
+        } finally { await instance.query(database, 'DROP TRIGGER quick_ledger_audit_failure'); }
+        const retried = await post(tokenA, { amount: '6.66', direction: 'income' }, rollbackKey);
+        assert.equal(retried.status, 201);
+
+        const originalTransaction = prisma.$transaction.bind(prisma), lostKey = key(), beforeLost = await counts();
+        let loseAcknowledgement = true;
+        prisma.$transaction = async (...args) => {
+          const value = await originalTransaction(...args);
+          if (loseAcknowledgement && value?.amount === '7.77' && value?.categoryId === null) {
+            loseAcknowledgement = false;
+            throw new Error('synthetic private lost quick acknowledgement');
+          }
+          return value;
+        };
+        let unknown;
+        try {
+          ledgerNow = Date.parse('2026-11-04T15:59:59.999Z');
+          unknown = await post(tokenA, { amount: '7.77', direction: 'expense' }, lostKey);
+        } finally { prisma.$transaction = originalTransaction; }
+        assert.equal(unknown.status, 503); assert.equal(unknown.body.error.code, 'LEDGER_RESULT_UNKNOWN');
+        ledgerNow = Date.parse('2026-11-04T16:00:00.000Z');
+        const recovered = await post(tokenA, { amount: '7.77', direction: 'expense' }, lostKey);
+        assert.equal(recovered.status, 201); assert.equal(recovered.body.data.occurredOn, '2026-11-04');
+        const afterLost = await counts();
+        assert.deepEqual(afterLost, { entries: beforeLost.entries + 1, requests: beforeLost.requests + 1, audits: beforeLost.audits + 1 });
+      } finally { ledgerNow = originalNow; }
+    });
+
     await check('真实 MySQL 并发同键只创建一个账目、追溯和持久结果', async () => {
       const shared = key(), before = await counts();
       const responses = await Promise.all(Array.from({ length: 8 }, () => post(tokenA, input({ note: '并发记账' }), shared)));

@@ -4,6 +4,7 @@ import {
   CreateEntryDto,
   ledgerIdempotencyKey,
   normalizeCreateEntry,
+  normalizeCreateRequest,
   validLedgerNote,
 } from '../../src/ledger/create-entry.dto.js';
 
@@ -39,10 +40,26 @@ describe('添加记录请求', () => {
     });
   });
 
-  it.each(['amount', 'direction', 'occurredOn'])('拒绝缺少必填字段 %s', async (field) => {
+  it.each(['amount', 'direction'])('拒绝缺少必填字段 %s', async (field) => {
     const body = { ...validBody } as Record<string, unknown>;
     delete body[field];
     expect(await violations(body)).toContain(field);
+  });
+
+  it('省略业务日期时进入快速模式并按业务时区补当天', async () => {
+    const quick = { amount: '12.30', direction: 'expense' };
+    expect(await violations(quick)).toEqual([]);
+    expect(normalizeCreateRequest(plainToInstance(CreateEntryDto, quick), new Date('2026-11-03T16:00:00.000Z')))
+      .toEqual({
+        mode: 'quick',
+        entry: {
+          amountMinor: 1230n,
+          direction: 'expense',
+          categoryId: null,
+          occurredOn: '2026-11-04',
+          note: null,
+        },
+      });
   });
 
   it.each([
@@ -50,6 +67,7 @@ describe('添加记录请求', () => {
     [{ ...validBody, amount: '1.000' }, 'amount'],
     [{ ...validBody, direction: 'EXPENSE' }, 'direction'],
     [{ ...validBody, occurredOn: '2026-02-29' }, 'occurredOn'],
+    [{ ...validBody, occurredOn: null }, 'occurredOn'],
     [{ ...validBody, categoryId: 'not-an-id' }, 'categoryId'],
     [{ ...validBody, note: 123 }, 'note'],
   ])('拒绝非法字段 %#', async (body, field) => {

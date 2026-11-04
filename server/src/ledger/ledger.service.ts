@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { Identity } from '../auth/session.service.js';
 import type { CreateEntryDto } from './create-entry.dto.js';
-import { normalizeCreateEntry } from './create-entry.dto.js';
+import { normalizeCreateRequest } from './create-entry.dto.js';
 import { LedgerProblem } from './ledger-problem.js';
 import type { LedgerEntryResult } from './ledger-store.js';
 import { LedgerStore } from './ledger-store.js';
@@ -24,10 +24,10 @@ export class LedgerService {
   ) {}
 
   async create(identity: Identity, key: string, dto: CreateEntryDto): Promise<LedgerEntryResult> {
-    const entry = normalizeCreateEntry(dto);
-    const keyDigest = digestIdempotencyKey(key);
-    const fingerprint = fingerprintCreateEntry(entry);
     const now = this.runtime.now();
+    const { entry, mode } = normalizeCreateRequest(dto, now);
+    const keyDigest = digestIdempotencyKey(key);
+    const fingerprint = fingerprintCreateEntry(entry, mode);
     const ownerId = identity.userId;
 
     return this.store.transaction(async (tx) => {

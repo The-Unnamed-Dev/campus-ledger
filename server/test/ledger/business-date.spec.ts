@@ -1,7 +1,25 @@
-import { businessMonthBounds, parseBusinessDate } from '../../src/ledger/business-date.js';
+import {
+  businessDateAt,
+  businessMonthBounds,
+  LEDGER_BUSINESS_TIME_ZONE,
+  parseBusinessDate,
+} from '../../src/ledger/business-date.js';
 import { LedgerValueError } from '../../src/ledger/ledger-value.error.js';
 
 describe('记账业务日期', () => {
+  it('按固定业务时区生成当前日期且不受 UTC 午夜影响', () => {
+    expect(LEDGER_BUSINESS_TIME_ZONE).toBe('Asia/Shanghai');
+    expect(businessDateAt(new Date('2026-11-03T15:59:59.999Z'))).toBe('2026-11-03');
+    expect(businessDateAt(new Date('2026-11-03T16:00:00.000Z'))).toBe('2026-11-04');
+    expect(businessDateAt(new Date('2026-12-31T16:00:00.000Z'))).toBe('2027-01-01');
+  });
+
+  it('拒绝无效的服务端时间', () => {
+    expect(() => businessDateAt(new Date(Number.NaN))).toThrow(expect.objectContaining<Partial<LedgerValueError>>({
+      code: 'INVALID_BUSINESS_DATE',
+    }));
+  });
+
   it.each(['1000-01-01', '2000-02-29', '2026-11-03', '9999-12-31'])('接受并原样返回真实日期 %s', (input) => {
     expect(parseBusinessDate(input)).toBe(input);
   });

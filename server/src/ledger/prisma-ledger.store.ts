@@ -81,8 +81,10 @@ class PrismaLedgerTransaction implements LedgerTransaction {
         if (entry && audit && entry.version === 1 && entry.updatedAt.getTime() === entry.createdAt.getTime() &&
           entry.createdAt.getTime() === row.createdAt.getTime() && audit.createdAt.getTime() === row.createdAt.getTime()) {
           const original = present(entry);
-          if (fingerprintCreateEntry({ amountMinor: entry.amountMinor, direction: entry.direction,
-            categoryId: entry.categoryId, occurredOn: original.occurredOn, note: entry.note }) === row.fingerprint) {
+          const reconstructed = { amountMinor: entry.amountMinor, direction: entry.direction,
+            categoryId: entry.categoryId, occurredOn: original.occurredOn, note: entry.note };
+          if (fingerprintCreateEntry(reconstructed) === row.fingerprint ||
+            fingerprintCreateEntry(reconstructed, 'quick') === row.fingerprint) {
             return { kind: 'replay', result: original };
           }
         }
