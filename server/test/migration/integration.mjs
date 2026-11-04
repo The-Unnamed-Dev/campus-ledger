@@ -13,7 +13,7 @@ import { sessionChecks } from './session.mjs';
 import { profileChecks } from './profile.mjs';
 import { profileRotationChecks } from './profile-rotation.mjs';
 import { profileMigrationChecks } from './profile-migration.mjs';
-import { categoryChecks, categoryMigrationChecks } from './categories.mjs';
+import { categoryChecks, categoryMigrationChecks, categoryMutationMigrationChecks } from './categories.mjs';
 import { ledgerChecks, ledgerMigrationChecks } from './ledger.mjs';
 
 /**
@@ -329,6 +329,7 @@ try {
   await profileChecks({ root, instance, check });
   await profileRotationChecks({ root, instance, check });
   await categoryChecks({ root, instance, check });
+  await categoryMutationMigrationChecks({ root, base, instance, check });
   await ledgerChecks({ root, instance, check });
   console.log(`RESULT ${passed.length}/${passed.length} 迁移、注册、会话、分类、资料头像与记账集成检查通过`);
 } catch (error) {

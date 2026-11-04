@@ -21,11 +21,16 @@ describe('本人分类 HTTP 契约', () => {
   const categories = {
     create: jest.fn<CategoriesService['create']>().mockResolvedValue(item),
     list: jest.fn<CategoriesService['list']>().mockResolvedValue([item]),
+    update: jest.fn<CategoriesService['update']>().mockResolvedValue(item),
+    delete: jest.fn<CategoriesService['delete']>().mockResolvedValue({ id: item.id, deleted: true }),
   };
   const body = { name: '餐饮', icon: 'food', direction: 'expense' };
   const post = (input: unknown = body, key: string = 'k'.repeat(32)) => request(app.getHttpServer())
     .post('/categories').set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send(input as object);
   const get = (query = '') => request(app.getHttpServer()).get(`/categories${query}`).set('Authorization', `Bearer ${token}`);
+  const mutation = (method: 'patch' | 'delete', suffix = item.id, key = 'k'.repeat(32)) =>
+    request(app.getHttpServer())[method](`/categories/${suffix}`)
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key);
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(AUTH_CONFIG).useValue({ mode: 'disabled', activeKeyId: 'v1', keys: new Map() })
@@ -106,5 +111,46 @@ describe('本人分类 HTTP 契约', () => {
     expect(normalizeName(' Food ')).toBe('Food'); expect(normalizeName('food')).toBe('food');
     expect(normalizeName('a  b')).toBe('a  b'); expect(normalizeName('é')).not.toBe(normalizeName('e'));
     expect(validName(normalizeName(' \n'))).toBe(false);
+  });
+
+  it('编辑和删除使用可信身份、目标标识和原请求键', async () => {
+    const edited = await mutation('patch').send({ name: '  Cafe\u0301  ' });
+    expect(edited.status).toBe(200); expect(edited.body).toEqual({ data: item });
+    expect(categories.update).toHaveBeenCalledWith(identity, item.id, { name: 'Café' }, 'k'.repeat(32));
+    expect((await mutation('patch').send({ icon: 'shopping' })).status).toBe(200);
+    expect(categories.update).toHaveBeenLastCalledWith(identity, item.id, { icon: 'shopping' }, 'k'.repeat(32));
+    const deleted = await mutation('delete');
+    expect(deleted.status).toBe(200); expect(deleted.body).toEqual({ data: { id: item.id, deleted: true } });
+    expect(categories.delete).toHaveBeenCalledWith(identity, item.id, 'k'.repeat(32));
+  });
+
+  it.each([
+    {}, [], [{ name: '分类' }], { name: null }, { name: 2 }, { name: ' ' }, { name: '字'.repeat(33) },
+    { name: '\ud800' }, { name: 'x\n' }, { icon: null }, { icon: ['food'] }, { icon: 'unknown' },
+    { name: '分类', direction: 'income' }, { icon: 'food', userId: 'another' }, { icon: 'food', id: item.id },
+  ])('拒绝非法编辑载荷 %j', async (input) => {
+    const response = await mutation('patch').send(input);
+    expect(response.status).toBe(400); expect(response.body.error.code).toBe('VALIDATION_ERROR');
+    expect(categories.update).not.toHaveBeenCalled();
+  });
+
+  it('拒绝未授权请求、非法路径、查询、请求键和删除请求体', async () => {
+    for (const method of ['patch', 'delete'] as const) {
+      expect((await request(app.getHttpServer())[method](`/categories/${item.id}`)).status).toBe(401);
+      for (const response of [
+        await mutation(method, 'invalid'),
+        await mutation(method, 'a'.repeat(31) + '%0A'),
+        await mutation(method, item.id + '?unknown='),
+        await mutation(method, item.id, 'x'),
+      ]) {
+        expect(response.status).toBe(400); expect(response.body.error.code).toBe('VALIDATION_ERROR');
+      }
+    }
+    const forgedField = await mutation('patch').type('json').send('{"name":"分类","__proto__":{}}');
+    expect(forgedField.status).toBe(400); expect(forgedField.body.error.code).toBe('VALIDATION_ERROR');
+    for (const response of [await mutation('delete').send({}), await mutation('delete').type('text').send('extra')]) {
+      expect(response.status).toBe(400); expect(response.body.error.code).toBe('VALIDATION_ERROR');
+    }
+    expect(categories.update).not.toHaveBeenCalled(); expect(categories.delete).not.toHaveBeenCalled();
   });
 });
