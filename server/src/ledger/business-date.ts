@@ -3,6 +3,8 @@ import { LedgerValueError } from './ledger-value.error.js';
 const DATE_PATTERN = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/;
 const MONTH_PATTERN = /^([0-9]{4})-([0-9]{2})$/;
 
+export const LEDGER_BUSINESS_TIME_ZONE = 'Asia/Shanghai' as const;
+
 export type BusinessMonthBounds =
   | { start: string; endExclusive: string; endInclusive?: never }
   | { start: '9999-12-01'; endInclusive: '9999-12-31'; endExclusive?: never };
@@ -29,6 +31,22 @@ export function parseBusinessDate(value: unknown): string {
   const day = Number(match[3]);
   if (year < 1000 || month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return invalid();
   return value;
+}
+
+/**
+ * 快速记账使用固定业务时区推导“今天”，不读取进程或数据库的本地时区。
+ */
+export function businessDateAt(instant: Date): string {
+  if (Number.isNaN(instant.getTime())) return invalid();
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: LEDGER_BUSINESS_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(instant);
+  const part = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((value) => value.type === type)?.value ?? invalid();
+  return parseBusinessDate(`${part('year')}-${part('month')}-${part('day')}`);
 }
 
 export function businessMonthBounds(value: unknown): BusinessMonthBounds {

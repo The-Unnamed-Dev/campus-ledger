@@ -67,8 +67,8 @@ class StoreProbe extends LedgerStore {
   }
 }
 
-function service(store = new StoreProbe()) {
-  return { store, service: new LedgerService(store, { now: () => now, id: () => 'entry-1' }) };
+function service(store = new StoreProbe(), clock: () => Date = () => now) {
+  return { store, service: new LedgerService(store, { now: clock, id: () => 'entry-1' }) };
 }
 
 const identity = { userId: 'user-1', sessionId: 'session-1' };
@@ -92,6 +92,51 @@ describe('记账写事务编排', () => {
     const uncategorized = plainToInstance(CreateEntryDto, { ...body, categoryId: null });
     await setup.service.create(identity, 'k'.repeat(32), uncategorized);
     expect(setup.store.tx.calls).toEqual(['authorize', 'claim', 'create', 'audit', 'complete']);
+  });
+
+  it('最小输入创建当天未分类账目，不要求分类、商户或备注', async () => {
+    const instant = new Date('2026-11-03T16:00:00.000Z');
+    const setup = service(new StoreProbe(), () => instant);
+    const quick = plainToInstance(CreateEntryDto, { amount: '0.01', direction: 'income' });
+    await setup.service.create(identity, 'q'.repeat(32), quick);
+    expect(setup.store.tx.calls).toEqual(['authorize', 'claim', 'create', 'audit', 'complete']);
+    expect(setup.store.tx.record).toEqual(expect.objectContaining({
+      amountMinor: 1n,
+      direction: 'income',
+      categoryId: null,
+      occurredOn: '2026-11-04',
+      note: null,
+      now: instant,
+    }));
+  });
+
+  it('跨午夜以同键重放快速请求时返回首次结果且不再次写入', async () => {
+    let instant = new Date('2026-11-03T15:59:59.999Z');
+    const setup = service(new StoreProbe(), () => instant);
+    const quick = plainToInstance(CreateEntryDto, { amount: '12.30', direction: 'expense' });
+    await setup.service.create(identity, 'q'.repeat(32), quick);
+    const firstFingerprint = setup.store.tx.claimed?.fingerprint;
+    expect(setup.store.tx.record?.occurredOn).toBe('2026-11-03');
+
+    setup.store.tx.calls.length = 0;
+    setup.store.tx.claim = { kind: 'replay', result: { ...result, categoryId: null, note: null } };
+    instant = new Date('2026-11-03T16:00:00.000Z');
+    await expect(setup.service.create(identity, 'q'.repeat(32), quick))
+      .resolves.toEqual({ ...result, categoryId: null, note: null });
+    expect(setup.store.tx.claimed?.fingerprint).toBe(firstFingerprint);
+    expect(setup.store.tx.calls).toEqual(['authorize', 'claim']);
+  });
+
+  it('快速请求显式提交非法分类时拒绝而不是降级为未分类', async () => {
+    const setup = service(); setup.store.tx.categoryAvailable = false;
+    const quick = plainToInstance(CreateEntryDto, {
+      amount: '12.30', direction: 'expense', categoryId: 'b'.repeat(32),
+    });
+    await expect(setup.service.create(identity, 'q'.repeat(32), quick)).rejects.toMatchObject<Partial<LedgerProblem>>({
+      code: 'CATEGORY_UNAVAILABLE',
+    });
+    expect(setup.store.tx.calls).toEqual(['authorize', 'claim', 'category']);
+    expect(setup.store.rolledBack).toBe(true);
   });
 
   it('已完成请求直接重放原结果，不再校验分类或写入', async () => {

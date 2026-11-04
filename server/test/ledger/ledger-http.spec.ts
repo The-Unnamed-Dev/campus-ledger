@@ -63,6 +63,27 @@ describe('添加记录 HTTP 契约', () => {
     expect(ledger.create).toHaveBeenCalledWith(identity, 'k'.repeat(32), expect.objectContaining(valid));
   });
 
+  it('只提交金额和方向即可进入快速模式', async () => {
+    const quick = { amount: '12.3', direction: 'expense' };
+    const response = await post(quick).expect(201);
+    expect(response.body).toEqual({ data: entry });
+    expect(ledger.create).toHaveBeenCalledWith(identity, 'k'.repeat(32), expect.objectContaining(quick));
+    const dto = ledger.create.mock.calls[0]?.[2];
+    expect(dto?.occurredOn).toBeUndefined();
+    expect(dto?.categoryId).toBeUndefined();
+    expect(dto?.note).toBeUndefined();
+  });
+
+  it.each([
+    [{ direction: 'expense' }, 'INVALID_AMOUNT'],
+    [{ amount: '12.30' }, 'INVALID_DIRECTION'],
+    [{ amount: '12.30', direction: 'EXPENSE' }, 'INVALID_DIRECTION'],
+  ])('快速模式缺字段或非法方向返回稳定错误码', async (body, code) => {
+    const response = await post(body).expect(400);
+    expect(response.body.error.code).toBe(code);
+    expect(ledger.create).not.toHaveBeenCalled();
+  });
+
   it('rejects duplicate and prototype members over real HTTP before JSON parsing', async () => {
     const duplicate = await request(app.getHttpServer()).post('/ledger/entries')
       .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', 'r'.repeat(32))

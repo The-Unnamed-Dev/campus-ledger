@@ -1,9 +1,9 @@
 import { plainToInstance, Transform } from 'class-transformer';
 import { BadRequestException } from '@nestjs/common';
-import { IsOptional, IsString, Matches, ValidateBy, validateSync } from 'class-validator';
+import { IsOptional, IsString, Matches, ValidateBy, ValidateIf, validateSync } from 'class-validator';
 import { toFieldViolations } from '../common/http/validation.js';
 import { LedgerProblem } from './ledger-problem.js';
-import { parseBusinessDate } from './business-date.js';
+import { businessDateAt, parseBusinessDate } from './business-date.js';
 import { parseEntryAmount } from './money.js';
 
 export type LedgerDirection = 'income' | 'expense';
@@ -42,9 +42,10 @@ export class CreateEntryDto {
   @Matches(/^[a-f0-9]{32}$/)
   categoryId?: string | null;
 
+  @ValidateIf((_object, value) => value !== undefined)
   @IsString()
   @ValidateBy({ name: 'businessDate', validator: { validate: validBusinessDate } })
-  occurredOn!: string;
+  occurredOn?: string;
 
   @Transform(({ value }: { value: unknown }) => value === '' ? null : value)
   @IsOptional()
@@ -58,6 +59,13 @@ export interface NormalizedCreateEntry {
   readonly categoryId: string | null;
   readonly occurredOn: string;
   readonly note: string | null;
+}
+
+export type CreateEntryMode = 'manual' | 'quick';
+
+export interface NormalizedCreateRequest {
+  readonly mode: CreateEntryMode;
+  readonly entry: NormalizedCreateEntry;
 }
 
 export function parseCreateEntry(value: unknown): CreateEntryDto {
@@ -88,6 +96,20 @@ export function normalizeCreateEntry(dto: CreateEntryDto): NormalizedCreateEntry
     categoryId: dto.categoryId ?? null,
     occurredOn: parseBusinessDate(dto.occurredOn),
     note: dto.note ?? null,
+  };
+}
+
+export function normalizeCreateRequest(dto: CreateEntryDto, now: Date): NormalizedCreateRequest {
+  const mode: CreateEntryMode = dto.occurredOn === undefined ? 'quick' : 'manual';
+  return {
+    mode,
+    entry: {
+      amountMinor: parseEntryAmount(dto.amount),
+      direction: dto.direction,
+      categoryId: dto.categoryId ?? null,
+      occurredOn: mode === 'quick' ? businessDateAt(now) : parseBusinessDate(dto.occurredOn),
+      note: dto.note ?? null,
+    },
   };
 }
 
