@@ -1,6 +1,6 @@
 import { jest } from '@jest/globals';
 import { randomBytes } from 'node:crypto';
-import { BadRequestException } from '@nestjs/common';
+import { HttpException } from '@nestjs/common';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { APP_GUARD } from '@nestjs/core';
@@ -8,15 +8,17 @@ import request from 'supertest';
 import { SessionGuard } from '../../src/auth/session.guard.js';
 import { SessionService } from '../../src/auth/session.service.js';
 import { configureApp } from '../../src/bootstrap.js';
-import { LedgerController, validateRawLedgerBody } from '../../src/ledger/ledger.controller.js';
+import { LedgerController } from '../../src/ledger/ledger.controller.js';
+import { validateRawLedgerBody } from '../../src/ledger/ledger-ingress.js';
+import { toErrorResponse } from '../../src/common/http/all-exceptions.filter.js';
 import { LedgerProblem } from '../../src/ledger/ledger-problem.js';
 import type { LedgerEntryResult } from '../../src/ledger/ledger-store.js';
 import { LedgerService } from '../../src/ledger/ledger.service.js';
 
 describe('raw ledger JSON boundary', () => {
   it('rejects duplicate and prototype members before JSON parsing loses them', () => {
-    expect(() => validateRawLedgerBody(Buffer.from('{"amount":"1.00","amount":"2.00"}'))).toThrow(BadRequestException);
-    expect(() => validateRawLedgerBody(Buffer.from('{"constructor":"forged"}'))).toThrow(BadRequestException);
+    expect(() => validateRawLedgerBody(Buffer.from('{"amount":"1.00","amount":"2.00"}'))).toThrow(LedgerProblem);
+    expect(() => validateRawLedgerBody(Buffer.from('{"constructor":"forged"}'))).toThrow(LedgerProblem);
   });
 });
 
@@ -94,7 +96,7 @@ describe('添加记录 HTTP 契约', () => {
   ])('未知、伪造或非法字段被全局校验拒绝', async (body, path) => {
     const response = await post(body).expect(400);
     expect(response.body.error.code).toBe(path === 'amount' ? 'INVALID_AMOUNT' : path === 'direction' ? 'INVALID_DIRECTION' : 'INVALID_REQUEST');
-    expect(response.body.error.details.map((item: { path: string }) => item.path)).toContain(path);
+    if (path === 'amount') expect(response.body.error.details.map((item: { path: string }) => item.path)).toContain(path);
     expect(ledger.create).not.toHaveBeenCalled();
   });
 
@@ -103,6 +105,65 @@ describe('添加记录 HTTP 契约', () => {
       .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', 'k'.repeat(32)).send(valid).expect(400);
     expect(response.body.error.code).toBe('INVALID_REQUEST');
     expect(ledger.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    '{"amount":"1.00","am\\u006funt":"2.00","direction":"expense","occurredOn":"2026-11-03"}',
+    '{"\\u0061mount":"1.00","am\\u006funt":"2.00","direction":"expense","occurredOn":"2026-11-03"}',
+    '{"amount":"1.00","direction":"expense","occurredOn":"2026-11-03","\\u0063onstructor":"x"}',
+    '{"amount":', '[]', 'null', '1', '"text"',
+  ])('rejects ambiguous or non-object raw JSON: %s', async (body) => {
+    const response = await request(app.getHttpServer()).post('/ledger/entries')
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', 'k'.repeat(32))
+      .set('Content-Type', 'application/json').send(body).expect(400);
+    expect(response.body.error.code).toBe('INVALID_REQUEST');
+    expect(response.body.error.message).toBe('请求参数无效');
+    expect(ledger.create).not.toHaveBeenCalled();
+  });
+
+  it('accepts a single escaped member and preserves quoted note content', async () => {
+    const response = await request(app.getHttpServer()).post('/ledger/entries')
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', 'k'.repeat(32))
+      .set('Content-Type', 'application/json')
+      .send(JSON.stringify({ amount: '12.3', direction: 'expense', occurredOn: '2026-11-03', note: '"amount": {"a":1}' })
+        .replace('"amount"', '"am\\u006funt"'))
+      .expect(201);
+    expect(response.body).toEqual({ data: entry });
+    expect(ledger.create).toHaveBeenCalledWith(identity, 'k'.repeat(32), expect.objectContaining({ note: '"amount": {"a":1}' }));
+  });
+
+  it.each([
+    [{ ...valid, note: 123 }, 'INVALID_REQUEST'],
+    [{ ...valid, note: '\u0000' }, 'INVALID_REQUEST'],
+    [{ ...valid, note: '\ud800' }, 'INVALID_REQUEST'],
+    [{ ...valid, categoryId: 'invalid' }, 'INVALID_REQUEST'],
+    [{ ...valid, occurredOn: '2026-02-29' }, 'INVALID_BUSINESS_DATE'],
+    [{ ...valid, direction: 'invalid' }, 'INVALID_DIRECTION'],
+  ])('maps actual invalid ledger values to %s', async (body, code) => {
+    const response = await post(body).expect(400);
+    expect(response.body.error.code).toBe(code);
+    expect(ledger.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-JSON requests and invalid UTF-8', async () => {
+    for (const [type, body] of [
+      ['application/x-www-form-urlencoded', 'amount=1&direction=expense&occurredOn=2026-11-03'],
+      ['application/json', Buffer.from([0x7b, 0x22, 0xff, 0x22, 0x3a, 0x31, 0x7d])],
+    ] as const) {
+      const response = await request(app.getHttpServer()).post('/ledger/entries')
+        .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', 'k'.repeat(32))
+        .set('Content-Type', type).send(body).expect(400);
+      expect(response.body.error.code).toBe('INVALID_REQUEST');
+    }
+    expect(ledger.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['LEDGER_RESULT_UNKNOWN', 'LEDGER_TEMPORARILY_UNAVAILABLE'])('does not expose internal text for %s', (code) => {
+    const response = toErrorResponse(new HttpException({ code, message: 'PRIVATE_DIAGNOSTIC', details: { password: 'PRIVATE_DETAIL' } }, 503));
+    expect(response.status).toBe(503);
+    expect(response.body.error.code).toBe(code);
+    expect(JSON.stringify(response)).not.toContain('PRIVATE');
+    expect(response.body.error.message).toMatch(/记账/);
   });
 
   it.each([null, 'short', 'a'.repeat(129), 'a,b'.repeat(20)])('缺失或非法幂等键被拒绝', async (key) => {

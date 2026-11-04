@@ -13,6 +13,7 @@ import type {
   LedgerTransaction,
 } from './ledger-store.js';
 import { LedgerStore } from './ledger-store.js';
+import { fingerprintCreateEntry } from './ledger-idempotency.js';
 
 const id = (): string => randomBytes(16).toString('hex');
 
@@ -69,13 +70,22 @@ class PrismaLedgerTransaction implements LedgerTransaction {
       const result = replay(row.result);
       if (result !== null) return { kind: 'replay', result };
       if (row.entryId) {
+        await this.tx.$queryRaw`SELECT id FROM ledger_entries WHERE id = ${row.entryId}
+          AND user_id = ${request.ownerId} FOR SHARE`;
         const entry = await this.tx.ledgerEntry.findFirst({
           where: { id: row.entryId, userId: request.ownerId },
         });
         const audit = entry ? await this.tx.ledgerAudit.findFirst({
           where: { entryId: entry.id, userId: request.ownerId, operation: 'create', source: 'manual' },
         }) : null;
-        if (entry && audit) return { kind: 'replay', result: present(entry) };
+        if (entry && audit && entry.version === 1 && entry.updatedAt.getTime() === entry.createdAt.getTime() &&
+          entry.createdAt.getTime() === row.createdAt.getTime() && audit.createdAt.getTime() === row.createdAt.getTime()) {
+          const original = present(entry);
+          if (fingerprintCreateEntry({ amountMinor: entry.amountMinor, direction: entry.direction,
+            categoryId: entry.categoryId, occurredOn: original.occurredOn, note: entry.note }) === row.fingerprint) {
+            return { kind: 'replay', result: original };
+          }
+        }
       }
       return { kind: 'result_unavailable' };
     }
@@ -93,7 +103,11 @@ class PrismaLedgerTransaction implements LedgerTransaction {
       SELECT id FROM categories
       WHERE id = ${categoryId} AND user_id = ${ownerId} AND direction = ${direction}
       FOR SHARE`;
-    return rows.length === 1;
+    if (rows.length === 1) return true;
+    const category = await this.tx.category.findUnique({ where: { id: categoryId } });
+    const reason = !category ? 'missing' : category.userId !== ownerId ? 'owner_mismatch' : 'direction_mismatch';
+    new Logger(PrismaLedgerStore.name).warn(`分类校验拒绝（reason=${reason}）`);
+    return false;
   }
 
   async createEntry(record: CreateLedgerEntryRecord): Promise<LedgerEntryResult> {

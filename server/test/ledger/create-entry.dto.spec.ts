@@ -1,4 +1,3 @@
-import { BadRequestException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import {
@@ -97,7 +96,7 @@ describe('记账幂等键', () => {
   it.each([undefined, null, '', 'a'.repeat(31), 'a'.repeat(129), 'a b'.repeat(20), 'a,b'.repeat(20), '键'.repeat(32)])(
     '拒绝缺失、重复头合并形式或非规范幂等键 %#',
     (key) => {
-      expect(() => ledgerIdempotencyKey(key)).toThrow(BadRequestException);
+      expect(() => ledgerIdempotencyKey(key)).toThrow(expect.objectContaining({ code: 'INVALID_IDEMPOTENCY_KEY', status: 400 }));
     },
   );
 });

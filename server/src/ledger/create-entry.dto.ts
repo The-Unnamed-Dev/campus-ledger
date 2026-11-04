@@ -1,6 +1,8 @@
-import { Transform } from 'class-transformer';
+import { plainToInstance, Transform } from 'class-transformer';
 import { BadRequestException } from '@nestjs/common';
-import { IsOptional, IsString, Matches, ValidateBy } from 'class-validator';
+import { IsOptional, IsString, Matches, ValidateBy, validateSync } from 'class-validator';
+import { toFieldViolations } from '../common/http/validation.js';
+import { LedgerProblem } from './ledger-problem.js';
 import { parseBusinessDate } from './business-date.js';
 import { parseEntryAmount } from './money.js';
 
@@ -58,6 +60,26 @@ export interface NormalizedCreateEntry {
   readonly note: string | null;
 }
 
+export function parseCreateEntry(value: unknown): CreateEntryDto {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new LedgerProblem('INVALID_REQUEST');
+  if (Object.keys(value).some((name) => !['amount', 'direction', 'categoryId', 'occurredOn', 'note'].includes(name))) {
+    throw new LedgerProblem('INVALID_REQUEST');
+  }
+  const dto = plainToInstance(CreateEntryDto, value);
+  const errors = validateSync(dto, { whitelist: true, forbidNonWhitelisted: true, forbidUnknownValues: true,
+    validationError: { target: false, value: false } });
+  if (errors.length > 0) {
+    const violations = toFieldViolations(errors);
+    const constraints = new Set(violations.flatMap((violation) => violation.constraints));
+    const code = constraints.has('entryAmount') ? 'INVALID_AMOUNT'
+      : constraints.has('businessDate') ? 'INVALID_BUSINESS_DATE'
+        : constraints.has('ledgerDirection') ? 'INVALID_DIRECTION' : 'INVALID_REQUEST';
+    const problem = new LedgerProblem(code);
+    throw new BadRequestException({ ...problem.getResponse() as object, details: violations });
+  }
+  return dto;
+}
+
 export function normalizeCreateEntry(dto: CreateEntryDto): NormalizedCreateEntry {
   return {
     amountMinor: parseEntryAmount(dto.amount),
@@ -70,7 +92,7 @@ export function normalizeCreateEntry(dto: CreateEntryDto): NormalizedCreateEntry
 
 export function ledgerIdempotencyKey(value: unknown): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(value)) {
-    throw new BadRequestException({ code: 'INVALID_IDEMPOTENCY_KEY', message: 'invalid idempotency key' });
+    throw new LedgerProblem('INVALID_IDEMPOTENCY_KEY');
   }
   return value;
 }

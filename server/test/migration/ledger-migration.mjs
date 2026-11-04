@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
+import { command, migrate } from '../../scripts/db/command.mjs';
+import { ledgerId, oldLedgerMigrations, seedLedgerHistory, snapshotLedgerHistory } from './ledger-fixture.mjs';
+
+export async function ledgerMigrationChecks({ root, base, instance, check }) {
+  const source = join(root, 'prisma/migrations');
+  const scratch = await mkdtemp(join(base, '.work-ledger-ddl-'));
+  try {
+    const names = await oldLedgerMigrations(root, scratch);
+    assert.equal(names.length, 2);
+    const envFor = (db) => {
+      const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
+      delete env.MIGRATION_DATABASE_URL; delete env.SHADOW_DATABASE_URL;
+      return env;
+    };
+    const run = (db) => migrate({ root, config: join(scratch, 'prisma.config.ts'), env: envFor(db) });
+    await check('记账首次升级保全既有用户、联系、会话、挑战、认证回执、分类和资料，重复部署历史不变', async () => {
+      const db = await instance.createDatabase();
+      assert.equal((await run(db)).code, 0); await seedLedgerHistory(instance, db);
+      const before = await snapshotLedgerHistory(instance, db);
+      for (const name of names) await cp(join(source, name), join(scratch, 'migrations', name), { recursive: true });
+      assert.equal((await run(db)).code, 0);
+      assert.equal(await snapshotLedgerHistory(instance, db), before);
+      const history = await instance.query(db, 'SELECT migration_name,checksum,finished_at FROM _prisma_migrations ORDER BY migration_name');
+      assert.equal((await run(db)).code, 0);
+      assert.deepEqual(await instance.query(db, 'SELECT migration_name,checksum,finished_at FROM _prisma_migrations ORDER BY migration_name'), history);
+      assert.equal(await snapshotLedgerHistory(instance, db), before);
+      for (const name of names) await rm(join(scratch, 'migrations', name), { recursive: true });
+    });
+
+    for (const name of names) {
+      const sql = await readFile(join(source, name, 'migration.sql'), 'utf8');
+      const statements = sql.split(';').map((part) => part.trim()).filter(Boolean);
+      // Each atomic DDL is a risk boundary, including a failed final acknowledgement.
+      for (let boundary = 1; boundary <= statements.length; boundary++) {
+        await check(`${name} 第 ${boundary} 条原子 DDL 后失败：核对结构、数据保全、向前恢复`, async () => {
+          const db = await instance.createDatabase();
+          for (const earlier of names.filter((value) => value < name)) await cp(join(source, earlier), join(scratch, 'migrations', earlier), { recursive: true });
+          assert.equal((await run(db)).code, 0);
+          const fixture = await seedLedgerHistory(instance, db);
+          if (name.endsWith('_ledger_fk_no_cascade')) {
+            await instance.query(db, `INSERT INTO ledger_entries(id,user_id,amount_minor,direction,category_id,occurred_on,created_at,updated_at)
+              VALUES (?,?,1,'expense',?,'2026-11-01',?,?)`, [ledgerId(), fixture.userId, fixture.categoryId, fixture.now, fixture.now]);
+          }
+          const before = await snapshotLedgerHistory(instance, db);
+          const entriesBefore = name.endsWith('_ledger_fk_no_cascade') ? await instance.query(db, 'SELECT * FROM ledger_entries') : [];
+          await mkdir(join(scratch, 'migrations', name));
+          const file = join(scratch, 'migrations', name, 'migration.sql');
+          await writeFile(file, statements.slice(0, boundary).join(';\n') + ';\nINVALID_LEDGER_DDL;\n' + statements.slice(boundary).join(';\n') + ';\n');
+          assert.notEqual((await run(db)).code, 0);
+          const failed = await instance.query(db, 'SELECT finished_at,rolled_back_at FROM _prisma_migrations WHERE migration_name=?', [name]);
+          assert.equal(failed.length, 1); assert.equal(failed[0].finished_at, null); assert.equal(failed[0].rolled_back_at, null);
+          assert.equal(await snapshotLedgerHistory(instance, db), before);
+          const retry = await run(db); assert.notEqual(retry.code, 0); assert.ok(retry.output.includes('P3009'));
+          if (name.endsWith('_ledger_fk_no_cascade')) {
+            const foreignKeys = await instance.query(db, "SELECT CONSTRAINT_NAME,UPDATE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=? AND TABLE_NAME IN ('ledger_entries','ledger_requests','ledger_audits')", [db]);
+            assert.equal(foreignKeys.length, 6);
+            assert.equal(foreignKeys.filter((row) => row.UPDATE_RULE === 'RESTRICT').length, boundary * 2);
+            await assert.rejects(instance.query(db, "UPDATE categories SET direction='income' WHERE id=?", [fixture.categoryId]), (error) => error.errno === 1451);
+            assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_entries'), entriesBefore);
+          }
+          // Explicitly verified roll-forward: preserve data and failed history,
+          // complete only the remaining reviewed statements, then resolve applied.
+          for (const statement of statements.slice(boundary)) await instance.query(db, statement);
+          await writeFile(file, sql);
+          assert.equal((await instance.query(db, "SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=? AND TABLE_NAME IN ('ledger_entries','ledger_requests','ledger_audits')", [db])).length, 6);
+          const resolved = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'), 'migrate', 'resolve', '--applied', name, '--config', join(scratch, 'prisma.config.ts')],
+            { cwd: root, env: envFor(db), timeout: 30000, secrets: [instance.url(db), instance.user, instance.password] });
+          assert.equal(resolved.code, 0, '人工核对后 resolve applied 失败');
+          assert.equal((await run(db)).code, 0);
+          assert.equal(await snapshotLedgerHistory(instance, db), before);
+          const applied = await instance.query(db, 'SELECT checksum,finished_at FROM _prisma_migrations WHERE migration_name=? AND finished_at IS NOT NULL AND rolled_back_at IS NULL', [name]);
+          assert.equal(applied.length, 1); assert.equal(applied[0].checksum, createHash('sha256').update(sql).digest('hex'));
+          if (name.endsWith('_ledger_fk_no_cascade')) assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_entries'), entriesBefore);
+          for (const value of names) await rm(join(scratch, 'migrations', value), { recursive: true, force: true });
+        });
+      }
+    }
+  } finally {
+    assert.equal(dirname(resolve(scratch)), resolve(base)); assert.ok(basename(scratch).startsWith('.work-ledger-ddl-'));
+    await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
+  }
+}

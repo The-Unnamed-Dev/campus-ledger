@@ -1,8 +1,8 @@
-import { BadRequestException, ValidationPipe, type INestApplication, type ValidationPipeOptions } from '@nestjs/common';
-import { ErrorCode } from './common/errors/error-codes.js';
+import { ValidationPipe, type INestApplication, type ValidationPipeOptions } from '@nestjs/common';
 import { AllExceptionsFilter } from './common/http/all-exceptions.filter.js';
 import { ResponseInterceptor } from './common/http/response.interceptor.js';
 import { validationExceptionFactory } from './common/http/validation.js';
+import { installLedgerIngress } from './ledger/ledger-ingress.js';
 import { installAuthIngress } from './auth/auth-ingress.js';
 
 /**
@@ -16,7 +16,7 @@ export const VALIDATION_PIPE_OPTIONS: ValidationPipeOptions = {
   // 拒绝没有任何校验装饰器的对象，防止「传了对象就放行」
   forbidUnknownValues: true,
   transform: true,
-  validationError: { target: true, value: false },
+  validationError: { target: false, value: false },
   exceptionFactory: validationExceptionFactory,
 };
 
@@ -30,21 +30,7 @@ export function configureApp(app: INestApplication): void {
     next();
   });
   installAuthIngress(app);
-  const parserApp = app as INestApplication & { useBodyParser?: (type: 'json', rawBody: boolean) => unknown };
-  parserApp.useBodyParser?.('json', true);
-  app.use((request: { method?: string; url?: string; body?: unknown }, _response: unknown, next: (error?: unknown) => void) => {
-    if (request.method === 'POST' && /^\/ledger\/entries\/?(?:\?|$)/i.test(request.url ?? '') &&
-      typeof request.body === 'object' && request.body !== null && !Array.isArray(request.body)) {
-      const allowed = new Set(['amount', 'direction', 'categoryId', 'occurredOn', 'note']);
-      const unknown = Object.keys(request.body).filter((name) => !allowed.has(name));
-      if (unknown.length) {
-        next(new BadRequestException({ code: ErrorCode.INVALID_REQUEST, message: '璇锋眰浣撳瓧娈垫棤鏁堢或伪造',
-          details: unknown.map((path) => ({ path, constraints: ['whitelistValidation'] })) }));
-        return;
-      }
-    }
-    next();
-  });
+  installLedgerIngress(app);
   app.useGlobalPipes(new ValidationPipe(VALIDATION_PIPE_OPTIONS));
   app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalInterceptors(new ResponseInterceptor());

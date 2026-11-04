@@ -270,8 +270,8 @@ model LedgerEntry {
   version      Int             @default(1)
   createdAt    DateTime        @map("created_at") @db.DateTime(3)
   updatedAt    DateTime        @map("updated_at") @db.DateTime(3)
-  user         User            @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  category     Category?       @relation(fields: [categoryId, userId, direction], references: [id, userId, direction], onDelete: Restrict, onUpdate: Restrict)
+  user         User            @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_entries_user_id_restrict_fkey")
+  category     Category?       @relation(fields: [categoryId, userId, direction], references: [id, userId, direction], onDelete: Restrict, onUpdate: Restrict, map: "ledger_entries_category_id_user_id_direction_restrict_fkey")
   requests     LedgerRequest[]
   audits       LedgerAudit[]
 
@@ -292,8 +292,8 @@ model LedgerRequest {
   entryId     String?            @map("entry_id") @db.Char(32)
   result      Json?
   createdAt   DateTime           @map("created_at") @db.DateTime(3)
-  user        User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  entry       LedgerEntry?       @relation(fields: [entryId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  user        User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_user_id_restrict_fkey")
+  entry       LedgerEntry?       @relation(fields: [entryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_entry_id_restrict_fkey")
 
   @@unique([userId, operation, keyHash])
   @@index([entryId])
@@ -307,8 +307,8 @@ model LedgerAudit {
   operation LedgerAuditOperation
   source    String               @db.VarChar(32)
   createdAt DateTime             @map("created_at") @db.DateTime(3)
-  entry     LedgerEntry          @relation(fields: [entryId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  user      User                 @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  entry     LedgerEntry          @relation(fields: [entryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_audits_entry_id_restrict_fkey")
+  user      User                 @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_audits_user_id_restrict_fkey")
 
   @@index([entryId, createdAt])
   @@index([userId, createdAt])

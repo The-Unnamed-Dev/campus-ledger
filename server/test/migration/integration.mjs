@@ -330,7 +330,7 @@ try {
   await profileRotationChecks({ root, instance, check });
   await categoryChecks({ root, instance, check });
   await ledgerChecks({ root, instance, check });
-  console.log(`RESULT ${passed.length}/${passed.length} ?????????????????????????`);
+  console.log(`RESULT ${passed.length}/${passed.length} 迁移、注册、会话、分类、资料头像与记账集成检查通过`);
 } catch (error) {
   console.error(`FAIL ${active}；测试未通过（不输出原始驱动异常或凭据）`);
   console.error(sanitize(error.message, [instance?.password, instance?.user]));
