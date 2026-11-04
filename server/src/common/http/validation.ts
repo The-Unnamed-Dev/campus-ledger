@@ -32,9 +32,16 @@ export function toFieldViolations(errors: readonly ValidationError[], parent = '
  * 让全局异常过滤器可以直接透传，不必再猜 message 数组的格式。
  */
 export function validationExceptionFactory(errors: ValidationError[]): BadRequestException {
+  const violations = toFieldViolations(errors);
+  const constraints = new Set(violations.flatMap((item) => item.constraints));
+  const ledgerDto = errors.some((error) => (error.target as { constructor?: { name?: string } } | undefined)?.constructor?.name === 'CreateEntryDto');
+  const code = ledgerDto && constraints.has('whitelistValidation') ? ErrorCode.INVALID_REQUEST
+    : ledgerDto && constraints.has('entryAmount') ? ErrorCode.INVALID_AMOUNT
+      : ledgerDto && constraints.has('businessDate') ? ErrorCode.INVALID_BUSINESS_DATE
+        : ledgerDto && constraints.has('ledgerDirection') ? ErrorCode.INVALID_DIRECTION : ErrorCode.VALIDATION_ERROR;
   return new BadRequestException({
-    code: ErrorCode.VALIDATION_ERROR,
+    code,
     message: '请求参数校验失败',
-    details: toFieldViolations(errors),
+    details: violations,
   });
 }

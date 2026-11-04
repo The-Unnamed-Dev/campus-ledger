@@ -1,4 +1,4 @@
-import { HttpException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { SessionService } from '../auth/session.service.js';
 import type { Prisma } from '../generated/prisma/client.js';
@@ -67,7 +67,17 @@ class PrismaLedgerTransaction implements LedgerTransaction {
     if (row.fingerprint !== request.fingerprint) return { kind: 'conflict' };
     if (row.state === 'succeeded') {
       const result = replay(row.result);
-      return result === null ? { kind: 'result_unavailable' } : { kind: 'replay', result };
+      if (result !== null) return { kind: 'replay', result };
+      if (row.entryId) {
+        const entry = await this.tx.ledgerEntry.findFirst({
+          where: { id: row.entryId, userId: request.ownerId },
+        });
+        const audit = entry ? await this.tx.ledgerAudit.findFirst({
+          where: { entryId: entry.id, userId: request.ownerId, operation: 'create', source: 'manual' },
+        }) : null;
+        if (entry && audit) return { kind: 'replay', result: present(entry) };
+      }
+      return { kind: 'result_unavailable' };
     }
     if (row.ownerToken === ownerToken) return { kind: 'owned', requestId: row.id, ownerToken };
     if (row.leaseUntil > request.now) return { kind: 'in_progress' };
@@ -122,9 +132,14 @@ export class PrismaLedgerStore extends LedgerStore {
   constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService) { super(); }
 
   async transaction<T>(work: (tx: LedgerTransaction) => Promise<T>): Promise<T> {
+    let callbackCompleted = false;
     try {
       return await this.prisma.$transaction(
-        (tx) => work(new PrismaLedgerTransaction(tx, this.sessions)),
+        async (tx) => {
+          const result = await work(new PrismaLedgerTransaction(tx, this.sessions));
+          callbackCompleted = true;
+          return result;
+        },
         { isolationLevel: 'ReadCommitted', maxWait: 1500, timeout: 5000 },
       );
     } catch (error) {
@@ -132,7 +147,8 @@ export class PrismaLedgerStore extends LedgerStore {
       const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
       if (code === 'P2003') throw new LedgerProblem('CATEGORY_UNAVAILABLE');
       this.logger.warn(`记账事务结果未确认（code=${typeof code === 'string' && /^P\d{4}$/.test(code) ? code : 'UNKNOWN'}），客户端应使用原幂等键重试`);
-      throw new ServiceUnavailableException();
+      if (callbackCompleted) throw new LedgerProblem('LEDGER_RESULT_UNKNOWN');
+      throw new LedgerProblem('LEDGER_TEMPORARILY_UNAVAILABLE');
     }
   }
 }

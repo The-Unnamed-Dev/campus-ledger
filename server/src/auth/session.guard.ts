@@ -5,7 +5,7 @@ import { SessionService, type Identity } from './session.service.js';
 
 const PUBLIC = 'campus-ledger:public';
 export const Public = () => SetMetadata(PUBLIC, true);
-export interface AuthenticatedRequest { headers: { authorization?: string }; identity?: Identity }
+export interface AuthenticatedRequest { headers: { authorization?: string }; identity?: Identity; rawBody?: Buffer }
 
 export function bearer(value: unknown): string {
   const match = typeof value === 'string' ? /^Bearer +([A-Za-z0-9_-]{43})$/i.exec(value) : null;

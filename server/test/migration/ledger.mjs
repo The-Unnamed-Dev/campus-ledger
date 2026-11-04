@@ -69,6 +69,9 @@ export async function ledgerMigrationChecks({ root, base, instance, check }) {
       await rm(join(scratch, 'migrations', name), { recursive: true });
       assert.equal((await run()).code, 0); await seed();
       await mkdir(join(scratch, 'migrations', name)); await writeFile(file, sql, 'utf8');
+      const followup = names.find((value) => value.endsWith('_ledger_fk_no_cascade'));
+      assert.ok(followup);
+      await cp(join(source, followup), join(scratch, 'migrations', followup), { recursive: true });
       assert.equal((await run()).code, 0);
       await instance.query(database, `INSERT INTO ledger_entries
         (id,user_id,amount_minor,direction,category_id,occurred_on,created_at,updated_at)
@@ -76,6 +79,10 @@ export async function ledgerMigrationChecks({ root, base, instance, check }) {
       await assert.rejects(instance.query(database, `INSERT INTO ledger_entries
         (id,user_id,amount_minor,direction,category_id,occurred_on,created_at,updated_at)
         VALUES (?,?,1,'income',?,'2026-11-03',NOW(3),NOW(3))`, [id(), userId, categoryId]));
+      await assert.rejects(instance.query(database,
+        `UPDATE categories SET direction='income' WHERE id=?`, [categoryId]));
+      await assert.rejects(instance.query(database,
+        `UPDATE users SET id=? WHERE id=?`, [id(), userId]));
     } finally {
       assert.equal(dirname(resolve(scratch)), resolve(base));
       assert.ok(basename(scratch).startsWith('.work-ledger-migration-'));
@@ -212,6 +219,18 @@ export async function ledgerChecks({ root, instance, check }) {
       assert.deepEqual(afterCommit, { entries: before.entries + 1, requests: before.requests + 1, audits: before.audits + 1 });
       const replay = await post(tokenA, input({ note: '提交结果未知' }), requestKey); assert.equal(replay.status, 201);
       assert.deepEqual(await counts(), afterCommit);
+      const rebuildKey = key(), rebuildInput = input();
+      const firstRebuild = await post(tokenA, rebuildInput, rebuildKey); assert.equal(firstRebuild.status, 201);
+      const rebuildReceipt = await prisma.ledgerRequest.findFirst({ orderBy: { createdAt: 'desc' } });
+      assert.ok(rebuildReceipt?.entryId);
+      await prisma.ledgerRequest.update({ where: { id: rebuildReceipt.id }, data: { result: null } });
+      const rebuiltResult = await post(tokenA, rebuildInput, rebuildKey); assert.equal(rebuiltResult.status, 201);
+      assert.deepEqual(rebuiltResult.body, firstRebuild.body);
+      assert.equal((await post(tokenA, input({ note: 'different-after-rebuild' }), rebuildKey)).status, 409);
+      return;
+      /*
+      const rebuilt = await post(tokenA, input({ note: '鎻愪氦缁撴灉鏈煡' }), requestKey);
+      */
     });
   } finally {
     await app?.close();

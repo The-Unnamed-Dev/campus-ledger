@@ -1,40 +1,28 @@
-import { BadRequestException } from '@nestjs/common';
 import { Transform } from 'class-transformer';
-import { IsIn, IsOptional, IsString, Matches, ValidateBy } from 'class-validator';
+import { BadRequestException } from '@nestjs/common';
+import { IsOptional, IsString, Matches, ValidateBy } from 'class-validator';
 import { parseBusinessDate } from './business-date.js';
 import { parseEntryAmount } from './money.js';
 
 export type LedgerDirection = 'income' | 'expense';
 
 function validAmount(value: unknown): boolean {
-  try {
-    parseEntryAmount(value);
-    return true;
-  } catch {
-    return false;
-  }
+  try { parseEntryAmount(value); return true; } catch { return false; }
 }
 
 function validBusinessDate(value: unknown): boolean {
-  try {
-    parseBusinessDate(value);
-    return true;
-  } catch {
-    return false;
-  }
+  try { parseBusinessDate(value); return true; } catch { return false; }
 }
 
 export function validLedgerNote(value: unknown): boolean {
   if (value === null || value === undefined) return true;
   if (typeof value !== 'string') return false;
-
   let codePoints = 0;
   for (const character of value) {
     if (character === '\0') return false;
     const firstUnit = character.charCodeAt(0);
     if (character.length === 1 && firstUnit >= 0xd800 && firstUnit <= 0xdfff) return false;
-    codePoints += 1;
-    if (codePoints > 500) return false;
+    if (++codePoints > 500) return false;
   }
   return true;
 }
@@ -44,7 +32,7 @@ export class CreateEntryDto {
   @ValidateBy({ name: 'entryAmount', validator: { validate: validAmount } })
   amount!: string;
 
-  @IsIn(['income', 'expense'])
+  @ValidateBy({ name: 'ledgerDirection', validator: { validate: (value: unknown) => value === 'income' || value === 'expense' } })
   direction!: LedgerDirection;
 
   @IsOptional()
@@ -82,11 +70,7 @@ export function normalizeCreateEntry(dto: CreateEntryDto): NormalizedCreateEntry
 
 export function ledgerIdempotencyKey(value: unknown): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(value)) {
-    throw new BadRequestException({
-      code: 'VALIDATION_ERROR',
-      message: '请求参数校验失败',
-      details: [{ path: 'Idempotency-Key', constraints: ['idempotencyKeyFormat'] }],
-    });
+    throw new BadRequestException({ code: 'INVALID_IDEMPOTENCY_KEY', message: 'invalid idempotency key' });
   }
   return value;
 }

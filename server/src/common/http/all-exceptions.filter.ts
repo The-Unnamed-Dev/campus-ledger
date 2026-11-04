@@ -30,6 +30,12 @@ const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.CATEGORY_NAME_CONFLICT,
   ErrorCode.CATEGORY_UNAVAILABLE,
   ErrorCode.IDEMPOTENCY_RESULT_UNAVAILABLE,
+  ErrorCode.INVALID_REQUEST,
+  ErrorCode.INVALID_AMOUNT,
+  ErrorCode.INVALID_BUSINESS_DATE,
+  ErrorCode.INVALID_DIRECTION,
+  ErrorCode.INVALID_IDEMPOTENCY_KEY,
+  ErrorCode.LEDGER_RESULT_UNKNOWN,
 ]);
 
 /**
@@ -127,6 +133,11 @@ export function toErrorResponse(exception: unknown): { status: number; body: Err
 
   // 5xx 先于一切判断：结构化载荷也不能绕过这条边界。
   if (status >= 500) {
+    const payload = exception.getResponse();
+    if (status === 503 && isStructuredPayload(payload) &&
+      (payload.code === ErrorCode.LEDGER_TEMPORARILY_UNAVAILABLE || payload.code === ErrorCode.LEDGER_RESULT_UNKNOWN)) {
+      return { status, body: { error: { code: payload.code, message: payload.message } } };
+    }
     if (exception instanceof NotReadyException) {
       return { status, body: { error: { ...NOT_READY_BODY } } };
     }

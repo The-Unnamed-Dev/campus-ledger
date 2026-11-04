@@ -25,7 +25,7 @@ async function bootstrap(): Promise<void> {
     return;
   }
 
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { rawBody: true });
   configureApp(app);
   await app.listen(config.port);
   new Logger('Bootstrap').log(`服务已启动，监听端口 ${config.port}（${config.nodeEnv}）`);
