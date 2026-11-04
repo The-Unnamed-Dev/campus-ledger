@@ -2,6 +2,7 @@ import { ValidationPipe, type INestApplication, type ValidationPipeOptions } fro
 import { AllExceptionsFilter } from './common/http/all-exceptions.filter.js';
 import { ResponseInterceptor } from './common/http/response.interceptor.js';
 import { validationExceptionFactory } from './common/http/validation.js';
+import { installLedgerIngress } from './ledger/ledger-ingress.js';
 import { installAuthIngress } from './auth/auth-ingress.js';
 
 /**
@@ -29,6 +30,7 @@ export function configureApp(app: INestApplication): void {
     next();
   });
   installAuthIngress(app);
+  installLedgerIngress(app);
   app.useGlobalPipes(new ValidationPipe(VALIDATION_PIPE_OPTIONS));
   app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalInterceptors(new ResponseInterceptor());

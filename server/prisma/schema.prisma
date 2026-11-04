@@ -52,6 +52,9 @@ model User {
   avatarResources AvatarResource[]
   categories        Category[]
   categoryCreations CategoryCreation[]
+  ledgerEntries     LedgerEntry[]
+  ledgerRequests    LedgerRequest[]
+  ledgerAudits      LedgerAudit[]
 
   @@map("users")
 }
@@ -239,11 +242,77 @@ model Category {
   createdAt DateTime        @default(now()) @map("created_at") @db.DateTime(3)
   updatedAt DateTime        @updatedAt @map("updated_at") @db.DateTime(3)
   user      User            @relation(fields: [userId], references: [id], onDelete: Restrict)
+  entries   LedgerEntry[]
 
   @@unique([userId, direction, name])
   // #38：供后续账目用复合外键同时保护分类身份、归属和方向。
   @@unique([id, userId, direction])
   @@map("categories")
+}
+
+enum LedgerRequestState {
+  pending
+  succeeded
+}
+
+enum LedgerAuditOperation {
+  create
+}
+
+model LedgerEntry {
+  id           String          @id @db.Char(32)
+  userId       String          @map("user_id") @db.Char(32)
+  amountMinor  BigInt          @map("amount_minor") @db.BigInt
+  direction    LedgerDirection
+  categoryId   String?         @map("category_id") @db.Char(32)
+  occurredOn   DateTime        @map("occurred_on") @db.Date
+  note         String?         @db.VarChar(2000)
+  version      Int             @default(1)
+  createdAt    DateTime        @map("created_at") @db.DateTime(3)
+  updatedAt    DateTime        @map("updated_at") @db.DateTime(3)
+  user         User            @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_entries_user_id_restrict_fkey")
+  category     Category?       @relation(fields: [categoryId, userId, direction], references: [id, userId, direction], onDelete: Restrict, onUpdate: Restrict, map: "ledger_entries_category_id_user_id_direction_restrict_fkey")
+  requests     LedgerRequest[]
+  audits       LedgerAudit[]
+
+  @@index([userId, occurredOn, id])
+  @@index([categoryId, userId, direction])
+  @@map("ledger_entries")
+}
+
+model LedgerRequest {
+  id          String             @id @db.Char(32)
+  userId      String             @map("user_id") @db.Char(32)
+  operation   String             @db.VarChar(32)
+  keyHash     String             @map("key_hash") @db.Char(64)
+  fingerprint String             @db.Char(64)
+  state       LedgerRequestState @default(pending)
+  ownerToken  String             @map("owner_token") @db.Char(32)
+  leaseUntil  DateTime           @map("lease_until") @db.DateTime(3)
+  entryId     String?            @map("entry_id") @db.Char(32)
+  result      Json?
+  createdAt   DateTime           @map("created_at") @db.DateTime(3)
+  user        User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_user_id_restrict_fkey")
+  entry       LedgerEntry?       @relation(fields: [entryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_entry_id_restrict_fkey")
+
+  @@unique([userId, operation, keyHash])
+  @@index([entryId])
+  @@map("ledger_requests")
+}
+
+model LedgerAudit {
+  id        String               @id @db.Char(32)
+  entryId   String               @map("entry_id") @db.Char(32)
+  userId    String               @map("user_id") @db.Char(32)
+  operation LedgerAuditOperation
+  source    String               @db.VarChar(32)
+  createdAt DateTime             @map("created_at") @db.DateTime(3)
+  entry     LedgerEntry          @relation(fields: [entryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_audits_entry_id_restrict_fkey")
+  user      User                 @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_audits_user_id_restrict_fkey")
+
+  @@index([entryId, createdAt])
+  @@index([userId, createdAt])
+  @@map("ledger_audits")
 }
 
 // #38：持久去重与首次响应；无 TTL，不复用认证回执。

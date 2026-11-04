@@ -70,7 +70,13 @@ export function command(executable, args, { cwd, env = process.env, timeout = 60
       terminating = true;
       if (process.platform === 'win32') {
         const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-        killer.on('error', () => child.kill());
+        const killChild = () => {
+          try { child.kill('SIGKILL'); } catch { /* child may already have exited */ }
+        };
+        killer.once('error', killChild);
+        // A restricted Windows account can start taskkill but receive a non-zero
+        // exit code. Fall back to Node's process handle so no child is leaked.
+        killer.once('close', (code) => { if (code !== 0) killChild(); });
       } else {
         try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
       }

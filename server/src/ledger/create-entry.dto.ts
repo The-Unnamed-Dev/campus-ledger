@@ -1,0 +1,99 @@
+import { plainToInstance, Transform } from 'class-transformer';
+import { BadRequestException } from '@nestjs/common';
+import { IsOptional, IsString, Matches, ValidateBy, validateSync } from 'class-validator';
+import { toFieldViolations } from '../common/http/validation.js';
+import { LedgerProblem } from './ledger-problem.js';
+import { parseBusinessDate } from './business-date.js';
+import { parseEntryAmount } from './money.js';
+
+export type LedgerDirection = 'income' | 'expense';
+
+function validAmount(value: unknown): boolean {
+  try { parseEntryAmount(value); return true; } catch { return false; }
+}
+
+function validBusinessDate(value: unknown): boolean {
+  try { parseBusinessDate(value); return true; } catch { return false; }
+}
+
+export function validLedgerNote(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value !== 'string') return false;
+  let codePoints = 0;
+  for (const character of value) {
+    if (character === '\0') return false;
+    const firstUnit = character.charCodeAt(0);
+    if (character.length === 1 && firstUnit >= 0xd800 && firstUnit <= 0xdfff) return false;
+    if (++codePoints > 500) return false;
+  }
+  return true;
+}
+
+export class CreateEntryDto {
+  @IsString()
+  @ValidateBy({ name: 'entryAmount', validator: { validate: validAmount } })
+  amount!: string;
+
+  @ValidateBy({ name: 'ledgerDirection', validator: { validate: (value: unknown) => value === 'income' || value === 'expense' } })
+  direction!: LedgerDirection;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^[a-f0-9]{32}$/)
+  categoryId?: string | null;
+
+  @IsString()
+  @ValidateBy({ name: 'businessDate', validator: { validate: validBusinessDate } })
+  occurredOn!: string;
+
+  @Transform(({ value }: { value: unknown }) => value === '' ? null : value)
+  @IsOptional()
+  @ValidateBy({ name: 'ledgerNote', validator: { validate: validLedgerNote } })
+  note?: string | null;
+}
+
+export interface NormalizedCreateEntry {
+  readonly amountMinor: bigint;
+  readonly direction: LedgerDirection;
+  readonly categoryId: string | null;
+  readonly occurredOn: string;
+  readonly note: string | null;
+}
+
+export function parseCreateEntry(value: unknown): CreateEntryDto {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new LedgerProblem('INVALID_REQUEST');
+  if (Object.keys(value).some((name) => !['amount', 'direction', 'categoryId', 'occurredOn', 'note'].includes(name))) {
+    throw new LedgerProblem('INVALID_REQUEST');
+  }
+  // #46：先浅拷贝并校验字段，避免转换器递归遍历非法的嵌套对象或数组。
+  const dto = Object.assign(new CreateEntryDto(), value);
+  const errors = validateSync(dto, { whitelist: true, forbidNonWhitelisted: true, forbidUnknownValues: true,
+    validationError: { target: false, value: false } });
+  if (errors.length > 0) {
+    const violations = toFieldViolations(errors);
+    const constraints = new Set(violations.flatMap((violation) => violation.constraints));
+    const code = constraints.has('entryAmount') ? 'INVALID_AMOUNT'
+      : constraints.has('businessDate') ? 'INVALID_BUSINESS_DATE'
+        : constraints.has('ledgerDirection') ? 'INVALID_DIRECTION' : 'INVALID_REQUEST';
+    const problem = new LedgerProblem(code);
+    throw new BadRequestException({ ...problem.getResponse() as object, details: violations });
+  }
+  return plainToInstance(CreateEntryDto, dto);
+}
+
+export function normalizeCreateEntry(dto: CreateEntryDto): NormalizedCreateEntry {
+  return {
+    amountMinor: parseEntryAmount(dto.amount),
+    direction: dto.direction,
+    categoryId: dto.categoryId ?? null,
+    occurredOn: parseBusinessDate(dto.occurredOn),
+    note: dto.note ?? null,
+  };
+}
+
+export function ledgerIdempotencyKey(value: unknown): string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(value)) {
+    throw new LedgerProblem('INVALID_IDEMPOTENCY_KEY');
+  }
+  return value;
+}

@@ -5,6 +5,7 @@ import { HealthModule } from './health/health.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { UsersModule } from './users/users.module.js';
 import { CategoriesModule } from './categories/categories.module.js';
+import { LedgerModule } from './ledger/ledger.module.js';
 
 /**
  * 应用根模块。
@@ -12,6 +13,6 @@ import { CategoriesModule } from './categories/categories.module.js';
  * 配置、Prisma、健康检查各自是独立模块；业务模块后续挂到这里。
  */
 @Module({
-  imports: [AppConfigModule, PrismaModule, HealthModule, AuthModule, UsersModule, CategoriesModule],
+  imports: [AppConfigModule, PrismaModule, HealthModule, AuthModule, UsersModule, CategoriesModule, LedgerModule],
 })
 export class AppModule {}
