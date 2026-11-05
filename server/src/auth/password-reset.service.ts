@@ -34,13 +34,35 @@ export class PasswordResetService {
     private readonly hasher: PasswordHasher, private readonly notifications: SecurityNotification, @Inject(AUTH_DELIVERY) private readonly delivery: AuthDelivery,
     @Inject(AUTH_CLOCK) private readonly clock: AuthClock, @Inject(RESET_LINK) private readonly resetLink: string | null) {}
 
+  private async acceptStorageFailure(input: ResetRequestDto, key: string) {
+    const outcome = await this.store.transaction(async (tx) => {
+      const now = this.clock();
+      const claim = await this.requests.claim(tx, key, 'issue_reset', [input.account, input.contactType, input.contact], now);
+      if ('replay' in claim) return claim.replay;
+      const buckets = await this.rates.lockTarget(tx, input.contactType, input.contact);
+      if (claim.owned.fresh) await this.rates.send(tx, buckets, now);
+      await this.requests.finish(tx, claim.owned, accepted);
+      await tx.authRequest.update({ where: { id: claim.owned.row.id },
+        data: { result: { accepted: true, deliveryState: 'storage_failure' } } });
+      return accepted;
+    });
+    return publicResult(outcome);
+  }
+
   async issue(raw: ResetRequestDto, key: string) {
     if (!this.resetLink) throw new AuthProblem('SERVICE_UNAVAILABLE');
     const started = Date.now();
     try {
       const input = { ...raw, contact: normalizeContact(raw.contactType, raw.contact)! };
+      // Check shared read dependencies before identity lookup; failures here are globally unavailable.
+      await this.store.transaction(async (tx) => {
+        await tx.user.findFirst({ select: { id: true } });
+        await tx.userContact.findFirst({ select: { id: true } });
+        await tx.authChallenge.findFirst({ select: { id: true } });
+      });
       const id = authId(), secret = randomBytes(32).toString('base64url');
-      const prepared = await this.store.transaction(async (tx) => {
+      let prepared;
+      try { prepared = await this.store.transaction(async (tx) => {
         const now = this.clock();
         const claim = await this.requests.claim(tx, key, 'issue_reset',
           [input.account, input.contactType, input.contact], now);
@@ -69,7 +91,10 @@ export class PasswordResetService {
         } });
         await tx.authRequest.update({ where: { id: claim.owned.row.id }, data: { challengeId: id } });
         return { ...claim, userId: user.id, securityVersion: current.securityVersion };
-      });
+      }); } catch (error) {
+        if (!(error instanceof AuthDatabaseFailure) || !error.recoverableStorage) throw error;
+        return await this.acceptStorageFailure(input, key);
+      }
       if ('replay' in prepared) return publicResult(prepared.replay);
       let delivered = true;
       try {
@@ -93,7 +118,7 @@ export class PasswordResetService {
         } else await tx.authChallenge.updateMany({ where: { id, state: 'pending' }, data: { state: 'failed' } });
         await this.requests.finish(tx, prepared.owned, accepted);
       }); } catch (error) {
-        if (error instanceof AuthDatabaseFailure) {
+        if (error instanceof AuthDatabaseFailure && error.recoverableStorage) {
           try {
             await this.store.transaction(async (tx) => {
               await this.requests.lock(tx, prepared.owned);
@@ -101,7 +126,18 @@ export class PasswordResetService {
               await this.requests.finish(tx, prepared.owned, accepted);
             });
           } catch (cleanupError) {
-            if (!(cleanupError instanceof AuthProblem) || cleanupError.code !== 'REQUEST_IN_PROGRESS') throw cleanupError;
+            if (cleanupError instanceof AuthDatabaseFailure && cleanupError.recoverableStorage) {
+              try {
+                await this.store.transaction(async (tx) => {
+                  await this.requests.lock(tx, prepared.owned);
+                  await this.requests.finish(tx, prepared.owned, accepted);
+                  await tx.authRequest.update({ where: { id: prepared.owned.row.id },
+                    data: { result: { accepted: true, deliveryState: 'activation_storage_failure' } } });
+                });
+              } catch (receiptError) {
+                if (!(receiptError instanceof AuthProblem) || receiptError.code !== 'REQUEST_IN_PROGRESS') throw receiptError;
+              }
+            } else if (!(cleanupError instanceof AuthProblem) || cleanupError.code !== 'REQUEST_IN_PROGRESS') throw cleanupError;
           }
         } else if (!(error instanceof AuthProblem) || error.code !== 'REQUEST_IN_PROGRESS') throw error;
       }
@@ -151,8 +187,12 @@ export class PasswordResetService {
       const user = await tx.user.findUnique({ where: { id: challenge.userId! } });
       const contact = await tx.userContact.findFirst({ where: { userId: challenge.userId!,
         type: challenge.contactType, contact: challenge.contact } });
-      if (!user?.enabled || user.account !== challenge.account || !contact || !validPassword(input.password, user.account)) {
+      if (!user?.enabled || user.account !== challenge.account || !contact) {
         await this.requests.finish(tx, claim.owned, invalid); return { replay: invalid };
+      }
+      if (!validPassword(input.password, user.account)) {
+        const policy: AuthOutcome = { status: 400, problem: 'VALIDATION_ERROR' };
+        await this.requests.finish(tx, claim.owned, policy); return { replay: policy };
       }
       return { ...claim, challenge, version: user.securityVersion, hash: user.passwordHash };
     });

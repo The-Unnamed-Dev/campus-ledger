@@ -4,6 +4,7 @@ import type { AuthTransaction, AuthStore } from '../../src/auth/auth-store.js';
 import type { AuthRequests } from '../../src/auth/auth-requests.js';
 import type { SessionService } from '../../src/auth/session.service.js';
 import type { PasswordHasher } from '../../src/auth/password-hasher.js';
+import type { AuthRateLimiter } from '../../src/auth/auth-rate-limiter.js';
 import type { SecurityNotification } from '../../src/auth/security-notification.js';
 
 const now = new Date('2026-11-05T00:00:00Z');
@@ -16,14 +17,16 @@ function fixture() {
     user: { findUniqueOrThrow: jest.fn(async () => ({ ...user })), update: jest.fn(async () => ({})) },
     authSession: { updateMany: jest.fn(async () => ({ count: 1 })) },
     authChallenge: { updateMany: jest.fn(async () => ({ count: 1 })) },
-    authRequest: { update: jest.fn(async () => ({})), findUnique: jest.fn(async () => null as null | Record<string, unknown>) },
+    authRequest: { update: jest.fn(async () => ({})), updateMany: jest.fn(async () => ({ count: 1 })), findUnique: jest.fn(async () => null as null | Record<string, unknown>) },
+    authRateEvent: { deleteMany: jest.fn(async () => ({ count: 1 })), updateMany: jest.fn(async () => ({ count: 1 })) },
   };
   const store = { transaction: async <T>(f: (tx: AuthTransaction) => Promise<T>) => f(db as unknown as AuthTransaction) } as AuthStore;
   const requests = { claim: jest.fn(async () => ({ owned })), lock: jest.fn(async () => ({})), finish: jest.fn(async () => {}) };
   const sessions = { authorizeWrite: jest.fn(async () => identity) };
   const hasher = { verify: jest.fn(async () => true), hash: jest.fn(async () => 'new-hash') };
   const service = new PasswordChangeService(store, requests as unknown as AuthRequests, sessions as unknown as SessionService,
-    hasher as unknown as PasswordHasher, { enqueue: async () => {} } as unknown as SecurityNotification, () => now);
+    hasher as unknown as PasswordHasher, { enqueue: async () => {} } as unknown as SecurityNotification,
+    { lockAccount: async () => ['bucket'], reserveChange: async () => owned.row.id } as unknown as AuthRateLimiter, () => now);
   return { service, user, db, requests, sessions, hasher };
 }
 

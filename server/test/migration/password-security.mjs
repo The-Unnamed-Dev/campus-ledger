@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL, URLSearchParams } from 'node:url';
 import { Test } from '@nestjs/testing';
@@ -9,15 +9,17 @@ import { migrate } from '../../scripts/db/command.mjs';
 
 const id = () => randomBytes(16).toString('hex');
 const key = () => randomBytes(24).toString('base64url');
+const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 
 export async function passwordSecurityChecks({ root, instance, check }) {
   const code = (file) => import(pathToFileURL(resolve(root, 'dist', file)).href);
   const { AppModule } = await code('app.module.js');
   const { configureApp } = await code('bootstrap.js');
-  const { AUTH_CONFIG } = await code('auth/auth-config.js');
-  const { AUTH_CLOCK } = await code('auth/auth-error.js');
+  const { AUTH_CONFIG, AuthKeys } = await code('auth/auth-config.js');
+  const { AUTH_CLOCK, AuthProblem } = await code('auth/auth-error.js');
   const { AUTH_DELIVERY } = await code('auth/delivery.js');
-  const { RESET_LINK } = await code('auth/password-reset.service.js');
+  const { RESET_LINK, PasswordResetService } = await code('auth/password-reset.service.js');
+  const { AuthRateLimiter } = await code('auth/auth-rate-limiter.js');
   const { PasswordHasher } = await code('auth/password-hasher.js');
   const { PrismaService } = await code('prisma/prisma.service.js');
   const { AuthStore, AuthDatabaseFailure } = await code('auth/auth-store.js');
@@ -206,7 +208,7 @@ export async function passwordSecurityChecks({ root, instance, check }) {
         await originalDelivery(...args);
         store.transaction = async () => {
           store.transaction = originalTx;
-          throw new AuthDatabaseFailure(false);
+          throw new AuthDatabaseFailure(false, true);
         };
       };
       try {
@@ -248,6 +250,263 @@ export async function passwordSecurityChecks({ root, instance, check }) {
       assert.equal((await post('password-resets', { challengeId: challenge.id,
         secret: fragment.get('secret'), password: 'new secure password' })).status, 200);
       assert.equal((await login({ account }, 'new secure password')).status, 200);
+    });
+
+    await run('改密回执真实 AuthStore：成功、处理中、隔离、过期与依赖失败', async () => {
+      const u = await user(), other = await user(), auth = await login(u), otherAuth = await login(other);
+      const token = auth.body.data.token, otherToken = otherAuth.body.data.token;
+      const receipt = (requestKey, bearer = token) => request(app.getHttpServer())
+        .get('/auth/password/change-receipts/' + requestKey).set('Authorization', 'Bearer ' + bearer);
+      const makeReceipt = async (overrides = {}) => {
+        const requestKey = key();
+        await prisma.authRequest.create({ data: {
+          id: id(), keyHash: sha256(requestKey), operation: 'change_password', keyId: 'v1',
+          fingerprint: 'a'.repeat(64), ownerToken: id(), leaseUntil: new Date(now + 30000),
+          createdAt: new Date(now), expiresAt: new Date(now + 86400000), userId: u.userId,
+          state: 'succeeded', statusCode: 200, result: { changed: true }, ...overrides,
+        } });
+        return requestKey;
+      };
+      const success = await makeReceipt();
+      assert.deepEqual((await receipt(success)).body, { data: { changed: true } });
+      const pending = await makeReceipt({ state: 'pending', statusCode: null });
+      assert.equal((await receipt(pending)).status, 409);
+      const cases = [
+        [key(), token], [success, otherToken],
+        [await makeReceipt({ operation: 'register' }), token],
+        [await makeReceipt({ expiresAt: new Date(now) }), token],
+        [await makeReceipt({ state: 'failed', resultCode: 'AUTHENTICATION_FAILED', statusCode: 401 }), token],
+        [await makeReceipt({ state: 'pending', statusCode: null, leaseUntil: new Date(now) }), token],
+      ];
+      for (const [requestKey, bearer] of cases) {
+        const response = await receipt(requestKey, bearer);
+        assert.equal(response.status, 404); assert.equal(response.body.error.code, 'NOT_FOUND');
+      }
+      const weak = await post('password/change', { oldPassword: 'old correct password', newPassword: '123456' }, key(), token);
+      assert.equal(weak.status, 400); assert.equal(weak.body.error.code, 'VALIDATION_ERROR');
+      assert.deepEqual(weak.body.error.details, [{ path: 'newPassword', constraints: ['passwordPolicy'] }]);
+      assert.equal((await me(token)).status, 200);
+      const runtimeUser = decodeURIComponent(new URL(process.env.DATABASE_URL).username);
+      assert.match(runtimeUser, /^r_[a-f0-9]{12}$/);
+      await instance.query(database, 'REVOKE SELECT ON ' + database + '.auth_requests FROM ?@' + "'%'", [runtimeUser]);
+      try {
+        const unavailable = await receipt(success);
+        assert.equal(unavailable.status, 503); assert.equal(unavailable.body.error.code, 'SERVICE_UNAVAILABLE');
+      } finally {
+        await instance.query(database, 'GRANT SELECT ON ' + database + '.auth_requests TO ?@' + "'%'", [runtimeUser]);
+      }
+    });
+    await run('找回挑战表写入权限故障：匹配与不匹配统一受理并保留预算', async () => {
+      const u = await user(), runtimeUser = decodeURIComponent(new URL(process.env.DATABASE_URL).username);
+      assert.match(runtimeUser, /^r_[a-f0-9]{12}$/);
+      const requestKey = key(), payload = { account: u.account, contactType: 'email', contact: u.contact };
+      const original = inbox.deliver.bind(inbox); let deliveries = 0;
+      inbox.deliver = async (...args) => { deliveries++; return original(...args); };
+      await instance.query(database, 'REVOKE INSERT ON ' + database + '.auth_challenges FROM ?@' + "'%'", [runtimeUser]);
+      try {
+        const matched = await post('password-reset-requests', payload, requestKey);
+        const replay = await post('password-reset-requests', payload, requestKey);
+        now += 61000;
+        const unmatched = await post('password-reset-requests', { ...payload, account: 'unknown_user' });
+        assert.equal(matched.status, 202); assert.equal(replay.status, 202); assert.equal(unmatched.status, 202);
+        assert.deepEqual(matched.body, unmatched.body); assert.deepEqual(matched.body, replay.body);
+        assert.equal(deliveries, 0); assert.equal(await prisma.authChallenge.count(), 0);
+        assert.equal(await prisma.authRateEvent.count({ where: { kind: 'send' } }), 2);
+        const stored = await prisma.authRequest.findUniqueOrThrow({ where: { keyHash: sha256(requestKey) } });
+        assert.equal(stored.state, 'succeeded'); assert.equal(stored.result.deliveryState, 'storage_failure');
+      } finally {
+        inbox.deliver = original;
+        await instance.query(database, 'GRANT INSERT ON ' + database + '.auth_challenges TO ?@' + "'%'", [runtimeUser]);
+      }
+    });
+    await run('改密账号失败预算跨会话及重启，同键不重复扣减并按期冷却', async () => {
+      const u = await user(), first = await login(u), second = await login(u);
+      const token = first.body.data.token, otherToken = second.body.data.token, requestKey = key();
+      await new Promise((resolve, reject) => app.getHttpServer().listen(0, '::', (error) => error ? reject(error) : resolve()));
+      const port = app.getHttpServer().address().port;
+      const from = (host, payload, requestId, bearer) => request('http://' + host + ':' + port)
+        .post('/auth/password/change').set('Authorization', 'Bearer ' + bearer).set('Idempotency-Key', requestId).send(payload);
+      const body = { oldPassword: 'incorrect password 0', newPassword: 'new secure password' };
+      assert.equal((await from('127.0.0.1', body, requestKey, token)).status, 401);
+      assert.equal((await from('[::1]', body, requestKey, otherToken)).status, 401);
+      const keys = app.get(AuthKeys);
+      for (const ip of ['127.0.0.1', '::1']) {
+        const bucketId = keys.digest('v1', 'rate', ['source', ip]);
+        assert.ok(await prisma.authRateEvent.count({ where: { bucketId, kind: 'request' } }) > 0);
+      }
+      assert.equal(await prisma.authRateEvent.count({ where: { kind: 'change_fail' } }), 1);
+      for (let i = 1; i < 5; i++) {
+        assert.equal((await from(i % 2 ? '[::1]' : '127.0.0.1',
+          { ...body, oldPassword: 'incorrect password ' + i }, key(), i % 2 ? token : otherToken)).status, 401);
+      }
+      assert.equal(await prisma.authRateEvent.count({ where: { kind: 'change_fail' } }), 5);
+      await app.close(); app = undefined; await start();
+      const limited = await post('password/change', { ...body, oldPassword: 'old correct password' }, key(), otherToken);
+      assert.equal(limited.status, 429); assert.equal(limited.body.error.code, 'RATE_LIMITED');
+      assert.ok(Number(limited.headers['retry-after']) > 0);
+      assert.equal(await prisma.authRateEvent.count({ where: { kind: 'change_fail' } }), 5);
+      now += 900001;
+      assert.equal((await post('password/change', { ...body, oldPassword: 'old correct password' }, key(), token)).status, 200);
+    });
+    await run('改密派生不可用不计入失败预算，同一请求可恢复', async () => {
+      const u = await user(), auth = await login(u), token = auth.body.data.token, requestKey = key();
+      const original = hasher.verify.bind(hasher), body = { oldPassword: 'old correct password', newPassword: 'new secure password' };
+      hasher.verify = async () => { throw new AuthProblem('SERVICE_UNAVAILABLE'); };
+      try {
+        assert.equal((await post('password/change', body, requestKey, token)).status, 503);
+        assert.equal(await prisma.authRateEvent.count({ where: { kind: 'change_fail' } }), 0);
+      } finally { hasher.verify = original; }
+      assert.equal((await post('password/change', body, requestKey, token)).status, 200);
+    });
+    await run('合法重置授权的账号弱口令返回密码错误，不消费或扣错误秘密次数', async () => {
+      const u = await user(), body = await issue(u);
+      const wrongSecret = await post('password-resets', { ...body, secret: 'A'.repeat(43), password: u.account });
+      assert.equal(wrongSecret.status, 400); assert.equal(wrongSecret.body.error.code, 'CHALLENGE_INVALID');
+      const before = await prisma.authChallenge.findUniqueOrThrow({ where: { id: body.challengeId } });
+      for (const password of [u.account, u.account + '123']) {
+        const rejected = await post('password-resets', { ...body, password });
+        assert.equal(rejected.status, 400); assert.equal(rejected.body.error.code, 'VALIDATION_ERROR');
+        assert.deepEqual(rejected.body.error.details, [{ path: 'password', constraints: ['passwordPolicy'] }]);
+        const after = await prisma.authChallenge.findUniqueOrThrow({ where: { id: body.challengeId } });
+        assert.equal(after.state, 'active'); assert.equal(after.failedAttempts, before.failedAttempts);
+      }
+      assert.equal((await post('password-resets', { ...body, password: 'undefined123' })).status, 200);
+      assert.equal((await login(u, 'undefined123')).status, 200);
+    });
+
+    await run('找回共用存储不可用时匹配与不匹配均为 503', async () => {
+      const u = await user(), runtimeUser = decodeURIComponent(new URL(process.env.DATABASE_URL).username);
+      assert.match(runtimeUser, /^r_[a-f0-9]{12}$/);
+      await instance.query(database, 'REVOKE INSERT ON ' + database + '.auth_requests FROM ?@' + "'%'", [runtimeUser]);
+      try {
+        const payload = { account: u.account, contactType: 'email', contact: u.contact };
+        const matched = await post('password-reset-requests', payload);
+        const unmatched = await post('password-reset-requests', { ...payload, account: 'unknown_user' });
+        assert.equal(matched.status, 503); assert.equal(unmatched.status, 503);
+        assert.deepEqual(matched.body, unmatched.body);
+        assert.equal(await prisma.authChallenge.count(), 0);
+      } finally {
+        await instance.query(database, 'GRANT INSERT ON ' + database + '.auth_requests TO ?@' + "'%'", [runtimeUser]);
+      }
+    });
+    await run('找回准备事务提交确认丢失时不重新投递或消费授权', async () => {
+      const u = await user(), store = app.get(AuthStore), service = app.get(PasswordResetService);
+      await app.get(AuthRateLimiter).source('127.0.0.1');
+      const original = store.transaction.bind(store), delivery = inbox.deliver.bind(inbox);
+      let deliveries = 0;
+      inbox.deliver = async (...args) => { deliveries++; return delivery(...args); };
+      let transactions = 0;
+      store.transaction = async (...args) => {
+        if (++transactions === 1) return original(...args);
+        store.transaction = original;
+        await original(...args);
+        throw new AuthDatabaseFailure(false, true);
+      };
+      const requestKey = key(), payload = { account: u.account, contactType: 'email', contact: u.contact };
+      try {
+        assert.deepEqual(await service.issue(payload, requestKey), { accepted: true });
+        assert.equal(deliveries, 0);
+        const challenge = await prisma.authChallenge.findFirstOrThrow({ where: { account: u.account } });
+        assert.equal(challenge.state, 'pending');
+        assert.equal(await prisma.authRateEvent.count({ where: { kind: 'send' } }), 1);
+        now += 11000;
+        assert.deepEqual(await service.issue(payload, requestKey), { accepted: true });
+        assert.equal(deliveries, 0);
+        assert.equal((await prisma.authChallenge.findUniqueOrThrow({ where: { id: challenge.id } })).state, 'failed');
+        assert.equal(await prisma.authRateEvent.count({ where: { kind: 'send' } }), 1);
+      } finally { store.transaction = original; inbox.deliver = delivery; }
+    });
+
+    await run('找回挑战更新权限故障不泄漏匹配，保留不可消费状态及回执', async () => {
+      const u = await user(), runtimeUser = decodeURIComponent(new URL(process.env.DATABASE_URL).username);
+      assert.match(runtimeUser, /^r_[a-f0-9]{12}$/);
+      const requestKey = key(), payload = { account: u.account, contactType: 'email', contact: u.contact };
+      const original = inbox.deliver.bind(inbox); let deliveries = 0, revoked = false;
+      inbox.deliver = async (...args) => {
+        deliveries++; await original(...args);
+        await instance.query(database, 'REVOKE UPDATE ON ' + database + '.auth_challenges FROM ?@' + "'%'", [runtimeUser]);
+        revoked = true;
+      };
+      let challenge;
+      try {
+        const matched = await post('password-reset-requests', payload, requestKey);
+        const replay = await post('password-reset-requests', payload, requestKey);
+        now += 61000;
+        const unmatched = await post('password-reset-requests', { ...payload, account: 'unknown_user' });
+        assert.equal(matched.status, 202); assert.equal(replay.status, 202); assert.equal(unmatched.status, 202);
+        assert.deepEqual(matched.body, unmatched.body); assert.equal(deliveries, 1);
+        challenge = await prisma.authChallenge.findFirstOrThrow({ where: { account: u.account } });
+        assert.equal(challenge.state, 'pending');
+        const stored = await prisma.authRequest.findUniqueOrThrow({ where: { keyHash: sha256(requestKey) } });
+        assert.equal(stored.state, 'succeeded'); assert.equal(stored.result.deliveryState, 'activation_storage_failure');
+        assert.equal(await prisma.authRateEvent.count({ where: { kind: 'send' } }), 2);
+      } finally {
+        inbox.deliver = original;
+        if (revoked) await instance.query(database, 'GRANT UPDATE ON ' + database + '.auth_challenges TO ?@' + "'%'", [runtimeUser]);
+      }
+      const delivered = inbox.take(challenge.id);
+      const fragment = new URLSearchParams(new URL(delivered.resetLink).hash.slice(1));
+      assert.equal((await post('password-resets', { challengeId: challenge.id,
+        secret: fragment.get('secret'), password: 'new secure password' })).status, 400);
+      assert.equal((await login(u)).status, 200);
+    });
+
+    await run('找回全局身份读取故障在匹配前统一返回 503', async () => {
+      const u = await user(), runtimeUser = decodeURIComponent(new URL(process.env.DATABASE_URL).username);
+      assert.match(runtimeUser, /^r_[a-f0-9]{12}$/);
+      await instance.query(database, 'REVOKE SELECT ON ' + database + '.users FROM ?@' + "'%'", [runtimeUser]);
+      try {
+        const payload = { account: u.account, contactType: 'email', contact: u.contact };
+        const matched = await post('password-reset-requests', payload);
+        const unmatched = await post('password-reset-requests', { ...payload, account: 'unknown_user' });
+        assert.equal(matched.status, 503); assert.equal(unmatched.status, 503);
+        assert.deepEqual(matched.body, unmatched.body);
+        assert.equal(await prisma.authRequest.count({ where: { operation: 'issue_reset' } }), 0);
+      } finally {
+        await instance.query(database, 'GRANT SELECT ON ' + database + '.users TO ?@' + "'%'", [runtimeUser]);
+      }
+    });
+
+    await run('改密派生故障且清理暂不可用时，预留过期后不误计失败', async () => {
+      const u = await user(), auth = await login(u), token = auth.body.data.token, requestKey = key();
+      const store = app.get(AuthStore), originalTx = store.transaction.bind(store), originalVerify = hasher.verify.bind(hasher);
+      const body = { oldPassword: 'old correct password', newPassword: 'new secure password' };
+      hasher.verify = async () => {
+        store.transaction = async () => { store.transaction = originalTx; throw new AuthDatabaseFailure(false, true); };
+        throw new AuthProblem('SERVICE_UNAVAILABLE');
+      };
+      try {
+        assert.equal((await post('password/change', body, requestKey, token)).status, 503);
+        assert.equal(await prisma.authRateEvent.count({ where: { kind: 'change_fail' } }), 0);
+        assert.equal(await prisma.authRateEvent.count({ where: { kind: 'change_pending' } }), 1);
+      } finally { store.transaction = originalTx; hasher.verify = originalVerify; }
+      for (let i = 0; i < 4; i++) {
+        assert.equal((await post('password/change', { ...body, oldPassword: 'incorrect password ' + i }, key(), token)).status, 401);
+      }
+      assert.equal((await post('password/change', { ...body, oldPassword: 'another incorrect password' }, key(), token)).status, 429);
+      now += 30001;
+      assert.equal((await post('password/change', { ...body, oldPassword: 'another incorrect password' }, key(), token)).status, 401);
+      assert.equal(await prisma.authRateEvent.count({ where: { kind: 'change_fail' } }), 5);
+      assert.equal((await post('password/change', body, key(), token)).status, 429);
+    });
+
+    await run('找回激活阶段未知异常不被伪装为可恢复故障', async () => {
+      const u = await user(), store = app.get(AuthStore), originalTx = store.transaction.bind(store);
+      const originalDelivery = inbox.deliver.bind(inbox);
+      inbox.deliver = async (...args) => {
+        await originalDelivery(...args);
+        store.transaction = async () => {
+          store.transaction = originalTx;
+          throw new AuthDatabaseFailure(false, false);
+        };
+      };
+      try {
+        const result = await post('password-reset-requests', { account: u.account, contactType: 'email', contact: u.contact });
+        assert.equal(result.status, 503); assert.equal(result.body.error.code, 'SERVICE_UNAVAILABLE');
+        const challenge = await prisma.authChallenge.findFirstOrThrow({ where: { account: u.account } });
+        assert.equal(challenge.state, 'pending');
+        assert.equal((await login(u)).status, 200);
+      } finally { inbox.deliver = originalDelivery; store.transaction = originalTx; }
     });
 
   } finally {

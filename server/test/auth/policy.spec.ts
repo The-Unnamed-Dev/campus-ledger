@@ -41,6 +41,10 @@ describe('注册身份与运行时 DTO', () => {
     expect(validPassword('🔐'.repeat(128))).toBe(true);
     expect(validPassword('🔐'.repeat(129))).toBe(false);
     expect(validPassword(' xYz! ')).toBe(true);
+    expect(validPassword('undefined123')).toBe(true);
+    expect(validPassword('undefined123', 'probe_account')).toBe(true);
+    expect(validPassword('probe_account', 'probe_account')).toBe(false);
+    expect(validPassword('probe_account123', 'probe_account')).toBe(false);
     for (const password of ['abc\u0000def', 'abc\ud800def', 'password', 'campus-ledger', 'student_7', 'student_7123']) {
       expect(validPassword(password, 'student_7')).toBe(false);
     }
