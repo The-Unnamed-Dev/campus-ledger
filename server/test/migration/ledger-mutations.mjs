@@ -1,11 +1,12 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, fork } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { Test } from '@nestjs/testing';
+import mariadb from 'mariadb';
 import request from 'supertest';
 import { migrate } from '../../scripts/db/command.mjs';
 
@@ -461,6 +462,163 @@ export async function ledgerMutationsChecks({ root, instance, check }) {
       assert.equal(afterRestart.status, 200);
       const newKey = await via(peer, tokenA, 'delete', `/ledger/entries/${entryId}`, key()).set('X-Ledger-Version', '2');
       assert.equal(newKey.status, 404); assert.equal(newKey.body.error.code, 'NOT_FOUND');
+    });
+
+    // ---- Independent OS processes as service instances (own pool, event loop and module graph) ----
+    const spawnInstance = () => new Promise((ready, reject) => {
+      const child = fork(resolve(root, 'test/migration/ledger-mutations-child.mjs'), [], { cwd: root,
+        env: { ...process.env, LEDGER_TEST_KEY: config.keys.get('v1').toString('base64url') },
+        execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'], timeout: 30000 });
+      const state = { child, result: undefined, armed: undefined, started: false };
+      state.exit = new Promise((done) => child.once('exit', (exitCode) => {
+        if (!state.started) reject(new Error(`记账子进程启动失败（code=${exitCode}）`));
+        done(exitCode);
+      }));
+      child.once('error', () => reject(new Error('记账子进程启动失败')));
+      child.on('message', (message) => {
+        if (message?.ready) { state.started = true; ready(state); }
+        else if (message?.armed) state.armed?.();
+        else state.result = message;
+      });
+    });
+    /** Arms every process with its batch, then releases all of them at once. */
+    const runInProcesses = async (batches) => {
+      const instances = await Promise.all(batches.map(() => spawnInstance()));
+      await Promise.all(instances.map((state, index) => new Promise((armed) => {
+        state.armed = armed; state.child.send({ token: tokenA, batch: batches[index] });
+      })));
+      for (const state of instances) state.child.send({ go: true });
+      const exitCodes = await Promise.all(instances.map((state) => state.exit));
+      assert.deepEqual(exitCodes, instances.map(() => 0), '记账子进程失败或超时');
+      const pids = instances.map((state) => state.result.pid);
+      assert.equal(new Set([...pids, process.pid]).size, pids.length + 1, 'each instance must be its own process');
+      return instances.flatMap((state) => state.result.responses);
+    };
+    const settled = (responses, label) => {
+      for (const r of responses) {
+        assert.ok(r.status === 200 || (r.status === 409 && r.body.error.code === 'REQUEST_IN_PROGRESS'), `${label}: ${JSON.stringify(r)}`);
+      }
+      const ok = responses.filter((r) => r.status === 200);
+      assert.ok(ok.length >= 1, `${label}: no winner`);
+      for (const r of ok) assert.deepEqual(r.body, ok[0].body, `${label}: replies differ`);
+      return ok[0].body;
+    };
+
+    await check('独立进程多实例：同键并发编辑/删除只形成一个结果，跨键编辑/删除竞争只有一个胜者', async () => {
+      const entryId = (await post(tokenA, baseEntry())).body.data.id;
+      const path = `/ledger/entries/${entryId}`;
+      const editKey = key(), editReq = { method: 'patch', path, key: editKey, body: { version: 1, note: '多进程' } };
+      const edited = settled(await runInProcesses([[editReq, editReq], [editReq, editReq]]), 'same-key edit');
+      assert.equal(edited.data.version, 2);
+      let state = await entryState(entryId);
+      assert.equal(state.entry[0].version, 2);
+      assert.deepEqual(state.audits.map((a) => a.operation), ['create', 'edit']);
+      assert.equal(state.receipts.filter((r) => r.operation === 'edit_ledger_entry').length, 1);
+      const deleteKey = key(), deleteReq = { method: 'delete', path, key: deleteKey, version: 2 };
+      const deleted = settled(await runInProcesses([[deleteReq, deleteReq], [deleteReq, deleteReq]]), 'same-key delete');
+      assert.deepEqual(deleted, { data: { id: entryId, deleted: true } });
+      state = await entryState(entryId);
+      assert.deepEqual(state.entry, []); assert.equal(state.tombstones, 1);
+      const deleteAudits = await instance.query(database, `SELECT COUNT(*) AS n FROM ledger_audits a JOIN ledger_tombstones t
+        ON t.id = a.tombstone_id WHERE t.original_entry_id = ? AND a.operation = 'delete'`, [entryId]);
+      assert.equal(Number(deleteAudits[0].n), 1);
+      // The processes are gone; this process confirms the same single result from the database.
+      const replay = await del(tokenA, entryId, 2, deleteKey);
+      assert.equal(replay.status, 200); assert.deepEqual(replay.body, deleted);
+      // Different keys, different processes: edit and delete race on the same version.
+      for (let round = 0; round < 4; round++) {
+        const raced = (await post(tokenA, baseEntry())).body.data.id;
+        const racePath = `/ledger/entries/${raced}`;
+        const [edit, remove] = await runInProcesses([
+          [{ method: 'patch', path: racePath, key: key(), body: { version: 1, note: `进程竞争${round}` } }],
+          [{ method: 'delete', path: racePath, key: key(), version: 1 }],
+        ]);
+        const after = await entryState(raced);
+        if (edit.status === 200) {
+          assert.equal(remove.status, 409); assert.equal(remove.body.error.code, 'LEDGER_VERSION_CONFLICT');
+          assert.equal(after.entry[0].version, 2); assert.equal(after.tombstones, 0);
+        } else {
+          assert.equal(remove.status, 200, JSON.stringify([edit, remove]));
+          assert.equal(edit.status, 404); assert.equal(edit.body.error.code, 'NOT_FOUND');
+          assert.deepEqual(after.entry, []); assert.equal(after.tombstones, 1);
+        }
+      }
+    });
+
+    await check('分类在编辑校验期间被并发删除或改方向：编辑被阻塞后安全失败，回滚对照可成功', async () => {
+      const target = new URL(instance.url(database));
+      const holder = await mariadb.createConnection({ host: target.hostname, port: Number(target.port),
+        user: decodeURIComponent(target.username), password: decodeURIComponent(target.password),
+        database: target.pathname.slice(1), allowPublicKeyRetrieval: true });
+      holder.on('error', () => {});
+      // Proves the edit actually reached the category-dependent statement and is blocked there by
+      // the uncommitted category change (not a vacuous pass). MySQL 8.4 does not always report a
+      // const-table locking read as LOCK WAIT in INNODB_TRX, so the statement itself is observed.
+      const running = async (statement) => (await instance.query(database,
+        "SELECT INFO AS info FROM information_schema.PROCESSLIST WHERE DB = ? AND COMMAND <> 'Sleep' AND INFO IS NOT NULL", [database]))
+        .some((row) => statement.test(row.info));
+      const waitForBlocked = async (pending, statement, label) => {
+        let early;
+        pending.then((r) => { early = r; });
+        for (const deadline = Date.now() + 4000; Date.now() < deadline;) {
+          if (early) assert.fail(`${label}: edit returned before blocking: ${early.status} ${JSON.stringify(early.body)}`);
+          if (await running(statement)) {
+            await new Promise((r) => setTimeout(r, 300));
+            assert.ok(!early && await running(statement), `${label}: statement was not blocked`);
+            return;
+          }
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        const seen = await instance.query(database, "SELECT STATE AS state, LEFT(INFO, 160) AS info FROM information_schema.PROCESSLIST WHERE DB = ? AND COMMAND <> 'Sleep'", [database]);
+        assert.fail(`${label}: edit never reached the category-dependent statement ${JSON.stringify(seen)}`);
+      };
+      const category = async (direction) => {
+        const row = { id: id(), userId: users[0].id, name: `竞争${randomBytes(3).toString('hex')}`, icon: 'food', direction };
+        await prisma.category.create({ data: row }); return row.id;
+      };
+      try {
+        const lockedRead = /^\s*SELECT id FROM categories/;
+        const entryUpdate = /^\s*UPDATE\s+`?\w*`?\.?`?ledger_entries`?\s+SET/i;
+        // A category UPDATE also share-locks its users row (categories -> users FK), so the edit is
+        // serialized even earlier, at the per-user write lock taken by authorizeWrite.
+        const userWriteLock = /FROM users[\s\S]*FOR UPDATE/;
+        for (const [label, direction, sql, body, statement] of [
+          // Explicit direction: in-transaction locking read validates, a concurrent delete races it.
+          ['显式方向·校验期间并发删除', 'income', 'DELETE FROM categories WHERE id = ?',
+            (c) => ({ version: 1, direction: 'income', categoryId: c }), lockedRead],
+          // Direction omitted: only the composite FK guards the write, a concurrent delete races it.
+          ['省略方向·外键检查期间并发删除', 'expense', 'DELETE FROM categories WHERE id = ?',
+            (c) => ({ version: 1, categoryId: c }), entryUpdate],
+          ['显式方向·并发改分类方向', 'income', "UPDATE categories SET direction = 'expense' WHERE id = ?",
+            (c) => ({ version: 1, direction: 'income', categoryId: c }), userWriteLock],
+          ['省略方向·并发改分类方向', 'expense', "UPDATE categories SET direction = 'income' WHERE id = ?",
+            (c) => ({ version: 1, categoryId: c }), userWriteLock],
+        ]) {
+          for (const outcome of ['commit', 'rollback']) {
+            const entryId = (await post(tokenA, baseEntry())).body.data.id;
+            const categoryId = await category(direction);
+            const before = await entryState(entryId), totals = await counts();
+            await holder.beginTransaction();
+            await holder.query(sql, [categoryId]);
+            const pending = patch(tokenA, entryId, body(categoryId)).then((r) => r);
+            await waitForBlocked(pending, statement, `${label}/${outcome}`);
+            await (outcome === 'commit' ? holder.commit() : holder.rollback());
+            const response = await pending;
+            if (outcome === 'commit') {
+              assert.equal(response.status, 400, `${label}: ${JSON.stringify(response.body)}`);
+              assert.equal(response.body.error.code, 'CATEGORY_UNAVAILABLE', label);
+              assert.deepEqual(await entryState(entryId), before, `${label}: entry untouched`);
+              assert.deepEqual(await counts(), totals, `${label}: nothing persisted`);
+            } else {
+              assert.equal(response.status, 200, `${label} rollback control: ${JSON.stringify(response.body)}`);
+              assert.equal(response.body.data.categoryId, categoryId);
+              // Once referenced, the category can no longer be removed underneath the entry.
+              await assert.rejects(instance.query(database, 'DELETE FROM categories WHERE id = ?', [categoryId]),
+                (error) => error.errno === 1451, `${label}: referenced category must be protected`);
+            }
+          }
+        }
+      } finally { await holder.end().catch(() => {}); }
     });
 
     await check('编辑/删除各故障步骤注入失败均整体回滚（含未满 24h 回执），原键恢复后只执行一次', async () => {
