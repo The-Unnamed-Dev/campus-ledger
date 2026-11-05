@@ -268,6 +268,9 @@ export async function ledgerMutationsChecks({ root, instance, check }) {
       const recovered = await del(tokenA, entryId, 1, requestKey);
       assert.equal(recovered.status, 200); assert.equal(recovered.body.data.id, entryId);
       assert.equal(recovered.body.data.deleted, true);
+      // §13.4.7: confirmation needs no active row and creates no second tombstone or trace.
+      assert.deepEqual(await counts(), { ...before, entries: before.entries - 1, tombstones: before.tombstones + 1,
+        requests: before.requests + 1, audits: before.audits + 1 });
     });
 
     await check('同一外部键在创建/编辑/删除三个操作域独立使用，删除后创建与编辑原键不可重建', async () => {
@@ -374,6 +377,93 @@ export async function ledgerMutationsChecks({ root, instance, check }) {
         const corrected = await patch(tokenA, entryId, { version: 1, direction: 'income', categoryId: categories[1].id }, requestKey);
         assert.equal(corrected.status, 200); assert.equal(corrected.body.data.categoryId, categories[1].id);
       }
+    });
+
+    await check('§13.4.1 编辑业务日期及金额/方向/日期显式 null 与非法值拒绝，拒绝不持久化、不占键', async () => {
+      const entryId = (await post(tokenA, baseEntry())).body.data.id;
+      for (const [body, code] of [
+        [{ amount: null }, 'INVALID_REQUEST'], [{ direction: null }, 'INVALID_REQUEST'], [{ occurredOn: null }, 'INVALID_REQUEST'],
+        [{ amount: '0.00' }, 'INVALID_AMOUNT'], [{ amount: '1.001' }, 'INVALID_AMOUNT'],
+        [{ occurredOn: '2026-02-30' }, 'INVALID_BUSINESS_DATE'], [{ direction: 'transfer' }, 'INVALID_DIRECTION'],
+      ]) {
+        const before = await entryState(entryId), totals = await counts(), requestKey = key();
+        const refused = await patch(tokenA, entryId, { version: 1, ...body }, requestKey);
+        assert.equal(refused.status, 400, JSON.stringify(body)); assert.equal(refused.body.error.code, code, JSON.stringify(body));
+        assert.deepEqual(await entryState(entryId), before); assert.deepEqual(await counts(), totals);
+      }
+      const moved = await patch(tokenA, entryId, { version: 1, occurredOn: '2026-10-31', amount: '0.01', note: null });
+      assert.equal(moved.status, 200);
+      assert.deepEqual([moved.body.data.occurredOn, moved.body.data.amount, moved.body.data.note, moved.body.data.version],
+        ['2026-10-31', '0.01', null, 2]);
+      const stored = await instance.query(database, 'SELECT CAST(occurred_on AS CHAR) AS d, amount_minor AS a, note FROM ledger_entries WHERE id = ?', [entryId]);
+      assert.deepEqual([stored[0].d, String(stored[0].a), stored[0].note], ['2026-10-31', '1', null]);
+    });
+
+    await check('§13.4.2 他人与不存在账目编辑/删除得到不可区分的 404，账目、请求、墓碑、追溯均无变化', async () => {
+      const entryId = (await post(tokenA, baseEntry())).body.data.id;
+      const snapshot = async () => ({ totals: await counts(), state: await entryState(entryId),
+        requestsB: await requestRows(users[1].id, 'edit_ledger_entry') + await requestRows(users[1].id, 'delete_ledger_entry') });
+      const before = await snapshot();
+      const bodies = [];
+      for (const target of [entryId, id()]) {
+        const edited = await patch(tokenB, target, { version: 1, note: '越权' });
+        const deleted = await del(tokenB, target, 1);
+        for (const response of [edited, deleted]) {
+          assert.equal(response.status, 404); bodies.push(response.body);
+        }
+        assert.deepEqual(await snapshot(), before, `no side effect for ${target === entryId ? 'foreign' : 'missing'} entry`);
+      }
+      // Owner's own request on a missing id behaves the same.
+      for (const response of [await patch(tokenA, id(), { version: 1, note: 'x' }), await del(tokenA, id(), 1)]) {
+        assert.equal(response.status, 404); bodies.push(response.body);
+      }
+      assert.deepEqual(await snapshot(), before);
+      for (const body of bodies) assert.deepEqual(body, bodies[0], 'foreign and missing entries must be indistinguishable');
+      assert.equal(bodies[0].error.code, 'NOT_FOUND');
+    });
+
+    await check('§13.4.5 同一编辑/删除键用于另一账目或另一前置版本稳定冲突，不执行第二次', async () => {
+      const first = (await post(tokenA, baseEntry())).body.data.id;
+      const second = (await post(tokenA, baseEntry())).body.data.id;
+      const editKey = key(), editBody = { version: 1, note: '首个' };
+      const edited = await patch(tokenA, first, editBody, editKey); assert.equal(edited.status, 200);
+      const before = { totals: await counts(), first: await entryState(first), second: await entryState(second) };
+      for (const [target, body] of [[second, editBody], [first, { ...editBody, version: 2 }], [second, { version: 1, note: '另一个' }]]) {
+        const response = await patch(tokenA, target, body, editKey);
+        assert.equal(response.status, 409); assert.equal(response.body.error.code, 'IDEMPOTENCY_CONFLICT');
+      }
+      assert.deepEqual({ totals: await counts(), first: await entryState(first), second: await entryState(second) }, before);
+      const deleteKey = key();
+      assert.equal((await del(tokenA, second, 1, deleteKey)).status, 200);
+      const third = (await post(tokenA, baseEntry())).body.data.id;
+      const afterDelete = { totals: await counts(), first: await entryState(first), third: await entryState(third) };
+      for (const [target, version] of [[third, 1], [first, 2]]) {
+        const response = await del(tokenA, target, version, deleteKey);
+        assert.equal(response.status, 409); assert.equal(response.body.error.code, 'IDEMPOTENCY_CONFLICT');
+      }
+      assert.deepEqual({ totals: await counts(), first: await entryState(first), third: await entryState(third) }, afterDelete);
+      assert.deepEqual((await patch(tokenA, first, editBody, editKey)).body, edited.body, 'original key still replays');
+    });
+
+    await check('§13.4.11 编辑 A 回执到期清理后：B 的当前值不冒充 A，A 原键同载荷不可确认、异载荷冲突，B 仍可重放', async () => {
+      const entryId = (await post(tokenA, baseEntry())).body.data.id;
+      const keyA = key(), bodyA = { version: 1, amount: '20.00', merchant: '商户A' };
+      const editA = await patch(tokenA, entryId, bodyA, keyA); assert.equal(editA.status, 200);
+      const keyB = key(), bodyB = { version: 2, amount: '30.00', merchant: '商户B', note: '编辑B' };
+      const editB = await patch(tokenA, entryId, bodyB, keyB); assert.equal(editB.status, 200);
+      // A's receipt is identified by the version its edit produced, then cleared as expiry would.
+      const receiptA = await instance.query(database, `SELECT id FROM ledger_requests
+        WHERE user_id = ? AND operation = 'edit_ledger_entry' AND entry_id = ? AND result_version = 2`, [users[0].id, entryId]);
+      assert.equal(receiptA.length, 1);
+      await instance.query(database, 'UPDATE ledger_requests SET result = NULL WHERE id = ?', [receiptA[0].id]);
+      const before = { totals: await counts(), state: await entryState(entryId) };
+      const sameA = await patch(tokenA, entryId, bodyA, keyA);
+      assert.equal(sameA.status, 409); assert.equal(sameA.body.error.code, 'IDEMPOTENCY_RESULT_UNAVAILABLE');
+      assert.ok(!JSON.stringify(sameA.body).includes('30.00') && !JSON.stringify(sameA.body).includes('商户B'));
+      const otherA = await patch(tokenA, entryId, { ...bodyA, merchant: '商户C' }, keyA);
+      assert.equal(otherA.status, 409); assert.equal(otherA.body.error.code, 'IDEMPOTENCY_CONFLICT');
+      assert.deepEqual({ totals: await counts(), state: await entryState(entryId) }, before, 'A must not execute again');
+      assert.deepEqual((await patch(tokenA, entryId, bodyB, keyB)).body, editB.body);
     });
 
     await check('真实 MySQL 同 version 并发编辑只有一个胜者，其余确定返回版本冲突', async () => {

@@ -233,6 +233,16 @@ try {
     assert.equal(response.status, c.oldStatus, `${c.name}: ${JSON.stringify(response.body)}`);
     if (c.oldCode) assert.equal(response.body.error.code, c.oldCode, c.name);
   }
+  // §10.3.9 / §13.5.11: adding the server-chosen date to a quick v2 payload is a different
+  // payload, so the old version cannot confirm it either way (no client-side "repair" path).
+  for (const c of v2.filter((item) => item.payload.occurredOn === undefined)) {
+    const minor = Math.round(Number(c.payload.amount) * 100);
+    const { occurredOn } = (await instance.query(database,
+      'SELECT CAST(occurred_on AS CHAR) AS occurredOn FROM ledger_entries WHERE amount_minor = ?', [minor]))[0];
+    const dated = await api.post(c.key, { ...c.payload, occurredOn });
+    assert.equal(dated.status, c.payload.merchant === undefined ? 409 : 400, `${c.name} 补日期: ${JSON.stringify(dated.body)}`);
+    if (c.payload.merchant === undefined) assert.equal(dated.body.error.code, 'IDEMPOTENCY_CONFLICT');
+  }
   const oldRead = await api.detail(merchantEntry);
   assert.equal(oldRead.status, 200);
   assert.equal(oldRead.body.data.merchant, undefined); assert.equal(oldRead.body.data.version, undefined);
@@ -254,7 +264,7 @@ try {
   assert.equal(await entryCount(), afterV2, 'confirmation must not create duplicate entries');
   assert.deepEqual(await instance.query(database, 'SELECT migration_name,checksum,finished_at FROM _prisma_migrations ORDER BY migration_name'), upgradedHistory);
   console.log(`PASS 实际旧 main ${expected}：带数据升级、旧会话、登录、重启，门禁关闭时快速 v1 未知结果由旧版与新版均可原键确认`);
-  console.log('PASS #49 门禁：关闭时只产生 v1 且新能力 503 不占键；启用后 v1 原键确认、四类 v2 丢响应旧版 409/400 不能确认、恢复兼容版原键确认且不重复入账');
+  console.log('PASS #49 门禁：关闭时只产生 v1 且新能力 503 不占键；启用后 v1 原键确认、四类 v2 丢响应旧版 409/400 不能确认（quick 补日期载荷亦不能）、恢复兼容版原键确认且不重复入账');
   console.log(`BASELINE 原始 app.module.js SHA256=${createHash('sha256').update(artifact).digest('hex')}`);
 } catch (error) {
   console.error('FAIL 记账真实旧 main 兼容检查（不输出原始错误或凭据）');
