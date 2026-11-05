@@ -18,6 +18,7 @@ export async function ledgerMutationsChecks({ root, instance, check }) {
   const { PasswordHasher } = await code('auth/password-hasher.js');
   const { PrismaService } = await code('prisma/prisma.service.js');
   const { LedgerRuntime } = await code('ledger/ledger.service.js');
+  const { LEDGER_CAPABILITY } = await code('ledger/ledger-capability.js');
   const database = await instance.createDatabase();
   const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(database) };
   delete env.MIGRATION_DATABASE_URL; delete env.SHADOW_DATABASE_URL;
@@ -35,7 +36,8 @@ export async function ledgerMutationsChecks({ root, instance, check }) {
   try {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(AUTH_CONFIG).useValue(config)
-      .overrideProvider(LedgerRuntime).useValue({ now: () => new Date(ledgerNow), id }).compile();
+      .overrideProvider(LedgerRuntime).useValue({ now: () => new Date(ledgerNow), id })
+      .overrideProvider(LEDGER_CAPABILITY).useValue({ mutationsEnabled: true }).compile();
     app = module.createNestApplication(); app.useLogger(logger); configureApp(app); await app.init();
     prisma = app.get(PrismaService);
     const hash = await app.get(PasswordHasher).hash('mutations fixture password');
