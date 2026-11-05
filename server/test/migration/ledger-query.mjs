@@ -124,17 +124,33 @@ export async function ledgerQueryChecks({ root, instance, check, record = () => 
       await http().set('Content-Type', 'text/plain').send('ownerId=victim').expect(400);
       await request(app.getHttpServer()).get('/ledger/entries').expect(401);
     });
-    await check('账单查询：翻页间插入更靠前账单不会重复上一页', async () => {
-      const created = await request(app.getHttpServer()).post('/ledger/entries').set('Authorization', `Bearer ${tokens[0]}`)
-        .set('Idempotency-Key', key()).send({ amount: '1.00', direction: 'expense', occurredOn: '2027-01-01' }).expect(201);
-      const first = await http('?from=2026-12-01&limit=2').expect(200);
-      await request(app.getHttpServer()).post('/ledger/entries').set('Authorization', `Bearer ${tokens[0]}`)
-        .set('Idempotency-Key', key()).send({ amount: '2.00', direction: 'expense', occurredOn: '2027-01-02' }).expect(201);
-      const next = await http(`?from=2026-12-01&limit=2&cursor=${first.body.data.nextCursor}`).expect(200);
-      const seen = new Set(first.body.data.items.map((entry) => entry.id));
-      assert.ok(next.body.data.items.every((entry) => !seen.has(entry.id)));
-      assert.ok(!next.body.data.items.some((entry) => entry.id === created.body.data.id));
-    });
+    for (const [month, primaryFirst] of [['01', true], ['02', false]]) {
+      await check(`账单查询：同日主样本 ID 较${primaryFirst ? '大' : '小'}时，翻页间插入不会重复或漏掉原账单`, async () => {
+        const fixtureId = (rank) => (month + rank).padStart(32, '0');
+        const latestId = fixtureId('1'), higherId = fixtureId('3'), lowerId = fixtureId('2'), oldestId = fixtureId('4');
+        const [primaryId, peerId] = primaryFirst ? [higherId, lowerId] : [lowerId, higherId];
+        const now = new Date();
+        await prisma.ledgerEntry.createMany({
+          data: [[latestId, '03'], [primaryId, '02'], [peerId, '02'], [oldestId, '01']].map(([entryId, day]) => ({
+            id: entryId, userId: users[2].id, amountMinor: 100n, direction: 'expense',
+            occurredOn: new Date(`2027-${month}-${day}T00:00:00Z`), createdAt: now, updatedAt: now,
+          })),
+        });
+        const page = `?from=2027-${month}-01&to=2027-${month}-05&limit=2`;
+        const first = await http(page, tokens[2]).expect(200);
+        assert.deepEqual(first.body.data.items.map((entry) => entry.id), [latestId, higherId]);
+        assert.ok(first.body.data.nextCursor);
+
+        const inserted = await request(app.getHttpServer()).post('/ledger/entries').set('Authorization', `Bearer ${tokens[2]}`)
+          .set('Idempotency-Key', key()).send({ amount: '2.00', direction: 'expense', occurredOn: `2027-${month}-04` }).expect(201);
+        const next = await http(`${page}&cursor=${first.body.data.nextCursor}`, tokens[2]).expect(200);
+        assert.deepEqual(next.body.data.items.map((entry) => entry.id), [lowerId, oldestId]);
+        assert.equal(next.body.data.nextCursor, null);
+
+        const fresh = await http(page, tokens[2]).expect(200);
+        assert.deepEqual(fresh.body.data.items.map((entry) => entry.id), [inserted.body.data.id, latestId]);
+      });
+    }
     await check('账单查询：列表和合计共享真实 REPEATABLE READ 快照，下一请求看到并发更新', async () => {
       const original = prisma.$transaction.bind(prisma);
       let committed = false;
