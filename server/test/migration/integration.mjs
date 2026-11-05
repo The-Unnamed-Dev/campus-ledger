@@ -10,6 +10,7 @@ import { migrate, command, sanitize, lockKey, modelCovered } from '../../scripts
 import { registrationChecks } from './registration.mjs';
 import { accountFailureChecks } from './account-failures.mjs';
 import { sessionChecks } from './session.mjs';
+import { passwordSecurityChecks } from './password-security.mjs';
 import { profileChecks } from './profile.mjs';
 import { profileRotationChecks } from './profile-rotation.mjs';
 import { profileMigrationChecks } from './profile-migration.mjs';
@@ -328,6 +329,7 @@ try {
   });
   await registrationChecks({ root, instance, check });
   await sessionChecks({ root, instance, check });
+  await passwordSecurityChecks({ root, instance, check });
   await profileChecks({ root, instance, check });
   await profileRotationChecks({ root, instance, check });
   await categoryChecks({ root, instance, check });

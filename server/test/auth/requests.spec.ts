@@ -90,3 +90,27 @@ describe('请求回执、过期及执行权', () => {
     expect(() => publicResult({ status: 201 })).toThrow();
   });
 });
+
+describe('密码操作的请求回执', () => {
+  it.each([['issue_reset', { accepted: true }, 202], ['reset_password', { reset: true }, 200],
+    ['change_password', { changed: true }, 200]] as const)('%s 回放最小成功事实', async (operation, data, status) => {
+    const f = fixture({ operation, result: { ...data, notification: { status: 'failed', attempts: 3 }, secret: 'private' } });
+    f.row.fingerprint = f.keys.digest('v1', 'request', [operation, ...semantic]);
+    expect(await f.requests.claim(f.tx, requestId, operation, semantic, now)).toEqual({ replay: { status, data } });
+  });
+  it('找回申请结果未知时不重新投递，只返回统一受理', async () => {
+    const f = fixture({ operation: 'issue_reset', state: 'pending', leaseUntil: now });
+    f.row.fingerprint = f.keys.digest('v1', 'request', ['issue_reset', ...semantic]);
+    expect(await f.requests.claim(f.tx, requestId, 'issue_reset', semantic, now))
+      .toEqual({ replay: { status: 202, data: { accepted: true } } });
+    expect(f.db.authChallenge.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { state: 'failed' } }));
+  });
+
+  it('找回申请仍在投递时重复请求也只返回统一受理', async () => {
+    const f = fixture({ operation: 'issue_reset', state: 'pending' });
+    f.row.fingerprint = f.keys.digest('v1', 'request', ['issue_reset', ...semantic]);
+    expect(await f.requests.claim(f.tx, requestId, 'issue_reset', semantic, now))
+      .toEqual({ replay: { status: 202, data: { accepted: true } } });
+    expect(f.db.authChallenge.updateMany).not.toHaveBeenCalled();
+  });
+});

@@ -26,6 +26,18 @@ describe('受控投递与秘密生命周期', () => {
     await inbox.deliver(message, new AbortController().signal);
     inbox.onModuleDestroy(); expect(inbox.take(message.challengeId)).toBeUndefined();
   });
+
+  it('重置链接的测试接收期限与十五分钟授权一致', async () => {
+    jest.useFakeTimers();
+    const inbox = new TestInbox();
+    const reset = { ...message, code: '', resetLink: 'https://example.test/reset#challenge=example&secret=example' };
+    await inbox.deliver(reset, new AbortController().signal);
+    await jest.advanceTimersByTimeAsync(300001);
+    expect(inbox.take(reset.challengeId)).toEqual(reset);
+    await inbox.deliver(reset, new AbortController().signal);
+    await jest.advanceTimersByTimeAsync(900000);
+    expect(inbox.take(reset.challengeId)).toBeUndefined();
+  });
   it('容量有上限，过期条目可回收，已取消的投递拒绝', async () => {
     jest.useFakeTimers();
     const inbox = new TestInbox(), controller = new AbortController();
