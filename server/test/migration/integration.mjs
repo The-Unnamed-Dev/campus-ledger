@@ -16,6 +16,7 @@ import { profileMigrationChecks } from './profile-migration.mjs';
 import { categoryChecks, categoryMigrationChecks, categoryMutationMigrationChecks } from './categories.mjs';
 import { ledgerChecks, ledgerMigrationChecks } from './ledger.mjs';
 import { ledgerQueryChecks } from './ledger-query.mjs';
+import { ledgerMutationsChecks } from './ledger-mutations.mjs';
 
 /**
  * 取「同一实例的另一个可达地址」，用于验证别名不能绕过影子库身份校验。
@@ -333,7 +334,8 @@ try {
   await categoryMutationMigrationChecks({ root, base, instance, check });
   await ledgerChecks({ root, instance, check });
   await ledgerQueryChecks({ root, instance, check });
-  console.log(`RESULT ${passed.length}/${passed.length} 迁移、注册、会话、分类、资料头像与记账集成检查通过`);
+  await ledgerMutationsChecks({ root, instance, check });
+  console.log(`RESULT ${passed.length}/${passed.length} 迁移、注册、会话、分类、资料头像、记账与记账变更集成检查通过`);
 } catch (error) {
   console.error(`FAIL ${active}；测试未通过（不输出原始驱动异常或凭据）`);
   console.error(sanitize(error.message, [instance?.password, instance?.user]));

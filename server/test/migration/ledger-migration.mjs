@@ -93,7 +93,7 @@ export async function ledgerMigrationChecks({ root, base, instance, check }) {
             const dummyTombstoneId = ledgerId();
             await instance.query(db, 'INSERT INTO ledger_tombstones(id,user_id,original_entry_id,deleted_at) VALUES (?,?,?,?)', [dummyTombstoneId, fixture.userId, mutationEntryId, fixture.now]);
             await assert.rejects(
-              instance.query(db, "INSERT INTO ledger_audits(id,entry_id,tombstone_id,user_id,operation,source,created_at) VALUES (?,?,?,'create','manual',?,?)", [ledgerId(), mutationEntryId, dummyTombstoneId, fixture.userId, fixture.now]),
+              instance.query(db, "INSERT INTO ledger_audits(id,entry_id,tombstone_id,user_id,operation,source,created_at) VALUES (?,?,?,?,'create','manual',?)", [ledgerId(), mutationEntryId, dummyTombstoneId, fixture.userId, fixture.now]),
               (error) => error.errno === 3819,
             );
             // Verify existing ledger data survived migration unchanged.
