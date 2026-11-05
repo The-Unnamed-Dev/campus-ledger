@@ -10,7 +10,7 @@ export async function ledgerMigrationChecks({ root, base, instance, check }) {
   const scratch = await mkdtemp(join(base, '.work-ledger-ddl-'));
   try {
     const names = await oldLedgerMigrations(root, scratch);
-    assert.equal(names.length, 2);
+    assert.equal(names.length, 3);
     const envFor = (db) => {
       const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
       delete env.MIGRATION_DATABASE_URL; delete env.SHADOW_DATABASE_URL;
@@ -45,8 +45,21 @@ export async function ledgerMigrationChecks({ root, base, instance, check }) {
             await instance.query(db, `INSERT INTO ledger_entries(id,user_id,amount_minor,direction,category_id,occurred_on,created_at,updated_at)
               VALUES (?,?,1,'expense',?,'2026-11-01',?,?)`, [ledgerId(), fixture.userId, fixture.categoryId, fixture.now, fixture.now]);
           }
+          let mutationEntryId;
+          if (name.endsWith('_ledger_mutations')) {
+            mutationEntryId = ledgerId();
+            await instance.query(db, `INSERT INTO ledger_entries(id,user_id,amount_minor,direction,occurred_on,created_at,updated_at)
+              VALUES (?,?,500,'expense','2026-11-01',?,?)`, [mutationEntryId, fixture.userId, fixture.now, fixture.now]);
+            await instance.query(db, `INSERT INTO ledger_audits(id,entry_id,user_id,operation,source,created_at)
+              VALUES (?,?,?,?,?,?)`, [ledgerId(), mutationEntryId, fixture.userId, 'create', 'manual', fixture.now]);
+            await instance.query(db, `INSERT INTO ledger_requests(id,user_id,operation,key_hash,fingerprint,state,owner_token,lease_until,entry_id,created_at)
+              VALUES (?,?,?,?,?,?,?,?,?,?)`, [ledgerId(), fixture.userId, 'create_ledger_entry', 'e'.repeat(64), 'f'.repeat(64), 'succeeded', ledgerId(), fixture.now, mutationEntryId, fixture.now]);
+          }
           const before = await snapshotLedgerHistory(instance, db);
           const entriesBefore = name.endsWith('_ledger_fk_no_cascade') ? await instance.query(db, 'SELECT * FROM ledger_entries') : [];
+          const mutationEntriesBefore = name.endsWith('_ledger_mutations') ? await instance.query(db, 'SELECT * FROM ledger_entries') : [];
+          const mutationAuditsBefore = name.endsWith('_ledger_mutations') ? await instance.query(db, 'SELECT * FROM ledger_audits') : [];
+          const mutationRequestsBefore = name.endsWith('_ledger_mutations') ? await instance.query(db, 'SELECT * FROM ledger_requests') : [];
           await mkdir(join(scratch, 'migrations', name));
           const file = join(scratch, 'migrations', name, 'migration.sql');
           await writeFile(file, statements.slice(0, boundary).join(';\n') + ';\nINVALID_LEDGER_DDL;\n' + statements.slice(boundary).join(';\n') + ';\n');
@@ -66,7 +79,23 @@ export async function ledgerMigrationChecks({ root, base, instance, check }) {
           // complete only the remaining reviewed statements, then resolve applied.
           for (const statement of statements.slice(boundary)) await instance.query(db, statement);
           await writeFile(file, sql);
-          assert.equal((await instance.query(db, "SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=? AND TABLE_NAME IN ('ledger_entries','ledger_requests','ledger_audits')", [db])).length, 6);
+          if (name.endsWith('_ledger_mutations')) {
+            // Verify #49 topology after full migration completes.
+            const tombstoneCols = await instance.query(db, "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME='ledger_tombstones' ORDER BY ORDINAL_POSITION", [db]);
+            assert.ok(tombstoneCols.some((col) => col.COLUMN_NAME === 'original_entry_id'), 'tombstone missing original_entry_id');
+            const tombstoneFks = await instance.query(db, "SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=? AND TABLE_NAME IN ('ledger_audits','ledger_requests') AND CONSTRAINT_NAME LIKE '%tombstone%'", [db]);
+            assert.equal(tombstoneFks.length, 2, 'audits and requests should each have one tombstone FK');
+            const checks = await instance.query(db, "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=? AND TABLE_NAME='ledger_audits' AND CONSTRAINT_TYPE='CHECK'", [db]);
+            assert.ok(checks.length > 0, 'ledger_audits missing object_required CHECK constraint');
+            // Verify CHECK prevents double-null audit
+            await assert.rejects(instance.query(db, "INSERT INTO ledger_audits(id,user_id,operation,source,created_at) VALUES (?,?,'create','manual',?)", [ledgerId(), fixture.userId, fixture.now]), (error) => error.errno === 3819);
+            // Verify existing ledger data survived migration unchanged
+            assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_entries'), mutationEntriesBefore);
+            assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_audits'), mutationAuditsBefore);
+            assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_requests'), mutationRequestsBefore);
+          } else {
+            assert.equal((await instance.query(db, "SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=? AND TABLE_NAME IN ('ledger_entries','ledger_requests','ledger_audits')", [db])).length, 6);
+          }
           const resolved = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'), 'migrate', 'resolve', '--applied', name, '--config', join(scratch, 'prisma.config.ts')],
             { cwd: root, env: envFor(db), timeout: 30000, secrets: [instance.url(db), instance.user, instance.password] });
           assert.equal(resolved.code, 0, '人工核对后 resolve applied 失败');

@@ -16,8 +16,14 @@ export interface LedgerEntryResult {
 }
 
 export interface LedgerDeleteResult {
-  readonly id: string;
+  readonly id: string;  // original entry id (stable client-facing identity)
   readonly deleted: true;
+}
+
+// Internal: carries tombstoneId alongside the public result so completeDeleteEntry
+// can persist the right FK without exposing tombstoneId to the HTTP layer.
+export interface LedgerDeleteRecord extends LedgerDeleteResult {
+  readonly tombstoneId: string;
 }
 
 export type IdempotencyClaim =
@@ -58,12 +64,12 @@ export interface LedgerTransaction {
   assertCategoryAvailable(ownerId: string, categoryId: string, direction: LedgerDirection): Promise<boolean>;
   createEntry(record: CreateLedgerEntryRecord): Promise<LedgerEntryResult>;
   editEntry(params: { ownerId: string; entry: NormalizedEditEntry; now: Date }): Promise<LedgerEntryResult>;
-  deleteEntry(ownerId: string, entry: NormalizedEditEntry, now: Date): Promise<LedgerDeleteResult>;
+  deleteEntry(ownerId: string, entry: NormalizedEditEntry, now: Date): Promise<LedgerDeleteRecord>;
   appendCreateAudit(ownerId: string, entryId: string, now: Date): Promise<void>;
   appendEditAudit(ownerId: string, entryId: string, now: Date): Promise<void>;
   completeCreateEntry(requestId: string, ownerToken: string, entryId: string, result: LedgerEntryResult): Promise<void>;
   completeEditEntry(requestId: string, ownerToken: string, entryId: string, result: LedgerEntryResult): Promise<void>;
-  completeDeleteEntry(requestId: string, ownerToken: string, result: LedgerDeleteResult): Promise<void>;
+  completeDeleteEntry(requestId: string, ownerToken: string, record: LedgerDeleteRecord): Promise<void>;
 }
 
 export abstract class LedgerStore {

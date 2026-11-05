@@ -300,7 +300,7 @@ model LedgerRequest {
   createdAt   DateTime           @map("created_at") @db.DateTime(3)
   user        User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_user_id_restrict_fkey")
   entry       LedgerEntry?       @relation(fields: [entryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_entry_id_restrict_fkey")
-  tombstone   LedgerTombstone?   @relation(fields: [tombstoneId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_tombstone_id_restrict_fkey")
+  tombstone   LedgerTombstone?   @relation(fields: [tombstoneId, userId], references: [id, userId], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_tombstone_id_user_id_fkey")
 
   @@unique([userId, operation, keyHash])
   @@index([entryId])
@@ -309,14 +309,18 @@ model LedgerRequest {
 }
 
 // #49: 最小墓碑；保留账目曾属于该用户且已删除的证明，不含账单字段。
+// originalEntryId 保留原稳定标识供追溯（§2.13/§8.1.9）。
+// @@unique([id, userId]) 供 audits/requests 的复合外键引用，同时约束归属一致性。
 model LedgerTombstone {
-  id        String          @id @db.Char(32)
-  userId    String          @map("user_id") @db.Char(32)
-  deletedAt DateTime        @map("deleted_at") @db.DateTime(3)
-  user      User            @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_tombstones_user_id_restrict_fkey")
-  audits    LedgerAudit[]
-  requests  LedgerRequest[]
+  id              String          @id @db.Char(32)
+  userId          String          @map("user_id") @db.Char(32)
+  originalEntryId String          @map("original_entry_id") @db.Char(32)
+  deletedAt       DateTime        @map("deleted_at") @db.DateTime(3)
+  user            User            @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_tombstones_user_id_restrict_fkey")
+  audits          LedgerAudit[]
+  requests        LedgerRequest[]
 
+  @@unique([id, userId])
   @@map("ledger_tombstones")
 }
 
@@ -329,7 +333,7 @@ model LedgerAudit {
   source      String               @db.VarChar(32)
   createdAt   DateTime             @map("created_at") @db.DateTime(3)
   entry       LedgerEntry?         @relation(fields: [entryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_audits_entry_id_restrict_fkey")
-  tombstone   LedgerTombstone?     @relation(fields: [tombstoneId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_audits_tombstone_id_restrict_fkey")
+  tombstone   LedgerTombstone?     @relation(fields: [tombstoneId, userId], references: [id, userId], onDelete: Restrict, onUpdate: Restrict, map: "ledger_audits_tombstone_id_user_id_fkey")
   user        User                 @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_audits_user_id_restrict_fkey")
 
   @@index([entryId, createdAt])

@@ -29,7 +29,7 @@ export class EditEntryDto {
   @ValidateBy({ name: 'ledgerDirection', validator: { validate: (value: unknown) => value === 'income' || value === 'expense' } })
   direction?: LedgerDirection;
 
-  @ValidateIf((_object, value) => value !== undefined)
+  @ValidateIf((_object, value) => value !== undefined && value !== null)
   @IsString()
   @Matches(/^[a-f0-9]{32}$/)
   categoryId?: string | null;

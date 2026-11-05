@@ -5,6 +5,7 @@ import {
   ledgerIdempotencyKey,
   normalizeCreateEntry,
   normalizeCreateRequest,
+  validLedgerMerchant,
   validLedgerNote,
 } from '../../src/ledger/create-entry.dto.js';
 
@@ -101,6 +102,16 @@ describe('添加记录请求', () => {
 
   it.each(['a\0b', '\ud800', '\udfff', 'a'.repeat(501)])('拒绝 NUL、非法代理码或超长备注', (note) => {
     expect(validLedgerNote(note)).toBe(false);
+  });
+
+  it('validLedgerMerchant 拒绝 DEL 和 C1 控制字符', () => {
+    expect(validLedgerMerchant('\x7f')).toBe(false);       // DEL
+    expect(validLedgerMerchant('\x80')).toBe(false);       // C1 start
+    expect(validLedgerMerchant('\x9f')).toBe(false);       // C1 end
+    expect(validLedgerMerchant('\x85')).toBe(false);       // NEL (C1)
+    expect(validLedgerMerchant('\x1f')).toBe(false);       // C0 (non-TAB)
+    expect(validLedgerMerchant('\t校园超市')).toBe(true);  // TAB allowed
+    expect(validLedgerMerchant('校园超市')).toBe(true);    // normal text
   });
 
   it.each(['ownerId', 'userId', 'createdAt', 'updatedAt', 'amountMinor', 'version'])('拒绝未声明或伪造字段 %s', async (field) => {

@@ -317,6 +317,12 @@ describe('编辑记录 HTTP 契约', () => {
     const call = ledger.edit.mock.calls[0];
     expect(call?.[3]).toMatchObject({ merchant: undefined });
   });
+
+  it('categoryId: null 允许在编辑中清空分类', async () => {
+    await patch({ version: 1, categoryId: null }).expect(200);
+    const call = ledger.edit.mock.calls[0];
+    expect(call?.[3]).toMatchObject({ categoryId: null });
+  });
 });
 
 describe('删除记录 HTTP 契约', () => {
@@ -367,6 +373,12 @@ describe('删除记录 HTTP 契约', () => {
 
   it('DELETE 携带非空 body 时拒绝 400', async () => {
     const response = await del().send({ version: 1 }).set('Content-Type', 'application/json').expect(400);
+    expect(response.body.error.code).toBe('INVALID_REQUEST');
+    expect(ledger.delete).not.toHaveBeenCalled();
+  });
+
+  it('DELETE 携带 text/plain body 时拒绝 400', async () => {
+    const response = await del().set('Content-Type', 'text/plain').send('version=1').expect(400);
     expect(response.body.error.code).toBe('INVALID_REQUEST');
     expect(ledger.delete).not.toHaveBeenCalled();
   });

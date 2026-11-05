@@ -43,9 +43,11 @@ export function validLedgerMerchant(value: unknown): boolean {
   if (normalized === null) return true;
   let codePoints = 0;
   for (const character of normalized) {
-    if (character < ' ' && character !== '\t') return false;
-    const firstUnit = character.charCodeAt(0);
-    if (character.length === 1 && firstUnit >= 0xd800 && firstUnit <= 0xdfff) return false;
+    const code = character.charCodeAt(0);
+    if (code < 0x20 && code !== 0x09) return false;  // C0 controls except TAB
+    if (code === 0x7f) return false;                  // DEL
+    if (code >= 0x80 && code <= 0x9f) return false;  // C1 controls
+    if (character.length === 1 && code >= 0xd800 && code <= 0xdfff) return false;
     if (++codePoints > 100) return false;
   }
   return true;

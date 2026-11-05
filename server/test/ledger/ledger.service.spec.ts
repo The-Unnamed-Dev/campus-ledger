@@ -6,7 +6,7 @@ import type {
   ClaimEditDeleteRequest,
   CreateLedgerEntryRecord,
   IdempotencyClaim,
-  LedgerDeleteResult,
+  LedgerDeleteRecord,
   LedgerEntryResult,
   LedgerTransaction,
 } from '../../src/ledger/ledger-store.js';
@@ -54,8 +54,8 @@ class TransactionProbe implements LedgerTransaction {
   async editEntry(_params: { ownerId: string; entry: NormalizedEditEntry; now: Date }): Promise<LedgerEntryResult> {
     this.calls.push('edit'); return result;
   }
-  async deleteEntry(_ownerId: string, _entry: NormalizedEditEntry, _now: Date): Promise<LedgerDeleteResult> {
-    this.calls.push('delete-entry'); return { id: 'entry-1', deleted: true };
+  async deleteEntry(_ownerId: string, _entry: NormalizedEditEntry, _now: Date): Promise<LedgerDeleteRecord> {
+    this.calls.push('delete-entry'); return { id: 'entry-1', deleted: true, tombstoneId: 'tomb-1'.padEnd(32, '0') };
   }
   async appendCreateAudit(): Promise<void> {
     this.calls.push('audit');

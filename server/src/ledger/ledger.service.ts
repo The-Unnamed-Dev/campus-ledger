@@ -153,9 +153,9 @@ export class LedgerService {
       if (claim.kind === 'in_progress') throw new LedgerProblem('REQUEST_IN_PROGRESS');
       if (claim.kind === 'result_unavailable') throw new LedgerProblem('IDEMPOTENCY_RESULT_UNAVAILABLE');
 
-      const result = await tx.deleteEntry(ownerId, deleteEntry, now);
-      await tx.completeDeleteEntry(claim.requestId, claim.ownerToken, result);
-      return result;
+      const record = await tx.deleteEntry(ownerId, deleteEntry, now);
+      await tx.completeDeleteEntry(claim.requestId, claim.ownerToken, record);
+      return { id: record.id, deleted: true as const };
     });
   }
 }

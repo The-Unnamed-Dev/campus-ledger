@@ -4,7 +4,7 @@ import { LedgerProblem } from './ledger-problem.js';
 interface LedgerHttpRequest {
   method?: string;
   url?: string;
-  headers: { 'content-type'?: string };
+  headers: { 'content-type'?: string; 'content-length'?: string; 'transfer-encoding'?: string };
   rawBody?: Buffer;
 }
 
@@ -53,8 +53,14 @@ export function validateRawLedgerBody(rawBody: Buffer | undefined, fields: Set<s
   scanRootKeys(text, fields);
 }
 
-export function validateRawDeleteBody(rawBody: Buffer | undefined): void {
-  // DELETE must have no body (spec §9.3.6)
+export function validateRawDeleteBody(
+  rawBody: Buffer | undefined,
+  headers: { 'content-length'?: string; 'transfer-encoding'?: string } = {},
+): void {
+  // §9.3.6: DELETE must have no body — reject any content-length > 0, chunked encoding, or raw bytes.
+  if (headers['transfer-encoding']) throw invalid();
+  const length = headers['content-length'];
+  if (length !== undefined && length !== '0') throw invalid();
   if (rawBody && rawBody.length > 0) throw invalid();
 }
 
@@ -80,7 +86,7 @@ export function installLedgerIngress(app: INestApplication): void {
   app.use((request: LedgerHttpRequest, _response: unknown, next: (error?: unknown) => void) => {
     try {
       if (isDelete(request)) {
-        validateRawDeleteBody(request.rawBody);
+        validateRawDeleteBody(request.rawBody, request.headers);
         next();
       } else if (isCreate(request)) {
         if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(request.headers['content-type'] ?? '')) throw invalid();
