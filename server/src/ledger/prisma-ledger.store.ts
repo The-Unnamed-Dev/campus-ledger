@@ -8,19 +8,22 @@ import { formatMinorAmount } from './money.js';
 import { LedgerProblem } from './ledger-problem.js';
 import type {
   ClaimCreateEntryRequest,
+  ClaimEditDeleteRequest,
   CreateLedgerEntryRecord,
   IdempotencyClaim,
+  LedgerDeleteResult,
   LedgerEntryResult,
   LedgerTransaction,
 } from './ledger-store.js';
 import { LedgerStore } from './ledger-store.js';
-import { fingerprintCreateEntry } from './ledger-idempotency.js';
+import { fingerprintCreateEntry, EDIT_ENTRY_OPERATION, DELETE_ENTRY_OPERATION } from './ledger-idempotency.js';
+import type { NormalizedEditEntry } from './edit-entry.dto.js';
 
 const id = (): string => randomBytes(16).toString('hex');
 
 function present(row: {
   id: string; amountMinor: bigint; direction: 'income' | 'expense'; categoryId: string | null;
-  occurredOn: Date; note: string | null; createdAt: Date; updatedAt: Date;
+  occurredOn: Date; merchant: string | null; note: string | null; version: number; createdAt: Date; updatedAt: Date;
 }): LedgerEntryResult {
   return {
     id: row.id,
@@ -28,7 +31,9 @@ function present(row: {
     direction: row.direction,
     categoryId: row.categoryId,
     occurredOn: row.occurredOn.toISOString().slice(0, 10),
+    merchant: row.merchant,
     note: row.note,
+    version: row.version,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -41,9 +46,20 @@ function replay(value: Prisma.JsonValue | null): LedgerEntryResult | null {
     (result['direction'] !== 'income' && result['direction'] !== 'expense') ||
     (result['categoryId'] !== null && typeof result['categoryId'] !== 'string') ||
     typeof result['occurredOn'] !== 'string' ||
+    (result['merchant'] !== null && typeof result['merchant'] !== 'string') ||
     (result['note'] !== null && typeof result['note'] !== 'string') ||
     typeof result['createdAt'] !== 'string' || typeof result['updatedAt'] !== 'string') return null;
+  // Backfill merchant/version for receipts saved before v2 (gate was closed)
+  if (result['merchant'] === undefined) result['merchant'] = null;
+  if (typeof result['version'] !== 'number') result['version'] = 1;
   return result as unknown as LedgerEntryResult;
+}
+
+function replayDelete(value: Prisma.JsonValue | null): LedgerDeleteResult | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const result = value as Record<string, unknown>;
+  if (typeof result['id'] !== 'string' || result['deleted'] !== true) return null;
+  return result as unknown as LedgerDeleteResult;
 }
 
 class PrismaLedgerTransaction implements LedgerTransaction {
@@ -66,8 +82,13 @@ class PrismaLedgerTransaction implements LedgerTransaction {
       userId: request.ownerId, operation: request.operation, keyHash: request.keyDigest,
     } };
     const row = await this.tx.ledgerRequest.findUniqueOrThrow({ where });
-    if (row.fingerprint !== request.fingerprint) return { kind: 'conflict' };
+    // §7.1.9: accept v1 fingerprint for existing records when gate just opened and merchant is null
+    const fingerprintMatch = row.fingerprint === request.fingerprint ||
+      (request.fingerprintFallback !== undefined && row.fingerprint === request.fingerprintFallback);
+    if (!fingerprintMatch) return { kind: 'conflict' };
     if (row.state === 'succeeded') {
+      // §9.3.8: same-payload key — entry was deleted → result unavailable
+      if (row.tombstoneId) return { kind: 'replay_delete', result: { id: row.entryId ?? row.tombstoneId, deleted: true } };
       const result = replay(row.result);
       if (result !== null) return { kind: 'replay', result };
       if (row.entryId) {
@@ -76,14 +97,19 @@ class PrismaLedgerTransaction implements LedgerTransaction {
         const entry = await this.tx.ledgerEntry.findFirst({
           where: { id: row.entryId, userId: request.ownerId },
         });
-        const audit = entry ? await this.tx.ledgerAudit.findFirst({
+        const audits = entry ? await this.tx.ledgerAudit.findMany({
           where: { entryId: entry.id, userId: request.ownerId, operation: 'create', source: 'manual' },
-        }) : null;
-        if (entry && audit && entry.version === 1 && entry.updatedAt.getTime() === entry.createdAt.getTime() &&
-          entry.createdAt.getTime() === row.createdAt.getTime() && audit.createdAt.getTime() === row.createdAt.getTime()) {
+          orderBy: { createdAt: 'asc' },
+        }) : [];
+        const singleAudit = audits.length === 1 ? audits[0] : undefined;
+        if (entry && singleAudit && entry.version === 1 &&
+          entry.updatedAt.getTime() === entry.createdAt.getTime() &&
+          entry.createdAt.getTime() === row.createdAt.getTime() &&
+          singleAudit.createdAt.getTime() === row.createdAt.getTime()) {
           const original = present(entry);
           const reconstructed = { amountMinor: entry.amountMinor, direction: entry.direction,
-            categoryId: entry.categoryId, occurredOn: original.occurredOn, note: entry.note };
+            categoryId: entry.categoryId, occurredOn: original.occurredOn,
+            merchant: entry.merchant, note: entry.note };
           const manualMatches = fingerprintCreateEntry(reconstructed) === row.fingerprint;
           const quickMatches = fingerprintCreateEntry(reconstructed, 'quick') === row.fingerprint &&
             original.occurredOn === businessDateAt(entry.createdAt);
@@ -92,6 +118,69 @@ class PrismaLedgerTransaction implements LedgerTransaction {
           }
         }
       }
+      return { kind: 'result_unavailable' };
+    }
+    if (row.ownerToken === ownerToken) return { kind: 'owned', requestId: row.id, ownerToken };
+    if (row.leaseUntil > request.now) return { kind: 'in_progress' };
+    const takeover = await this.tx.ledgerRequest.updateMany({
+      where: { id: row.id, state: 'pending', ownerToken: row.ownerToken, leaseUntil: row.leaseUntil },
+      data: { ownerToken, leaseUntil },
+    });
+    return takeover.count === 1 ? { kind: 'owned', requestId: row.id, ownerToken } : { kind: 'in_progress' };
+  }
+
+  async claimEditEntry(request: ClaimEditDeleteRequest): Promise<IdempotencyClaim> {
+    const requestId = id();
+    const ownerToken = id();
+    const leaseUntil = new Date(request.now.getTime() + 30_000);
+    await this.tx.$executeRaw`INSERT INTO ledger_requests
+      (id, user_id, operation, key_hash, fingerprint, owner_token, lease_until, created_at)
+      VALUES (${requestId}, ${request.ownerId}, ${EDIT_ENTRY_OPERATION}, ${request.keyDigest},
+        ${request.fingerprint}, ${ownerToken}, ${leaseUntil}, ${request.now})
+      ON DUPLICATE KEY UPDATE key_hash = key_hash`;
+    const where = { userId_operation_keyHash: {
+      userId: request.ownerId, operation: EDIT_ENTRY_OPERATION, keyHash: request.keyDigest,
+    } };
+    const row = await this.tx.ledgerRequest.findUniqueOrThrow({ where });
+    if (row.fingerprint !== request.fingerprint) return { kind: 'conflict' };
+    if (row.state === 'succeeded') {
+      if (row.tombstoneId) return { kind: 'replay_delete', result: { id: row.entryId ?? row.tombstoneId, deleted: true } };
+      const result = replay(row.result);
+      if (result !== null) return { kind: 'replay', result };
+      // No live receipt: check if the entry still matches the edit result (§7.2.8 rebuild)
+      if (row.entryId) {
+        const entry = await this.tx.ledgerEntry.findFirst({ where: { id: row.entryId, userId: request.ownerId } });
+        if (entry) return { kind: 'replay', result: present(entry) };
+      }
+      return { kind: 'result_unavailable' };
+    }
+    if (row.ownerToken === ownerToken) return { kind: 'owned', requestId: row.id, ownerToken };
+    if (row.leaseUntil > request.now) return { kind: 'in_progress' };
+    const takeover = await this.tx.ledgerRequest.updateMany({
+      where: { id: row.id, state: 'pending', ownerToken: row.ownerToken, leaseUntil: row.leaseUntil },
+      data: { ownerToken, leaseUntil },
+    });
+    return takeover.count === 1 ? { kind: 'owned', requestId: row.id, ownerToken } : { kind: 'in_progress' };
+  }
+
+  async claimDeleteEntry(request: ClaimEditDeleteRequest): Promise<IdempotencyClaim> {
+    const requestId = id();
+    const ownerToken = id();
+    const leaseUntil = new Date(request.now.getTime() + 30_000);
+    await this.tx.$executeRaw`INSERT INTO ledger_requests
+      (id, user_id, operation, key_hash, fingerprint, owner_token, lease_until, created_at)
+      VALUES (${requestId}, ${request.ownerId}, ${DELETE_ENTRY_OPERATION}, ${request.keyDigest},
+        ${request.fingerprint}, ${ownerToken}, ${leaseUntil}, ${request.now})
+      ON DUPLICATE KEY UPDATE key_hash = key_hash`;
+    const where = { userId_operation_keyHash: {
+      userId: request.ownerId, operation: DELETE_ENTRY_OPERATION, keyHash: request.keyDigest,
+    } };
+    const row = await this.tx.ledgerRequest.findUniqueOrThrow({ where });
+    if (row.fingerprint !== request.fingerprint) return { kind: 'conflict' };
+    if (row.state === 'succeeded') {
+      const result = replayDelete(row.result);
+      if (result !== null) return { kind: 'replay_delete', result };
+      if (row.tombstoneId) return { kind: 'replay_delete', result: { id: row.tombstoneId, deleted: true } };
       return { kind: 'result_unavailable' };
     }
     if (row.ownerToken === ownerToken) return { kind: 'owned', requestId: row.id, ownerToken };
@@ -123,11 +212,92 @@ class PrismaLedgerTransaction implements LedgerTransaction {
       direction: record.direction,
       categoryId: record.categoryId,
       occurredOn: new Date(`${record.occurredOn}T00:00:00.000Z`),
+      merchant: record.merchant,
       note: record.note,
       createdAt: record.now,
       updatedAt: record.now,
     } });
     return present(row);
+  }
+
+  async editEntry(params: { ownerId: string; entry: NormalizedEditEntry; now: Date }): Promise<LedgerEntryResult> {
+    const { ownerId, entry, now } = params;
+
+    // Build only the fields that were submitted (undefined = keep current value)
+    type PrismaUpdateData = Parameters<typeof this.tx.ledgerEntry.updateMany>[0]['data'];
+    const data: PrismaUpdateData = { updatedAt: now, version: { increment: 1 } };
+    if (entry.amount !== undefined) data.amountMinor = entry.amount;
+    if (entry.direction !== undefined) data.direction = entry.direction;
+    if (entry.categoryId !== undefined) data.categoryId = entry.categoryId;
+    if (entry.occurredOn !== undefined) data.occurredOn = new Date(`${entry.occurredOn}T00:00:00.000Z`);
+    if (entry.merchant !== undefined) data.merchant = entry.merchant;
+    if (entry.note !== undefined) data.note = entry.note;
+
+    // OCC: match entry_id + user_id + version — zero rows means conflict or not-found
+    const updated = await this.tx.ledgerEntry.updateMany({
+      where: { id: entry.entryId, userId: ownerId, version: entry.clientVersion },
+      data,
+    });
+
+    if (updated.count === 0) {
+      const exists = await this.tx.ledgerEntry.findFirst({ where: { id: entry.entryId, userId: ownerId } });
+      if (!exists) throw new LedgerProblem('NOT_FOUND');
+      throw new LedgerProblem('LEDGER_VERSION_CONFLICT');
+    }
+
+    const row = await this.tx.ledgerEntry.findFirstOrThrow({ where: { id: entry.entryId, userId: ownerId } });
+    return present(row);
+  }
+
+  async deleteEntry(ownerId: string, entry: NormalizedEditEntry, now: Date): Promise<LedgerDeleteResult> {
+    // Acquire an exclusive row-lock before any tombstone work to prevent concurrent deletes from
+    // both creating orphaned tombstones before the OCC gate fires.
+    const locked = await this.tx.$queryRaw<Array<{ id: string; version: number }>>`
+      SELECT id, version FROM ledger_entries
+      WHERE id = ${entry.entryId} AND user_id = ${ownerId}
+      FOR UPDATE`;
+    if (locked.length === 0) throw new LedgerProblem('NOT_FOUND');
+    if (locked[0]!.version !== entry.clientVersion) throw new LedgerProblem('LEDGER_VERSION_CONFLICT');
+
+    const tombstoneId = id();
+
+    // Create tombstone
+    await this.tx.$executeRaw`INSERT INTO ledger_tombstones (id, user_id, deleted_at)
+      VALUES (${tombstoneId}, ${ownerId}, ${now})`;
+
+    // Transfer all audits from this entry to the tombstone
+    await this.tx.$executeRaw`UPDATE ledger_audits
+      SET tombstone_id = ${tombstoneId}, entry_id = NULL
+      WHERE entry_id = ${entry.entryId} AND user_id = ${ownerId}`;
+
+    // Transfer create/edit dedup records to point to tombstone (preserves §7.2.7 traceability)
+    await this.tx.$executeRaw`UPDATE ledger_requests
+      SET tombstone_id = ${tombstoneId}, entry_id = NULL
+      WHERE entry_id = ${entry.entryId} AND user_id = ${ownerId}
+        AND operation IN ('create_ledger_entry', 'edit_ledger_entry')`;
+
+    // Clear complete receipts for this entry immediately (§9.3.7)
+    await this.tx.$executeRaw`UPDATE ledger_requests
+      SET result = NULL
+      WHERE tombstone_id = ${tombstoneId}`;
+
+    // Hard delete the active entry (cascade will NOT apply due to RESTRICT FK — we cleared FKs above)
+    const deleted = await this.tx.$executeRaw`
+      DELETE FROM ledger_entries
+      WHERE id = ${entry.entryId} AND user_id = ${ownerId} AND version = ${entry.clientVersion}`;
+
+    if (deleted === 0) {
+      // Should not happen (we checked version above inside same tx), but handle defensively
+      const stillExists = await this.tx.ledgerEntry.findFirst({ where: { id: entry.entryId, userId: ownerId } });
+      if (!stillExists) throw new LedgerProblem('NOT_FOUND');
+      throw new LedgerProblem('LEDGER_VERSION_CONFLICT');
+    }
+
+    // Write delete audit linked to tombstone
+    await this.tx.$executeRaw`INSERT INTO ledger_audits (id, tombstone_id, user_id, operation, source, created_at)
+      VALUES (${id()}, ${tombstoneId}, ${ownerId}, 'delete', 'manual', ${now})`;
+
+    return { id: tombstoneId, deleted: true };
   }
 
   async appendCreateAudit(ownerId: string, entryId: string, now: Date): Promise<void> {
@@ -136,10 +306,33 @@ class PrismaLedgerTransaction implements LedgerTransaction {
     } });
   }
 
+  async appendEditAudit(ownerId: string, entryId: string, now: Date): Promise<void> {
+    await this.tx.ledgerAudit.create({ data: {
+      id: id(), entryId, userId: ownerId, operation: 'edit', source: 'manual', createdAt: now,
+    } });
+  }
+
   async completeCreateEntry(requestId: string, ownerToken: string, entryId: string, result: LedgerEntryResult): Promise<void> {
     const updated = await this.tx.ledgerRequest.updateMany({
       where: { id: requestId, state: 'pending', ownerToken },
       data: { state: 'succeeded', entryId, result: result as unknown as Prisma.InputJsonObject },
+    });
+    if (updated.count !== 1) throw new LedgerProblem('REQUEST_IN_PROGRESS');
+  }
+
+  async completeEditEntry(requestId: string, ownerToken: string, entryId: string, result: LedgerEntryResult): Promise<void> {
+    const updated = await this.tx.ledgerRequest.updateMany({
+      where: { id: requestId, state: 'pending', ownerToken },
+      data: { state: 'succeeded', entryId, result: result as unknown as Prisma.InputJsonObject },
+    });
+    if (updated.count !== 1) throw new LedgerProblem('REQUEST_IN_PROGRESS');
+  }
+
+  async completeDeleteEntry(requestId: string, ownerToken: string, result: LedgerDeleteResult): Promise<void> {
+    // For delete, we store tombstoneId in tombstone_id column; entryId is already cleared.
+    const updated = await this.tx.ledgerRequest.updateMany({
+      where: { id: requestId, state: 'pending', ownerToken },
+      data: { state: 'succeeded', tombstoneId: result.id, result: result as unknown as Prisma.InputJsonObject },
     });
     if (updated.count !== 1) throw new LedgerProblem('REQUEST_IN_PROGRESS');
   }

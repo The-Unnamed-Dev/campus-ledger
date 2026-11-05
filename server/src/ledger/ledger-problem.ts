@@ -12,7 +12,9 @@ export type LedgerProblemCode =
   | typeof ErrorCode.INVALID_REQUEST
   | typeof ErrorCode.INVALID_AMOUNT
   | typeof ErrorCode.INVALID_BUSINESS_DATE
-  | typeof ErrorCode.INVALID_DIRECTION;
+  | typeof ErrorCode.INVALID_DIRECTION
+  | typeof ErrorCode.LEDGER_VERSION_CONFLICT
+  | typeof ErrorCode.NOT_FOUND;
 
 const PROBLEMS: Record<LedgerProblemCode, { status: number; message: string }> = {
   CATEGORY_UNAVAILABLE: { status: 400, message: '分类不可用' },
@@ -26,6 +28,8 @@ const PROBLEMS: Record<LedgerProblemCode, { status: number; message: string }> =
   INVALID_BUSINESS_DATE: { status: 400, message: '业务日期无效' },
   INVALID_DIRECTION: { status: 400, message: '收支方向无效' },
   INVALID_IDEMPOTENCY_KEY: { status: 400, message: '幂等键格式无效' },
+  LEDGER_VERSION_CONFLICT: { status: 409, message: '账目已被更新，请重新读取当前版本后再操作' },
+  NOT_FOUND: { status: 404, message: '账目不存在或不属于当前用户' },
 };
 
 export class LedgerProblem extends HttpException {

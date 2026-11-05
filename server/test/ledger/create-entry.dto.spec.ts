@@ -36,6 +36,7 @@ describe('添加记录请求', () => {
       direction: 'expense',
       categoryId: 'a'.repeat(32),
       occurredOn: '2026-11-03',
+      merchant: null,
       note: '午餐🍜',
     });
   });
@@ -57,6 +58,7 @@ describe('添加记录请求', () => {
           direction: 'expense',
           categoryId: null,
           occurredOn: '2026-11-04',
+          merchant: null,
           note: null,
         },
       });

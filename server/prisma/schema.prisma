@@ -55,6 +55,7 @@ model User {
   categoryMutations CategoryMutation[]
   ledgerEntries     LedgerEntry[]
   ledgerRequests    LedgerRequest[]
+  ledgerTombstones  LedgerTombstone[]
   ledgerAudits      LedgerAudit[]
 
   @@map("users")
@@ -258,6 +259,8 @@ enum LedgerRequestState {
 
 enum LedgerAuditOperation {
   create
+  edit
+  delete
 }
 
 model LedgerEntry {
@@ -267,6 +270,7 @@ model LedgerEntry {
   direction    LedgerDirection
   categoryId   String?         @map("category_id") @db.Char(32)
   occurredOn   DateTime        @map("occurred_on") @db.Date
+  merchant     String?         @db.VarChar(400)
   note         String?         @db.VarChar(2000)
   version      Int             @default(1)
   createdAt    DateTime        @map("created_at") @db.DateTime(3)
@@ -291,27 +295,45 @@ model LedgerRequest {
   ownerToken  String             @map("owner_token") @db.Char(32)
   leaseUntil  DateTime           @map("lease_until") @db.DateTime(3)
   entryId     String?            @map("entry_id") @db.Char(32)
+  tombstoneId String?            @map("tombstone_id") @db.Char(32)
   result      Json?
   createdAt   DateTime           @map("created_at") @db.DateTime(3)
   user        User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_user_id_restrict_fkey")
   entry       LedgerEntry?       @relation(fields: [entryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_entry_id_restrict_fkey")
+  tombstone   LedgerTombstone?   @relation(fields: [tombstoneId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_tombstone_id_restrict_fkey")
 
   @@unique([userId, operation, keyHash])
   @@index([entryId])
+  @@index([tombstoneId])
   @@map("ledger_requests")
 }
 
+// #49: 最小墓碑；保留账目曾属于该用户且已删除的证明，不含账单字段。
+model LedgerTombstone {
+  id        String          @id @db.Char(32)
+  userId    String          @map("user_id") @db.Char(32)
+  deletedAt DateTime        @map("deleted_at") @db.DateTime(3)
+  user      User            @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_tombstones_user_id_restrict_fkey")
+  audits    LedgerAudit[]
+  requests  LedgerRequest[]
+
+  @@map("ledger_tombstones")
+}
+
 model LedgerAudit {
-  id        String               @id @db.Char(32)
-  entryId   String               @map("entry_id") @db.Char(32)
-  userId    String               @map("user_id") @db.Char(32)
-  operation LedgerAuditOperation
-  source    String               @db.VarChar(32)
-  createdAt DateTime             @map("created_at") @db.DateTime(3)
-  entry     LedgerEntry          @relation(fields: [entryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_audits_entry_id_restrict_fkey")
-  user      User                 @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_audits_user_id_restrict_fkey")
+  id          String               @id @db.Char(32)
+  entryId     String?              @map("entry_id") @db.Char(32)
+  tombstoneId String?              @map("tombstone_id") @db.Char(32)
+  userId      String               @map("user_id") @db.Char(32)
+  operation   LedgerAuditOperation
+  source      String               @db.VarChar(32)
+  createdAt   DateTime             @map("created_at") @db.DateTime(3)
+  entry       LedgerEntry?         @relation(fields: [entryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_audits_entry_id_restrict_fkey")
+  tombstone   LedgerTombstone?     @relation(fields: [tombstoneId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_audits_tombstone_id_restrict_fkey")
+  user        User                 @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_audits_user_id_restrict_fkey")
 
   @@index([entryId, createdAt])
+  @@index([tombstoneId, createdAt])
   @@index([userId, createdAt])
   @@map("ledger_audits")
 }

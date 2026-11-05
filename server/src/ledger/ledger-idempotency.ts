@@ -2,8 +2,12 @@ import { createHash } from 'node:crypto';
 import type { CreateEntryMode, NormalizedCreateEntry } from './create-entry.dto.js';
 
 export const CREATE_ENTRY_OPERATION = 'create_ledger_entry' as const;
+export const EDIT_ENTRY_OPERATION = 'edit_ledger_entry' as const;
+export const DELETE_ENTRY_OPERATION = 'delete_ledger_entry' as const;
 export const CREATE_ENTRY_FINGERPRINT_VERSION = 'ledger-entry:v1' as const;
 export const QUICK_CREATE_ENTRY_FINGERPRINT_VERSION = 'ledger-entry:quick:v1' as const;
+export const CREATE_ENTRY_V2_FINGERPRINT_VERSION = 'ledger-entry:v2' as const;
+export const QUICK_CREATE_ENTRY_V2_FINGERPRINT_VERSION = 'ledger-entry:quick:v2' as const;
 
 function sha256(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
@@ -36,6 +40,66 @@ export function fingerprintCreateEntry(entry: NormalizedCreateEntry, mode: Creat
     mode === 'quick' ? 'date:auto' : entry.occurredOn,
     entry.note === null ? 'note:none' : 'note:value',
     entry.note ?? '',
+  ];
+  return sha256(semantic.map(framed).join(''));
+}
+
+export function fingerprintCreateEntryV2(entry: NormalizedCreateEntry & { merchant: string | null }, mode: CreateEntryMode = 'manual'): string {
+  const semantic = [
+    mode === 'quick' ? QUICK_CREATE_ENTRY_V2_FINGERPRINT_VERSION : CREATE_ENTRY_V2_FINGERPRINT_VERSION,
+    CREATE_ENTRY_OPERATION,
+    entry.amountMinor.toString(),
+    entry.direction,
+    entry.categoryId === null ? 'category:none' : 'category:value',
+    entry.categoryId ?? '',
+    mode === 'quick' ? 'date:auto' : entry.occurredOn,
+    entry.merchant === null ? 'merchant:none' : 'merchant:value',
+    entry.merchant ?? '',
+    entry.note === null ? 'note:none' : 'note:value',
+    entry.note ?? '',
+  ];
+  return sha256(semantic.map(framed).join(''));
+}
+
+export interface EditEntryFingerprintInput {
+  entryId: string;
+  clientVersion: number;
+  amount: bigint | undefined;
+  direction: 'income' | 'expense' | undefined;
+  categoryId: string | null | undefined;
+  occurredOn: string | undefined;
+  merchant: string | null | undefined;
+  note: string | null | undefined;
+}
+
+export function fingerprintEditEntry(input: EditEntryFingerprintInput): string {
+  const semantic = [
+    'ledger-edit:v1',
+    EDIT_ENTRY_OPERATION,
+    input.entryId,
+    input.clientVersion.toString(),
+    input.amount !== undefined ? input.amount.toString() : 'amount:omitted',
+    input.direction !== undefined ? input.direction : 'direction:omitted',
+    input.categoryId === undefined ? 'category:omitted'
+      : input.categoryId === null ? 'category:none' : 'category:value',
+    input.categoryId !== undefined && input.categoryId !== null ? input.categoryId : '',
+    input.occurredOn !== undefined ? input.occurredOn : 'date:omitted',
+    input.merchant === undefined ? 'merchant:omitted'
+      : input.merchant === null ? 'merchant:none' : 'merchant:value',
+    input.merchant !== undefined && input.merchant !== null ? input.merchant : '',
+    input.note === undefined ? 'note:omitted'
+      : input.note === null ? 'note:none' : 'note:value',
+    input.note !== undefined && input.note !== null ? input.note : '',
+  ];
+  return sha256(semantic.map(framed).join(''));
+}
+
+export function fingerprintDeleteEntry(entryId: string, clientVersion: number): string {
+  const semantic = [
+    'ledger-delete:v1',
+    DELETE_ENTRY_OPERATION,
+    entryId,
+    clientVersion.toString(),
   ];
   return sha256(semantic.map(framed).join(''));
 }

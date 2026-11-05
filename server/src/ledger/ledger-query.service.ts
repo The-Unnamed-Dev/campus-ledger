@@ -10,7 +10,7 @@ import type { LedgerQuery } from './query-entry.dto.js';
 
 interface QueryRow {
   id: string; amountMinor: string; direction: 'income' | 'expense'; categoryId: string | null;
-  occurredOn: string; note: string | null; createdAt: string; updatedAt: string;
+  occurredOn: string; merchant: string | null; note: string | null; version: number; createdAt: string; updatedAt: string;
 }
 export interface LedgerPage {
   items: LedgerEntryResult[];
@@ -19,13 +19,14 @@ export interface LedgerPage {
 }
 
 const columns = Prisma.sql`id, CAST(amount_minor AS CHAR) AS amountMinor, direction, category_id AS categoryId,
-  CAST(occurred_on AS CHAR) AS occurredOn, note,
+  CAST(occurred_on AS CHAR) AS occurredOn, merchant, note, version,
   DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS createdAt,
   DATE_FORMAT(updated_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS updatedAt`;
 
 function present(row: QueryRow): LedgerEntryResult {
   return { id: row.id, amount: formatMinorAmount(BigInt(row.amountMinor)), direction: row.direction,
-    categoryId: row.categoryId, occurredOn: row.occurredOn, note: row.note,
+    categoryId: row.categoryId, occurredOn: row.occurredOn, merchant: row.merchant ?? null,
+    note: row.note, version: row.version,
     createdAt: new Date(row.createdAt).toISOString(), updatedAt: new Date(row.updatedAt).toISOString() };
 }
 

@@ -16,7 +16,8 @@ describe('账单查询 HTTP 契约', () => {
   const token = randomBytes(32).toString('base64url'), id = 'a'.repeat(32);
   const identity = { userId: 'trusted-owner', sessionId: 'trusted-session' };
   const entry = { id, amount: '12.30', direction: 'expense' as const, categoryId: null,
-    occurredOn: '2026-11-04', note: '午餐', createdAt: '2026-11-04T00:00:00.000Z', updatedAt: '2026-11-04T00:00:00.000Z' };
+    occurredOn: '2026-11-04', merchant: null, note: '午餐', version: 1,
+    createdAt: '2026-11-04T00:00:00.000Z', updatedAt: '2026-11-04T00:00:00.000Z' };
   const page = { items: [entry], nextCursor: null, totals: { income: '0.00', expense: '12.30', balance: '-12.30' } };
   const sessions = { authenticate: jest.fn<SessionService['authenticate']>() };
   const ledger = { list: jest.fn<LedgerQueryService['list']>(), detail: jest.fn<LedgerQueryService['detail']>() };
