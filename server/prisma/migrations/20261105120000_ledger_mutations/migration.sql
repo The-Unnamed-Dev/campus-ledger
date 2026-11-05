@@ -35,16 +35,20 @@ ALTER TABLE `ledger_audits`
 ALTER TABLE `ledger_audits` ADD CONSTRAINT `ledger_audits_tombstone_id_user_id_fkey`
     FOREIGN KEY (`tombstone_id`, `user_id`) REFERENCES `ledger_tombstones`(`id`, `user_id`) ON DELETE RESTRICT ON UPDATE RESTRICT;
 
--- Step 3c: Now make entry_id nullable, adding a CHECK constraint in the same statement
--- to guarantee every audit row still references exactly one live object.
+-- Step 3c: Now make entry_id nullable, adding a CHECK constraint in the same statement.
+-- XOR semantics: exactly one of entry_id / tombstone_id must be non-null per audit row,
+-- preventing both double-null (orphaned audit) and double-non-null (ambiguous object link).
 ALTER TABLE `ledger_audits`
     MODIFY COLUMN `entry_id` CHAR(32) NULL,
     ADD CONSTRAINT `ledger_audits_object_required_chk`
-    CHECK (`entry_id` IS NOT NULL OR `tombstone_id` IS NOT NULL);
+    CHECK ((`entry_id` IS NOT NULL AND `tombstone_id` IS NULL) OR (`entry_id` IS NULL AND `tombstone_id` IS NOT NULL));
 
--- Step 4: Add tombstone_id to ledger_requests with composite FK (same user attribution rule).
+-- Step 4: Add tombstone_id and result_version to ledger_requests.
+-- result_version survives receipt cleanup (§7.2.8): stores the entry version produced by an
+-- edit so the original result can be reconstructed without retaining the full response body.
 ALTER TABLE `ledger_requests`
     ADD COLUMN `tombstone_id` CHAR(32) NULL AFTER `entry_id`,
+    ADD COLUMN `result_version` SMALLINT UNSIGNED NULL AFTER `result`,
     ADD INDEX `ledger_requests_tombstone_id_idx`(`tombstone_id`);
 
 ALTER TABLE `ledger_requests` ADD CONSTRAINT `ledger_requests_tombstone_id_user_id_fkey`

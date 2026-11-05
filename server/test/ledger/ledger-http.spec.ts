@@ -160,6 +160,8 @@ describe('添加记录 HTTP 契约', () => {
     [{ ...valid, categoryId: 'invalid' }, 'INVALID_REQUEST'],
     [{ ...valid, occurredOn: '2026-02-29' }, 'INVALID_BUSINESS_DATE'],
     [{ ...valid, direction: 'invalid' }, 'INVALID_DIRECTION'],
+    [{ ...valid, merchant: 'a\tb' }, 'INVALID_REQUEST'],     // TAB embedded (§6.2.9)
+    [{ ...valid, merchant: 'a\x7fb' }, 'INVALID_REQUEST'],   // DEL embedded
   ])('maps actual invalid ledger values to %s', async (body, code) => {
     const response = await post(body).expect(400);
     expect(response.body.error.code).toBe(code);

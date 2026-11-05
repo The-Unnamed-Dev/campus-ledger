@@ -87,12 +87,29 @@ export async function ledgerMigrationChecks({ root, base, instance, check }) {
             assert.equal(tombstoneFks.length, 2, 'audits and requests should each have one tombstone FK');
             const checks = await instance.query(db, "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=? AND TABLE_NAME='ledger_audits' AND CONSTRAINT_TYPE='CHECK'", [db]);
             assert.ok(checks.length > 0, 'ledger_audits missing object_required CHECK constraint');
-            // Verify CHECK prevents double-null audit
+            // Verify CHECK (XOR) prevents double-null audit
             await assert.rejects(instance.query(db, "INSERT INTO ledger_audits(id,user_id,operation,source,created_at) VALUES (?,?,'create','manual',?)", [ledgerId(), fixture.userId, fixture.now]), (error) => error.errno === 3819);
-            // Verify existing ledger data survived migration unchanged
-            assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_entries'), mutationEntriesBefore);
-            assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_audits'), mutationAuditsBefore);
-            assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_requests'), mutationRequestsBefore);
+            // Verify CHECK (XOR) prevents double-non-null audit (same entry_id AND tombstone_id)
+            const dummyTombstoneId = ledgerId();
+            await instance.query(db, 'INSERT INTO ledger_tombstones(id,user_id,original_entry_id,deleted_at) VALUES (?,?,?,?)', [dummyTombstoneId, fixture.userId, mutationEntryId, fixture.now]);
+            await assert.rejects(
+              instance.query(db, "INSERT INTO ledger_audits(id,entry_id,tombstone_id,user_id,operation,source,created_at) VALUES (?,?,?,'create','manual',?,?)", [ledgerId(), mutationEntryId, dummyTombstoneId, fixture.userId, fixture.now]),
+              (error) => error.errno === 3819,
+            );
+            // Verify existing ledger data survived migration unchanged.
+            // Migration adds merchant to entries and tombstone_id/result_version to audits/requests —
+            // project those new columns out of the after-snapshot before comparing.
+            const omit = (keys, rows) => rows.map((row) => { const r = { ...row }; for (const k of keys) delete r[k]; return r; });
+            assert.deepEqual(omit(['merchant'], await instance.query(db, 'SELECT * FROM ledger_entries')), mutationEntriesBefore);
+            assert.deepEqual(omit(['tombstone_id'], await instance.query(db, 'SELECT * FROM ledger_audits')), mutationAuditsBefore);
+            assert.deepEqual(omit(['tombstone_id', 'result_version'], await instance.query(db, 'SELECT * FROM ledger_requests')), mutationRequestsBefore);
+            // Verify new columns defaulted correctly on existing rows.
+            const entriesAfter = await instance.query(db, 'SELECT * FROM ledger_entries');
+            assert.ok(entriesAfter.every((r) => r.merchant === null), 'existing entries should have merchant=null after migration');
+            const auditsAfter = await instance.query(db, 'SELECT * FROM ledger_audits');
+            assert.ok(auditsAfter.every((r) => r.tombstone_id === null), 'existing audits should have tombstone_id=null after migration');
+            const requestsAfter = await instance.query(db, 'SELECT * FROM ledger_requests');
+            assert.ok(requestsAfter.every((r) => r.tombstone_id === null && r.result_version === null), 'existing requests should have tombstone_id=result_version=null after migration');
           } else {
             assert.equal((await instance.query(db, "SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=? AND TABLE_NAME IN ('ledger_entries','ledger_requests','ledger_audits')", [db])).length, 6);
           }

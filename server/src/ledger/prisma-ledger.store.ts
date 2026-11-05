@@ -158,8 +158,13 @@ class PrismaLedgerTransaction implements LedgerTransaction {
       }
       const result = replay(row.result);
       if (result !== null) return { kind: 'replay', result };
-      // §9.3.5: no live receipt and no tombstone → cannot reconstruct edit result from current
-      // entry because subsequent edits may have changed it; treat as result unavailable.
+      // §7.2.8: receipt was cleaned but resultVersion survives — reconstruct if the entry is
+      // still at the exact version the edit produced (i.e. no subsequent edits occurred).
+      if (row.resultVersion !== null && row.entryId) {
+        const entry = await this.tx.ledgerEntry.findFirst({ where: { id: row.entryId, userId: request.ownerId } });
+        if (entry && entry.version === row.resultVersion) return { kind: 'replay', result: present(entry) };
+      }
+      // No reconstruction possible (entry gone or further edited).
       return { kind: 'result_unavailable' };
     }
     if (row.ownerToken === ownerToken) return { kind: 'owned', requestId: row.id, ownerToken };
@@ -334,7 +339,8 @@ class PrismaLedgerTransaction implements LedgerTransaction {
   async completeEditEntry(requestId: string, ownerToken: string, entryId: string, result: LedgerEntryResult): Promise<void> {
     const updated = await this.tx.ledgerRequest.updateMany({
       where: { id: requestId, state: 'pending', ownerToken },
-      data: { state: 'succeeded', entryId, result: result as unknown as Prisma.InputJsonObject },
+      // resultVersion persists through receipt cleanup for §7.2.8 reconstruction.
+      data: { state: 'succeeded', entryId, resultVersion: result.version, result: result as unknown as Prisma.InputJsonObject },
     });
     if (updated.count !== 1) throw new LedgerProblem('REQUEST_IN_PROGRESS');
   }

@@ -295,9 +295,10 @@ model LedgerRequest {
   ownerToken  String             @map("owner_token") @db.Char(32)
   leaseUntil  DateTime           @map("lease_until") @db.DateTime(3)
   entryId     String?            @map("entry_id") @db.Char(32)
-  tombstoneId String?            @map("tombstone_id") @db.Char(32)
-  result      Json?
-  createdAt   DateTime           @map("created_at") @db.DateTime(3)
+  tombstoneId   String?            @map("tombstone_id") @db.Char(32)
+  result        Json?
+  resultVersion Int?               @map("result_version") @db.UnsignedSmallInt
+  createdAt     DateTime           @map("created_at") @db.DateTime(3)
   user        User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_user_id_restrict_fkey")
   entry       LedgerEntry?       @relation(fields: [entryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_entry_id_restrict_fkey")
   tombstone   LedgerTombstone?   @relation(fields: [tombstoneId, userId], references: [id, userId], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_tombstone_id_user_id_fkey")
@@ -320,7 +321,7 @@ model LedgerTombstone {
   audits          LedgerAudit[]
   requests        LedgerRequest[]
 
-  @@unique([id, userId])
+  @@unique([id, userId], map: "ledger_tombstones_id_user_id_uk")
   @@map("ledger_tombstones")
 }
 

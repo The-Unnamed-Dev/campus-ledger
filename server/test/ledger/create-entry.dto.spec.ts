@@ -104,14 +104,16 @@ describe('添加记录请求', () => {
     expect(validLedgerNote(note)).toBe(false);
   });
 
-  it('validLedgerMerchant 拒绝 DEL 和 C1 控制字符', () => {
+  it('validLedgerMerchant 拒绝所有 C0/DEL/C1 控制字符（§6.2.9 无 TAB 例外）', () => {
     expect(validLedgerMerchant('\x7f')).toBe(false);       // DEL
     expect(validLedgerMerchant('\x80')).toBe(false);       // C1 start
     expect(validLedgerMerchant('\x9f')).toBe(false);       // C1 end
     expect(validLedgerMerchant('\x85')).toBe(false);       // NEL (C1)
-    expect(validLedgerMerchant('\x1f')).toBe(false);       // C0 (non-TAB)
-    expect(validLedgerMerchant('\t校园超市')).toBe(true);  // TAB allowed
+    expect(validLedgerMerchant('\x1f')).toBe(false);       // C0 non-TAB
+    expect(validLedgerMerchant('a\tb')).toBe(false);       // TAB in middle (not stripped by trim)
     expect(validLedgerMerchant('校园超市')).toBe(true);    // normal text
+    // Leading/trailing TAB is stripped by normalizeMerchantValue.trim() — stored without TAB.
+    expect(validLedgerMerchant('\t校园超市')).toBe(true);  // TAB stripped → stored as '校园超市'
   });
 
   it.each(['ownerId', 'userId', 'createdAt', 'updatedAt', 'amountMinor', 'version'])('拒绝未声明或伪造字段 %s', async (field) => {
