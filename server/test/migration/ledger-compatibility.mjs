@@ -92,9 +92,11 @@ try {
   const first = await create(); assert.equal(first.status, 201); assert.deepEqual((await create()).body, first.body);
   assert.equal(Number((await instance.query(database, 'SELECT COUNT(*) AS n FROM ledger_entries'))[0].n), 1);
 
-  // A quick request committed before its response was lost cannot be confirmed by the old
-  // manual-only version. It remains visible for reconciliation, and the quick-capable
-  // version confirms it with the original identity, key and omitted-date payload.
+  // Gate closed (schema-only mixed run): a quick request committed by the compatible service
+  // before its response was lost is a quick v1 request, so the old main (quick v1 capable since
+  // US-202) confirms it with the original identity, key and omitted-date payload. Adding the
+  // date is still a different payload and conflicts. Quick v2 after the gate is enabled is
+  // covered below and cannot be confirmed by the old version.
   const quickKey = ledgerKey(), quickBody = { amount: '7.77', direction: 'expense' };
   const currentPrisma = newApp.get(current.PrismaService);
   const transaction = currentPrisma.$transaction.bind(currentPrisma);
@@ -126,8 +128,9 @@ try {
   await openOld();
   const oldQuick = await request(oldApp.getHttpServer()).post('/ledger/entries')
     .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', quickKey).send(quickBody);
-  assert.equal(oldQuick.status, 400);
-  assert.equal(oldQuick.body.error.code, 'INVALID_BUSINESS_DATE');
+  assert.equal(oldQuick.status, 201, JSON.stringify(oldQuick.body));
+  assert.equal(oldQuick.body.data.id, committed.id);
+  assert.equal(oldQuick.body.data.occurredOn, committed.occurredOn);
   const oldManual = await request(oldApp.getHttpServer()).post('/ledger/entries')
     .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', quickKey)
     .send({ ...quickBody, occurredOn: committed.occurredOn });
@@ -148,8 +151,110 @@ try {
   assert.equal(confirmed.body.data.id, committed.id);
   assert.equal(confirmed.body.data.occurredOn, committed.occurredOn);
   assert.equal(Number((await instance.query(database, 'SELECT COUNT(*) AS n FROM ledger_entries'))[0].n), 2);
+
+  // ---- Spec 03 §7.4 / §13.5.12–15: #49 capability gate across real old and new versions ----
+  const entryCount = async () => Number((await instance.query(database, 'SELECT COUNT(*) AS n FROM ledger_entries'))[0].n);
+  const on = (target) => ({
+    post: (requestKey, payload) => request(target.getHttpServer()).post('/ledger/entries')
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', requestKey).send(payload),
+    probe: () => request(target.getHttpServer()).patch(`/ledger/entries/${randomBytes(16).toString('hex')}`)
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', ledgerKey()).send({ version: 1, note: 'probe' }),
+    detail: (id) => request(target.getHttpServer()).get(`/ledger/entries/${id}`).set('Authorization', `Bearer ${token}`),
+  });
+  // (a) Schema-only, gate closed: new capabilities are refused without occupying the key, and
+  // the compatible service still writes v1 (proved below by the real old version replaying it).
+  let api = on(newApp);
+  const closedProbe = await api.probe();
+  assert.equal(closedProbe.status, 503); assert.equal(closedProbe.body.error.code, 'LEDGER_TEMPORARILY_UNAVAILABLE');
+  const closedDelete = await request(newApp.getHttpServer()).delete(`/ledger/entries/${committed.id}`)
+    .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', ledgerKey()).set('X-Ledger-Version', '1');
+  assert.equal(closedDelete.status, 503); assert.equal(closedDelete.body.error.code, 'LEDGER_TEMPORARILY_UNAVAILABLE');
+  const gatedKey = ledgerKey(), gatedBody = { amount: '21.00', direction: 'expense', occurredOn: '2026-11-04' };
+  const refused = await api.post(gatedKey, { ...gatedBody, merchant: '门禁关闭' });
+  assert.equal(refused.status, 503); assert.equal(refused.body.error.code, 'LEDGER_TEMPORARILY_UNAVAILABLE');
+  assert.equal(await entryCount(), 2);
+  const closedV1 = await api.post(gatedKey, gatedBody);
+  assert.equal(closedV1.status, 201, 'the refused merchant request must not occupy its key');
+  await newApp.close(); newApp = undefined;
+  await openOld();
+  api = on(oldApp);
+  const oldProbe = await api.probe();
+  assert.equal(oldProbe.status, 404, 'old main has no edit route; the rollout probe relies on this');
+  assert.deepEqual((await api.post(gatedKey, gatedBody)).body, closedV1.body, 'gate-closed creates must stay v1');
+  const oldKey = ledgerKey(), oldBody = { amount: '22.00', direction: 'income', occurredOn: '2026-11-04' };
+  const oldCreated = await api.post(oldKey, oldBody); assert.equal(oldCreated.status, 201);
+  await oldApp.close(); oldApp = undefined;
+
+  // (b) Gate enabled on every compatible instance: v1 keys are still confirmed, new keys write v2.
+  process.env.LEDGER_MUTATIONS_ENABLED = '1';
+  await openNew();
+  api = on(newApp);
+  const openProbe = await api.probe();
+  assert.equal(openProbe.status, 404); assert.equal(openProbe.body.error.code, 'NOT_FOUND');
+  for (const [requestKey, payload, first] of [[oldKey, oldBody, oldCreated], [gatedKey, gatedBody, closedV1]]) {
+    const replayed = await api.post(requestKey, payload);
+    assert.equal(replayed.status, 201); assert.equal(replayed.body.data.id, first.body.data.id);
+    assert.equal(replayed.body.data.merchant, null); assert.equal(replayed.body.data.version, 1);
+    const withMerchant = await api.post(requestKey, { ...payload, merchant: '补商户' });
+    assert.equal(withMerchant.status, 409); assert.equal(withMerchant.body.error.code, 'IDEMPOTENCY_CONFLICT');
+  }
+  // (c) Four v2 shapes commit, then lose their response.
+  const v2 = [
+    ['manual 省略 merchant', { amount: '31.01', direction: 'expense', occurredOn: '2026-11-04' }, 409, 'IDEMPOTENCY_CONFLICT'],
+    ['manual 非空 merchant', { amount: '31.02', direction: 'expense', occurredOn: '2026-11-04', merchant: '食堂' }, 400, null],
+    ['quick 省略 merchant', { amount: '31.03', direction: 'expense' }, 409, 'IDEMPOTENCY_CONFLICT'],
+    ['quick 非空 merchant', { amount: '31.04', direction: 'expense', merchant: '超市' }, 400, null],
+  ].map(([name, payload, oldStatus, oldCode]) => ({ name, payload, oldStatus, oldCode, key: ledgerKey() }));
+  const v2Prisma = newApp.get(current.PrismaService);
+  const v2Transaction = v2Prisma.$transaction.bind(v2Prisma);
+  const lose = new Set(v2.map((c) => c.payload.amount));
+  v2Prisma.$transaction = async (...args) => {
+    const result = await v2Transaction(...args);
+    if (lose.delete(result?.amount)) throw new Error('simulated response loss after v2 commit');
+    return result;
+  };
+  try {
+    for (const c of v2) {
+      const lost = await api.post(c.key, c.payload);
+      assert.equal(lost.status, 503, c.name); assert.equal(lost.body.error.code, 'LEDGER_RESULT_UNKNOWN', c.name);
+    }
+  } finally { v2Prisma.$transaction = v2Transaction; }
+  const afterV2 = await entryCount();
+  assert.equal(afterV2, 4 + v2.length);
+  const merchantEntry = (await instance.query(database, 'SELECT id FROM ledger_entries WHERE amount_minor = 3102'))[0].id;
+  await newApp.close(); newApp = undefined;
+
+  // (d) A forbidden rollback: the old version cannot confirm any v2 request, and its read lacks
+  // merchant/version, so neither its errors nor its reads prove anything about the original.
+  await openOld();
+  api = on(oldApp);
+  for (const c of v2) {
+    const response = await api.post(c.key, c.payload);
+    assert.equal(response.status, c.oldStatus, `${c.name}: ${JSON.stringify(response.body)}`);
+    if (c.oldCode) assert.equal(response.body.error.code, c.oldCode, c.name);
+  }
+  const oldRead = await api.detail(merchantEntry);
+  assert.equal(oldRead.status, 200);
+  assert.equal(oldRead.body.data.merchant, undefined); assert.equal(oldRead.body.data.version, undefined);
+  assert.equal(await entryCount(), afterV2, 'old-version responses must not create or remove entries');
+  await oldApp.close(); oldApp = undefined;
+
+  // (e) Recovery: restore the compatible version and confirm with identity, key and payload unchanged.
+  await openNew();
+  api = on(newApp);
+  for (const c of v2) {
+    const confirmedV2 = await api.post(c.key, c.payload);
+    assert.equal(confirmedV2.status, 201, c.name);
+    assert.equal(confirmedV2.body.data.amount, c.payload.amount);
+    assert.equal(confirmedV2.body.data.merchant, c.payload.merchant ?? null);
+    assert.deepEqual((await api.post(c.key, c.payload)).body, confirmedV2.body);
+  }
+  const newRead = await api.detail(merchantEntry);
+  assert.equal(newRead.body.data.merchant, '食堂'); assert.equal(newRead.body.data.version, 1);
+  assert.equal(await entryCount(), afterV2, 'confirmation must not create duplicate entries');
   assert.deepEqual(await instance.query(database, 'SELECT migration_name,checksum,finished_at FROM _prisma_migrations ORDER BY migration_name'), upgradedHistory);
-  console.log(`PASS 实际旧 main ${expected}：带数据升级、旧会话、登录、重启及快速未知结果的回退/恢复确认`);
+  console.log(`PASS 实际旧 main ${expected}：带数据升级、旧会话、登录、重启，门禁关闭时快速 v1 未知结果由旧版与新版均可原键确认`);
+  console.log('PASS #49 门禁：关闭时只产生 v1 且新能力 503 不占键；启用后 v1 原键确认、四类 v2 丢响应旧版 409/400 不能确认、恢复兼容版原键确认且不重复入账');
   console.log(`BASELINE 原始 app.module.js SHA256=${createHash('sha256').update(artifact).digest('hex')}`);
 } catch (error) {
   console.error('FAIL 记账真实旧 main 兼容检查（不输出原始错误或凭据）');

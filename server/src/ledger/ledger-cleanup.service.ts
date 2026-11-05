@@ -1,30 +1,58 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
-const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
-// §13.3.19: cleanup must run every ≤24h to guarantee the 48h upper bound on receipt lifetime.
-export const CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
-// Delay initial run so cleanup doesn't race with app startup or health checks.
-export const STARTUP_DELAY_MS = 5 * 60 * 1000;
-// On failure, retry after a short interval so the ≤24h gap is maintained despite transient errors.
-export const FAILURE_RETRY_DELAY_MS = 15 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 
+/** Spec 03 §7.2.6: complete create/edit receipts are kept for 24h after first commit. */
+export const RECEIPT_TTL_MS = 24 * HOUR_MS;
+/**
+ * A receipt is cleared by the first successful run that starts at or after createdAt + TTL.
+ * Running hourly leaves ~23h of failure budget before the 48h upper bound is reached, instead
+ * of the zero budget a 24h cadence leaves (one failed run would already overshoot).
+ */
+export const CLEANUP_INTERVAL_MS = HOUR_MS;
+/** Delay the first run so cleanup does not compete with startup and readiness checks. */
+export const STARTUP_DELAY_MS = 5 * 60 * 1000;
+/** Failures retry with doubling backoff, never waiting longer than the normal interval. */
+export const FAILURE_RETRY_MIN_MS = 5 * 60 * 1000;
+/** Once no run has completed for this long, every further failure raises the overdue alert. */
+export const OVERDUE_AFTER_MS = 20 * HOUR_MS;
+/** Each statement touches a bounded number of rows; each run a bounded number of statements. */
+export const CLEANUP_BATCH_SIZE = 500;
+export const CLEANUP_MAX_BATCHES = 200;
+/** A run that hit the batch cap continues soon instead of waiting a full interval. */
+export const CONTINUATION_DELAY_MS = 60 * 1000;
+
+/** Stable log markers for alerting rules; see docs/runbooks/手工记账验证与恢复.md. */
+export const CLEANUP_FAILED_ALERT = 'LEDGER_RECEIPT_CLEANUP_FAILED';
+export const CLEANUP_OVERDUE_ALERT = 'LEDGER_RECEIPT_CLEANUP_OVERDUE';
+
+export interface CleanupRunResult {
+  cleared: number;
+  /** false when the batch cap was reached and expired receipts may remain. */
+  complete: boolean;
+}
+
+/**
+ * Clears expired complete receipts (`ledger_requests.result`) only. Key digests, fingerprints,
+ * success state, entry/tombstone links and result_version are durable dedup evidence (§7.2.7)
+ * and are never touched here. Every instance may run this concurrently; the statement is
+ * idempotent, so overlapping runs only clear the same rows once.
+ */
 @Injectable()
 export class LedgerCleanupService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(LedgerCleanupService.name);
   private timer?: ReturnType<typeof setTimeout>;
   private destroyed = false;
-  // Tracks when the NEXT run should start; anchored to the PREVIOUS successful run start,
-  // not the wall-clock time when the previous run finished. This keeps the cadence fixed
-  // regardless of how long cleanup takes or how many retries occurred.
-  private nextRunAt = 0;
+  private consecutiveFailures = 0;
+  /** Start time of the last run that completed; overdue is measured from service start until then. */
+  private lastCompleteAt = 0;
 
   constructor(private readonly prisma: PrismaService) {}
 
   onModuleInit(): void {
-    this.nextRunAt = Date.now() + STARTUP_DELAY_MS;
-    this.scheduleNext(STARTUP_DELAY_MS);
+    this.lastCompleteAt = Date.now();
+    this.schedule(STARTUP_DELAY_MS);
   }
 
   onModuleDestroy(): void {
@@ -32,34 +60,58 @@ export class LedgerCleanupService implements OnModuleInit, OnModuleDestroy {
     if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
   }
 
-  private scheduleNext(delayMs: number): void {
-    if (!this.destroyed) this.timer = setTimeout(() => void this.runCycle(), delayMs);
+  private schedule(delayMs: number): void {
+    if (this.destroyed) return;
+    this.timer = setTimeout(() => void this.runCycle(), delayMs);
   }
 
   private async runCycle(): Promise<void> {
+    this.timer = undefined;
     if (this.destroyed) return;
+    const startedAt = Date.now();
+    let delay: number;
     try {
-      await this.cleanExpiredReceipts();
-      // Advance the target by one full interval from the SCHEDULED run time (not wall clock).
-      // This ensures the gap between consecutive successful runs never exceeds CLEANUP_INTERVAL_MS.
-      this.nextRunAt += CLEANUP_INTERVAL_MS;
-    } catch {
-      this.logger.warn(`回执清理周期异常，${FAILURE_RETRY_DELAY_MS / 60_000}min 后重试`);
-      // On failure, reschedule at a short interval so we recover within the 48h window.
-      // We do NOT advance nextRunAt — the next success will still anchor to the last good cadence.
-      this.nextRunAt = Date.now() + FAILURE_RETRY_DELAY_MS;
+      const { complete } = await this.cleanExpiredReceipts();
+      this.consecutiveFailures = 0;
+      if (complete) {
+        this.lastCompleteAt = startedAt;
+        delay = CLEANUP_INTERVAL_MS;
+      } else {
+        delay = CONTINUATION_DELAY_MS;
+      }
+    } catch (error) {
+      this.consecutiveFailures += 1;
+      delay = Math.min(FAILURE_RETRY_MIN_MS * 2 ** (this.consecutiveFailures - 1), CLEANUP_INTERVAL_MS);
+      // Only a stable class name is logged; driver messages may echo SQL or connection details.
+      const kind = error instanceof Error ? error.constructor.name : 'unknown';
+      this.logger.error(`${CLEANUP_FAILED_ALERT} 回执清理失败（error=${kind}，连续 ${this.consecutiveFailures} 次），${Math.round(delay / 60_000)}min 后重试`);
     }
-    this.scheduleNext(Math.max(0, this.nextRunAt - Date.now()));
+    const sinceComplete = Date.now() - this.lastCompleteAt;
+    if (sinceComplete >= OVERDUE_AFTER_MS) {
+      this.logger.error(`${CLEANUP_OVERDUE_ALERT} 已 ${Math.floor(sinceComplete / HOUR_MS)}h 未完成回执清理，48h 保留上限有被突破风险，按运行手册处理`);
+    }
+    this.schedule(delay);
   }
 
-  async cleanExpiredReceipts(): Promise<void> {
-    // Compute cutoff fresh on every call (not shared across retries) so each attempt uses
-    // the actual current time rather than a stale timestamp from a previous failed attempt.
+  /**
+   * One bounded cleanup pass. The cutoff is computed once per pass from the current clock, so
+   * a retried pass never reuses a stale cutoff. Safe to call repeatedly and from the manual
+   * `npm run ledger:cleanup` entry point.
+   */
+  async cleanExpiredReceipts(): Promise<CleanupRunResult> {
     const cutoff = new Date(Date.now() - RECEIPT_TTL_MS);
-    const result = await this.prisma.ledgerRequest.updateMany({
-      where: { state: 'succeeded', result: { not: Prisma.AnyNull }, createdAt: { lte: cutoff } },
-      data: { result: Prisma.DbNull },
-    });
-    this.logger.log(`回执清理完成，共清理 ${result.count} 条`);
+    let cleared = 0;
+    for (let batch = 0; batch < CLEANUP_MAX_BATCHES; batch++) {
+      const count = await this.prisma.$executeRaw`UPDATE ledger_requests SET result = NULL
+        WHERE state = 'succeeded' AND result IS NOT NULL AND created_at <= ${cutoff}
+        ORDER BY created_at LIMIT ${CLEANUP_BATCH_SIZE}`;
+      cleared += count;
+      if (count < CLEANUP_BATCH_SIZE) {
+        this.logger.log(`回执清理完成，共清理 ${cleared} 条`);
+        return { cleared, complete: true };
+      }
+    }
+    this.logger.warn(`回执清理达到单轮上限（${cleared} 条），稍后继续`);
+    return { cleared, complete: false };
   }
 }

@@ -46,10 +46,13 @@ ALTER TABLE `ledger_audits`
 -- Step 4: Add tombstone_id and result_version to ledger_requests.
 -- result_version survives receipt cleanup (§7.2.8): stores the entry version produced by an
 -- edit so the original result can be reconstructed without retaining the full response body.
+-- It uses the same INT range as ledger_entries.version so a legal edit can never overflow it.
+-- The created_at index keeps the periodic receipt cleanup (§7.2.6) a bounded range scan.
 ALTER TABLE `ledger_requests`
     ADD COLUMN `tombstone_id` CHAR(32) NULL AFTER `entry_id`,
-    ADD COLUMN `result_version` SMALLINT UNSIGNED NULL AFTER `result`,
-    ADD INDEX `ledger_requests_tombstone_id_idx`(`tombstone_id`);
+    ADD COLUMN `result_version` INT NULL AFTER `result`,
+    ADD INDEX `ledger_requests_tombstone_id_idx`(`tombstone_id`),
+    ADD INDEX `ledger_requests_created_at_idx`(`created_at`);
 
 ALTER TABLE `ledger_requests` ADD CONSTRAINT `ledger_requests_tombstone_id_user_id_fkey`
     FOREIGN KEY (`tombstone_id`, `user_id`) REFERENCES `ledger_tombstones`(`id`, `user_id`) ON DELETE RESTRICT ON UPDATE RESTRICT;

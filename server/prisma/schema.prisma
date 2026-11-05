@@ -297,7 +297,7 @@ model LedgerRequest {
   entryId     String?            @map("entry_id") @db.Char(32)
   tombstoneId   String?            @map("tombstone_id") @db.Char(32)
   result        Json?
-  resultVersion Int?               @map("result_version") @db.UnsignedSmallInt
+  resultVersion Int?               @map("result_version")
   createdAt     DateTime           @map("created_at") @db.DateTime(3)
   user        User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_user_id_restrict_fkey")
   entry       LedgerEntry?       @relation(fields: [entryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_entry_id_restrict_fkey")
@@ -306,6 +306,7 @@ model LedgerRequest {
   @@unique([userId, operation, keyHash])
   @@index([entryId])
   @@index([tombstoneId])
+  @@index([createdAt])
   @@map("ledger_requests")
 }
 
