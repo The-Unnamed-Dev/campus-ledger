@@ -161,6 +161,9 @@ describe('添加记录 HTTP 契约', () => {
     [{ ...valid, occurredOn: '2026-02-29' }, 'INVALID_BUSINESS_DATE'],
     [{ ...valid, direction: 'invalid' }, 'INVALID_DIRECTION'],
     [{ ...valid, merchant: 'a\tb' }, 'INVALID_REQUEST'],     // TAB embedded (§6.2.9)
+    [{ ...valid, merchant: '\t' }, 'INVALID_REQUEST'],       // TAB only, before trim
+    [{ ...valid, merchant: '\n校内食堂' }, 'INVALID_REQUEST'], // leading LF, before trim
+    [{ ...valid, merchant: '校内食堂\r' }, 'INVALID_REQUEST'], // trailing CR, before trim
     [{ ...valid, merchant: 'a\x7fb' }, 'INVALID_REQUEST'],   // DEL embedded
   ])('maps actual invalid ledger values to %s', async (body, code) => {
     const response = await post(body).expect(400);
@@ -293,6 +296,12 @@ describe('编辑记录 HTTP 契约', () => {
 
   it('未知字段被拒绝', async () => {
     const response = await patch({ version: 1, amount: '20.00', ownerId: 'victim' }).expect(400);
+    expect(response.body.error.code).toBe('INVALID_REQUEST');
+    expect(ledger.edit).not.toHaveBeenCalled();
+  });
+
+  it.each(['\t', '\n校内食堂', '校内食堂\r'])('编辑拒绝 trim 前的商户控制字符 %#', async (merchant) => {
+    const response = await patch({ version: 1, merchant }).expect(400);
     expect(response.body.error.code).toBe('INVALID_REQUEST');
     expect(ledger.edit).not.toHaveBeenCalled();
   });

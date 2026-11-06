@@ -111,9 +111,11 @@ describe('添加记录请求', () => {
     expect(validLedgerMerchant('\x85')).toBe(false);       // NEL (C1)
     expect(validLedgerMerchant('\x1f')).toBe(false);       // C0 non-TAB
     expect(validLedgerMerchant('a\tb')).toBe(false);       // TAB in middle (not stripped by trim)
+    expect(validLedgerMerchant('\t')).toBe(false);          // TAB only
+    expect(validLedgerMerchant('\n校园超市')).toBe(false); // leading LF
+    expect(validLedgerMerchant('校园超市\r')).toBe(false); // trailing CR
     expect(validLedgerMerchant('校园超市')).toBe(true);    // normal text
-    // Leading/trailing TAB is stripped by normalizeMerchantValue.trim() — stored without TAB.
-    expect(validLedgerMerchant('\t校园超市')).toBe(true);  // TAB stripped → stored as '校园超市'
+    expect(validLedgerMerchant('  校园超市  ')).toBe(true);
   });
 
   it.each(['ownerId', 'userId', 'createdAt', 'updatedAt', 'amountMinor', 'version'])('拒绝未声明或伪造字段 %s', async (field) => {

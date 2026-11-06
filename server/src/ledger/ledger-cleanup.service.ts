@@ -5,11 +5,7 @@ const HOUR_MS = 60 * 60 * 1000;
 
 /** Spec 03 §7.2.6: complete create/edit receipts are kept for 24h after first commit. */
 export const RECEIPT_TTL_MS = 24 * HOUR_MS;
-/**
- * A receipt is cleared by the first successful run that starts at or after createdAt + TTL.
- * Running hourly leaves ~23h of failure budget before the 48h upper bound is reached, instead
- * of the zero budget a 24h cadence leaves (one failed run would already overshoot).
- */
+/** Hourly attempts keep normal receipt retention near 25h; database outages may delay cleanup. */
 export const CLEANUP_INTERVAL_MS = HOUR_MS;
 /** Delay the first run so cleanup does not compete with startup and readiness checks. */
 export const STARTUP_DELAY_MS = 5 * 60 * 1000;
@@ -45,13 +41,13 @@ export class LedgerCleanupService implements OnModuleInit, OnModuleDestroy {
   private timer?: ReturnType<typeof setTimeout>;
   private destroyed = false;
   private consecutiveFailures = 0;
-  /** Start time of the last run that completed; overdue is measured from service start until then. */
-  private lastCompleteAt = 0;
+  /** Overdue is measured from service start until the first complete cleanup run. */
+  private lastCompleteOrStartAt = 0;
 
   constructor(private readonly prisma: PrismaService) {}
 
   onModuleInit(): void {
-    this.lastCompleteAt = Date.now();
+    this.lastCompleteOrStartAt = Date.now();
     this.schedule(STARTUP_DELAY_MS);
   }
 
@@ -74,7 +70,7 @@ export class LedgerCleanupService implements OnModuleInit, OnModuleDestroy {
       const { complete } = await this.cleanExpiredReceipts();
       this.consecutiveFailures = 0;
       if (complete) {
-        this.lastCompleteAt = startedAt;
+        this.lastCompleteOrStartAt = startedAt;
         delay = CLEANUP_INTERVAL_MS;
       } else {
         delay = CONTINUATION_DELAY_MS;
@@ -86,9 +82,9 @@ export class LedgerCleanupService implements OnModuleInit, OnModuleDestroy {
       const kind = error instanceof Error ? error.constructor.name : 'unknown';
       this.logger.error(`${CLEANUP_FAILED_ALERT} 回执清理失败（error=${kind}，连续 ${this.consecutiveFailures} 次），${Math.round(delay / 60_000)}min 后重试`);
     }
-    const sinceComplete = Date.now() - this.lastCompleteAt;
+    const sinceComplete = Date.now() - this.lastCompleteOrStartAt;
     if (sinceComplete >= OVERDUE_AFTER_MS) {
-      this.logger.error(`${CLEANUP_OVERDUE_ALERT} 已 ${Math.floor(sinceComplete / HOUR_MS)}h 未完成回执清理，48h 保留上限有被突破风险，按运行手册处理`);
+      this.logger.error(`${CLEANUP_OVERDUE_ALERT} 已 ${Math.floor(sinceComplete / HOUR_MS)}h 未完成回执清理，48h 清除目标可能超期，按运行手册处理`);
     }
     this.schedule(delay);
   }

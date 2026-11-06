@@ -39,14 +39,15 @@ export function normalizeMerchantValue(value: string | null | undefined): string
 export function validLedgerMerchant(value: unknown): boolean {
   if (value === null || value === undefined) return true;
   if (typeof value !== 'string') return false;
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return false;
+  }
   const normalized = normalizeMerchantValue(value);
   if (normalized === null) return true;
   let codePoints = 0;
   for (const character of normalized) {
     const code = character.charCodeAt(0);
-    if (code < 0x20) return false;                    // C0 controls (all, including TAB §6.2.9)
-    if (code === 0x7f) return false;                  // DEL
-    if (code >= 0x80 && code <= 0x9f) return false;  // C1 controls
     if (character.length === 1 && code >= 0xd800 && code <= 0xdfff) return false;
     if (++codePoints > 100) return false;
   }

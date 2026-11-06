@@ -50,7 +50,7 @@ class ReceiptTable {
   }
 }
 
-describe('LedgerCleanupService 回执保留上限（虚拟时钟）', () => {
+describe('LedgerCleanupService 回执保留与故障恢复（虚拟时钟）', () => {
   let service: LedgerCleanupService;
   let table: ReceiptTable;
   let errors: string[];
@@ -133,9 +133,11 @@ describe('LedgerCleanupService 回执保留上限（虚拟时钟）', () => {
     expect(attempts.length).toBeGreaterThanOrEqual(22);
   });
 
-  it('失败超过 20h 输出 overdue 告警，且告警早于任何回执达到 48h', async () => {
+  it('数据库故障导致回执超过 48h 时持续告警，恢复后清除到期回执', async () => {
     seed(0, 80);
     const down = t0 + 30 * HOUR;
+    const delayedIndex = table.createdAt.findIndex((createdAt) => createdAt > down - RECEIPT_TTL_MS);
+    expect(delayedIndex).toBeGreaterThanOrEqual(0);
     table.outage = (now) => now >= down; // never recovers
     const alertAt: number[] = [];
     (Logger.prototype.error as jest.Mock).mockImplementation((message: unknown) => {
@@ -147,11 +149,17 @@ describe('LedgerCleanupService 回执保留上限（虚拟时钟）', () => {
     expect(alertAt).toHaveLength(0);
     await jest.advanceTimersByTimeAsync(2 * HOUR);
     expect(alertAt.length).toBeGreaterThan(0);
-    // The oldest receipt still present when the alert fires has not yet reached 48h.
-    expect(table.maxAge(alertAt[0]!)).toBeLessThan(UPPER_BOUND_MS);
+    await jest.advanceTimersByTimeAsync(4 * HOUR);
+    expect(table.clearedAt[delayedIndex]).toBeUndefined();
+    expect(table.maxAge(Date.now())).toBeGreaterThan(UPPER_BOUND_MS);
     expect(errors.filter((e) => e.startsWith(CLEANUP_FAILED_ALERT)).length).toBeGreaterThan(1);
     // Alert text carries no driver message (may contain SQL or connection details).
     expect(errors.join('\n')).not.toContain('simulated database outage');
+
+    table.outage = () => false;
+    await jest.advanceTimersByTimeAsync(CLEANUP_INTERVAL_MS);
+    expect(table.clearedAt[delayedIndex]).toBeDefined();
+    expect(table.clearedAt[delayedIndex]! - table.createdAt[delayedIndex]!).toBeGreaterThan(UPPER_BOUND_MS);
   });
 
   it('每次尝试按当前时间重算 cutoff，失败重试不复用旧 cutoff', async () => {
