@@ -535,6 +535,30 @@ export async function passwordSecurityChecks({ root, instance, check }) {
       }
     });
 
+    await run('已有授权且激活慢时同键重放不等待后台锁', async () => {
+      const u = await user(), previous = await issue(u);
+      const payload = { account: u.account, contactType: 'email', contact: u.contact }, requestKey = key();
+      now += 61000;
+      await instance.query(database, 'CREATE TRIGGER reset_slow_existing BEFORE UPDATE ON auth_challenges FOR EACH ROW DO SLEEP(3)');
+      const original = inbox.deliver.bind(inbox); let deliveryStarted;
+      const deliveryReady = new Promise((resolve) => { deliveryStarted = resolve; });
+      inbox.deliver = async (...args) => { await original(...args); deliveryStarted(); };
+      try {
+        assert.equal((await postRaw('password-reset-requests', payload, requestKey)).status, 202);
+        await deliveryReady;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        const start = performance.now();
+        const replay = await postRaw('password-reset-requests', payload, requestKey);
+        const elapsed = performance.now() - start;
+        assert.equal(replay.status, 202); assert.ok(elapsed < 2000, `同键重放等待后台锁: ${Math.round(elapsed)}ms`);
+        await waitIssue(requestKey);
+        assert.equal((await prisma.authChallenge.findUniqueOrThrow({ where: { id: previous.challengeId } })).state, 'active');
+      } finally {
+        inbox.deliver = original;
+        await instance.query(database, 'DROP TRIGGER IF EXISTS reset_slow_existing');
+      }
+    });
+
     await run('慢投递和启用失败不延迟匹配账号的公开响应', async () => {
       const u = await user(), payload = { account: u.account, contactType: 'email', contact: u.contact };
       const original = inbox.deliver.bind(inbox); let delivered = false, deliveryStarted;

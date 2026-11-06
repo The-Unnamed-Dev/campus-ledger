@@ -116,6 +116,7 @@ export class PasswordResetService {
         return { userId: user.id, securityVersion: current.securityVersion };
       });
     } catch (error) {
+      this.logger.warn('找回后台阶段=准备，事务未确认');
       if (!(error instanceof AuthDatabaseFailure) || !error.recoverableStorage) throw error;
       await this.store.transaction(async (tx) => {
         await this.requests.lock(tx, owned);
@@ -130,7 +131,10 @@ export class PasswordResetService {
     try {
       await deliverWithinBudget(this.delivery, { challengeId: id, contactType: input.contactType, contact: input.contact,
         code: '', resetLink: this.resetLink! + '#challenge=' + id + '&secret=' + secret });
-    } catch { delivered = false; }
+    } catch {
+      delivered = false;
+      this.logger.warn('找回后台阶段=投递，未确认送达');
+    }
     try {
       await this.store.transaction(async (tx) => {
         const row = await tx.authRequest.findUniqueOrThrow({ where: { id: owned.row.id } });
@@ -153,6 +157,7 @@ export class PasswordResetService {
         await this.requests.finish(tx, owned, accepted);
       });
     } catch (error) {
+      this.logger.warn('找回后台阶段=启用，事务未确认');
       if (error instanceof AuthDatabaseFailure && error.recoverableStorage) {
         try {
           await this.store.transaction(async (tx) => {
