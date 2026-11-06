@@ -36,6 +36,7 @@ const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.INVALID_BUSINESS_DATE,
   ErrorCode.INVALID_DIRECTION,
   ErrorCode.INVALID_IDEMPOTENCY_KEY,
+  ErrorCode.LEDGER_VERSION_CONFLICT,
 ]);
 
 /**

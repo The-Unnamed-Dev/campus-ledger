@@ -4,27 +4,21 @@ import { LedgerProblem } from './ledger-problem.js';
 interface LedgerHttpRequest {
   method?: string;
   url?: string;
-  headers: { 'content-type'?: string };
+  headers: { 'content-type'?: string; 'content-length'?: string; 'transfer-encoding'?: string };
   rawBody?: Buffer;
 }
 
-const LEDGER_FIELDS = new Set(['amount', 'direction', 'categoryId', 'occurredOn', 'note']);
+const LEDGER_FIELDS = new Set(['amount', 'direction', 'categoryId', 'occurredOn', 'note', 'merchant']);
+const EDIT_FIELDS = new Set(['version', 'amount', 'direction', 'categoryId', 'occurredOn', 'merchant', 'note']);
 const invalid = () => new LedgerProblem('INVALID_REQUEST');
 const isCreate = (request: LedgerHttpRequest): boolean =>
   request.method === 'POST' && /^\/ledger\/entries\/?(?:\?|$)/i.test(request.url ?? '');
+const isEdit = (request: LedgerHttpRequest): boolean =>
+  request.method === 'PATCH' && /^\/ledger\/entries\/[^/?]+\/?(?:\?|$)/i.test(request.url ?? '');
+const isDelete = (request: LedgerHttpRequest): boolean =>
+  request.method === 'DELETE' && /^\/ledger\/entries\/[^/?]+\/?(?:\?|$)/i.test(request.url ?? '');
 
-/** #46: retain original members before JSON.parse/class-transformer discard them. */
-export function validateRawLedgerBody(rawBody: Buffer | undefined): void {
-  if (!rawBody) throw invalid();
-  let text: string;
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(rawBody);
-    const value: unknown = JSON.parse(text);
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) throw invalid();
-  } catch { throw invalid(); }
-
-  // Syntax is already validated. Scan string tokens and decode only root keys.
-  // Quoted text in notes and nested values is never interpreted as a member.
+function scanRootKeys(text: string, allowedFields: Set<string>): void {
   const seen = new Set<string>();
   let depth = 0;
   for (let index = 0; index < text.length; index++) {
@@ -41,15 +35,38 @@ export function validateRawLedgerBody(rawBody: Buffer | undefined): void {
       while (next < text.length && /\s/.test(text[next]!)) next++;
       if (depth !== 1 || text[next] !== ':') continue;
       const name = JSON.parse(text.slice(start, index + 1)) as string;
-      if (!LEDGER_FIELDS.has(name) || seen.has(name)) throw invalid();
+      if (!allowedFields.has(name) || seen.has(name)) throw invalid();
       seen.add(name);
     }
   }
 }
 
+/** #46: retain original members before JSON.parse/class-transformer discard them. */
+export function validateRawLedgerBody(rawBody: Buffer | undefined, fields: Set<string> = LEDGER_FIELDS): void {
+  if (!rawBody) throw invalid();
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(rawBody);
+    const value: unknown = JSON.parse(text);
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) throw invalid();
+  } catch { throw invalid(); }
+  scanRootKeys(text, fields);
+}
+
+export function validateRawDeleteBody(
+  rawBody: Buffer | undefined,
+  headers: { 'content-length'?: string; 'transfer-encoding'?: string } = {},
+): void {
+  // §9.3.6: DELETE must have no body — reject any content-length > 0, chunked encoding, or raw bytes.
+  if (headers['transfer-encoding']) throw invalid();
+  const length = headers['content-length'];
+  if (length !== undefined && length !== '0') throw invalid();
+  if (rawBody && rawBody.length > 0) throw invalid();
+}
+
 export function installLedgerIngress(app: INestApplication): void {
   app.use((request: LedgerHttpRequest, response: { setHeader(name: string, value: string): void }, next: () => void) => {
-    if (isCreate(request)) response.setHeader('Cache-Control', 'no-store');
+    if (isCreate(request) || isEdit(request) || isDelete(request)) response.setHeader('Cache-Control', 'no-store');
     next();
   });
   // Use the adapter with rawBody=false: Nest's rawBody option otherwise replaces
@@ -58,19 +75,30 @@ export function installLedgerIngress(app: INestApplication): void {
   if (!adapter.useBodyParser) throw new Error('记账接口需要支持原始 JSON 校验的 HTTP 适配器');
   adapter.useBodyParser('json', false, {
     verify: (request: LedgerHttpRequest, _response: unknown, buffer: Buffer) => {
-      if (isCreate(request)) request.rawBody = buffer;
+      if (isCreate(request) || isEdit(request) || isDelete(request)) request.rawBody = buffer;
     },
   });
   app.use((error: unknown, request: LedgerHttpRequest, _response: unknown, next: (error?: unknown) => void) => {
     const status = typeof error === 'object' && error !== null && 'status' in error ? error.status : undefined;
-    next(isCreate(request) && typeof status === 'number' && status >= 400 && status < 500 ? invalid() : error);
+    const isLedger = isCreate(request) || isEdit(request) || isDelete(request);
+    next(isLedger && typeof status === 'number' && status >= 400 && status < 500 ? invalid() : error);
   });
   app.use((request: LedgerHttpRequest, _response: unknown, next: (error?: unknown) => void) => {
-    if (!isCreate(request)) { next(); return; }
     try {
-      if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(request.headers['content-type'] ?? '')) throw invalid();
-      validateRawLedgerBody(request.rawBody);
-      next();
+      if (isDelete(request)) {
+        validateRawDeleteBody(request.rawBody, request.headers);
+        next();
+      } else if (isCreate(request)) {
+        if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(request.headers['content-type'] ?? '')) throw invalid();
+        validateRawLedgerBody(request.rawBody, LEDGER_FIELDS);
+        next();
+      } else if (isEdit(request)) {
+        if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(request.headers['content-type'] ?? '')) throw invalid();
+        validateRawLedgerBody(request.rawBody, EDIT_FIELDS);
+        next();
+      } else {
+        next();
+      }
     } catch { next(invalid()); }
   });
 }

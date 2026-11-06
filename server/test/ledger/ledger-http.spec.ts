@@ -12,7 +12,7 @@ import { LedgerController } from '../../src/ledger/ledger.controller.js';
 import { validateRawLedgerBody } from '../../src/ledger/ledger-ingress.js';
 import { toErrorResponse } from '../../src/common/http/all-exceptions.filter.js';
 import { LedgerProblem } from '../../src/ledger/ledger-problem.js';
-import type { LedgerEntryResult } from '../../src/ledger/ledger-store.js';
+import type { LedgerDeleteResult, LedgerEntryResult } from '../../src/ledger/ledger-store.js';
 import { LedgerService } from '../../src/ledger/ledger.service.js';
 
 describe('raw ledger JSON boundary', () => {
@@ -28,7 +28,7 @@ describe('添加记录 HTTP 契约', () => {
   const identity = { userId: 'user-id', sessionId: 'session-id' };
   const entry: LedgerEntryResult = {
     id: 'entry-id', amount: '12.30', direction: 'expense', categoryId: null,
-    occurredOn: '2026-11-03', note: '午餐',
+    occurredOn: '2026-11-03', merchant: null, note: '午餐', version: 1,
     createdAt: '2026-11-03T12:00:00.000Z', updatedAt: '2026-11-03T12:00:00.000Z',
   };
   const sessions = { authenticate: jest.fn<SessionService['authenticate']>().mockResolvedValue(identity) };
@@ -160,6 +160,11 @@ describe('添加记录 HTTP 契约', () => {
     [{ ...valid, categoryId: 'invalid' }, 'INVALID_REQUEST'],
     [{ ...valid, occurredOn: '2026-02-29' }, 'INVALID_BUSINESS_DATE'],
     [{ ...valid, direction: 'invalid' }, 'INVALID_DIRECTION'],
+    [{ ...valid, merchant: 'a\tb' }, 'INVALID_REQUEST'],     // TAB embedded (§6.2.9)
+    [{ ...valid, merchant: '\t' }, 'INVALID_REQUEST'],       // TAB only, before trim
+    [{ ...valid, merchant: '\n校内食堂' }, 'INVALID_REQUEST'], // leading LF, before trim
+    [{ ...valid, merchant: '校内食堂\r' }, 'INVALID_REQUEST'], // trailing CR, before trim
+    [{ ...valid, merchant: 'a\x7fb' }, 'INVALID_REQUEST'],   // DEL embedded
   ])('maps actual invalid ledger values to %s', async (body, code) => {
     const response = await post(body).expect(400);
     expect(response.body.error.code).toBe(code);
@@ -230,6 +235,173 @@ describe('添加记录 HTTP 契约', () => {
   ] as const)('稳定透传账务错误码 %s', async (code, status) => {
     ledger.create.mockRejectedValueOnce(new LedgerProblem(code));
     const response = await post().expect(status);
+    expect(response.body.error.code).toBe(code);
+  });
+});
+
+describe('编辑记录 HTTP 契约', () => {
+  let app: INestApplication;
+  const token = randomBytes(32).toString('base64url');
+  const entryId = 'e'.repeat(32);
+  const identity = { userId: 'user-id', sessionId: 'session-id' };
+  const updatedEntry: LedgerEntryResult = {
+    id: entryId, amount: '20.00', direction: 'expense', categoryId: null,
+    occurredOn: '2026-11-03', merchant: '校内食堂', note: '午餐', version: 2,
+    createdAt: '2026-11-03T12:00:00.000Z', updatedAt: '2026-11-03T13:00:00.000Z',
+  };
+  const sessions = { authenticate: jest.fn<SessionService['authenticate']>().mockResolvedValue(identity) };
+  const ledger = {
+    create: jest.fn<LedgerService['create']>(),
+    edit: jest.fn<LedgerService['edit']>().mockResolvedValue(updatedEntry),
+    delete: jest.fn<LedgerService['delete']>(),
+  };
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({
+      controllers: [LedgerController],
+      providers: [
+        { provide: SessionService, useValue: sessions },
+        { provide: LedgerService, useValue: ledger },
+        { provide: APP_GUARD, useClass: SessionGuard },
+      ],
+    }).compile();
+    app = module.createNestApplication({ rawBody: true }); app.useLogger(false); configureApp(app); await app.init();
+  });
+  afterAll(async () => app.close());
+  beforeEach(() => jest.clearAllMocks());
+
+  const patch = (body: object, key = 'k'.repeat(32)) =>
+    request(app.getHttpServer()).patch(`/ledger/entries/${entryId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', key)
+      .send(body);
+
+  it('编辑成功返回 200 和统一 data 包装', async () => {
+    const response = await patch({ version: 1, amount: '20.00' }).expect(200);
+    expect(response.body).toEqual({ data: updatedEntry });
+    expect(ledger.edit).toHaveBeenCalledWith(identity, entryId, 'k'.repeat(32), expect.objectContaining({ clientVersion: 1 }));
+  });
+
+  it('缺少 version 时拒绝 400', async () => {
+    const response = await patch({ amount: '20.00' }).expect(400);
+    expect(response.body.error.code).toBe('INVALID_REQUEST');
+    expect(ledger.edit).not.toHaveBeenCalled();
+  });
+
+  it('只有 version 没有任何内容字段时拒绝 400', async () => {
+    const response = await patch({ version: 1 }).expect(400);
+    expect(response.body.error.code).toBe('INVALID_REQUEST');
+    expect(ledger.edit).not.toHaveBeenCalled();
+  });
+
+  it('未知字段被拒绝', async () => {
+    const response = await patch({ version: 1, amount: '20.00', ownerId: 'victim' }).expect(400);
+    expect(response.body.error.code).toBe('INVALID_REQUEST');
+    expect(ledger.edit).not.toHaveBeenCalled();
+  });
+
+  it.each(['\t', '\n校内食堂', '校内食堂\r'])('编辑拒绝 trim 前的商户控制字符 %#', async (merchant) => {
+    const response = await patch({ version: 1, merchant }).expect(400);
+    expect(response.body.error.code).toBe('INVALID_REQUEST');
+    expect(ledger.edit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['LEDGER_VERSION_CONFLICT', 409],
+    ['NOT_FOUND', 404],
+    ['IDEMPOTENCY_CONFLICT', 409],
+    ['LEDGER_TEMPORARILY_UNAVAILABLE', 503],
+  ] as const)('稳定透传编辑错误码 %s', async (code, status) => {
+    ledger.edit.mockRejectedValueOnce(new LedgerProblem(code));
+    const response = await patch({ version: 1, amount: '10.00' }).expect(status);
+    expect(response.body.error.code).toBe(code);
+  });
+
+  it('merchant: null 显式清空商户', async () => {
+    await patch({ version: 1, merchant: null }).expect(200);
+    const call = ledger.edit.mock.calls[0];
+    expect(call?.[3]).toMatchObject({ merchant: null });
+  });
+
+  it('merchant 省略时保持原值（normalized 为 undefined）', async () => {
+    await patch({ version: 1, amount: '20.00' }).expect(200);
+    const call = ledger.edit.mock.calls[0];
+    expect(call?.[3]).toMatchObject({ merchant: undefined });
+  });
+
+  it('categoryId: null 允许在编辑中清空分类', async () => {
+    await patch({ version: 1, categoryId: null }).expect(200);
+    const call = ledger.edit.mock.calls[0];
+    expect(call?.[3]).toMatchObject({ categoryId: null });
+  });
+});
+
+describe('删除记录 HTTP 契约', () => {
+  let app: INestApplication;
+  const token = randomBytes(32).toString('base64url');
+  const entryId = 'f'.repeat(32);
+  const identity = { userId: 'user-id', sessionId: 'session-id' };
+  const deleteResult: LedgerDeleteResult = { id: entryId, deleted: true };
+  const sessions = { authenticate: jest.fn<SessionService['authenticate']>().mockResolvedValue(identity) };
+  const ledger = {
+    create: jest.fn<LedgerService['create']>(),
+    edit: jest.fn<LedgerService['edit']>(),
+    delete: jest.fn<LedgerService['delete']>().mockResolvedValue(deleteResult),
+  };
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({
+      controllers: [LedgerController],
+      providers: [
+        { provide: SessionService, useValue: sessions },
+        { provide: LedgerService, useValue: ledger },
+        { provide: APP_GUARD, useClass: SessionGuard },
+      ],
+    }).compile();
+    app = module.createNestApplication({ rawBody: true }); app.useLogger(false); configureApp(app); await app.init();
+  });
+  afterAll(async () => app.close());
+  beforeEach(() => jest.clearAllMocks());
+
+  const del = (version = '1', key = 'k'.repeat(32)) =>
+    request(app.getHttpServer()).delete(`/ledger/entries/${entryId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', key)
+      .set('X-Ledger-Version', version);
+
+  it('删除成功返回 200 和最小结果', async () => {
+    const response = await del().expect(200);
+    expect(response.body).toEqual({ data: deleteResult });
+    expect(ledger.delete).toHaveBeenCalledWith(identity, entryId, 'k'.repeat(32), 1);
+  });
+
+  it('缺少 X-Ledger-Version 时拒绝 400', async () => {
+    const response = await request(app.getHttpServer()).delete(`/ledger/entries/${entryId}`)
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', 'k'.repeat(32)).expect(400);
+    expect(response.body.error.code).toBe('INVALID_REQUEST');
+    expect(ledger.delete).not.toHaveBeenCalled();
+  });
+
+  it('DELETE 携带非空 body 时拒绝 400', async () => {
+    const response = await del().send({ version: 1 }).set('Content-Type', 'application/json').expect(400);
+    expect(response.body.error.code).toBe('INVALID_REQUEST');
+    expect(ledger.delete).not.toHaveBeenCalled();
+  });
+
+  it('DELETE 携带 text/plain body 时拒绝 400', async () => {
+    const response = await del().set('Content-Type', 'text/plain').send('version=1').expect(400);
+    expect(response.body.error.code).toBe('INVALID_REQUEST');
+    expect(ledger.delete).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['LEDGER_VERSION_CONFLICT', 409],
+    ['NOT_FOUND', 404],
+    ['IDEMPOTENCY_CONFLICT', 409],
+    ['LEDGER_TEMPORARILY_UNAVAILABLE', 503],
+  ] as const)('稳定透传删除错误码 %s', async (code, status) => {
+    ledger.delete.mockRejectedValueOnce(new LedgerProblem(code));
+    const response = await del().expect(status);
     expect(response.body.error.code).toBe(code);
   });
 });

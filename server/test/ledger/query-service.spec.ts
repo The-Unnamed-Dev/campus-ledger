@@ -12,7 +12,8 @@ describe('账单查询服务', () => {
   const identity = { userId: 'a'.repeat(32), sessionId: 'b'.repeat(32) };
   const config: AuthConfig = { mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) };
   const row = { id: 'c'.repeat(32), amountMinor: '1230', direction: 'expense', categoryId: null,
-    occurredOn: '9999-12-31', note: null, createdAt: '2026-11-04T12:00:00.123000Z', updatedAt: '2026-11-04T12:00:00.123000Z' };
+    occurredOn: '9999-12-31', merchant: null, note: null, version: 1,
+    createdAt: '2026-11-04T12:00:00.123000Z', updatedAt: '2026-11-04T12:00:00.123000Z' };
   const raw = jest.fn<(sql: Prisma.Sql) => Promise<unknown>>();
   const authorize = jest.fn<SessionService['authorizeWrite']>();
   const tx = { $queryRaw: raw };
@@ -28,7 +29,7 @@ describe('账单查询服务', () => {
     raw.mockResolvedValueOnce([row, { ...row, id: 'b'.repeat(32) }])
       .mockResolvedValueOnce([{ incomeMinor: '1', expenseMinor: '900719925474099301' }]);
     const page = await service.list(identity, { limit: 1 });
-    expect(page.items[0]).toEqual({ ...row, amountMinor: undefined, amount: '12.30',
+    expect(page.items[0]).toEqual({ ...row, amountMinor: undefined, amount: '12.30', version: 1,
       createdAt: '2026-11-04T12:00:00.123Z', updatedAt: '2026-11-04T12:00:00.123Z' });
     expect(page.totals).toEqual({ income: '0.01', expense: '9007199254740993.01', balance: '-9007199254740993.00' });
     expect(page.nextCursor).not.toBeNull();

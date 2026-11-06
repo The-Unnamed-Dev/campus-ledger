@@ -29,6 +29,31 @@ export function validLedgerNote(value: unknown): boolean {
   return true;
 }
 
+export function normalizeMerchantValue(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const trimmed = value.trim();
+  if (trimmed === '') return null;
+  return trimmed.normalize('NFC');
+}
+
+export function validLedgerMerchant(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value !== 'string') return false;
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return false;
+  }
+  const normalized = normalizeMerchantValue(value);
+  if (normalized === null) return true;
+  let codePoints = 0;
+  for (const character of normalized) {
+    const code = character.charCodeAt(0);
+    if (character.length === 1 && code >= 0xd800 && code <= 0xdfff) return false;
+    if (++codePoints > 100) return false;
+  }
+  return true;
+}
+
 export class CreateEntryDto {
   @IsString()
   @ValidateBy({ name: 'entryAmount', validator: { validate: validAmount } })
@@ -51,6 +76,11 @@ export class CreateEntryDto {
   @IsOptional()
   @ValidateBy({ name: 'ledgerNote', validator: { validate: validLedgerNote } })
   note?: string | null;
+
+  @Transform(({ value }: { value: unknown }) => value === '' ? null : value)
+  @IsOptional()
+  @ValidateBy({ name: 'ledgerMerchant', validator: { validate: validLedgerMerchant } })
+  merchant?: string | null;
 }
 
 export interface NormalizedCreateEntry {
@@ -58,6 +88,7 @@ export interface NormalizedCreateEntry {
   readonly direction: LedgerDirection;
   readonly categoryId: string | null;
   readonly occurredOn: string;
+  readonly merchant: string | null;
   readonly note: string | null;
 }
 
@@ -70,7 +101,7 @@ export interface NormalizedCreateRequest {
 
 export function parseCreateEntry(value: unknown): CreateEntryDto {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new LedgerProblem('INVALID_REQUEST');
-  if (Object.keys(value).some((name) => !['amount', 'direction', 'categoryId', 'occurredOn', 'note'].includes(name))) {
+  if (Object.keys(value).some((name) => !['amount', 'direction', 'categoryId', 'occurredOn', 'note', 'merchant'].includes(name))) {
     throw new LedgerProblem('INVALID_REQUEST');
   }
   // #46：先浅拷贝并校验字段，避免转换器递归遍历非法的嵌套对象或数组。
@@ -82,7 +113,8 @@ export function parseCreateEntry(value: unknown): CreateEntryDto {
     const constraints = new Set(violations.flatMap((violation) => violation.constraints));
     const code = constraints.has('entryAmount') ? 'INVALID_AMOUNT'
       : constraints.has('businessDate') ? 'INVALID_BUSINESS_DATE'
-        : constraints.has('ledgerDirection') ? 'INVALID_DIRECTION' : 'INVALID_REQUEST';
+        : constraints.has('ledgerDirection') ? 'INVALID_DIRECTION'
+          : constraints.has('ledgerMerchant') ? 'INVALID_REQUEST' : 'INVALID_REQUEST';
     const problem = new LedgerProblem(code);
     throw new BadRequestException({ ...problem.getResponse() as object, details: violations });
   }
@@ -95,6 +127,7 @@ export function normalizeCreateEntry(dto: CreateEntryDto): NormalizedCreateEntry
     direction: dto.direction,
     categoryId: dto.categoryId ?? null,
     occurredOn: parseBusinessDate(dto.occurredOn),
+    merchant: normalizeMerchantValue(dto.merchant),
     note: dto.note ?? null,
   };
 }
@@ -108,6 +141,7 @@ export function normalizeCreateRequest(dto: CreateEntryDto, now: Date): Normaliz
       direction: dto.direction,
       categoryId: dto.categoryId ?? null,
       occurredOn: mode === 'quick' ? businessDateAt(now) : parseBusinessDate(dto.occurredOn),
+      merchant: normalizeMerchantValue(dto.merchant),
       note: dto.note ?? null,
     },
   };

@@ -5,6 +5,7 @@ import {
   ledgerIdempotencyKey,
   normalizeCreateEntry,
   normalizeCreateRequest,
+  validLedgerMerchant,
   validLedgerNote,
 } from '../../src/ledger/create-entry.dto.js';
 
@@ -36,6 +37,7 @@ describe('添加记录请求', () => {
       direction: 'expense',
       categoryId: 'a'.repeat(32),
       occurredOn: '2026-11-03',
+      merchant: null,
       note: '午餐🍜',
     });
   });
@@ -57,6 +59,7 @@ describe('添加记录请求', () => {
           direction: 'expense',
           categoryId: null,
           occurredOn: '2026-11-04',
+          merchant: null,
           note: null,
         },
       });
@@ -99,6 +102,20 @@ describe('添加记录请求', () => {
 
   it.each(['a\0b', '\ud800', '\udfff', 'a'.repeat(501)])('拒绝 NUL、非法代理码或超长备注', (note) => {
     expect(validLedgerNote(note)).toBe(false);
+  });
+
+  it('validLedgerMerchant 拒绝所有 C0/DEL/C1 控制字符（§6.2.9 无 TAB 例外）', () => {
+    expect(validLedgerMerchant('\x7f')).toBe(false);       // DEL
+    expect(validLedgerMerchant('\x80')).toBe(false);       // C1 start
+    expect(validLedgerMerchant('\x9f')).toBe(false);       // C1 end
+    expect(validLedgerMerchant('\x85')).toBe(false);       // NEL (C1)
+    expect(validLedgerMerchant('\x1f')).toBe(false);       // C0 non-TAB
+    expect(validLedgerMerchant('a\tb')).toBe(false);       // TAB in middle (not stripped by trim)
+    expect(validLedgerMerchant('\t')).toBe(false);          // TAB only
+    expect(validLedgerMerchant('\n校园超市')).toBe(false); // leading LF
+    expect(validLedgerMerchant('校园超市\r')).toBe(false); // trailing CR
+    expect(validLedgerMerchant('校园超市')).toBe(true);    // normal text
+    expect(validLedgerMerchant('  校园超市  ')).toBe(true);
   });
 
   it.each(['ownerId', 'userId', 'createdAt', 'updatedAt', 'amountMinor', 'version'])('拒绝未声明或伪造字段 %s', async (field) => {
