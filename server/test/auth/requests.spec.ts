@@ -103,7 +103,7 @@ describe('密码操作的请求回执', () => {
     f.row.fingerprint = f.keys.digest('v1', 'request', ['issue_reset', ...semantic]);
     expect(await f.requests.claim(f.tx, requestId, 'issue_reset', semantic, now))
       .toEqual({ replay: { status: 202, data: { accepted: true } } });
-    expect(f.db.authChallenge.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { state: 'failed' } }));
+    expect(f.db.authChallenge.updateMany).not.toHaveBeenCalled();
   });
 
   it('找回申请仍在投递时重复请求也只返回统一受理', async () => {

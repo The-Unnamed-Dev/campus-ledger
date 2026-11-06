@@ -46,7 +46,7 @@ export class AuthRequests {
       throw new AuthProblem('REQUEST_IN_PROGRESS', 1);
     }
     if (operation === 'issue_registration' || operation === 'issue_reset') {
-      if (row.challengeId) await tx.authChallenge.updateMany({ where: { id: row.challengeId, state: 'pending' }, data: { state: 'failed' } });
+      if (operation === 'issue_registration' && row.challengeId) await tx.authChallenge.updateMany({ where: { id: row.challengeId, state: 'pending' }, data: { state: 'failed' } });
       const replay: AuthOutcome = operation === 'issue_reset' ? { status: 202, data: { accepted: true } } : { status: 503, problem: 'SERVICE_UNAVAILABLE' };
       await this.finish(tx, { row, owner: row.ownerToken, fresh: false }, replay);
       return { replay };

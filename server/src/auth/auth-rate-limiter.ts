@@ -26,6 +26,10 @@ export class AuthRateLimiter {
     return this.lockSubject(tx, 'target', [type, contact]);
   }
 
+  async lockResetActivation(tx: AuthTransaction, type: string, contact: string): Promise<string[]> {
+    return this.lockSubject(tx, 'reset_activation', [type, contact]);
+  }
+
   async lockAccount(tx: AuthTransaction, account: string): Promise<string[]> {
     return this.lockSubject(tx, 'account', [account]);
   }

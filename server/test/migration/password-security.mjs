@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomBytes, createHash } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { resolve } from 'node:path';
 import { pathToFileURL, URLSearchParams } from 'node:url';
 import { Test } from '@nestjs/testing';
@@ -50,10 +51,23 @@ export async function passwordSecurityChecks({ root, instance, check }) {
     await start();
   };
   const run = (name, work) => check(name, async () => { await reset(); await work(); });
-  const post = (path, body, requestKey = key(), token) => {
+  const postRaw = (path, body, requestKey = key(), token) => {
     let r = request(app.getHttpServer()).post('/auth/' + path).set('Idempotency-Key', requestKey);
     if (token) r = r.set('Authorization', 'Bearer ' + token);
     return r.send(body);
+  };
+  const waitIssue = async (requestKey) => {
+    for (let n = 0; n < 300; n++) {
+      const row = await prisma.authRequest.findUnique({ where: { keyHash: sha256(requestKey) } });
+      if (row && row.state !== 'pending') return row;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error('找回后台操作未完成');
+  };
+  const post = async (path, body, requestKey = key(), token) => {
+    const result = await postRaw(path, body, requestKey, token);
+    if (path === 'password-reset-requests' && result.status === 202) await waitIssue(requestKey);
+    return result;
   };
   const me = (token) => request(app.getHttpServer()).get('/auth/me').set('Authorization', 'Bearer ' + token);
   const user = async () => {
@@ -405,6 +419,7 @@ export async function passwordSecurityChecks({ root, instance, check }) {
       const requestKey = key(), payload = { account: u.account, contactType: 'email', contact: u.contact };
       try {
         assert.deepEqual(await service.issue(payload, requestKey), { accepted: true });
+        await waitIssue(requestKey);
         assert.equal(deliveries, 0);
         const challenge = await prisma.authChallenge.findFirstOrThrow({ where: { account: u.account } });
         assert.equal(challenge.state, 'pending');
@@ -412,7 +427,7 @@ export async function passwordSecurityChecks({ root, instance, check }) {
         now += 11000;
         assert.deepEqual(await service.issue(payload, requestKey), { accepted: true });
         assert.equal(deliveries, 0);
-        assert.equal((await prisma.authChallenge.findUniqueOrThrow({ where: { id: challenge.id } })).state, 'failed');
+        assert.equal((await prisma.authChallenge.findUniqueOrThrow({ where: { id: challenge.id } })).state, 'pending');
         assert.equal(await prisma.authRateEvent.count({ where: { kind: 'send' } }), 1);
       } finally { store.transaction = original; inbox.deliver = delivery; }
     });
@@ -490,7 +505,71 @@ export async function passwordSecurityChecks({ root, instance, check }) {
       assert.equal((await post('password/change', body, key(), token)).status, 429);
     });
 
-    await run('找回激活阶段未知异常不被伪装为可恢复故障', async () => {
+    await run('慢挑战 SQL 下公开响应时间不依赖账号匹配', async () => {
+      const u = await user(), payload = { account: u.account, contactType: 'email', contact: u.contact };
+      await instance.query(database, 'CREATE TRIGGER reset_slow_insert BEFORE INSERT ON auth_challenges FOR EACH ROW DO SLEEP(3)');
+      await instance.query(database, 'CREATE TRIGGER reset_slow_update BEFORE UPDATE ON auth_challenges FOR EACH ROW DO SLEEP(3)');
+      const originalDelivery = inbox.deliver.bind(inbox);
+      let deliveryStarted;
+      const deliveryReady = new Promise((resolve) => { deliveryStarted = resolve; });
+      inbox.deliver = async (...args) => { deliveryStarted(); return originalDelivery(...args); };
+      const matchedKey = key();
+      try {
+        const start = performance.now();
+        const matched = await postRaw('password-reset-requests', payload, matchedKey);
+        const matchedMs = performance.now() - start;
+        await deliveryReady;
+        now += 61000;
+        const next = performance.now();
+        const unmatched = await postRaw('password-reset-requests', { ...payload, account: 'unknown_user' });
+        const unmatchedMs = performance.now() - next;
+        assert.equal(matched.status, 202); assert.equal(unmatched.status, 202);
+        assert.deepEqual(matched.body, unmatched.body);
+        assert.ok(matchedMs < 2000 && unmatchedMs < 2000 && Math.abs(matchedMs - unmatchedMs) < 1000,
+          `公开响应时间差异常: ${Math.round(matchedMs)}ms / ${Math.round(unmatchedMs)}ms`);
+        await waitIssue(matchedKey);
+      } finally {
+        inbox.deliver = originalDelivery;
+        await instance.query(database, 'DROP TRIGGER IF EXISTS reset_slow_insert');
+        await instance.query(database, 'DROP TRIGGER IF EXISTS reset_slow_update');
+      }
+    });
+
+    await run('慢投递和启用失败不延迟匹配账号的公开响应', async () => {
+      const u = await user(), payload = { account: u.account, contactType: 'email', contact: u.contact };
+      const original = inbox.deliver.bind(inbox); let delivered = false, deliveryStarted;
+      const deliveryReady = new Promise((resolve) => { deliveryStarted = resolve; });
+      inbox.deliver = async (...args) => {
+        deliveryStarted();
+        await new Promise((resolve) => setTimeout(resolve, 4000));
+        delivered = true; await original(...args);
+      };
+      await instance.query(database, "CREATE TRIGGER reset_fail_update BEFORE UPDATE ON auth_challenges FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'synthetic activation failure'");
+      const matchedKey = key();
+      try {
+        const start = performance.now();
+        const matched = await postRaw('password-reset-requests', payload, matchedKey);
+        const matchedMs = performance.now() - start;
+        assert.equal(delivered, false);
+        await deliveryReady;
+        now += 61000;
+        const next = performance.now();
+        const unmatched = await postRaw('password-reset-requests', { ...payload, account: 'unknown_user' });
+        const unmatchedMs = performance.now() - next;
+        assert.equal(matched.status, 202); assert.equal(unmatched.status, 202);
+        assert.deepEqual(matched.body, unmatched.body);
+        assert.ok(matchedMs < 2000 && unmatchedMs < 2000 && Math.abs(matchedMs - unmatchedMs) < 1000,
+          `公开响应时间差异常: ${Math.round(matchedMs)}ms / ${Math.round(unmatchedMs)}ms`);
+        await waitIssue(matchedKey);
+        const challenge = await prisma.authChallenge.findFirstOrThrow({ where: { account: u.account } });
+        assert.notEqual(challenge.state, 'active');
+      } finally {
+        inbox.deliver = original;
+        await instance.query(database, 'DROP TRIGGER IF EXISTS reset_fail_update');
+      }
+    });
+
+    await run('找回激活阶段未知异常保留后台失败记录', async () => {
       const u = await user(), store = app.get(AuthStore), originalTx = store.transaction.bind(store);
       const originalDelivery = inbox.deliver.bind(inbox);
       inbox.deliver = async (...args) => {
@@ -502,7 +581,9 @@ export async function passwordSecurityChecks({ root, instance, check }) {
       };
       try {
         const result = await post('password-reset-requests', { account: u.account, contactType: 'email', contact: u.contact });
-        assert.equal(result.status, 503); assert.equal(result.body.error.code, 'SERVICE_UNAVAILABLE');
+        assert.equal(result.status, 202);
+        const stored = await prisma.authRequest.findFirstOrThrow({ where: { operation: 'issue_reset' } });
+        assert.equal(stored.result.deliveryState, 'background_failure');
         const challenge = await prisma.authChallenge.findFirstOrThrow({ where: { account: u.account } });
         assert.equal(challenge.state, 'pending');
         assert.equal((await login(u)).status, 200);
