@@ -2,10 +2,13 @@ import { posix } from 'node:path';
 import yauzl from 'yauzl';
 import sax from 'sax';
 import { crc32 } from 'node:zlib';
+import { serialize } from 'node:v8';
 
 const MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const REL = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const DOC_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const CONTENT_TYPES = 'http://schemas.openxmlformats.org/package/2006/content-types';
+export const WECHAT_RESULT_LIMITS = Object.freeze({ resolvedCharacters: 4 * 1024 * 1024, resultBytes: 16 * 1024 * 1024 });
 const LIMITS = { entries: 128, expanded: 64 * 1024 * 1024, part: 32 * 1024 * 1024,
   sheets: 8, rows: 10256, cells: 250000, text: 8192, strings: 150000, stringChars: 4 * 1024 * 1024 };
 const HEADERS = {
@@ -34,10 +37,9 @@ function xml(buffer, open, text, close, rootName, rootNamespace = MAIN) {
       rootSeen = true;
       if (rootName && (node.local !== rootName || node.uri !== rootNamespace)) fail('UNSUPPORTED_FORMAT');
     }
-    node.parentLocal = stack.at(-1)?.local;
-    node.parentUri = stack.at(-1)?.uri;
+    const parent = stack.at(-1), root = stack[0] ?? node;
     stack.push(node);
-    open(node);
+    open(node, parent, root);
   };
   parser.ontext = text;
   parser.oncdata = text;
@@ -104,8 +106,9 @@ async function archive(input) {
 
 function relationships(bytes, base) {
   const result = new Map();
-  xml(bytes, (node) => {
-    if (node.local !== 'Relationship' || node.uri !== REL || node.parentLocal !== 'Relationships') return;
+  xml(bytes, (node, parent, root) => {
+    if (node.local !== 'Relationship' || node.uri !== REL) return;
+    if (parent !== root) fail('INVALID_FILE');
     const a = attrs(node);
     if (a.TargetMode && a.TargetMode !== 'Internal') fail('UNSAFE_WORKBOOK');
     if (!a.Id || !a.Target || !a.Type || result.has(a.Id) || /[\\?#]|^[a-z]+:/i.test(a.Target)) fail('INVALID_FILE');
@@ -172,15 +175,15 @@ function stringText(root, onCharacters) {
 function sharedStrings(bytes) {
   const result = [];
   let current = null, total = 0;
-  xml(bytes, (node) => {
+  xml(bytes, (node, parent, root) => {
     if (current) { current.open(node); return; }
     if (node.uri !== MAIN) fail('INVALID_FILE');
-    if (node.local === 'si' && node.parentLocal === 'sst' && node.parentUri === MAIN) {
+    if (node.local === 'si' && parent === root) {
       current = stringText(node, (length) => {
         total += length;
         if (total > LIMITS.stringChars) fail('RESOURCE_LIMIT');
       });
-    } else if (node.local !== 'sst' || node.parentLocal !== undefined) fail('INVALID_FILE');
+    } else if (node !== root) fail('INVALID_FILE');
   }, (text) => {
     if (current) current.text(text);
     else if (nonempty(text)) fail('INVALID_FILE');
@@ -196,95 +199,107 @@ function sharedStrings(bytes) {
 
 function dateStyles(bytes) {
   const custom = new Map(), result = new Set();
-  let inXfs = false, index = 0;
-  xml(bytes, (node) => {
+  let formats = null, xfs = null, index = 0;
+  xml(bytes, (node, parent, root) => {
     if (node.uri !== MAIN) return;
     const a = attrs(node);
+    if (node.local === 'numFmts') {
+      if (parent !== root || formats) fail('UNSUPPORTED_FORMAT');
+      formats = node;
+    }
     if (node.local === 'numFmt') {
-      if (node.parentLocal !== 'numFmts' || custom.has(a.numFmtId)) fail('UNSUPPORTED_FORMAT');
+      if (!formats || parent !== formats || custom.has(a.numFmtId)) fail('UNSUPPORTED_FORMAT');
       custom.set(a.numFmtId, a.formatCode);
     }
     if (node.local === 'cellXfs') {
-      if (node.parentLocal !== 'styleSheet' || inXfs || index !== 0) fail('UNSUPPORTED_FORMAT');
-      inXfs = true;
+      if (parent !== root || xfs) fail('UNSUPPORTED_FORMAT');
+      xfs = node;
     }
-    if (inXfs && node.local === 'xf') {
-      if (node.parentLocal !== 'cellXfs') fail('UNSUPPORTED_FORMAT');
+    if (node.local === 'xf' && parent === xfs) {
       const id = Number(a.numFmtId);
       const format = (custom.get(a.numFmtId) ?? '').replace(/"[^"]*"|\[[^\]]*\]|\\./g, '').toLowerCase();
       if ((id >= 14 && id <= 22) || (/[yd]/.test(format) && /m/.test(format))) result.add(index);
       index++;
-    }
-  }, () => {}, (name, node) => { if (node.uri === MAIN && name.split(':').at(-1) === 'cellXfs') inXfs = false; }, 'styleSheet');
+    } else if (node.local === 'xf' && parent?.local === 'cellXfs') fail('UNSUPPORTED_FORMAT');
+  }, () => {}, () => {}, 'styleSheet');
   return result;
 }
 
 function sheetRows(bytes, strings, budget) {
   const rows = [];
   let row = null, cell = null, capture = null, inlineText = null, lastRow = 0;
-  let sheetDataSeen = false;
-  xml(bytes, (node) => {
+  let sheetData = null, rowNode = null, cellNode = null;
+  xml(bytes, (node, parent, root) => {
     if (inlineText) { inlineText.open(node); return; }
     if (capture) fail('INVALID_FILE');
     if (node.uri !== MAIN && row) fail('INVALID_FILE');
     if (node.uri !== MAIN) return;
     const a = attrs(node);
     if (node.local === 'sheetData') {
-      if (sheetDataSeen || node.parentLocal !== 'worksheet' || node.parentUri !== MAIN) fail('INVALID_FILE');
-      sheetDataSeen = true;
+      if (sheetData || parent !== root) fail('INVALID_FILE');
+      sheetData = node;
     }
     if (node.local === 'row') {
-      if (node.parentLocal !== 'sheetData' || node.parentUri !== MAIN) fail('INVALID_FILE');
+      if (!sheetData || parent !== sheetData) fail('INVALID_FILE');
       const number = Number(a.r);
       if (!Number.isSafeInteger(number) || number <= lastRow) fail('INVALID_FILE');
       if (rows.length >= LIMITS.rows) fail('RESOURCE_LIMIT');
       lastRow = number;
       if (row || number > 1048576) fail('INVALID_FILE');
       row = { number, cells: new Map() };
+      rowNode = node;
     }
     if (node.local === 'c') {
-      if (node.parentLocal !== 'row' || node.parentUri !== MAIN) fail('INVALID_FILE');
+      if (!rowNode || parent !== rowNode) fail('INVALID_FILE');
       if (cell || !row || !/^[A-Z]{1,3}[1-9]\d{0,6}$/.test(a.r ?? '') || Number(a.r.replace(/^[A-Z]+/, '')) !== row.number) fail('INVALID_FILE');
       const col = a.r.replace(/\d+$/, '');
       if (row.cells.has(col)) fail('INVALID_FILE');
       if (++budget.cells > LIMITS.cells) fail('RESOURCE_LIMIT');
       cell = { ref: a.r, col, type: a.t ?? 'n', style: Number(a.s ?? '0'), value: '', formula: false, values: 0, inlines: 0 };
+      cellNode = node;
       if (!Number.isSafeInteger(cell.style) || cell.style < 0) fail('INVALID_FILE');
     }
     if (node.local === 'is' && cell) {
-      if (node.parentLocal !== 'c' || cell.type !== 'inlineStr' || ++cell.inlines > 1 || cell.values) fail('INVALID_FILE');
+      if (parent !== cellNode || cell.type !== 'inlineStr' || ++cell.inlines > 1 || cell.values) fail('INVALID_FILE');
       inlineText = stringText(node);
       return;
     }
     if (['is', 't', 'r', 'rPr', 'rPh', 'phoneticPr'].includes(node.local)) fail('INVALID_FILE');
     if (cell && node.local === 'v') {
-      if (node.parentLocal !== 'c' || ++cell.values > 1 || cell.inlines || cell.type === 'inlineStr') fail('INVALID_FILE');
+      if (parent !== cellNode || ++cell.values > 1 || cell.inlines || cell.type === 'inlineStr') fail('INVALID_FILE');
       capture = node;
     }
-    if (cell && node.local === 'f') cell.formula = true;
+    if (cell && node.local === 'f') {
+      if (parent !== cellNode) fail('INVALID_FILE');
+      cell.formula = true;
+    }
   }, (text) => {
     if (inlineText) { inlineText.text(text); return; }
     if (capture && cell) {
       cell.value += text;
       if (cell.value.length > LIMITS.text) fail('RESOURCE_LIMIT');
     } else if (cell && !cell.formula && nonempty(text)) fail('INVALID_FILE');
-  }, (name, node) => {
+  }, (_name, node) => {
     if (inlineText) {
       if (inlineText.close(node)) { cell.value = inlineText.value; inlineText = null; }
       return;
     }
     if (node.uri !== MAIN) return;
-    const local = name.split(':').at(-1);
     if (capture === node) capture = null;
-    if (local === 'c' && cell && row) {
+    if (node === cellNode) {
       if (cell.type === 's') {
         if (!/^\d{1,6}$/.test(cell.value) || strings[Number(cell.value)] === undefined) fail('INVALID_FILE');
         cell.value = strings[Number(cell.value)];
       }
+      // Charge every reference, including extra columns and non-transaction sheets,
+      // before duplicating raw/normalized fields or cloning anything to the parent.
+      budget.resolvedCharacters += cell.value.length;
+      if (budget.resolvedCharacters > WECHAT_RESULT_LIMITS.resolvedCharacters) fail('RESOURCE_LIMIT');
       row.cells.set(cell.col, cell);
       cell = null;
+      cellNode = null;
     }
-    if (local === 'row' && row) { rows.push(row); row = null; }
+    if (node === rowNode) { rows.push(row); row = null; rowNode = null; }
   }, 'worksheet');
   return rows;
 }
@@ -398,14 +413,15 @@ export async function parseWechatWorkbook(input, { maxAmountMinor }) {
     files = await archive(input);
     if (!files.names.includes('[Content_Types].xml')) fail('UNSUPPORTED_FORMAT');
     const contentTypes = new Map();
-    xml(await files.read('[Content_Types].xml'), (node) => {
+    xml(await files.read('[Content_Types].xml'), (node, parent, root) => {
       const a = attrs(node);
       if (/macroEnabled|vbaProject|externalLink|oleObject|activeX/i.test(a.ContentType ?? '')) fail('UNSAFE_WORKBOOK');
       if (node.local === 'Override') {
+        if (node.uri !== CONTENT_TYPES || parent !== root) fail('INVALID_FILE');
         if (!a.PartName || !a.ContentType || contentTypes.has(a.PartName)) fail('INVALID_FILE');
         contentTypes.set(a.PartName, a.ContentType);
       }
-    }, () => {}, () => {}, 'Types', 'http://schemas.openxmlformats.org/package/2006/content-types');
+    }, () => {}, () => {}, 'Types', CONTENT_TYPES);
     // Validate every relationship part, including parts the adapter never follows.
     for (const name of files.names.filter((n) => n.endsWith('.rels'))) {
       const base = name === '_rels/.rels' ? '' : name.replace(/(^|\/)_rels\//, '$1').replace(/\.rels$/, '');
@@ -419,19 +435,22 @@ export async function parseWechatWorkbook(input, { maxAmountMinor }) {
     const relsPath = posix.join(posix.dirname(workbookPath), '_rels', posix.basename(workbookPath) + '.rels');
     const rels = relationships(await files.read(relsPath), workbookPath);
     const sheets = [];
-    let date1904 = false, workbookRoot = false, workbookPropertiesSeen = false;
-    xml(await files.read(workbookPath), (node) => {
-      if (node.local === 'workbook' && node.uri === MAIN) workbookRoot = true;
+    let date1904 = false, workbookPropertiesSeen = false, sheetsNode = null;
+    xml(await files.read(workbookPath), (node, parent, root) => {
       if (node.uri !== MAIN) return;
       const a = attrs(node);
       if (node.local === 'workbookPr') {
-        if (workbookPropertiesSeen || node.parentLocal !== 'workbook') fail('UNSUPPORTED_FORMAT');
+        if (workbookPropertiesSeen || parent !== root) fail('UNSUPPORTED_FORMAT');
         workbookPropertiesSeen = true;
-        if (a.date1904 && !['0', '1', 'true', 'false'].includes(a.date1904)) fail('UNSUPPORTED_FORMAT');
+        if (Object.hasOwn(a, 'date1904') && !['0', '1', 'true', 'false'].includes(a.date1904)) fail('UNSUPPORTED_FORMAT');
         date1904 = ['1', 'true'].includes(a.date1904);
       }
+      if (node.local === 'sheets') {
+        if (sheetsNode || parent !== root) fail('UNSUPPORTED_FORMAT');
+        sheetsNode = node;
+      }
       if (node.local === 'sheet') {
-        if (node.parentLocal !== 'sheets') fail('UNSUPPORTED_FORMAT');
+        if (!sheetsNode || parent !== sheetsNode) fail('UNSUPPORTED_FORMAT');
         if (sheets.length >= LIMITS.sheets) fail('RESOURCE_LIMIT');
         const id = Object.values(node.attributes).find((v) => v.local === 'id' && v.uri === DOC_REL)?.value;
         const rel = rels.get(id);
@@ -439,7 +458,7 @@ export async function parseWechatWorkbook(input, { maxAmountMinor }) {
         sheets.push({ name: a.name, path: rel.path });
       }
     }, () => {}, () => {}, 'workbook');
-    if (!workbookRoot || !sheets.length) fail('UNSUPPORTED_FORMAT');
+    if (!sheets.length) fail('UNSUPPORTED_FORMAT');
     const singletonPart = (type) => {
       const parts = [...rels.values()].filter((r) => r.type === `${DOC_REL}/${type}`);
       if (parts.length > 1) fail('UNSUPPORTED_FORMAT');
@@ -449,7 +468,7 @@ export async function parseWechatWorkbook(input, { maxAmountMinor }) {
     const stylesPart = singletonPart('styles');
     const strings = stringPart ? sharedStrings(await files.read(stringPart.path)) : [];
     const styles = stylesPart ? dateStyles(await files.read(stylesPart.path)) : new Set();
-    const candidates = [], budget = { cells: 0 };
+    const candidates = [], budget = { cells: 0, resolvedCharacters: 0 };
     for (const sheet of sheets) {
       const rows = sheetRows(await files.read(sheet.path), strings, budget);
       for (const row of rows) {
@@ -474,9 +493,13 @@ export async function parseWechatWorkbook(input, { maxAmountMinor }) {
     const data = table.rows.filter((r) => r.number > table.headerRow && [...r.cells.values()].some((c) => nonempty(c.value) || c.formula));
     if (data.length > 10000) fail('RESOURCE_LIMIT');
     const rows = data.map((r) => normalizeRow(r, table, styles, date1904, BigInt(maxAmountMinor)));
-    return { format: 'wechat-detail-v1', table: { sheet: table.sheet, headerRow: table.headerRow }, rows,
+    const result = { format: 'wechat-detail-v1', table: { sheet: table.sheet, headerRow: table.headerRow }, rows,
       summary: { total: rows.length, ready: rows.filter((r) => r.kind === 'ready').length,
         needsConfirmation: rows.filter((r) => r.kind === 'needs_confirmation').length, invalid: rows.filter((r) => r.kind === 'invalid').length } };
+    // Mirror the worker's message envelope. The reference budget bounds this
+    // allocation; the byte budget also covers duplicated fields and object keys.
+    if (serialize({ result }).byteLength > WECHAT_RESULT_LIMITS.resultBytes) fail('RESOURCE_LIMIT');
+    return result;
   } catch (error) {
     if (['INVALID_FILE', 'UNSUPPORTED_FORMAT', 'AMBIGUOUS_TABLE', 'UNSAFE_WORKBOOK', 'RESOURCE_LIMIT'].includes(error?.code)) throw error;
     fail('INVALID_FILE');
