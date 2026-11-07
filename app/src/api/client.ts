@@ -44,6 +44,7 @@ export interface ApiClientOptions {
 export interface RequestOptions {
   headers?: Record<string, string>;
   signal?: AbortSignal;
+  rawBody?: Blob;
 }
 
 // 写方法的请求体直传第二参，其余选项走 options。
@@ -80,6 +81,10 @@ export class ApiClient {
 
   put<T>(path: string, body?: unknown, options: WriteOptions = {}): Promise<T> {
     return this.request<T>('PUT', path, { ...options, body });
+  }
+
+  putImage<T>(path: string, image: Blob, options: RequestOptions): Promise<T> {
+    return this.request<T>('PUT', path, { ...options, rawBody: image });
   }
 
   patch<T>(
@@ -153,7 +158,7 @@ export class ApiClient {
       if (token) {
         headers.set('Authorization', `Bearer ${token}`);
       }
-      let body: string | undefined;
+      let body: string | Blob | undefined = options.rawBody;
       if (options.body !== undefined) {
         try {
           body = JSON.stringify(options.body);

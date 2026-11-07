@@ -1,0 +1,64 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError } from '../../api/client';
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.code === 'HTTP_ERROR' && error.status === 409) { return '资料版本已改变，请重新读取后编辑'; }
+    if (error.status === 503) { return '服务暂时不可用，请稍后重试'; }
+    const messages: Record<string, string> = {
+      AUTHENTICATION_FAILED: '身份验证失败，请检查账号和密码',
+      RATE_LIMITED: '操作过于频繁，请稍后再试',
+      SERVICE_UNAVAILABLE: '服务暂时不可用，请稍后重试',
+      REGISTRATION_UNAVAILABLE: '无法完成注册，请检查信息或尝试登录',
+      VALIDATION_ERROR: '填写的信息未通过校验，请检查后重试',
+      CHALLENGE_INVALID: '验证码或重置链接无效或已过期，请重新获取',
+      VERSION_CONFLICT: '资料已发生变化，请重新读取后编辑',
+      IDEMPOTENCY_CONFLICT: '操作内容发生变化，请确认后重新操作',
+      REQUEST_IN_PROGRESS: '原操作仍在处理中，请稍后确认',
+      NETWORK_ERROR: '网络中断，操作结果尚未确认，请重试原操作',
+      TIMEOUT: '等待超时，操作结果尚未确认，请重试原操作',
+      NOT_FOUND: '暂时无法确认原操作结果，请通过登录或找回恢复账户使用',
+    };
+    return messages[error.code] ?? '操作未完成，请检查信息或稍后重试';
+  }
+  return error instanceof Error ? error.message : '操作未完成，请稍后重试';
+}
+export function useAction() {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [failed, setFailed] = useState(false);
+  const locked = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const run = useCallback(async (action: () => Promise<string | void>) => {
+    if (locked.current) {
+      return;
+    }
+    locked.current = true;
+    setBusy(true);
+    setMessage('');
+    setFailed(false);
+    try {
+      const text = await action();
+      if (mounted.current && text) {
+        setMessage(text);
+      }
+    } catch (error) {
+      if (mounted.current) {
+        setMessage(errorMessage(error));
+        setFailed(true);
+      }
+    } finally {
+      locked.current = false;
+      if (mounted.current) {
+        setBusy(false);
+      }
+    }
+  }, []);
+  return { busy, message, failed, run, setMessage, setFailed };
+}

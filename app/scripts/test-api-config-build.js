@@ -11,7 +11,7 @@ const outputDir = fs.mkdtempSync(
   path.join(os.tmpdir(), 'campus-ledger-config-'),
 );
 
-function build(baseUrl, name) {
+function build(baseUrl, name, resetLinkUrl) {
   const bundlePath = path.join(outputDir, `${name}.bundle`);
   execFileSync(
     process.execPath,
@@ -33,7 +33,12 @@ function build(baseUrl, name) {
     ],
     {
       cwd: appRoot,
-      env: { ...process.env, API_BASE_URL: baseUrl, NODE_ENV: 'production' },
+      env: {
+        ...process.env,
+        API_BASE_URL: baseUrl,
+        AUTH_RESET_LINK_URL: resetLinkUrl,
+        NODE_ENV: 'production',
+      },
       stdio: 'pipe',
       timeout: 120000,
     },
@@ -49,11 +54,23 @@ function build(baseUrl, name) {
 try {
   const first = 'https://build-first.example.com';
   const second = 'https://build-second.example.com';
-  assert.equal(build(first, 'first').baseUrl, first);
-  const result = build(second, 'second');
+  const firstResult = build(first, 'first', 'https://first.example.com/reset');
+  assert.equal(firstResult.baseUrl, first);
+  assert.equal(firstResult.resetLinkUrl, 'https://first.example.com/reset');
+  const result = build(
+    second,
+    'second',
+    'https://second.example.com/password/reset',
+  );
   assert.equal(result.baseUrl, second);
   assert.equal(result.production, true);
-  console.log('API 地址连续两次生产 bundle 验证通过（复用 Metro 缓存）');
+  assert.equal(
+    result.resetLinkUrl,
+    'https://second.example.com/password/reset',
+  );
+  console.log(
+    'API 与重置链接配置连续两次生产 bundle 验证通过（复用 Metro 缓存）',
+  );
 } finally {
   assert.equal(
     path.dirname(path.resolve(outputDir)),

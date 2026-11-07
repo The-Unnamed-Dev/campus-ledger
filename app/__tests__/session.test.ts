@@ -1,0 +1,323 @@
+import { SessionManager } from '../src/auth/session';
+import { changePassword } from '../src/auth/passwordChange';
+import { emptyVault, SecureStore, Vault } from '../src/auth/storage';
+
+const oldToken = 'a'.repeat(43),
+  newToken = 'b'.repeat(43);
+const expiresAt = new Date(Date.now() + 86400000).toISOString();
+const credentials = { token: oldToken, expiresAt };
+function response(status: number, data: unknown) {
+  return {
+    status,
+    ok: status < 300,
+    json: async () =>
+      status < 300 ? { data } : { error: { code: data, message: 'safe' } },
+    text: async () =>
+      JSON.stringify({ error: { code: data, message: 'safe' } }),
+  };
+}
+function setup(value: Vault = emptyVault()) {
+  let stored = value;
+  const store: SecureStore = {
+    read: jest.fn(async () => stored),
+    write: jest.fn(async next => {
+      stored = next;
+    }),
+  };
+  const http = jest.fn(async (url: string) => {
+    if (url.endsWith('/auth/login')) {
+      return response(200, { token: newToken, expiresAt });
+    }
+    if (url.endsWith('/auth/logout')) {
+      return response(200, { loggedOut: true });
+    }
+    return response(200, { userId: 'user-a' });
+  });
+  const manager = new SessionManager(
+    'https://api.example.com',
+    store,
+    http as unknown as typeof fetch,
+  );
+  return { manager, http, store, stored: () => stored };
+}
+test('空安全存储进入未登录态，禁止业务请求', async () => {
+  const { manager, http } = setup();
+  await manager.restore();
+  expect(manager.snapshot().status).toBe('guest');
+  expect(http).not.toHaveBeenCalled();
+  expect(() => manager.scope()).toThrow('请先确认登录状态');
+});
+test('冷启动先只读确认，再开放业务请求', async () => {
+  const { manager, http } = setup({ ...emptyVault(), active: credentials });
+  expect(() => manager.scope()).toThrow();
+  await manager.restore();
+  expect(http.mock.calls[0][0]).toBe('https://api.example.com/auth/me');
+  expect(manager.snapshot().status).toBe('authenticated');
+  expect(manager.scope().token).toBe(oldToken);
+});
+test('过期凭据被清除，不能恢复', async () => {
+  const { manager, http, stored } = setup({
+    ...emptyVault(),
+    active: { ...credentials, expiresAt: '2020-01-01' },
+  });
+  await manager.restore();
+  expect(manager.snapshot().status).toBe('guest');
+  expect(stored().active).toBeUndefined();
+  expect(http).not.toHaveBeenCalled();
+});
+test('安全存储读取失败保持阻断，不回落明文', async () => {
+  const { manager, store, http } = setup();
+  (store.read as jest.Mock).mockRejectedValue(new Error('key invalid'));
+  await manager.restore();
+  expect(manager.snapshot().status).toBe('blocked');
+  expect(http).not.toHaveBeenCalled();
+  expect(() => manager.scope()).toThrow();
+});
+test('用户确认本机退出后可清除失效密钥材料，并说明远程撤销未知', async () => {
+  const { manager, store } = setup();
+  const reset = jest.fn(async () => undefined);
+  store.reset = reset;
+  (store.read as jest.Mock).mockRejectedValueOnce(new Error('invalid key'));
+  await manager.restore();
+  await manager.logout();
+  expect(reset).toHaveBeenCalledTimes(1);
+  expect(manager.snapshot().status).toBe('guest');
+  expect(manager.snapshot().notice).toContain('撤销尚未确认');
+});
+test('冷启动503保留有效凭据但阻止写请求，恢复后可重试', async () => {
+  const { manager, http, stored } = setup({
+    ...emptyVault(),
+    active: credentials,
+  });
+  http.mockResolvedValueOnce(response(503, 'SERVICE_UNAVAILABLE'));
+  await manager.restore();
+  expect(manager.snapshot().status).toBe('blocked');
+  expect(stored().active).toEqual(credentials);
+  expect(() => manager.scope()).toThrow();
+  await manager.restore();
+  expect(manager.snapshot().status).toBe('authenticated');
+});
+test('登录保存失败会尝试撤销签发会话，不进入已登录态', async () => {
+  const { manager, store, http } = setup();
+  await manager.restore();
+  (store.write as jest.Mock).mockRejectedValueOnce(new Error('disk'));
+  await expect(
+    manager.login({ account: 'student', password: 'password' }, 'key'),
+  ).rejects.toThrow('安全会话保存失败');
+  expect(manager.snapshot().status).not.toBe('authenticated');
+  expect(http.mock.calls.some(([url]) => url.endsWith('/auth/logout'))).toBe(
+    true,
+  );
+});
+test('登出立即停用旧请求，远程撤销失败只保留安全撤销凭据', async () => {
+  const { manager, http, stored } = setup({
+    ...emptyVault(),
+    active: credentials,
+  });
+  await manager.restore();
+  const scope = manager.scope();
+  http.mockResolvedValueOnce(response(503, 'SERVICE_UNAVAILABLE'));
+  const task = manager.logout();
+  expect(scope.current()).toBe(false);
+  expect(scope.signal.aborted).toBe(true);
+  expect(() => manager.scope()).toThrow();
+  await task;
+  expect(stored().active).toBeUndefined();
+  expect(stored().revocations).toEqual([credentials]);
+  expect(manager.snapshot().notice).toContain('尚未确认');
+  await manager.revokePending();
+  expect(stored().revocations).toEqual([]);
+});
+test('登出清理失败阻断后续登录，重试可恢复', async () => {
+  const { manager, store } = setup({ ...emptyVault(), active: credentials });
+  await manager.restore();
+  (store.write as jest.Mock).mockRejectedValueOnce(new Error('disk'));
+  await manager.logout();
+  expect(manager.snapshot().status).toBe('blocked');
+  await manager.logout();
+  expect(manager.snapshot().status).toBe('guest');
+});
+
+test('登出保存失败后重新确认也不能恢复持久化的旧会话', async () => {
+  const { manager, store, stored } = setup({
+    ...emptyVault(),
+    active: credentials,
+  });
+  await manager.restore();
+  (store.write as jest.Mock).mockRejectedValueOnce(new Error('disk'));
+  await manager.logout();
+  expect(stored().active).toEqual(credentials);
+  await manager.restore();
+  expect(manager.snapshot().status).toBe('guest');
+  expect(stored().active).toBeUndefined();
+});
+
+test('全部安全写入失败时仍尝试撤销新签发会话', async () => {
+  const { manager, store, http } = setup();
+  await manager.restore();
+  (store.write as jest.Mock).mockRejectedValue(new Error('key invalid'));
+  await expect(
+    manager.login({ account: 'student', password: 'password' }, 'key'),
+  ).rejects.toThrow();
+  expect(manager.snapshot().status).toBe('blocked');
+  expect(http.mock.calls.some(([url]) => url.endsWith('/auth/logout'))).toBe(
+    true,
+  );
+});
+test('旧会话迟到401不会清除后来登录的新会话', async () => {
+  const { manager, http, stored } = setup({
+    ...emptyVault(),
+    active: credentials,
+  });
+  await manager.restore();
+  const old = manager.scope();
+  let finish!: (value: ReturnType<typeof response>) => void;
+  http.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        finish = resolve;
+      }),
+  );
+  const pending = old.client.get('/late').catch(error => error);
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await manager.logout();
+  await manager.login({ account: 'student', password: 'password' }, 'same-key');
+  finish(response(401, 'AUTHENTICATION_FAILED'));
+  await pending;
+  expect(manager.snapshot().status).toBe('authenticated');
+  expect(stored().active?.token).toBe(newToken);
+  expect(old.current()).toBe(false);
+});
+test('当前会话401清除活动凭据，503不会清除', async () => {
+  const { manager, http, stored } = setup({
+    ...emptyVault(),
+    active: credentials,
+  });
+  await manager.restore();
+  http.mockResolvedValueOnce(response(503, 'SERVICE_UNAVAILABLE'));
+  await expect(manager.scope().client.get('/failed')).rejects.toMatchObject({
+    status: 503,
+  });
+  expect(manager.snapshot().status).toBe('authenticated');
+  http.mockResolvedValueOnce(response(401, 'AUTHENTICATION_FAILED'));
+  await expect(manager.scope().client.get('/expired')).rejects.toMatchObject({
+    status: 401,
+  });
+  expect(manager.snapshot().status).toBe('guest');
+  expect(stored().active).toBeUndefined();
+});
+test('改密未知状态按账号隔离并跨冷启动保留，不保存密码', async () => {
+  const { manager, store, stored } = setup();
+  await manager.restore();
+  await manager.rememberChange('student', 'k'.repeat(32));
+  const restarted = new SessionManager('https://api.example.com', store);
+  await restarted.restore();
+  expect(restarted.changeReceipt('student')).toBe('k'.repeat(32));
+  expect(restarted.changeReceipt('other')).toBeUndefined();
+  expect(Object.keys(stored().changes[0]).sort()).toEqual(['account', 'key']);
+});
+test('迟到的安全存储读取不能复活已退出的会话', async () => {
+  const { manager, store } = setup();
+  let finish!: (value: Vault) => void;
+  (store.read as jest.Mock).mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        finish = resolve;
+      }),
+  );
+  const restoring = manager.restore();
+  await Promise.resolve();
+  await Promise.resolve();
+  await manager.logout();
+  finish({ ...emptyVault(), active: credentials });
+  await restoring;
+  expect(manager.snapshot().status).toBe('guest');
+  expect(() => manager.scope()).toThrow();
+});
+
+test('改密参数拒绝清理待确认状态，503保留待确认身份', async () => {
+  const { manager, http } = setup({ ...emptyVault(), active: credentials });
+  await manager.restore();
+  http.mockResolvedValueOnce(response(400, 'VALIDATION_ERROR'));
+  await expect(
+    changePassword(
+      manager,
+      'student',
+      { oldPassword: 'oldpass', newPassword: 'newpass' },
+      'first',
+    ),
+  ).rejects.toMatchObject({ status: 400 });
+  expect(manager.changeReceipt('student')).toBeUndefined();
+  http.mockResolvedValueOnce(response(503, 'SERVICE_UNAVAILABLE'));
+  await expect(
+    changePassword(
+      manager,
+      'student',
+      { oldPassword: 'oldpass', newPassword: 'newpass' },
+      'second',
+    ),
+  ).rejects.toMatchObject({ status: 503 });
+  expect(manager.changeReceipt('student')).toBe('second');
+});
+test('改密成功后回执清理失败也退出已撤销会话', async () => {
+  const { manager, store } = setup({ ...emptyVault(), active: credentials });
+  await manager.restore();
+  const original = (store.write as jest.Mock).getMockImplementation()!;
+  (store.write as jest.Mock)
+    .mockImplementationOnce(original)
+    .mockRejectedValueOnce(new Error('disk'));
+  await expect(
+    changePassword(
+      manager,
+      'student',
+      { oldPassword: 'oldpass', newPassword: 'newpass' },
+      'key',
+    ),
+  ).rejects.toThrow('安全会话保存失败');
+  expect(manager.snapshot().status).toBe('guest');
+  expect(() => manager.scope()).toThrow();
+});
+test('清理迟到的改密回执不删除较新的请求身份', async () => {
+  const { manager } = setup();
+  await manager.restore();
+  await manager.rememberChange('student', 'new');
+  await manager.clearChange('student', 'old');
+  expect(manager.changeReceipt('student')).toBe('new');
+});
+test('退出期间迟到的持久化保存不能复活旧会话或丢失撤销待办', async () => {
+  const { manager, store, http, stored } = setup({
+    ...emptyVault(),
+    active: credentials,
+  });
+  await manager.restore();
+  const write = (store.write as jest.Mock).getMockImplementation()!;
+  let release!: () => void;
+  (store.write as jest.Mock).mockImplementationOnce(async value => {
+    await new Promise<void>(resolve => {
+      release = resolve;
+    });
+    await write(value);
+  });
+  const metadata = manager.rememberChange('student', 'k'.repeat(32));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  const logout = manager.logout();
+  release();
+  await metadata;
+  await logout;
+  expect(stored().active).toBeUndefined();
+  expect(stored().changes[0].account).toBe('student');
+  expect(http.mock.calls.some(([url]) => url.endsWith('/auth/logout'))).toBe(
+    true,
+  );
+  const restarted = new SessionManager(
+    'https://api.example.com',
+    store,
+    http as unknown as typeof fetch,
+  );
+  await restarted.restore();
+  expect(restarted.snapshot().status).toBe('guest');
+});
