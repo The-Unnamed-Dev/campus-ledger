@@ -5,7 +5,7 @@ import { AuthProblem } from './auth-error.js';
 
 export type AuthTransaction = Prisma.TransactionClient;
 export class AuthDatabaseFailure extends AuthProblem {
-  constructor(readonly duplicate: boolean) { super('SERVICE_UNAVAILABLE'); }
+  constructor(readonly duplicate: boolean, readonly recoverableStorage = false) { super('SERVICE_UNAVAILABLE'); }
 }
 
 @Injectable()
@@ -28,7 +28,7 @@ export class AuthStore {
       const diagnostic = meta?.driverAdapterError?.cause?.originalCode ?? meta?.code;
       const driverCode = typeof diagnostic === 'string' && /^[A-Z0-9_]{1,32}$/.test(diagnostic) ? diagnostic : 'UNKNOWN';
       this.logger.warn(`认证事务未确认（code=${safe}, driver=${driverCode}），使用原请求核对结果`);
-      throw new AuthDatabaseFailure(code === 'P2002');
+      throw new AuthDatabaseFailure(code === 'P2002', safe !== 'UNKNOWN');
     }
   }
 }

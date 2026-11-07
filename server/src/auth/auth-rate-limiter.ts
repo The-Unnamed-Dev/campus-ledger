@@ -26,24 +26,55 @@ export class AuthRateLimiter {
     return this.lockSubject(tx, 'target', [type, contact]);
   }
 
+  async lockResetActivation(tx: AuthTransaction, type: string, contact: string): Promise<string[]> {
+    return this.lockSubject(tx, 'reset_activation', [type, contact]);
+  }
+
   async lockAccount(tx: AuthTransaction, account: string): Promise<string[]> {
     return this.lockSubject(tx, 'account', [account]);
   }
 
   async reserveLogin(tx: AuthTransaction, buckets: string[], now: Date, requestId: string): Promise<string> {
+    return this.reservePassword(tx, buckets, now, requestId, 'login_fail');
+  }
+
+  async reserveChange(tx: AuthTransaction, buckets: string[], now: Date, requestId: string): Promise<string> {
+    const existing = await tx.authRateEvent.findUnique({ where: { id: requestId } });
+    if (existing && (existing.kind !== 'change_pending' || !buckets.includes(existing.bucketId))) throw unavailable();
+    const events = await tx.authRateEvent.findMany({ where: { bucketId: { in: buckets }, OR: [
+      { kind: 'change_fail', createdAt: { gt: new Date(now.getTime() - 900000) } },
+      { kind: 'change_pending', id: { not: requestId }, createdAt: { gt: new Date(now.getTime() - 30000) } },
+    ] }, orderBy: { createdAt: 'asc' }, take: 5 });
+    if (events.length >= 5) {
+      const firstExpiry = Math.min(...events.map((event) => event.createdAt.getTime() +
+        (event.kind === 'change_pending' ? 30000 : 900000)));
+      throw new AuthProblem('RATE_LIMITED', Math.max(1, Math.ceil((firstExpiry - now.getTime()) / 1000)));
+    }
+    if (existing) {
+      // A lease takeover renews the in-flight reservation; it is not a failed-password event.
+      await tx.authRateEvent.update({ where: { id: requestId }, data: { createdAt: now } });
+    } else {
+      const bucket = await tx.authRateBucket.findFirstOrThrow({ where: { id: { in: buckets }, keyId: this.keys.config.activeKeyId } });
+      await tx.authRateEvent.create({ data: { id: requestId, bucketId: bucket.id, kind: 'change_pending', createdAt: now } });
+    }
+    return requestId;
+  }
+
+  private async reservePassword(tx: AuthTransaction, buckets: string[], now: Date, requestId: string,
+    kind: 'login_fail' | 'change_fail'): Promise<string> {
     // A pending request owns one reservation across lease takeovers, including unknown commit outcomes.
     const existing = await tx.authRateEvent.findUnique({ where: { id: requestId } });
     if (existing) {
-      if (existing.kind !== 'login_fail' || !buckets.includes(existing.bucketId)) throw unavailable();
+      if (existing.kind !== kind || !buckets.includes(existing.bucketId)) throw unavailable();
       if (existing.createdAt.getTime() + 900000 > now.getTime()) return existing.id;
       await tx.authRateEvent.delete({ where: { id: requestId } });
     }
-    const events = await tx.authRateEvent.findMany({ where: { bucketId: { in: buckets }, kind: 'login_fail',
+    const events = await tx.authRateEvent.findMany({ where: { bucketId: { in: buckets }, kind,
       createdAt: { gt: new Date(now.getTime() - 900000) } }, orderBy: { createdAt: 'asc' }, take: 5 });
     if (events.length >= 5) throw new AuthProblem('RATE_LIMITED', Math.max(1,
       Math.ceil((events[0]!.createdAt.getTime() + 900000 - now.getTime()) / 1000)));
     const bucket = await tx.authRateBucket.findFirstOrThrow({ where: { id: { in: buckets }, keyId: this.keys.config.activeKeyId } });
-    await tx.authRateEvent.create({ data: { id: requestId, bucketId: bucket.id, kind: 'login_fail', createdAt: now } });
+    await tx.authRateEvent.create({ data: { id: requestId, bucketId: bucket.id, kind, createdAt: now } });
     return requestId;
   }
 

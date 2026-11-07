@@ -7,6 +7,8 @@ export interface VerificationMessage {
   contactType: ContactKind;
   contact: string;
   code: string;
+  resetLink?: string;
+  securityNotice?: boolean;
 }
 export interface AuthDelivery {
   deliver(message: VerificationMessage, signal: AbortSignal): Promise<void>;
@@ -18,7 +20,7 @@ export class TestInbox implements AuthDelivery {
   async deliver(message: VerificationMessage, signal: AbortSignal): Promise<void> {
     for (const [id, entry] of this.messages) if (entry.expires <= Date.now()) this.messages.delete(id);
     if (signal.aborted || this.messages.size >= 1024) throw new AuthProblem('SERVICE_UNAVAILABLE');
-    this.messages.set(message.challengeId, { message: { ...message }, expires: Date.now() + 300000 });
+    this.messages.set(message.challengeId, { message: { ...message }, expires: Date.now() + (message.resetLink ? 900000 : 300000) });
   }
   take(challengeId: string): VerificationMessage | undefined {
     const message = this.messages.get(challengeId);

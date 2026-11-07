@@ -1,6 +1,8 @@
 import { HttpException } from '@nestjs/common';
 
 export const AUTH_PROBLEMS = {
+  VALIDATION_ERROR: [400, '请求参数校验失败'],
+  NOT_FOUND: [404, '请求的资源不存在'],
   AUTHENTICATION_FAILED: [401, '身份验证失败'],
   CHALLENGE_INVALID: [400, '验证信息无效或已失效，请重新获取'],
   IDEMPOTENCY_CONFLICT: [409, '请求标识与原操作不一致'],
@@ -13,9 +15,9 @@ export const AUTH_PROBLEMS = {
 export type AuthProblemCode = keyof typeof AUTH_PROBLEMS;
 
 export class AuthProblem extends HttpException {
-  constructor(readonly code: AuthProblemCode, readonly retryAfterSeconds?: number) {
+  constructor(readonly code: AuthProblemCode, readonly retryAfterSeconds?: number, validationField: 'password' | 'newPassword' = 'password') {
     const [status, message] = AUTH_PROBLEMS[code];
-    super({ code, message, ...(retryAfterSeconds === undefined ? {} : {
+    super({ code, message, ...(code === 'VALIDATION_ERROR' ? { details: [{ path: validationField, constraints: ['passwordPolicy'] }] } : {}), ...(retryAfterSeconds === undefined ? {} : {
       details: { retryAfterSeconds },
     }) }, status);
   }
