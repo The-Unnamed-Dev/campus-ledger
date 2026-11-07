@@ -33,6 +33,16 @@ describe('认证数据库失败语义', () => {
     expect(JSON.stringify(log.mock.calls)).not.toContain('private-sql-marker');
     expect(JSON.stringify(log.mock.calls)).not.toContain('private-parameter-marker');
   });
+
+  it('只将带 Prisma 错误码的存储故障标为可执行受控恢复，未知异常保留 503', async () => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    const transaction = jest.fn<() => Promise<never>>();
+    const store = new AuthStore({ $transaction: transaction } as unknown as PrismaService);
+    transaction.mockRejectedValueOnce(Object.assign(new Error('synthetic storage failure'), { code: 'P2010' }));
+    await expect(store.transaction(async () => {})).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', recoverableStorage: true });
+    transaction.mockRejectedValueOnce(new Error('synthetic programming failure'));
+    await expect(store.transaction(async () => {})).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', recoverableStorage: false });
+  });
 });
 
 function rateFixture() {

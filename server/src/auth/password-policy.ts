@@ -15,5 +15,5 @@ export function validPassword(value: unknown, account?: string): boolean {
   const count = Array.from(value).length;
   if (count < 6 || count > 128) return false;
   const folded = value.toLowerCase();
-  return !COMMON_PASSWORDS.has(folded) && folded !== account && folded !== `${account}123`;
+  return !COMMON_PASSWORDS.has(folded) && (account === undefined || (folded !== account && folded !== `${account}123`));
 }
