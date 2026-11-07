@@ -22,6 +22,25 @@ const fail = (code) => { throw Object.assign(new Error(code), { code }); };
 const nonempty = (value) => value.trim() !== '';
 const optional = (value) => !value || value.trim() === '/' || !nonempty(value) ? null : value.trim().normalize('NFC');
 
+function uint32(value, fallback, code = 'UNSUPPORTED_FORMAT') {
+  if (value === undefined) {
+    if (fallback !== undefined) return fallback;
+    fail(code);
+  }
+  const token = value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+  if (!/^[0-9]+$/.test(token)) fail(code);
+  const number = Number(token);
+  if (!Number.isInteger(number) || number > 4294967295) fail(code);
+  return number;
+}
+
+// Decode one ST_Xstring value once. Replacement text is never scanned again.
+function xstring(value) {
+  const decoded = value.replace(/_x([0-9a-fA-F]{4})_/g, (_match, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+  if (!decoded.isWellFormed()) fail('INVALID_FILE');
+  return decoded;
+}
+
 function xml(buffer, open, text, close, rootName, rootNamespace = MAIN) {
   let source;
   try { source = new TextDecoder('utf-8', { fatal: true }).decode(buffer); }
@@ -155,18 +174,23 @@ function stringText(root, onCharacters) {
       stack.push({ node });
     },
     text(text) {
-      if (stack.at(-1).node.local !== 't') {
+      const current = stack.at(-1);
+      if (current.node.local !== 't') {
         if (nonempty(text)) fail('INVALID_FILE');
         return;
       }
       characters += text.length;
       if (characters > LIMITS.text) fail('RESOURCE_LIMIT');
       onCharacters?.(text.length);
-      if (stack.at(-2).node.local !== 'rPh') value += text;
+      current.text = (current.text ?? '') + text;
     },
     close(node) {
       const current = stack.pop();
       if (current.node !== node || (['r', 'rPh'].includes(node.local) && !current.texts)) fail('INVALID_FILE');
+      if (node.local === 't') {
+        const decoded = xstring(current.text ?? '');
+        if (stack.at(-1).node.local !== 'rPh') value += decoded;
+      }
       return stack.length === 0;
     },
   };
@@ -198,8 +222,8 @@ function sharedStrings(bytes) {
 }
 
 function dateStyles(bytes) {
-  const custom = new Map(), result = new Set();
-  let formats = null, xfs = null, index = 0;
+  const custom = new Map(), dates = new Set(), cells = [], bases = [];
+  let formats = null, xfs = null, baseXfs = null;
   xml(bytes, (node, parent, root) => {
     if (node.uri !== MAIN) return;
     const a = attrs(node);
@@ -208,24 +232,44 @@ function dateStyles(bytes) {
       formats = node;
     }
     if (node.local === 'numFmt') {
-      if (!formats || parent !== formats || custom.has(a.numFmtId)) fail('UNSUPPORTED_FORMAT');
-      custom.set(a.numFmtId, a.formatCode);
+      const id = uint32(a.numFmtId);
+      if (!formats || parent !== formats || id < 164 || custom.has(id) || a.formatCode === undefined) fail('UNSUPPORTED_FORMAT');
+      custom.set(id, a.formatCode);
     }
     if (node.local === 'cellXfs') {
       if (parent !== root || xfs) fail('UNSUPPORTED_FORMAT');
       xfs = node;
     }
-    if (node.local === 'xf' && parent === xfs) {
-      const id = Number(a.numFmtId);
-      const format = (custom.get(a.numFmtId) ?? '').replace(/"[^"]*"|\[[^\]]*\]|\\./g, '').toLowerCase();
-      if ((id >= 14 && id <= 22) || (/[yd]/.test(format) && /m/.test(format))) result.add(index);
-      index++;
-    } else if (node.local === 'xf' && parent?.local === 'cellXfs') fail('UNSUPPORTED_FORMAT');
+    if (node.local === 'cellStyleXfs') {
+      if (parent !== root || baseXfs) fail('UNSUPPORTED_FORMAT');
+      baseXfs = node;
+    }
+    if (node.local === 'xf' && (parent === xfs || parent === baseXfs)) {
+      const id = uint32(a.numFmtId, 0);
+      const base = a.xfId === undefined ? null : uint32(a.xfId);
+      if (parent === baseXfs && base !== null) fail('UNSUPPORTED_FORMAT');
+      if (a.applyNumberFormat !== undefined && !['0', '1', 'true', 'false'].includes(a.applyNumberFormat)) fail('UNSUPPORTED_FORMAT');
+      (parent === xfs ? cells : bases).push({ id, base });
+    } else if (node.local === 'xf' && ['cellXfs', 'cellStyleXfs'].includes(parent?.local)) fail('UNSUPPORTED_FORMAT');
   }, () => {}, () => {}, 'styleSheet');
-  return result;
+  if ((xfs && !cells.length) || (baseXfs && !bases.length)) fail('UNSUPPORTED_FORMAT');
+  for (const { id, base } of [...cells, ...bases]) {
+    if ((id >= 164 && !custom.has(id)) || (base !== null && base >= bases.length)) fail('UNSUPPORTED_FORMAT');
+  }
+  cells.forEach(({ id }, index) => {
+    // Read the cell XF's current number format, as Office does. Missing IDs are
+    // General (0); a parent style never supplies an inferred date format.
+    const format = (custom.get(id) ?? '').replace(/"[^"]*"|\\.|_.|\*./g, '').toLowerCase();
+    const calendarTokens = format.replace(/am\/pm|a\/p/g, '');
+    const calendarFormat = /^[ymdhs /.:-]+$/.test(calendarTokens)
+      && !/y{5}|m{6}|d{5}|h{3}|s{3}/.test(calendarTokens)
+      && /[yd]/.test(calendarTokens) && /m/.test(calendarTokens);
+    if ((id >= 14 && id <= 22) || calendarFormat) dates.add(index);
+  });
+  return { dates, count: cells.length || 1 };
 }
 
-function sheetRows(bytes, strings, budget) {
+function sheetRows(bytes, strings, styles, budget) {
   const rows = [];
   let row = null, cell = null, capture = null, inlineText = null, lastRow = 0;
   let sheetData = null, rowNode = null, cellNode = null;
@@ -241,7 +285,7 @@ function sheetRows(bytes, strings, budget) {
     }
     if (node.local === 'row') {
       if (!sheetData || parent !== sheetData) fail('INVALID_FILE');
-      const number = Number(a.r);
+      const number = uint32(a.r, undefined, 'INVALID_FILE');
       if (!Number.isSafeInteger(number) || number <= lastRow) fail('INVALID_FILE');
       if (rows.length >= LIMITS.rows) fail('RESOURCE_LIMIT');
       lastRow = number;
@@ -255,9 +299,9 @@ function sheetRows(bytes, strings, budget) {
       const col = a.r.replace(/\d+$/, '');
       if (row.cells.has(col)) fail('INVALID_FILE');
       if (++budget.cells > LIMITS.cells) fail('RESOURCE_LIMIT');
-      cell = { ref: a.r, col, type: a.t ?? 'n', style: Number(a.s ?? '0'), value: '', formula: false, values: 0, inlines: 0 };
+      cell = { ref: a.r, col, type: a.t ?? 'n', style: uint32(a.s, 0, 'INVALID_FILE'), value: '', formula: false, values: 0, inlines: 0 };
       cellNode = node;
-      if (!Number.isSafeInteger(cell.style) || cell.style < 0) fail('INVALID_FILE');
+      if (cell.style >= styles.count) fail('INVALID_FILE');
     }
     if (node.local === 'is' && cell) {
       if (parent !== cellNode || cell.type !== 'inlineStr' || ++cell.inlines > 1 || cell.values) fail('INVALID_FILE');
@@ -285,11 +329,15 @@ function sheetRows(bytes, strings, budget) {
       return;
     }
     if (node.uri !== MAIN) return;
-    if (capture === node) capture = null;
+    if (capture === node) {
+      if (cell.type === 'str') cell.value = xstring(cell.value);
+      capture = null;
+    }
     if (node === cellNode) {
       if (cell.type === 's') {
-        if (!/^\d{1,6}$/.test(cell.value) || strings[Number(cell.value)] === undefined) fail('INVALID_FILE');
-        cell.value = strings[Number(cell.value)];
+        const index = uint32(cell.value, undefined, 'INVALID_FILE');
+        if (strings[index] === undefined) fail('INVALID_FILE');
+        cell.value = strings[index];
       }
       // Charge every reference, including extra columns and non-transaction sheets,
       // before duplicating raw/normalized fields or cloning anything to the parent.
@@ -333,7 +381,7 @@ function calendar(value) {
 
 function timestamp(cell, styles, date1904) {
   if (cell.type !== 'n') return calendar(cell.value.trim());
-  if (!styles.has(cell.style)) throw new Error('date style');
+  if (!styles.dates.has(cell.style)) throw new Error('date style');
   const [integer, divisor] = decimal(cell.value);
   const day = integer / divisor;
   if ((!date1904 && day === 60n) || day > 3000000n) throw new Error('date');
@@ -370,16 +418,25 @@ function normalizeRow(row, table, styles, date1904, maxAmount) {
   const type = value('type').trim(), status = value('status').trim();
   if (!type) problem('MISSING_TRANSACTION_TYPE', 'type');
   const transactionId = value('transactionId').trim();
-  // eslint-disable-next-line no-control-regex -- reject control characters in identifiers
-  if (!transactionId || transactionId === '/' || transactionId.length > 128 || /[\s\x00-\x1f]/.test(transactionId)
+  // eslint-disable-next-line no-control-regex -- check decoded controls before trimming identifiers
+  if (!transactionId || transactionId === '/' || transactionId.length > 128 || /\s/.test(transactionId) || /[\x00-\x1f\x7f-\x9f]/.test(value('transactionId'))
     || cell('transactionId')?.type === 'n') problem('INVALID_TRANSACTION_ID', 'transactionId');
   const merchantOrder = cell('merchantOrderId');
   if (merchantOrder?.type === 'n' && nonempty(merchantOrder.value)) problem('UNPROVEN_IDENTIFIER_PRECISION', 'merchantOrderId');
+  const merchantOrderId = optional(value('merchantOrderId'));
+  // eslint-disable-next-line no-control-regex -- source identifiers cannot contain decoded controls
+  if (/[\x00-\x1f\x7f-\x9f]/.test(value('merchantOrderId')) || (merchantOrderId && (merchantOrderId.length > 128 || /\s/.test(merchantOrderId)))) problem('INVALID_MERCHANT_ORDER_ID', 'merchantOrderId');
   const merchant = optional(value('merchant')), product = optional(value('product')), remark = optional(value('remark'));
   const note = [product, remark].filter((v) => v !== null).join('\n') || null;
   // eslint-disable-next-line no-control-regex -- match the ledger merchant control-character constraint
-  if (merchant && ([...merchant].length > 100 || /[\x00-\x1f\x7f-\x9f]/.test(merchant))) problem('INVALID_MERCHANT', 'merchant');
-  if (note && ([...note].length > 500 || note.includes('\0'))) problem('INVALID_NOTE', table.columns.has('remark') ? 'remark' : 'product');
+  if ((merchant && [...merchant].length > 100) || /[\x00-\x1f\x7f-\x9f]/.test(value('merchant'))) problem('INVALID_MERCHANT', 'merchant');
+  const noteFields = [['product', product], ['remark', remark]].filter(([, text]) => text !== null);
+  const invalidNoteFields = new Set(noteFields.filter(([, text]) => text.includes('\0')).map(([field]) => field));
+  if (note && [...note].length > 500) {
+    const oversized = noteFields.filter(([, text]) => [...text].length > 500);
+    for (const [field] of oversized.length ? oversized : noteFields) invalidNoteFields.add(field);
+  }
+  for (const field of invalidNoteFields) problem('INVALID_NOTE', field);
   let refundAmountMinor = null;
   const refund = /^已退款(?:\([¥￥]?([^()]+)\)|[¥￥]?(.+))$/.exec(status);
   const isRefund = type.endsWith('-退款') || status.includes('退款');
@@ -401,7 +458,7 @@ function normalizeRow(row, table, styles, date1904, maxAmount) {
     source: { sheet: table.sheet, row: row.number }, raw,
     normalized: invalid ? null : { occurredAt, occurredOn: occurredAt.slice(0, 10), direction,
       amountMinor, refundAmountMinor, transactionType: type, status, merchant, product, remark, note,
-      paymentMethod: optional(value('payment')), transactionId, merchantOrderId: optional(value('merchantOrderId')) },
+      paymentMethod: optional(value('payment')), transactionId, merchantOrderId },
     problems,
   };
 }
@@ -454,8 +511,9 @@ export async function parseWechatWorkbook(input, { maxAmountMinor }) {
         if (sheets.length >= LIMITS.sheets) fail('RESOURCE_LIMIT');
         const id = Object.values(node.attributes).find((v) => v.local === 'id' && v.uri === DOC_REL)?.value;
         const rel = rels.get(id);
-        if (!a.name || a.name.length > 128 || sheets.some((s) => s.name === a.name) || rel?.type !== `${DOC_REL}/worksheet`) fail('UNSUPPORTED_FORMAT');
-        sheets.push({ name: a.name, path: rel.path });
+        const name = a.name ?? '';
+        if (!name || name.length > 128 || sheets.some((s) => s.name === name) || rel?.type !== `${DOC_REL}/worksheet`) fail('UNSUPPORTED_FORMAT');
+        sheets.push({ name, path: rel.path });
       }
     }, () => {}, () => {}, 'workbook');
     if (!sheets.length) fail('UNSUPPORTED_FORMAT');
@@ -467,10 +525,10 @@ export async function parseWechatWorkbook(input, { maxAmountMinor }) {
     const stringPart = singletonPart('sharedStrings');
     const stylesPart = singletonPart('styles');
     const strings = stringPart ? sharedStrings(await files.read(stringPart.path)) : [];
-    const styles = stylesPart ? dateStyles(await files.read(stylesPart.path)) : new Set();
+    const styles = stylesPart ? dateStyles(await files.read(stylesPart.path)) : { dates: new Set(), count: 1 };
     const candidates = [], budget = { cells: 0, resolvedCharacters: 0 };
     for (const sheet of sheets) {
-      const rows = sheetRows(await files.read(sheet.path), strings, budget);
+      const rows = sheetRows(await files.read(sheet.path), strings, styles, budget);
       for (const row of rows) {
         const columns = new Map();
         let duplicate = false;

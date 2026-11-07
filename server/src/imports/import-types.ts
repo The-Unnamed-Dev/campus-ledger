@@ -29,7 +29,7 @@ export interface ImportRowProblem {
 export interface ParsedImportRow {
   readonly kind: 'ready' | 'needs_confirmation' | 'invalid';
   readonly source: ImportSource;
-  /** Original cell text, including numeric XML values; never log this object. */
+  /** Excel cell text after one Xstring decode; numeric XML values stay exact. Never log this object. */
   readonly raw: Readonly<Record<string, string>>;
   readonly normalized: ParsedTransaction | null;
   readonly problems: readonly ImportRowProblem[];
