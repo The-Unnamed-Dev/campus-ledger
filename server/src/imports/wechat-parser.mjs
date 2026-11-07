@@ -27,8 +27,13 @@ function xml(buffer, open, text, close, rootName, rootNamespace = MAIN) {
   if (/<!DOCTYPE|<!ENTITY/i.test(source)) fail('UNSAFE_WORKBOOK');
   const parser = sax.parser(true, { xmlns: true, strictEntities: true, position: false });
   const stack = [];
+  let rootSeen = false;
   parser.onopentag = (node) => {
-    if (!stack.length && rootName && (node.local !== rootName || node.uri !== rootNamespace)) fail('UNSUPPORTED_FORMAT');
+    if (!stack.length) {
+      if (rootSeen) fail('INVALID_FILE');
+      rootSeen = true;
+      if (rootName && (node.local !== rootName || node.uri !== rootNamespace)) fail('UNSUPPORTED_FORMAT');
+    }
     node.parentLocal = stack.at(-1)?.local;
     node.parentUri = stack.at(-1)?.uri;
     stack.push(node);
@@ -40,6 +45,7 @@ function xml(buffer, open, text, close, rootName, rootNamespace = MAIN) {
   parser.onerror = () => fail('INVALID_FILE');
   for (let offset = 0; offset < source.length; offset += 8192) parser.write(source.slice(offset, offset + 8192));
   parser.close();
+  if (!rootSeen) fail('INVALID_FILE');
 }
 
 function attrs(node) {
@@ -110,32 +116,79 @@ function relationships(bytes, base) {
   return result;
 }
 
+const RUN_PROPERTIES = new Set(['rFont', 'charset', 'family', 'b', 'i', 'strike', 'outline',
+  'shadow', 'condense', 'extend', 'color', 'sz', 'u', 'vertAlign', 'scheme']);
+
+// CT_Rst: one plain t OR rich-text runs, followed by optional phonetic metadata.
+// Track actual element identities so an inner closing tag can never truncate a value.
+function stringText(root, onCharacters) {
+  const stack = [{ node: root }];
+  let value = '', characters = 0, mode = null, tail = false, phoneticProperties = false;
+  return {
+    get value() { return value; },
+    open(node) {
+      if (node.uri !== MAIN) fail('INVALID_FILE');
+      const parent = stack.at(-1);
+      if (parent.node === root) {
+        if (node.local === 't') {
+          if (mode || tail) fail('INVALID_FILE');
+          mode = 'plain';
+        } else if (node.local === 'r') {
+          if (mode === 'plain' || tail) fail('INVALID_FILE');
+          mode = 'rich';
+        } else if (node.local === 'rPh') {
+          if (phoneticProperties) fail('INVALID_FILE');
+          tail = true;
+        } else if (node.local === 'phoneticPr') {
+          if (phoneticProperties) fail('INVALID_FILE');
+          tail = true;
+          phoneticProperties = true;
+        } else fail('INVALID_FILE');
+      } else if (parent.node.local === 'r' || parent.node.local === 'rPh') {
+        if (node.local === 'rPr' && parent.node.local === 'r' && !parent.properties && !parent.texts) parent.properties = true;
+        else if (node.local === 't' && !parent.texts) parent.texts = 1;
+        else fail('INVALID_FILE');
+      } else if (parent.node.local !== 'rPr' || !RUN_PROPERTIES.has(node.local)) fail('INVALID_FILE');
+      stack.push({ node });
+    },
+    text(text) {
+      if (stack.at(-1).node.local !== 't') {
+        if (nonempty(text)) fail('INVALID_FILE');
+        return;
+      }
+      characters += text.length;
+      if (characters > LIMITS.text) fail('RESOURCE_LIMIT');
+      onCharacters?.(text.length);
+      if (stack.at(-2).node.local !== 'rPh') value += text;
+    },
+    close(node) {
+      const current = stack.pop();
+      if (current.node !== node || (['r', 'rPh'].includes(node.local) && !current.texts)) fail('INVALID_FILE');
+      return stack.length === 0;
+    },
+  };
+}
+
 function sharedStrings(bytes) {
   const result = [];
-  let value = null, inText = false, phonetic = 0, total = 0;
+  let current = null, total = 0;
   xml(bytes, (node) => {
-    if (node.uri !== MAIN && value !== null) fail('INVALID_FILE');
-    if (node.uri !== MAIN) return;
-    if (node.local === 'si') {
-      if (value !== null || node.parentLocal !== 'sst') fail('INVALID_FILE');
-      value = '';
-    }
-    if (node.local === 'rPh') phonetic++;
-    if (node.local === 't' && !phonetic) inText = true;
+    if (current) { current.open(node); return; }
+    if (node.uri !== MAIN) fail('INVALID_FILE');
+    if (node.local === 'si' && node.parentLocal === 'sst' && node.parentUri === MAIN) {
+      current = stringText(node, (length) => {
+        total += length;
+        if (total > LIMITS.stringChars) fail('RESOURCE_LIMIT');
+      });
+    } else if (node.local !== 'sst' || node.parentLocal !== undefined) fail('INVALID_FILE');
   }, (text) => {
-    if (!inText || value === null) return;
-    value += text;
-    total += text.length;
-    if (value.length > LIMITS.text || total > LIMITS.stringChars) fail('RESOURCE_LIMIT');
-  }, (name, node) => {
-    if (node.uri !== MAIN) return;
-    const local = name.split(':').at(-1);
-    if (local === 't') inText = false;
-    if (local === 'rPh') phonetic--;
-    if (local === 'si') {
+    if (current) current.text(text);
+    else if (nonempty(text)) fail('INVALID_FILE');
+  }, (_name, node) => {
+    if (current?.close(node)) {
       if (result.length >= LIMITS.strings) fail('RESOURCE_LIMIT');
-      result.push(value);
-      value = null;
+      result.push(current.value);
+      current = null;
     }
   }, 'sst');
   return result;
@@ -168,9 +221,11 @@ function dateStyles(bytes) {
 
 function sheetRows(bytes, strings, budget) {
   const rows = [];
-  let row = null, cell = null, capture = false, inline = false, phonetic = 0, lastRow = 0;
+  let row = null, cell = null, capture = null, inlineText = null, lastRow = 0;
   let sheetDataSeen = false;
   xml(bytes, (node) => {
+    if (inlineText) { inlineText.open(node); return; }
+    if (capture) fail('INVALID_FILE');
     if (node.uri !== MAIN && row) fail('INVALID_FILE');
     if (node.uri !== MAIN) return;
     const a = attrs(node);
@@ -198,26 +253,29 @@ function sheetRows(bytes, strings, budget) {
     }
     if (node.local === 'is' && cell) {
       if (node.parentLocal !== 'c' || cell.type !== 'inlineStr' || ++cell.inlines > 1 || cell.values) fail('INVALID_FILE');
-      inline = true;
+      inlineText = stringText(node);
+      return;
     }
-    if (node.local === 'rPh') phonetic++;
+    if (['is', 't', 'r', 'rPr', 'rPh', 'phoneticPr'].includes(node.local)) fail('INVALID_FILE');
     if (cell && node.local === 'v') {
       if (node.parentLocal !== 'c' || ++cell.values > 1 || cell.inlines || cell.type === 'inlineStr') fail('INVALID_FILE');
-      capture = true;
+      capture = node;
     }
-    if (cell && node.local === 't' && inline && !phonetic) capture = true;
     if (cell && node.local === 'f') cell.formula = true;
   }, (text) => {
+    if (inlineText) { inlineText.text(text); return; }
     if (capture && cell) {
       cell.value += text;
       if (cell.value.length > LIMITS.text) fail('RESOURCE_LIMIT');
-    }
+    } else if (cell && !cell.formula && nonempty(text)) fail('INVALID_FILE');
   }, (name, node) => {
+    if (inlineText) {
+      if (inlineText.close(node)) { cell.value = inlineText.value; inlineText = null; }
+      return;
+    }
     if (node.uri !== MAIN) return;
     const local = name.split(':').at(-1);
-    if (local === 'v' || local === 't') capture = false;
-    if (local === 'is') inline = false;
-    if (local === 'rPh') phonetic--;
+    if (capture === node) capture = null;
     if (local === 'c' && cell && row) {
       if (cell.type === 's') {
         if (!/^\d{1,6}$/.test(cell.value) || strings[Number(cell.value)] === undefined) fail('INVALID_FILE');
