@@ -232,15 +232,23 @@ export class ApiClient {
 
     if (response.ok) {
       if (responseType === 'blob') {
+        const mime = (response.headers.get('Content-Type') ?? '')
+          .split(';')[0]
+          .trim()
+          .toLowerCase();
         const blob = await response.blob();
         if (
           !blob.size ||
           blob.size > 2097152 ||
-          !['image/png', 'image/jpeg'].includes(blob.type)
+          !['image/png', 'image/jpeg'].includes(mime) ||
+          (blob.type && blob.type.split(';')[0].trim().toLowerCase() !== mime)
         ) {
           throw new ApiError('INVALID_IMAGE', '头像内容无效');
         }
-        return blob as T;
+        // RN Android 的网络 Blob 仅含 blobId/offset/size；为 FileReader 保留经校验的响应 MIME。
+        return (
+          blob.type === mime ? blob : blob.slice(0, blob.size, mime)
+        ) as T;
       }
       let payload: unknown;
       try {

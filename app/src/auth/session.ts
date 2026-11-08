@@ -441,7 +441,6 @@ export class SessionManager {
       this.mustClear = false;
       this.publish({
         status: 'guest',
-        notice: '已退出本机，正在确认服务端撤销',
       });
       await this.revokePending();
       if (unreadable && this.state.status === 'guest') {
@@ -498,9 +497,7 @@ export class SessionManager {
     if (epoch === this.epoch) {
       this.publish({
         ...this.state,
-        notice: pending.length
-          ? '已退出本机，服务端会话已撤销'
-          : this.state.notice,
+        notice: pending.length ? undefined : this.state.notice,
       });
     }
   }

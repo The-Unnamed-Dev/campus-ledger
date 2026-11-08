@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { NativeModules } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -76,17 +76,31 @@ beforeAll(() => {
     true;
 });
 
-test('头像临时失败后重新读取资料也重试相同 URL 的头像', async () => {
+test('正常退出回到登录页，不显示本机或服务端撤销成功提示', async () => {
+  const { view, manager } = await setup();
+  await act(async () => {
+    await manager.logout();
+  });
+  await waitFor(() =>
+    expect(view.getByRole('button', { name: '登录' })).toBeTruthy(),
+  );
+  expect(view.queryByText('已退出本机，服务端会话已撤销')).toBeNull();
+  expect(view.queryByText('已退出本机，正在确认服务端撤销')).toBeNull();
+  expect(manager.snapshot().notice).toBeUndefined();
+});
+
+test('头像临时失败后只显示头像重试，不常驻资料刷新按钮', async () => {
   const { view, http } = await setup(false, 503);
   await waitFor(() => expect(view.getByText('头像暂时无法读取')).toBeTruthy());
   const avatars = () =>
     http.mock.calls.filter(([url]) => url.endsWith('/users/me/avatar'));
   expect(avatars()).toHaveLength(1);
-  await fireEvent.press(view.getByRole('button', { name: '重新读取资料' }));
+  expect(view.queryByRole('button', { name: '重新读取资料' })).toBeNull();
+  await fireEvent.press(view.getByRole('button', { name: '重试头像' }));
   await waitFor(() => expect(avatars()).toHaveLength(2));
   expect(
     http.mock.calls.filter(([url]) => url.endsWith('/users/me')),
-  ).toHaveLength(2);
+  ).toHaveLength(1);
 });
 
 test('头像当前凭据 401 进入登录入口，503 保留会话', async () => {
@@ -109,8 +123,12 @@ test('空资料提供待完善状态，编辑后携带版本和幂等身份', as
     expect(view.getByRole('button', { name: '编辑个人资料' })).toBeTruthy(),
   );
   expect(view.getByText('学校：待完善')).toBeTruthy();
+  expect(view.queryByRole('button', { name: '重新读取资料' })).toBeNull();
+  expect(view.queryByRole('button', { name: '重试' })).toBeNull();
   await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
   await waitFor(() => expect(view.getByLabelText('学校')).toBeTruthy());
+  expect(view.queryByRole('button', { name: '重新读取资料' })).toBeNull();
+  expect(view.queryByRole('button', { name: '更新资料' })).toBeNull();
   await fireEvent.changeText(view.getByLabelText('学校'), '同济大学');
   await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
   await waitFor(() => expect(view.getByText('个人资料已保存')).toBeTruthy());
@@ -126,11 +144,71 @@ test('空资料提供待完善状态，编辑后携带版本和幂等身份', as
     /^[a-f0-9]{48}$/,
   );
 });
-test('资料服务失败保留错误和重试入口，不显示伪造空资料', async () => {
-  const { view } = await setup(true);
+test('资料服务失败才提供重试，恢复后移除重试入口', async () => {
+  const { view, http } = await setup(true);
   await waitFor(() => expect(view.getByRole('alert')).toBeTruthy());
   expect(view.queryByText('学校：待完善')).toBeNull();
-  expect(view.getByRole('button', { name: '重新读取资料' })).toBeTruthy();
+  expect(view.getByRole('button', { name: '重试' })).toBeTruthy();
+  http.mockResolvedValueOnce(
+    reply(200, {
+      userId: 'person',
+      account: 'student',
+      school: null,
+      grade: null,
+      version: 3,
+      avatarUrl: null,
+    }),
+  );
+  await fireEvent.press(view.getByRole('button', { name: '重试' }));
+  await waitFor(() => expect(view.getByText('学校：待完善')).toBeTruthy());
+  expect(view.queryByRole('button', { name: '重试' })).toBeNull();
+});
+
+test('保存版本冲突才提供更新入口，更新版本时保留草稿并能重新保存', async () => {
+  const { view, http } = await setup();
+  await waitFor(() =>
+    expect(view.getByRole('button', { name: '编辑个人资料' })).toBeTruthy(),
+  );
+  await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+  await waitFor(() => expect(view.getByLabelText('学校')).toBeTruthy());
+  await fireEvent.changeText(view.getByLabelText('学校'), '学校草稿');
+  await fireEvent.changeText(view.getByLabelText('年级'), '年级草稿');
+  http.mockResolvedValueOnce(reply(409, 'HTTP_ERROR'));
+  await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+  await waitFor(() =>
+    expect(view.getByRole('button', { name: '更新资料' })).toBeTruthy(),
+  );
+  const profile = {
+    userId: 'person',
+    account: 'student',
+    school: '其他设备',
+    grade: null,
+    version: 4,
+    avatarUrl: null,
+  };
+  http.mockResolvedValueOnce(reply(200, profile));
+  await fireEvent.press(view.getByRole('button', { name: '更新资料' }));
+  expect(view.getByLabelText('学校').props.value).toBe('学校草稿');
+  expect(view.getByLabelText('年级').props.value).toBe('年级草稿');
+  expect(view.queryByRole('button', { name: '更新资料' })).toBeNull();
+  http.mockResolvedValueOnce(reply(200, {})).mockResolvedValueOnce(
+    reply(200, {
+      ...profile,
+      school: '学校草稿',
+      grade: '年级草稿',
+      version: 5,
+    }),
+  );
+  await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(view.getByText('个人资料已保存')).toBeTruthy());
+  const patches = (
+    http.mock.calls as unknown as [string, RequestInit][]
+  ).filter(([, init]) => init.method === 'PATCH');
+  expect(JSON.parse(patches[1][1].body as string)).toMatchObject({
+    school: '学校草稿',
+    grade: '年级草稿',
+    version: 4,
+  });
 });
 test('取消系统选图不发头像上传请求', async () => {
   const { view, http } = await setup();

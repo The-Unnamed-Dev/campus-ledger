@@ -5,6 +5,7 @@ test('头像二进制读取包含认证和禁止缓存头，返回 Blob', async 
   const http = jest.fn(async () => ({
     ok: true,
     status: 200,
+    headers: new Headers({ 'Content-Type': 'image/png' }),
     blob: async () => blob,
   }));
   const client = new ApiClient({
@@ -30,6 +31,7 @@ test.each([
     fetchImpl: jest.fn(async () => ({
       ok: true,
       status: 200,
+      headers: new Headers({ 'Content-Type': blob.type }),
       blob: async () => blob,
     })) as unknown as typeof fetch,
   });
@@ -47,6 +49,7 @@ test('二进制响应体超时仍有界结束且清理计时器', async () => {
       fetchImpl: jest.fn(async () => ({
         ok: true,
         status: 200,
+        headers: new Headers({ 'Content-Type': 'image/png' }),
         blob: () => new Promise(() => {}),
       })) as unknown as typeof fetch,
     });
@@ -58,3 +61,59 @@ test('二进制响应体超时仍有界结束且清理计时器', async () => {
     jest.useRealTimers();
   }
 });
+
+test.each(['image/png', 'IMAGE/PNG; charset=binary'])(
+  'Android Blob.type 为空时由合法响应头 %s 生成同字节的有类型视图',
+  async header => {
+    const typed = { size: 12, type: 'image/png' } as Blob;
+    const slice = jest.fn(() => typed);
+    const blob = { size: 12, type: '', slice } as unknown as Blob;
+    const http = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'Content-Type': header }),
+      blob: async () => blob,
+    }));
+    const client = new ApiClient({
+      baseUrl: 'https://api.example.com',
+      fetchImpl: http as unknown as typeof fetch,
+    });
+    expect(await client.getImage('/users/me/avatar')).toBe(typed);
+    expect(slice).toHaveBeenCalledWith(0, 12, 'image/png');
+  },
+);
+
+test('响应头与非空 Blob 类型矛盾时仍拒绝', async () => {
+  const http = jest.fn(async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers({ 'Content-Type': 'image/png' }),
+    blob: async () => ({ size: 12, type: 'image/jpeg' }),
+  }));
+  const client = new ApiClient({
+    baseUrl: 'https://api.example.com',
+    fetchImpl: http as unknown as typeof fetch,
+  });
+  await expect(client.getImage('/users/me/avatar')).rejects.toMatchObject({
+    code: 'INVALID_IMAGE',
+  });
+});
+
+test.each([undefined, 'text/html', 'application/octet-stream'])(
+  '空 Blob 类型不能绕过非法响应头 %s',
+  async mime => {
+    const http = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(mime ? { 'Content-Type': mime } : {}),
+      blob: async () => ({ size: 12, type: '', slice: jest.fn() }),
+    }));
+    const client = new ApiClient({
+      baseUrl: 'https://api.example.com',
+      fetchImpl: http as unknown as typeof fetch,
+    });
+    await expect(client.getImage('/users/me/avatar')).rejects.toMatchObject({
+      code: 'INVALID_IMAGE',
+    });
+  },
+);
