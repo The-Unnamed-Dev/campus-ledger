@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { migrate } from '../../scripts/db/command.mjs';
+import { statisticsChecks } from './statistics.mjs';
 
 const id = () => randomBytes(16).toString('hex');
 const key = () => randomBytes(24).toString('base64url');
@@ -16,18 +17,23 @@ export async function ledgerQueryChecks({ root, instance, check, record = () => 
   const { AppModule } = await code('app.module.js'), { configureApp } = await code('bootstrap.js');
   const { AUTH_CONFIG } = await code('auth/auth-config.js'), { PrismaService } = await code('prisma/prisma.service.js');
   const { PasswordHasher } = await code('auth/password-hasher.js');
+  const { LEDGER_CAPABILITY } = await code('ledger/ledger-capability.js');
+  const { APP_CONFIG } = await code('config/env.js');
   const database = await instance.createDatabase();
   const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(database) };
   delete env.MIGRATION_DATABASE_URL; delete env.SHADOW_DATABASE_URL;
   const deployed = await migrate({ root, env }); assert.equal(deployed.code, 0, deployed.output);
-  const names = ['NODE_ENV', 'PORT', 'DATABASE_URL', 'DB_AUTH_RSA_PUBLIC_KEY'];
+  const names = ['NODE_ENV', 'PORT', 'DATABASE_URL', 'DB_AUTH_RSA_PUBLIC_KEY', 'DB_SOCKET_TIMEOUT_MS'];
   const previous = new Map(names.map((name) => [name, process.env[name]]));
   process.env.NODE_ENV = 'test'; process.env.PORT = '3001'; process.env.DATABASE_URL = await instance.runtimeUrl(database);
+  // Exercise the production timeout setting without letting the test's control socket idle for 30s.
+  process.env.DB_SOCKET_TIMEOUT_MS = '1500';
   process.env.DB_AUTH_RSA_PUBLIC_KEY = (await instance.query(database, "SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'"))[0].Value;
   const config = { mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) };
   let app;
   try {
-    const module = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AUTH_CONFIG).useValue(config).compile();
+    const module = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AUTH_CONFIG).useValue(config)
+      .overrideProvider(LEDGER_CAPABILITY).useValue({ mutationsEnabled: true }).compile();
     app = module.createNestApplication(); app.useLogger(false); configureApp(app); await app.init();
     const prisma = app.get(PrismaService), password = 'query fixture password';
     const hash = await app.get(PasswordHasher).hash(password);
@@ -197,6 +203,8 @@ export async function ledgerQueryChecks({ root, instance, check, record = () => 
       } finally { await instance.query(database, 'RENAME TABLE ledger_entries_query_failure TO ledger_entries'); }
       await http(`?${range}`).expect(200);
     });
+    await statisticsChecks({ app, prisma, instance, database, tokens, users, entries, check,
+      socketTimeoutMs: app.get(APP_CONFIG).db.socketTimeoutMs });
     await check('账单查询：真实会话撤销后无法查询原账单', async () => {
       await request(app.getHttpServer()).post('/auth/logout').set('Authorization', `Bearer ${tokens[0]}`).expect(200);
       await http(`?${range}`).expect(401); await http(`/${entries[0].id}`).expect(401);
