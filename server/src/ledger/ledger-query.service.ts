@@ -4,6 +4,8 @@ import { SessionService, type Identity } from '../auth/session.service.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { LedgerEntryResult } from './ledger-store.js';
+import { presentStatistics, type StatisticsPeriod, type StatisticsRow } from './ledger-statistics.js';
+import { formatLedgerTotals, ledgerSumColumns, type LedgerMinorSums } from './ledger-totals.js';
 import { formatMinorAmount } from './money.js';
 import { decodeLedgerCursor, encodeLedgerCursor } from './query-cursor.js';
 import type { LedgerQuery } from './query-entry.dto.js';
@@ -70,6 +72,21 @@ export class LedgerQueryService {
     });
   }
 
+  statistics(identity: Identity, period: StatisticsPeriod) {
+    const bucket = period.granularity === 'day'
+      ? Prisma.sql`CAST(occurred_on AS CHAR)`
+      : Prisma.sql`DATE_FORMAT(occurred_on, '%Y-%m')`;
+    return this.read(identity, async (tx) => {
+      // Use DATE directly, with an inclusive last day even at 9999-12-31.
+      const rows = await tx.$queryRaw<StatisticsRow[]>(Prisma.sql`
+        SELECT /*+ MAX_EXECUTION_TIME(4000) */ ${bucket} AS bucket, ${ledgerSumColumns}
+        FROM ledger_entries
+        WHERE user_id = ${identity.userId} AND occurred_on >= ${period.start} AND occurred_on <= ${period.endInclusive}
+        GROUP BY bucket`);
+      return presentStatistics(period, rows);
+    });
+  }
+
   list(identity: Identity, query: LedgerQuery): Promise<LedgerPage> {
     const position = decodeLedgerCursor(this.config, identity.userId, query);
     const where = filters(identity.userId, query);
@@ -79,10 +96,8 @@ export class LedgerQueryService {
       const rows = await tx.$queryRaw<QueryRow[]>(Prisma.sql`SELECT /*+ MAX_EXECUTION_TIME(4000) */ ${columns}
         FROM ledger_entries WHERE ${where}${after} ORDER BY occurred_on DESC, id DESC LIMIT ${query.limit + 1}`);
       // Intentionally omit the cursor predicate: totals cover the entire filtered set.
-      const sums = await tx.$queryRaw<Array<{ incomeMinor: string; expenseMinor: string }>>(Prisma.sql`
-        SELECT /*+ MAX_EXECUTION_TIME(4000) */
-          CAST(COALESCE(SUM(CASE WHEN direction = 'income' THEN amount_minor ELSE 0 END), 0) AS CHAR) AS incomeMinor,
-          CAST(COALESCE(SUM(CASE WHEN direction = 'expense' THEN amount_minor ELSE 0 END), 0) AS CHAR) AS expenseMinor
+      const sums = await tx.$queryRaw<LedgerMinorSums[]>(Prisma.sql`
+        SELECT /*+ MAX_EXECUTION_TIME(4000) */ ${ledgerSumColumns}
         FROM ledger_entries WHERE ${where}`);
       if (!sums[0]) throw new Error('Missing aggregate result');
       const income = BigInt(sums[0].incomeMinor), expense = BigInt(sums[0].expenseMinor);
@@ -90,9 +105,7 @@ export class LedgerQueryService {
       const last = items.at(-1);
       const nextCursor = rows.length > query.limit && last !== undefined
         ? encodeLedgerCursor(this.config, identity.userId, query, last) : null;
-      return { items, nextCursor, totals: {
-        income: formatMinorAmount(income), expense: formatMinorAmount(expense), balance: formatMinorAmount(income - expense),
-      } };
+      return { items, nextCursor, totals: formatLedgerTotals(income, expense) };
     });
   }
 }
