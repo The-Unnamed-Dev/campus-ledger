@@ -363,6 +363,22 @@ test('空安全存储进入未登录态，禁止业务请求', async () => {
   expect(() => manager.scope()).toThrow('请先确认登录状态');
 });
 
+test('正常退出及撤销重试成功不发布技术性成功提示，失败仍保留恢复入口', async () => {
+  const { manager, http } = setup({ ...emptyVault(), active: credentials });
+  await manager.restore();
+  await manager.logout();
+  expect(manager.snapshot()).toMatchObject({ status: 'guest', pending: 0 });
+  expect(manager.snapshot().notice).toBeUndefined();
+  await manager.login({ account: 'student', password: 'pass' }, 'login');
+  http.mockRejectedValueOnce(new Error('offline'));
+  await manager.logout();
+  expect(manager.snapshot().pending).toBe(1);
+  expect(manager.snapshot().notice).toContain('尚未确认');
+  await manager.revokePending();
+  expect(manager.snapshot().pending).toBe(0);
+  expect(manager.snapshot().notice).toBeUndefined();
+});
+
 test.each([true, false])(
   '普通请求已取得令牌但尚未发出时，开始密码操作也会阻止该写请求，signal=%s',
   async signal => {

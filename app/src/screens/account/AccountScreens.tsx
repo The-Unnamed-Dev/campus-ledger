@@ -12,6 +12,7 @@ import {
   ui,
 } from '../../components/AccountUI';
 import { useSession } from '../../auth/context';
+import { ApiError } from '../../api/client';
 import { FormOperation, passwordError, requestId } from '../../auth/operations';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { useAction } from '../auth/useAction';
@@ -38,16 +39,25 @@ function useProfile() {
   const { manager } = useSession();
   const [profile, setProfile] = useState<Profile>();
   const [revision, setRevision] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
   const action = useAction();
   const run = action.run;
   const load = useCallback(async () => {
     const scope = manager.scope();
-    const data = await scope.client.get<Profile>('/users/me', {
-      signal: scope.signal,
-    });
+    const data = await scope.client
+      .get<Profile>('/users/me', {
+        signal: scope.signal,
+      })
+      .catch(error => {
+        if (scope.current()) {
+          setLoadFailed(true);
+        }
+        throw error;
+      });
     if (scope.current()) {
       setProfile(data);
       setRevision(value => value + 1);
+      setLoadFailed(false);
       return data;
     }
   }, [manager]);
@@ -58,12 +68,19 @@ function useProfile() {
       });
     }, [load, run]),
   );
-  return { profile, load, action, revision };
+  const onWriteError = (error: unknown): never => {
+    if (error instanceof ApiError && error.status === 409) {
+      setLoadFailed(true);
+    }
+    throw error;
+  };
+  return { profile, load, action, revision, loadFailed, onWriteError };
 }
 function Avatar({ profile, revision }: { profile: Profile; revision: number }) {
   const { manager } = useSession();
   const [failed, setFailed] = useState(false);
   const [uri, setUri] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
   const path = profile.avatarUrl;
   const valid = path && /^\/users\/me\/avatar(?:\/[a-f0-9]{32})?$/.test(path);
   useEffect(() => {
@@ -103,7 +120,7 @@ function Avatar({ profile, revision }: { profile: Profile; revision: number }) {
       controller.abort();
       scope.signal.removeEventListener('abort', abort);
     };
-  }, [manager, path, valid, revision]);
+  }, [manager, path, valid, revision, attempt]);
   return (
     <View>
       {uri && !failed ? (
@@ -124,13 +141,22 @@ function Avatar({ profile, revision }: { profile: Profile; revision: number }) {
           </Text>
         </View>
       )}
-      {failed ? <Text style={ui.caption}>头像暂时无法读取</Text> : null}
+      {failed ? (
+        <>
+          <Text style={ui.caption}>头像暂时无法读取</Text>
+          <Button
+            title="重试头像"
+            secondary
+            onPress={() => setAttempt(value => value + 1)}
+          />
+        </>
+      ) : null}
     </View>
   );
 }
 export function AccountScreen({ navigation }: Props<'Account'>) {
   const { manager, state } = useSession();
-  const { profile, load, action, revision } = useProfile();
+  const { profile, load, action, revision, loadFailed } = useProfile();
   const receipt = profile && manager.changeReceipt(profile.account);
   return (
     <Page title="我的账户">
@@ -163,16 +189,18 @@ export function AccountScreen({ navigation }: Props<'Account'>) {
           />
         )}
         <Feedback text={action.message || state.notice} error={action.failed} />
-        <Button
-          title="重新读取资料"
-          secondary
-          busy={action.busy}
-          onPress={() =>
-            action.run(async () => {
-              await load();
-            })
-          }
-        />
+        {loadFailed ? (
+          <Button
+            title="重试"
+            secondary
+            busy={action.busy}
+            onPress={() =>
+              action.run(async () => {
+                await load();
+              })
+            }
+          />
+        ) : null}
         {receipt ? (
           <>
             <Feedback text="上次修改密码的结果尚未确认。当前可以登录，你可以继续查询原操作结果。" />
@@ -244,7 +272,8 @@ export function AccountScreen({ navigation }: Props<'Account'>) {
 }
 export function ProfileScreen() {
   const { manager } = useSession();
-  const { profile, load, action, revision } = useProfile();
+  const { profile, load, action, revision, loadFailed, onWriteError } =
+    useProfile();
   const [school, setSchool] = useState('');
   const [grade, setGrade] = useState('');
   const dirty = useRef(false);
@@ -356,18 +385,16 @@ export function ProfileScreen() {
                       id: selected.id,
                       mime: selected.mime,
                     });
-                    await scope.client.putImage(
-                      '/users/me/avatar',
-                      selected.blob,
-                      {
+                    await scope.client
+                      .putImage('/users/me/avatar', selected.blob, {
                         signal: scope.signal,
                         headers: {
                           'Content-Type': selected.mime,
                           'Idempotency-Key': key,
                           'X-Profile-Version': String(profile.version),
                         },
-                      },
-                    );
+                      })
+                      .catch(onWriteError);
                     if (!scope.current()) {
                       return;
                     }
@@ -418,10 +445,12 @@ export function ProfileScreen() {
                     school: school.trim() || null,
                     grade: grade.trim() || null,
                   };
-                  await scope.client.patch('/users/me', body, {
-                    signal: scope.signal,
-                    headers: { 'Idempotency-Key': save.for(body) },
-                  });
+                  await scope.client
+                    .patch('/users/me', body, {
+                      signal: scope.signal,
+                      headers: { 'Idempotency-Key': save.for(body) },
+                    })
+                    .catch(onWriteError);
                   if (!scope.current()) {
                     return;
                   }
@@ -441,16 +470,18 @@ export function ProfileScreen() {
           />
         )}
         <Feedback text={action.message} error={action.failed} />
-        <Button
-          title="重新读取资料"
-          secondary
-          busy={action.busy}
-          onPress={() =>
-            action.run(async () => {
-              await load();
-            })
-          }
-        />
+        {loadFailed ? (
+          <Button
+            title={profile ? '更新资料' : '重试'}
+            secondary
+            busy={action.busy}
+            onPress={() =>
+              action.run(async () => {
+                await load();
+              })
+            }
+          />
+        ) : null}
       </Panel>
     </Page>
   );
