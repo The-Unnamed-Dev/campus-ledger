@@ -456,6 +456,8 @@ function normalizeRow(row, table, styles, date1904, maxAmount) {
   return {
     kind: invalid ? 'invalid' : problems.length ? 'needs_confirmation' : 'ready',
     source: { sheet: table.sheet, row: row.number }, raw,
+    sourceTime: invalid && !problems.some((p) => p.field === 'time' || p.cell === table.columns.get('time') + row.number)
+      ? (occurredAt ?? null) : null,
     normalized: invalid ? null : { occurredAt, occurredOn: occurredAt.slice(0, 10), direction,
       amountMinor, refundAmountMinor, transactionType: type, status, merchant, product, remark, note,
       paymentMethod: optional(value('payment')), transactionId, merchantOrderId },
@@ -551,7 +553,8 @@ export async function parseWechatWorkbook(input, { maxAmountMinor }) {
     const data = table.rows.filter((r) => r.number > table.headerRow && [...r.cells.values()].some((c) => nonempty(c.value) || c.formula));
     if (data.length > 10000) fail('RESOURCE_LIMIT');
     const rows = data.map((r) => normalizeRow(r, table, styles, date1904, BigInt(maxAmountMinor)));
-    const result = { format: 'wechat-detail-v1', table: { sheet: table.sheet, headerRow: table.headerRow }, rows,
+    const result = { format: 'wechat-detail-v1', table: { sheet: table.sheet, headerRow: table.headerRow },
+      sourceColumns: Object.fromEntries(table.columns), rows,
       summary: { total: rows.length, ready: rows.filter((r) => r.kind === 'ready').length,
         needsConfirmation: rows.filter((r) => r.kind === 'needs_confirmation').length, invalid: rows.filter((r) => r.kind === 'invalid').length } };
     // Mirror the worker's message envelope. The reference budget bounds this

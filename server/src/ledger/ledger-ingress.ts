@@ -20,6 +20,7 @@ const isDelete = (request: LedgerHttpRequest): boolean =>
   request.method === 'DELETE' && /^\/ledger\/entries\/[^/?]+\/?(?:\?|$)/i.test(request.url ?? '');
 const isBudget = (request: LedgerHttpRequest): boolean => /^\/budgets\/?(?:\?|$)/i.test(request.url ?? '');
 const isBudgetWrite = (request: LedgerHttpRequest): boolean => request.method === 'PUT' && isBudget(request);
+const isImportCancel = (request: LedgerHttpRequest): boolean => request.method === 'POST' && /^\/imports\/[^/?]+\/cancel\/?(?:\?|$)/i.test(request.url ?? '');
 const isJson = (request: LedgerHttpRequest): boolean =>
   /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(request.headers['content-type'] ?? '');
 
@@ -80,7 +81,7 @@ export function installLedgerIngress(app: INestApplication): void {
   if (!adapter.useBodyParser) throw new Error('记账接口需要支持原始 JSON 校验的 HTTP 适配器');
   adapter.useBodyParser('json', false, {
     verify: (request: LedgerHttpRequest, _response: unknown, buffer: Buffer) => {
-      if (isCreate(request) || isEdit(request) || isDelete(request) || isBudgetWrite(request)) request.rawBody = buffer;
+      if (isCreate(request) || isEdit(request) || isDelete(request) || isBudgetWrite(request) || isImportCancel(request)) request.rawBody = buffer;
     },
   });
   app.use((error: unknown, request: LedgerHttpRequest, _response: unknown, next: (error?: unknown) => void) => {
@@ -104,6 +105,10 @@ export function installLedgerIngress(app: INestApplication): void {
       } else if (isEdit(request)) {
         if (!isJson(request)) throw invalid();
         validateRawLedgerBody(request.rawBody, EDIT_FIELDS);
+        next();
+      } else if (isImportCancel(request)) {
+        if (!isJson(request)) throw invalid();
+        validateRawLedgerBody(request.rawBody, new Set(['version']));
         next();
       } else if (isBudgetWrite(request)) {
         if (!isJson(request)) throw invalidBudget();

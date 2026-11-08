@@ -84,6 +84,16 @@ describe('微信明细表解析与标准化 (#64)', () => {
     expect(row.problems).toContainEqual({ code: 'INVALID_AMOUNT', field: 'amount', cell: 'F2' });
   });
 
+  it('异常行仍返回识别列映射与可证实时间，额外列不纳入映射', async () => {
+    const headers = [...HEADERS, '无关列'];
+    const row = [...changed(5, { value: '0.001', type: 'n' }), '额外私密内容'];
+    const result = await parse(zip(workbook({ headers, rows: [row] })));
+    expect(result.sourceColumns).toMatchObject({ time: 'A', merchant: 'C', amount: 'F' });
+    expect(Object.values(result.sourceColumns)).not.toContain('L');
+    expect(result.rows[0]!.sourceTime).toBe('2026-01-02T12:30:45+08:00');
+    expect((await single(0, 'not-a-date')).sourceTime).toBeNull();
+    expect((await single(0, { value: '2026-01-02 12:30:45', formula: '1+1' })).sourceTime).toBeNull();
+  });
   it.each(['2026-02-29 12:00:00', '2026-01-01 24:00:00', '2026/01/01', '999-01-01 00:00:00', '2026-01-01T00:00:00Z', ''])('错误日期%s不自动滚入下一天', async (value) => {
     expect((await single(0, value)).problems).toContainEqual({ code: 'INVALID_DATE', field: 'time', cell: 'A2' });
   });

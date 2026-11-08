@@ -32,12 +32,15 @@ export interface ParsedImportRow {
   /** Excel cell text after one Xstring decode; numeric XML values stay exact. Never log this object. */
   readonly raw: Readonly<Record<string, string>>;
   readonly normalized: ParsedTransaction | null;
+  /** Validated time for an otherwise invalid row; never implies the row is valid. */
+  readonly sourceTime: string | null;
   readonly problems: readonly ImportRowProblem[];
 }
 
 export interface WechatParseResult {
   readonly format: 'wechat-detail-v1';
   readonly table: { readonly sheet: string; readonly headerRow: number };
+  readonly sourceColumns: Readonly<Record<string, string>>;
   readonly rows: readonly ParsedImportRow[];
   readonly summary: { readonly total: number; readonly ready: number; readonly needsConfirmation: number; readonly invalid: number };
 }
