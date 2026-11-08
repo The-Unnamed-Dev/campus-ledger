@@ -24,6 +24,8 @@ export class SessionManager {
   private mustClear = false;
   private storageUnreadable = false;
   private revocationBacklog: Credential[] = [];
+  private passwordWrites = new Map<symbol, string>();
+  private invalidPasswordTokens = new Set<string>();
   private state: SessionState = { status: 'restoring', pending: 0 };
   constructor(
     readonly baseUrl: string,
@@ -71,13 +73,32 @@ export class SessionManager {
   publicClient() {
     return new ApiClient({ baseUrl: this.baseUrl, fetchImpl: this.fetchImpl });
   }
-  private credentialClient(value: Credential, epoch?: number) {
+  private credentialClient(
+    value: Credential,
+    epoch?: number,
+    interactive = false,
+  ) {
     return new ApiClient({
       baseUrl: this.baseUrl,
       fetchImpl: this.fetchImpl,
+      beforeRequest: () => {
+        if (
+          epoch !== undefined &&
+          (this.epoch !== epoch ||
+            (interactive && this.passwordPending(value.token)))
+        ) {
+          throw new ApiError(
+            'SESSION_UNCONFIRMED',
+            '会话已改变或密码操作尚未确认',
+          );
+        }
+      },
       tokenProvider: () => {
         if (epoch !== undefined && this.epoch !== epoch) {
           throw new Error('会话已改变');
+        }
+        if (interactive && this.passwordPending(value.token)) {
+          throw new Error('密码操作尚未确认');
         }
         return value.token;
       },
@@ -89,20 +110,31 @@ export class SessionManager {
                 return;
               }
               this.rotate();
+              const invalidationEpoch = this.epoch;
               this.mustClear = true;
               this.publish({
                 status: 'blocked',
                 notice: '正在清理失效会话',
               });
               try {
-                await this.save(vault => ({ ...vault, active: undefined }));
+                await this.save(vault =>
+                  vault.active?.token === value.token
+                    ? { ...vault, active: undefined }
+                    : vault,
+                );
                 await this.clearPrivateData();
+                if (this.epoch !== invalidationEpoch) {
+                  return;
+                }
                 this.mustClear = false;
                 this.publish({
                   status: 'guest',
                   notice: '登录已失效，请重新登录',
                 });
               } catch {
+                if (this.epoch !== invalidationEpoch) {
+                  return;
+                }
                 this.publish({
                   status: 'blocked',
                   notice: '无法清理安全会话，请重试本机退出',
@@ -112,12 +144,16 @@ export class SessionManager {
     });
   }
   scope() {
-    if (this.state.status !== 'authenticated' || !this.vault.active) {
+    if (
+      this.state.status !== 'authenticated' ||
+      !this.vault.active ||
+      this.passwordPending(this.vault.active.token)
+    ) {
       throw new ApiError('SESSION_UNCONFIRMED', '请先确认登录状态');
     }
     const epoch = this.epoch;
     return {
-      client: this.credentialClient(this.vault.active, epoch),
+      client: this.credentialClient(this.vault.active, epoch, true),
       signal: this.controller.signal,
       current: () =>
         epoch === this.epoch && this.state.status === 'authenticated',
@@ -128,12 +164,105 @@ export class SessionManager {
     const epoch = this.epoch;
     return () => epoch === this.epoch;
   }
+  private passwordPending(token: string) {
+    return (
+      (this.vault.active?.token === token &&
+        !!this.vault.active.passwordWrite) ||
+      this.invalidPasswordTokens.has(token) ||
+      [...this.passwordWrites.values()].includes(token)
+    );
+  }
+  beginPasswordWrite(kind: 'change' | 'reset', key: string) {
+    const credential = this.vault.active;
+    if (
+      credential &&
+      [...this.passwordWrites.values()].includes(credential.token)
+    ) {
+      throw new Error('原密码操作仍在处理中，请等待结果');
+    }
+    if (
+      credential?.passwordWrite &&
+      (credential.passwordWrite.kind !== kind ||
+        credential.passwordWrite.key !== key)
+    ) {
+      throw new Error('原密码操作尚未确认，请退出本机后重新登录');
+    }
+    const id = Symbol();
+    if (credential) {
+      this.passwordWrites.set(id, credential.token);
+      // 同步取消已经取到令牌、但尚未发出的普通请求，关闭 tokenProvider 与 fetch 之间的窗口。
+      this.rotate();
+    }
+    const epoch = this.epoch;
+    let finished = false;
+    const ownsCredential = () =>
+      !!credential && this.vault.active?.token === credential.token;
+    // 发出密码写入前持久化非秘密操作身份；进程重启不能抹掉会话的不确定性。
+    const ready = credential
+      ? this.save(vault => {
+          if (vault.active?.token !== credential.token) {
+            throw new Error('会话已改变');
+          }
+          return {
+            ...vault,
+            active: { ...vault.active, passwordWrite: { kind, key } },
+          };
+        }).catch(error => {
+          this.passwordWrites.delete(id);
+          this.requireConfirmation(ownsCredential);
+          throw error;
+        })
+      : Promise.resolve();
+    return {
+      ready,
+      signal: this.controller.signal,
+      // 仅供该次密码写入；普通 scope 包括已捕获的 client 均受在途操作门禁约束。
+      client: credential
+        ? this.credentialClient(credential, epoch)
+        : this.publicClient(),
+      cancel: () => this.requireConfirmation(ownsCredential),
+      finish: async (outcome: 'success' | 'rejected' | 'unknown') => {
+        if (finished) {
+          return;
+        }
+        finished = true;
+        this.passwordWrites.delete(id);
+        if (outcome === 'success' && credential) {
+          this.invalidPasswordTokens.add(credential.token);
+          // 凭据身份决定失效范围；epoch 变过但仍持有原令牌时也必须停用。
+          if (ownsCredential()) {
+            await this.logout('密码已更新，请重新登录');
+          }
+        } else if (outcome === 'unknown') {
+          this.requireConfirmation(ownsCredential);
+        } else if (outcome === 'rejected' && credential) {
+          try {
+            await this.save(vault => {
+              if (
+                vault.active?.token !== credential.token ||
+                vault.active.passwordWrite?.key !== key ||
+                vault.active.passwordWrite.kind !== kind
+              ) {
+                return vault;
+              }
+              const active = { ...vault.active };
+              delete active.passwordWrite;
+              return { ...vault, active };
+            });
+          } catch (error) {
+            this.requireConfirmation(ownsCredential);
+            throw error;
+          }
+        }
+      },
+    };
+  }
   requireConfirmation(current: () => boolean) {
     if (current() && this.vault.active) {
       this.rotate();
       this.publish({
         status: 'blocked',
-        notice: '密码操作结果尚未确认，请重新确认登录状态或退出本机账户',
+        notice: '密码操作结果尚未确认，请确认原操作或退出本机后重新登录',
       });
     }
   }
@@ -170,6 +299,14 @@ export class SessionManager {
         this.publish({ status: 'guest' });
         return;
       }
+      if (this.passwordPending(active.token)) {
+        this.publish({
+          status: 'blocked',
+          notice:
+            '原凭据的密码操作仍待完成，请等待原操作结果或退出本机后重新登录',
+        });
+        return;
+      }
       if (Date.parse(active.expiresAt) <= Date.now()) {
         await this.save(vault => ({ ...vault, active: undefined }));
         this.publish({ status: 'guest', notice: '登录已过期，请重新登录' });
@@ -178,8 +315,13 @@ export class SessionManager {
       const me = await this.credentialClient(active, epoch).get<{
         userId: string;
       }>('/auth/me', { signal: this.controller.signal });
-      if (epoch === this.epoch) {
+      if (epoch === this.epoch && !this.passwordPending(active.token)) {
         this.publish({ status: 'authenticated', userId: me.userId });
+      } else if (epoch === this.epoch) {
+        this.publish({
+          status: 'blocked',
+          notice: '原凭据的密码操作尚未完成，请退出本机后重新登录',
+        });
       }
     } catch {
       if (epoch === this.epoch) {
@@ -216,8 +358,13 @@ export class SessionManager {
       const me = await this.credentialClient(issued, epoch).get<{
         userId: string;
       }>('/auth/me');
-      if (epoch === this.epoch) {
+      if (epoch === this.epoch && !this.passwordPending(issued.token)) {
         this.publish({ status: 'authenticated', userId: me.userId });
+      } else if (epoch === this.epoch) {
+        this.publish({
+          status: 'blocked',
+          notice: '原凭据的密码操作尚未完成，请退出本机后重新登录',
+        });
       }
     } catch (error) {
       if (issued) {

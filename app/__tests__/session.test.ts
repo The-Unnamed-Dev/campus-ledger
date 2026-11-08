@@ -3,6 +3,7 @@ import { changePassword } from '../src/auth/passwordChange';
 import { PasswordReset } from '../src/auth/passwordReset';
 import { ApiError } from '../src/api/client';
 import { emptyVault, SecureStore, Vault } from '../src/auth/storage';
+import { waitFor } from '@testing-library/react-native';
 
 const oldToken = 'a'.repeat(43),
   newToken = 'b'.repeat(43);
@@ -44,7 +45,7 @@ function setup(value: Vault = emptyVault()) {
 }
 
 test.each(['network', 'timeout', '503'])(
-  '改密 %s 结果未知阻断旧 scope，保留凭据和回执，只读确认后恢复写入',
+  '改密 %s 结果未知保留身份，跨冷启动阻断同一凭据，重新登录恢复写入',
   async failure => {
     const { manager, http, store, stored } = setup({
       ...emptyVault(),
@@ -70,7 +71,10 @@ test.each(['network', 'timeout', '503'])(
       ),
     ).rejects.toThrow();
     expect(manager.snapshot().status).toBe('blocked');
-    expect(stored().active).toEqual(credentials);
+    expect(stored().active).toEqual({
+      ...credentials,
+      passwordWrite: { kind: 'change', key: 'k'.repeat(32) },
+    });
     expect(manager.changeReceipt('student')).toBe('k'.repeat(32));
     const count = http.mock.calls.length;
     await expect(old.client.patch('/users/me', {})).rejects.toThrow();
@@ -83,6 +87,13 @@ test.each(['network', 'timeout', '503'])(
     );
     expect(() => restarted.scope()).toThrow();
     await restarted.restore();
+    expect(restarted.snapshot().status).toBe('blocked');
+    expect(http).toHaveBeenCalledTimes(count);
+    await restarted.logout();
+    await restarted.login(
+      { account: 'student', password: 'pass' },
+      'new-login',
+    );
     expect(http.mock.calls.at(-1)![0]).toContain('/auth/me');
     await restarted.scope().client.patch('/users/me', {});
     expect(http.mock.calls.at(-1)![0]).toContain('/users/me');
@@ -106,9 +117,7 @@ test.each([true, false])(
       { challengeId: 'c', secret: 's', password: 'new' },
       'key',
     );
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    await waitFor(() => expect(release).toBeDefined());
     if (cancel) {
       reset.cancel();
     }
@@ -142,19 +151,164 @@ test('登录态重置取消后阻断写入，迟到失败不会破坏恢复后�
     'key',
   );
   task.catch(() => undefined);
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  await waitFor(() => expect(reject).toBeDefined());
   reset.cancel();
   expect(() => manager.scope()).toThrow();
-  expect(stored().active).toEqual(credentials);
+  expect(stored().active).toEqual({
+    ...credentials,
+    passwordWrite: { kind: 'reset', key: 'key' },
+  });
   await manager.restore();
+  expect(manager.snapshot().status).toBe('blocked');
   reject(new Error('lost'));
   await expect(task).rejects.toThrow();
+  expect(manager.snapshot().status).toBe('blocked');
+  // 结果仍未知时，较早的只读结果及冷启动均不能绕过凭据标记。
+  await manager.restore();
+  expect(manager.snapshot().status).toBe('blocked');
+  await manager.logout();
+  await manager.login({ account: 'student', password: 'pass' }, 'new-login');
   expect(manager.snapshot().status).toBe('authenticated');
 });
 
-test('重置 503 不清除有效凭据，重新确认失败持续阻断，成功后恢复', async () => {
+test.each(['same-token', 'new-token', 'same-account-new-token'])(
+  '取消重置并恢复 %s 后，迟到成功只停用原凭据',
+  async mode => {
+    const { manager, http, stored } = setup({
+      ...emptyVault(),
+      active: credentials,
+    });
+    await manager.restore();
+    const old = manager.scope();
+    let release!: (value: ReturnType<typeof response>) => void;
+    http.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          release = resolve;
+        }),
+    );
+    const reset = new PasswordReset(manager);
+    const task = reset.submit(
+      { challengeId: 'c', secret: 's', password: 'new' },
+      'reset',
+    );
+    await waitFor(() => expect(release).toBeDefined());
+    const before = http.mock.calls.length;
+    await expect(old.client.patch('/users/me', {})).rejects.toThrow();
+    expect(http).toHaveBeenCalledTimes(before);
+    reset.cancel();
+    await manager.restore();
+    expect(manager.snapshot().status).toBe('blocked');
+    expect(stored().active?.token).toBe(oldToken);
+    if (mode !== 'same-token') {
+      await manager.logout();
+      await manager.login(
+        {
+          account: mode === 'same-account-new-token' ? 'student' : 'other',
+          password: 'pass',
+        },
+        'login',
+      );
+    }
+    release(response(200, {}));
+    await task;
+    if (mode === 'same-token') {
+      expect(manager.snapshot().status).toBe('guest');
+      expect(stored().active).toBeUndefined();
+      expect(() => manager.scope()).toThrow();
+    } else {
+      expect(manager.scope().token).toBe(newToken);
+      expect(stored().active?.token).toBe(newToken);
+      const revocations = (
+        http.mock.calls as unknown as [string, RequestInit][]
+      ).filter(([url]) => url.endsWith('/auth/logout'));
+      expect(revocations).toHaveLength(1);
+      expect((revocations[0][1].headers as Headers).get('Authorization')).toBe(
+        `Bearer ${oldToken}`,
+      );
+    }
+  },
+);
+
+test.each([401, 503])('二进制头像 %s 复用会话错误处理', async status => {
+  const { manager, http, stored } = setup({
+    ...emptyVault(),
+    active: credentials,
+  });
+  await manager.restore();
+  http.mockResolvedValueOnce(response(status, 'SERVICE_UNAVAILABLE'));
+  await expect(
+    manager.scope().client.getImage('/users/me/avatar'),
+  ).rejects.toMatchObject({ status });
+  expect(manager.snapshot().status).toBe(
+    status === 401 ? 'guest' : 'authenticated',
+  );
+  expect(stored().active?.token).toBe(status === 401 ? undefined : oldToken);
+});
+
+test('迟到头像 401 不会退出新令牌', async () => {
+  const { manager, http } = setup({ ...emptyVault(), active: credentials });
+  await manager.restore();
+  let release!: (value: ReturnType<typeof response>) => void;
+  http.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        release = resolve;
+      }),
+  );
+  const old = manager
+    .scope()
+    .client.getImage('/users/me/avatar')
+    .catch(error => error);
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+  }
+  await manager.logout();
+  await manager.login({ account: 'other', password: 'pass' }, 'new');
+  release(response(401, 'AUTHENTICATION_FAILED'));
+  await old;
+  expect(manager.scope().token).toBe(newToken);
+});
+
+test.each(['resolve', 'reject'])(
+  '头像 401 清理期间已退出并登录新令牌，旧清理 %s 不覆盖新会话',
+  async outcome => {
+    const { store, http, stored } = setup({
+      ...emptyVault(),
+      active: credentials,
+    });
+    const clear = jest.fn(async () => {});
+    const manager = new SessionManager(
+      'https://api.example.com',
+      store,
+      http as unknown as typeof fetch,
+      clear,
+    );
+    await manager.restore();
+    let complete!: () => void;
+    clear.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          complete = () =>
+            outcome === 'resolve' ? resolve() : reject(new Error('cache'));
+        }),
+    );
+    http.mockResolvedValueOnce(response(401, 'AUTHENTICATION_FAILED'));
+    const old = manager
+      .scope()
+      .client.getImage('/users/me/avatar')
+      .catch(error => error);
+    await waitFor(() => expect(complete).toBeDefined());
+    await manager.logout();
+    await manager.login({ account: 'other', password: 'pass' }, 'login');
+    complete();
+    await old;
+    expect(manager.scope().token).toBe(newToken);
+    expect(stored().active?.token).toBe(newToken);
+  },
+);
+
+test('重置 503 不清除有效凭据，同一凭据持续阻断，重新登录恢复', async () => {
   const { manager, http, stored } = setup({
     ...emptyVault(),
     active: credentials,
@@ -168,12 +322,17 @@ test('重置 503 不清除有效凭据，重新确认失败持续阻断，成功
     ),
   ).rejects.toThrow();
   expect(() => manager.scope()).toThrow();
-  expect(stored().active).toEqual(credentials);
-  http.mockResolvedValueOnce(response(503, 'SERVICE_UNAVAILABLE'));
+  expect(stored().active).toEqual({
+    ...credentials,
+    passwordWrite: { kind: 'reset', key: 'key' },
+  });
   await manager.restore();
   expect(() => manager.scope()).toThrow();
   await manager.restore();
-  expect(manager.scope().token).toBe(oldToken);
+  expect(() => manager.scope()).toThrow();
+  await manager.logout();
+  await manager.login({ account: 'student', password: 'pass' }, 'new-login');
+  expect(manager.scope().token).toBe(newToken);
 });
 
 test('图片清理失败阻断退出与换号，重试完成后才开放登录', async () => {
@@ -202,6 +361,100 @@ test('空安全存储进入未登录态，禁止业务请求', async () => {
   expect(manager.snapshot().status).toBe('guest');
   expect(http).not.toHaveBeenCalled();
   expect(() => manager.scope()).toThrow('请先确认登录状态');
+});
+
+test.each([true, false])(
+  '普通请求已取得令牌但尚未发出时，开始密码操作也会阻止该写请求，signal=%s',
+  async signal => {
+    const { manager, http } = setup({ ...emptyVault(), active: credentials });
+    await manager.restore();
+    const scope = manager.scope();
+    let operation!: ReturnType<SessionManager['beginPasswordWrite']>;
+    const count = http.mock.calls.length;
+    await expect(
+      scope.client.patch(
+        '/users/me',
+        {
+          toJSON() {
+            operation = manager.beginPasswordWrite('reset', 'key');
+            return {};
+          },
+        },
+        signal ? { signal: scope.signal } : {},
+      ),
+    ).rejects.toMatchObject({
+      code: signal ? 'ABORTED' : 'SESSION_UNCONFIRMED',
+    });
+    await operation.ready;
+    expect(http).toHaveBeenCalledTimes(count);
+    await operation.finish('rejected');
+    expect(manager.scope().token).toBe(oldToken);
+  },
+);
+
+test('重置成功的界面回调异常也停用原凭据；明确拒绝后的标记清理失败保持阻断', async () => {
+  const first = setup({ ...emptyVault(), active: credentials });
+  await first.manager.restore();
+  await expect(
+    new PasswordReset(first.manager).submit(
+      { challengeId: 'c', secret: 's', password: 'new' },
+      'key',
+      () => {
+        throw new Error('ui');
+      },
+    ),
+  ).rejects.toThrow('ui');
+  expect(first.manager.snapshot().status).toBe('guest');
+  expect(first.stored().active).toBeUndefined();
+  const second = setup({ ...emptyVault(), active: credentials });
+  await second.manager.restore();
+  const write = (second.store.write as jest.Mock).getMockImplementation()!;
+  (second.store.write as jest.Mock)
+    .mockImplementationOnce(write)
+    .mockRejectedValueOnce(new Error('disk'));
+  second.http.mockResolvedValueOnce(response(400, 'VALIDATION_ERROR'));
+  await expect(
+    new PasswordReset(second.manager).submit(
+      { challengeId: 'c', secret: 's', password: 'new' },
+      'key',
+    ),
+  ).rejects.toThrow();
+  expect(second.manager.snapshot().status).toBe('blocked');
+  await second.manager.restore();
+  expect(() => second.manager.scope()).toThrow();
+});
+
+test('密码操作身份保存失败时不发请求；结果未知时新键不能绕过原凭据标记', async () => {
+  const { manager, http, store } = setup({
+    ...emptyVault(),
+    active: credentials,
+  });
+  await manager.restore();
+  const before = http.mock.calls.length;
+  (store.write as jest.Mock).mockRejectedValueOnce(new Error('disk'));
+  await expect(
+    new PasswordReset(manager).submit(
+      { challengeId: 'c', secret: 's', password: 'new' },
+      'first',
+    ),
+  ).rejects.toThrow();
+  expect(http).toHaveBeenCalledTimes(before);
+  await manager.restore();
+  http.mockRejectedValueOnce(new Error('network'));
+  await expect(
+    new PasswordReset(manager).submit(
+      { challengeId: 'c', secret: 's', password: 'new' },
+      'original',
+    ),
+  ).rejects.toThrow();
+  const count = http.mock.calls.length;
+  await expect(
+    new PasswordReset(manager).submit(
+      { challengeId: 'c', secret: 's', password: 'other' },
+      'different',
+    ),
+  ).rejects.toThrow('原密码操作尚未确认');
+  expect(http).toHaveBeenCalledTimes(count);
 });
 test('冷启动先只读确认，再开放业务请求', async () => {
   const { manager, http } = setup({ ...emptyVault(), active: credentials });
@@ -335,9 +588,7 @@ test('旧会话迟到401不会清除后来登录的新会话', async () => {
       }),
   );
   const pending = old.client.get('/late').catch(error => error);
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  await waitFor(() => expect(finish).toBeDefined());
   await manager.logout();
   await manager.login({ account: 'student', password: 'password' }, 'same-key');
   finish(response(401, 'AUTHENTICATION_FAILED'));
@@ -394,7 +645,10 @@ test('迟到的安全存储读取不能复活已退出的会话', async () => {
 });
 
 test('改密参数拒绝清理待确认状态，503保留待确认身份', async () => {
-  const { manager, http } = setup({ ...emptyVault(), active: credentials });
+  const { manager, http, stored } = setup({
+    ...emptyVault(),
+    active: credentials,
+  });
   await manager.restore();
   http.mockResolvedValueOnce(response(400, 'VALIDATION_ERROR'));
   await expect(
@@ -406,6 +660,8 @@ test('改密参数拒绝清理待确认状态，503保留待确认身份', async
     ),
   ).rejects.toMatchObject({ status: 400 });
   expect(manager.changeReceipt('student')).toBeUndefined();
+  expect(stored().active?.passwordWrite).toBeUndefined();
+  expect(manager.scope().token).toBe(oldToken);
   http.mockResolvedValueOnce(response(503, 'SERVICE_UNAVAILABLE'));
   await expect(
     changePassword(
@@ -422,6 +678,7 @@ test('改密成功后回执清理失败也退出已撤销会话', async () => {
   await manager.restore();
   const original = (store.write as jest.Mock).getMockImplementation()!;
   (store.write as jest.Mock)
+    .mockImplementationOnce(original)
     .mockImplementationOnce(original)
     .mockRejectedValueOnce(new Error('disk'));
   await expect(

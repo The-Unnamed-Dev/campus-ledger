@@ -37,6 +37,7 @@ type Props<T extends keyof RootStackParamList> = NativeStackScreenProps<
 function useProfile() {
   const { manager } = useSession();
   const [profile, setProfile] = useState<Profile>();
+  const [revision, setRevision] = useState(0);
   const action = useAction();
   const run = action.run;
   const load = useCallback(async () => {
@@ -46,6 +47,7 @@ function useProfile() {
     });
     if (scope.current()) {
       setProfile(data);
+      setRevision(value => value + 1);
       return data;
     }
   }, [manager]);
@@ -56,9 +58,9 @@ function useProfile() {
       });
     }, [load, run]),
   );
-  return { profile, load, action };
+  return { profile, load, action, revision };
 }
-function Avatar({ profile }: { profile: Profile }) {
+function Avatar({ profile, revision }: { profile: Profile; revision: number }) {
   const { manager } = useSession();
   const [failed, setFailed] = useState(false);
   const [uri, setUri] = useState<string>();
@@ -76,18 +78,11 @@ function Avatar({ profile }: { profile: Profile }) {
     const abort = () => controller.abort();
     scope.signal.addEventListener('abort', abort);
     // 受保护 URL 不交给 Fresco；HTTP 禁止缓存，解码数据仅保留至组件卸载。
-    fetch(`${manager.baseUrl}${path}`, {
-      headers: {
-        Authorization: `Bearer ${scope.token}`,
-        'Cache-Control': 'no-store',
-      },
-      signal: controller.signal,
-    })
-      .then(async response => {
-        if (!response.ok) {
-          throw new Error('AVATAR');
-        }
-        const blob = await response.blob();
+    scope.client
+      .getImage(path!, {
+        signal: controller.signal,
+      })
+      .then(async blob => {
         const data = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result));
@@ -108,7 +103,7 @@ function Avatar({ profile }: { profile: Profile }) {
       controller.abort();
       scope.signal.removeEventListener('abort', abort);
     };
-  }, [manager, path, valid]);
+  }, [manager, path, valid, revision]);
   return (
     <View>
       {uri && !failed ? (
@@ -135,14 +130,14 @@ function Avatar({ profile }: { profile: Profile }) {
 }
 export function AccountScreen({ navigation }: Props<'Account'>) {
   const { manager, state } = useSession();
-  const { profile, load, action } = useProfile();
+  const { profile, load, action, revision } = useProfile();
   const receipt = profile && manager.changeReceipt(profile.account);
   return (
     <Page title="我的账户">
       <Panel>
         {profile ? (
           <>
-            <Avatar profile={profile} />
+            <Avatar profile={profile} revision={revision} />
             <Text accessibilityRole="header" style={ui.heading}>
               {profile.account}
             </Text>
@@ -249,7 +244,7 @@ export function AccountScreen({ navigation }: Props<'Account'>) {
 }
 export function ProfileScreen() {
   const { manager } = useSession();
-  const { profile, load, action } = useProfile();
+  const { profile, load, action, revision } = useProfile();
   const [school, setSchool] = useState('');
   const [grade, setGrade] = useState('');
   const dirty = useRef(false);
@@ -290,7 +285,7 @@ export function ProfileScreen() {
       <Panel>
         {profile ? (
           <>
-            <Avatar profile={profile} />
+            <Avatar profile={profile} revision={revision} />
             <Button
               title="从相册选择头像"
               secondary

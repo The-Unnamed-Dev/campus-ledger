@@ -5,6 +5,8 @@ import com.facebook.react.bridge.*
 import com.facebook.react.uimanager.ViewManager
 import com.facebook.drawee.backends.pipeline.Fresco
 import com.facebook.cache.common.SimpleCacheKey
+import com.facebook.binaryresource.FileBinaryResource
+import com.facebook.react.modules.fresco.FrescoModule
 import java.io.File
 
 class PrivateImagesModule(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
@@ -21,12 +23,23 @@ class PrivateImagesModule(private val context: ReactApplicationContext) : ReactC
     }
   }
 
-  private fun clearImages() {
+  private fun imageCacheRoots(): List<File> {
+    // MainApplication 未覆盖 Fresco 配置；使用 RN 自己的同一默认构造器确定两个缓存的归属路径。
+    val config = FrescoModule.getDefaultConfigBuilder(context).build()
+    return listOfNotNull(config.mainDiskCacheConfig, config.smallImageDiskCacheConfig)
+      .map { File(it.baseDirectoryPathSupplier.get(), it.baseDirectoryName).canonicalFile }
+      .distinct()
+  }
+
+  private fun clearImages(clearDisk: (() -> Unit)? = null) {
     val factory = Fresco.getImagePipelineFactory()
     Fresco.getImagePipeline().clearMemoryCaches()
-    // clearDiskCaches 异步排队；直接清理两个 FileCache，完成后才向 JS 确认。
-    factory.mainFileCache.clearAll()
-    factory.smallImageFileCache.clearAll()
+    if (clearDisk != null) clearDisk() else {
+      factory.mainFileCache.clearAll()
+      factory.smallImageFileCache.clearAll()
+    }
+    // clearAll 会吞掉删除失败。只有两个实际目录中都没有文件，才向 JS 确认完成。
+    imageCacheRoots().forEach { CacheDirectoryVerifier.requireEmpty(it, context.cacheDir) }
   }
 
   @ReactMethod fun clearPicker(promise: Promise) {
@@ -51,11 +64,23 @@ class PrivateImagesModule(private val context: ReactApplicationContext) : ReactC
         other.writeText("preserve")
         val cache = Fresco.getImagePipelineFactory().mainFileCache
         val key = SimpleCacheKey("private-avatar-cleanup-probe")
-        cache.insert(key) { it.write(byteArrayOf(1, 2, 3)) }
+        val resource = cache.insert(key) { it.write(byteArrayOf(1, 2, 3)) } as FileBinaryResource
+        val physicalFile = resource.file
         check(cache.hasKeySync(key))
+        check(imageCacheRoots().any { physicalFile.canonicalPath.startsWith(it.path + File.separator) })
+        // 模拟底层 File.delete() 返回 false 且 clearAll 正常返回；验证真实遗留文件被拒绝。
+        var attempted = false
+        val undeletable = object : File(physicalFile.path) {
+          override fun delete(): Boolean { attempted = true; return false }
+        }
+        var rejected = false
+        try { clearImages { undeletable.delete(); Unit } }
+        catch (_: java.io.IOException) { rejected = true }
+        check(attempted && rejected && physicalFile.exists())
+        android.util.Log.i("PrivateImagesTest", "NATIVE_IMAGE_DELETE_FAILURE_PASS")
         clearPickerFiles()
         clearImages()
-        check(!owned.exists() && other.readText() == "preserve" && !cache.hasKeySync(key))
+        check(!owned.exists() && other.readText() == "preserve" && !cache.hasKeySync(key) && !physicalFile.exists())
         promise.resolve(true)
       } catch (_: Exception) { promise.reject("PROBE_FAILED", "图片缓存清理验证失败") }
       finally { owned.delete(); other.delete() }

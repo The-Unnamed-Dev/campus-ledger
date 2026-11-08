@@ -7,6 +7,30 @@ import {
 } from '../src/auth/operations';
 import { parseResetLink } from '../src/auth/resetLink';
 import { parseVault } from '../src/auth/storage';
+
+test('密码操作标记仅保存非秘密身份，恢复时校验结构', () => {
+  const value = {
+    active: {
+      token: 'a'.repeat(43),
+      expiresAt: '2099-01-01',
+      passwordWrite: { kind: 'reset', key: 'k'.repeat(32) },
+    },
+    changes: [],
+    revocations: [],
+  };
+  expect(parseVault(JSON.stringify(value))).toEqual(value);
+  expect(() =>
+    parseVault(
+      JSON.stringify({
+        ...value,
+        active: {
+          ...value.active,
+          passwordWrite: { kind: 'reset', key: 1234 },
+        },
+      }),
+    ),
+  ).toThrow();
+});
 import { ApiClient } from '../src/api/client';
 
 test('同一表单重试保持身份，修改字段新建身份', () => {

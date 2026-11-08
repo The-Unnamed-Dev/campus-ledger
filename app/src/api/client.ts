@@ -39,6 +39,7 @@ export interface ApiClientOptions {
   onUnauthorized?: () => void | Promise<void>;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  beforeRequest?: () => void;
 }
 
 export interface RequestOptions {
@@ -58,6 +59,7 @@ export class ApiClient {
   private readonly onUnauthorized?: () => void | Promise<void>;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
+  private readonly beforeRequest?: () => void;
 
   constructor(options: ApiClientOptions = {}) {
     this.baseUrl = resolveApiBaseUrl(options.baseUrl ?? API_BASE_URL);
@@ -65,10 +67,22 @@ export class ApiClient {
     this.onUnauthorized = options.onUnauthorized;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.beforeRequest = options.beforeRequest;
   }
 
   get<T>(path: string, options: RequestOptions = {}): Promise<T> {
     return this.request<T>('GET', path, options);
+  }
+  getImage(path: string, options: RequestOptions = {}): Promise<Blob> {
+    return this.request<Blob>('GET', path, {
+      ...options,
+      headers: {
+        ...options.headers,
+        Accept: 'image/png,image/jpeg',
+        'Cache-Control': 'no-store',
+      },
+      responseType: 'blob',
+    });
   }
 
   post<T>(
@@ -102,7 +116,7 @@ export class ApiClient {
   private async request<T>(
     method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
-    options: RequestOptions & { body?: unknown },
+    options: RequestOptions & { body?: unknown; responseType?: 'blob' },
   ): Promise<T> {
     // 路径必须在配置的 API 主机内，避免缺少斜杠时 @host 等输入改写 authority。
     if (!path.startsWith('/') || path.startsWith('//')) {
@@ -174,6 +188,7 @@ export class ApiClient {
       if (cancellationError) {
         throw cancellationError;
       }
+      this.beforeRequest?.();
       const response = await Promise.race([
         this.fetchImpl(`${this.baseUrl}${path}`, {
           method,
@@ -187,7 +202,7 @@ export class ApiClient {
         throw cancellationError;
       }
       return await Promise.race([
-        this.handleResponse<T>(response),
+        this.handleResponse<T>(response, options.responseType),
         cancellation,
       ]);
     } catch (error) {
@@ -205,7 +220,10 @@ export class ApiClient {
     }
   }
 
-  private async handleResponse<T>(response: Response): Promise<T> {
+  private async handleResponse<T>(
+    response: Response,
+    responseType?: 'blob',
+  ): Promise<T> {
     if (response.status === 204 || response.status === 205) {
       if (response.ok) {
         return undefined as T;
@@ -213,6 +231,17 @@ export class ApiClient {
     }
 
     if (response.ok) {
+      if (responseType === 'blob') {
+        const blob = await response.blob();
+        if (
+          !blob.size ||
+          blob.size > 2097152 ||
+          !['image/png', 'image/jpeg'].includes(blob.type)
+        ) {
+          throw new ApiError('INVALID_IMAGE', '头像内容无效');
+        }
+        return blob as T;
+      }
       let payload: unknown;
       try {
         payload = await response.json();

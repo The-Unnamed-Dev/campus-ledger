@@ -41,14 +41,34 @@ let phase = '初始化';
 try {
   instance = await startInstance();
   const database = await instance.createDatabase();
-  const migration = await migrate({
-    root: serverRoot,
-    env: {
-      ...process.env,
-      NODE_ENV: 'test',
-      DATABASE_URL: instance.url(database),
-    },
-  });
+  // 独占实例的管理连接有空闲预算；CLI 迁移运行期间保持该连接活跃，不调整服务端门禁或超时。
+  let heartbeat = Promise.resolve(),
+    heartbeatError;
+  const heartbeatTimer = setInterval(() => {
+    heartbeat = heartbeat
+      .then(() => instance.query(database, 'SELECT 1'))
+      .then(() => undefined)
+      .catch(error => {
+        heartbeatError = error;
+      });
+  }, 5000);
+  let migration;
+  try {
+    migration = await migrate({
+      root: serverRoot,
+      env: {
+        ...process.env,
+        NODE_ENV: 'test',
+        DATABASE_URL: instance.url(database),
+      },
+    });
+  } finally {
+    clearInterval(heartbeatTimer);
+    await heartbeat;
+  }
+  if (heartbeatError) {
+    throw new Error('临时测试数据库保活失败');
+  }
   assert.equal(migration.code, 0, '账号联调数据库迁移失败');
   Object.assign(process.env, {
     NODE_ENV: 'test',
@@ -122,8 +142,14 @@ try {
   vm.runInNewContext(await readFile(bundle, 'utf8'), sandbox, {
     timeout: 10000,
   });
-  const { ApiClient, SessionManager, NativeHeaders, parseResetLink } =
-    sandbox.__accountHttpIntegration;
+  const {
+    ApiClient,
+    SessionManager,
+    NativeHeaders,
+    parseResetLink,
+    changePassword,
+    PasswordReset,
+  } = sandbox.__accountHttpIntegration;
   sandbox.Headers = NativeHeaders;
   const fetchImpl = (url, options) => {
     const headers = {};
@@ -199,11 +225,9 @@ try {
   });
   profile = await scope.client.get('/users/me');
   assert.ok(profile.avatarUrl);
-  const avatar = await fetch(baseUrl + profile.avatarUrl, {
-    headers: { Authorization: `Bearer ${scope.token}` },
-  });
-  assert.equal(avatar.status, 200);
-  assert.equal(avatar.headers.get('content-type'), 'image/png');
+  const avatar = await scope.client.getImage(profile.avatarUrl);
+  assert.equal(avatar.type, 'image/png');
+  assert.ok(avatar.size > 0);
   const restored = new SessionManager(baseUrl, store, fetchImpl);
   await restored.restore();
   assert.equal(restored.snapshot().status, 'authenticated');
@@ -211,7 +235,7 @@ try {
   assert.equal(restored.snapshot().status, 'guest');
   assert.equal(vault.active, undefined);
   await assert.rejects(
-    scope.client.get('/auth/me'),
+    scope.client.getImage(profile.avatarUrl),
     error => error.status === 401,
   );
   console.log('PASS 真实登录→资料保存/重放→二进制头像→冷启动确认→登出撤销');
@@ -221,16 +245,21 @@ try {
   await changed.restore();
   await changed.login({ account, password: form.password }, key());
   const changeKey = key();
-  await changed.rememberChange(account, changeKey);
-  await changed
-    .scope()
-    .client.post(
-      '/auth/password/change',
-      { oldPassword: form.password, newPassword: 'Changed integration 9!' },
-      options(changeKey),
-    );
+  const oldChangeToken = changed.scope().token;
+  await changePassword(
+    changed,
+    account,
+    { oldPassword: form.password, newPassword: 'Changed integration 9!' },
+    changeKey,
+  );
+  assert.equal(changed.snapshot().status, 'guest');
+  assert.equal(vault.active, undefined);
   await assert.rejects(
-    changed.scope().client.get('/auth/me'),
+    new ApiClient({
+      baseUrl,
+      fetchImpl,
+      tokenProvider: () => oldChangeToken,
+    }).get('/auth/me'),
     error => error.status === 401,
   );
   await changed.login({ account, password: 'Changed integration 9!' }, key());
@@ -269,11 +298,9 @@ try {
   assert.ok(secret);
   const resetBody = { ...secret, password: 'Reset integration 10!' },
     resetOperation = key();
-  await anonymous.post(
-    '/auth/password-resets',
-    resetBody,
-    options(resetOperation),
-  );
+  await new PasswordReset(changed).submit(resetBody, resetOperation);
+  assert.equal(changed.snapshot().status, 'guest');
+  assert.equal(vault.active, undefined);
   await anonymous.post(
     '/auth/password-resets',
     resetBody,

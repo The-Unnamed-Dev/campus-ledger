@@ -17,7 +17,7 @@ function reply(status: number, data: unknown) {
       JSON.stringify({ error: { code: data, message: 'safe' } }),
   };
 }
-async function setup(failed = false) {
+async function setup(failed = false, avatarStatus?: number) {
   let vault = {
     active: {
       token: 'a'.repeat(43),
@@ -32,11 +32,13 @@ async function setup(failed = false) {
     school: null,
     grade: null,
     version: 3,
-    avatarUrl: null,
+    avatarUrl: avatarStatus ? '/users/me/avatar' : null,
   };
   const http = jest.fn(async (url: string) =>
     url.endsWith('/auth/me')
       ? reply(200, { userId: 'person' })
+      : url.endsWith('/users/me/avatar') && avatarStatus
+      ? reply(avatarStatus, 'AVATAR_FAILURE')
       : failed
       ? reply(503, 'SERVICE_UNAVAILABLE')
       : reply(200, profile),
@@ -61,13 +63,44 @@ async function setup(failed = false) {
     </SafeAreaProvider>,
   );
   await waitFor(() =>
-    expect(view.getByRole('button', { name: '退出登录' })).toBeTruthy(),
+    expect(
+      view.getByRole('button', {
+        name: avatarStatus === 401 ? '登录' : '退出登录',
+      }),
+    ).toBeTruthy(),
   );
-  return { view, http };
+  return { view, http, manager, vault: () => vault };
 }
 beforeAll(() => {
   (globalThis as typeof globalThis & { RN$Bridgeless: boolean }).RN$Bridgeless =
     true;
+});
+
+test('头像临时失败后重新读取资料也重试相同 URL 的头像', async () => {
+  const { view, http } = await setup(false, 503);
+  await waitFor(() => expect(view.getByText('头像暂时无法读取')).toBeTruthy());
+  const avatars = () =>
+    http.mock.calls.filter(([url]) => url.endsWith('/users/me/avatar'));
+  expect(avatars()).toHaveLength(1);
+  await fireEvent.press(view.getByRole('button', { name: '重新读取资料' }));
+  await waitFor(() => expect(avatars()).toHaveLength(2));
+  expect(
+    http.mock.calls.filter(([url]) => url.endsWith('/users/me')),
+  ).toHaveLength(2);
+});
+
+test('头像当前凭据 401 进入登录入口，503 保留会话', async () => {
+  const { view, manager, vault } = await setup(false, 503);
+  await waitFor(() => expect(view.getByText('头像暂时无法读取')).toBeTruthy());
+  expect(manager.snapshot().status).toBe('authenticated');
+  expect(vault().active).toBeDefined();
+  await view.unmount();
+  const expired = await setup(false, 401);
+  await waitFor(() =>
+    expect(expired.view.getByRole('button', { name: '登录' })).toBeTruthy(),
+  );
+  expect(expired.manager.snapshot().status).toBe('guest');
+  expect(expired.vault().active).toBeUndefined();
 });
 
 test('空资料提供待完善状态，编辑后携带版本和幂等身份', async () => {

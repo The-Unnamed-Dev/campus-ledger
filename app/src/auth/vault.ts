@@ -1,6 +1,7 @@
 export interface Credential {
   token: string;
   expiresAt: string;
+  passwordWrite?: { kind: 'change' | 'reset'; key: string };
 }
 export interface Receipt {
   account: string;
@@ -24,7 +25,12 @@ function credential(value: unknown): value is Credential {
     !!item &&
     /^[A-Za-z0-9_-]{43}$/.test(item.token) &&
     typeof item.expiresAt === 'string' &&
-    Number.isFinite(Date.parse(item.expiresAt))
+    Number.isFinite(Date.parse(item.expiresAt)) &&
+    (item.passwordWrite === undefined ||
+      (!!item.passwordWrite &&
+        ['change', 'reset'].includes(item.passwordWrite.kind) &&
+        typeof item.passwordWrite.key === 'string' &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(item.passwordWrite.key)))
   );
 }
 
