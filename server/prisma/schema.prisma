@@ -57,6 +57,7 @@ model User {
   ledgerRequests    LedgerRequest[]
   ledgerTombstones  LedgerTombstone[]
   ledgerAudits      LedgerAudit[]
+  budgets           Budget[]
 
   @@map("users")
 }
@@ -374,4 +375,43 @@ model CategoryMutation {
 
   @@id([userId, operation, keyHash])
   @@map("category_mutations")
+}
+
+enum BudgetPeriod {
+  week
+  month
+}
+
+model Budget {
+  userId      String            @map("user_id") @db.Char(32)
+  period      BudgetPeriod
+  startOn     DateTime          @map("start_on") @db.Date
+  amountMinor BigInt            @map("amount_minor") @db.BigInt
+  version     Int
+  user        User              @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  operations  BudgetOperation[]
+
+  @@id([userId, period, startOn])
+  @@map("budgets")
+}
+
+// Each row represents one committed budget PUT. Version 1 is a setting; later versions are edits.
+// The nullable receipt fields are temporary; all other fields are durable audit and dedup evidence.
+model BudgetOperation {
+  userId             String       @map("user_id") @db.Char(32)
+  keyHash            String       @map("key_hash") @db.Char(64)
+  fingerprint        String       @db.Char(64)
+  period             BudgetPeriod
+  startOn            DateTime     @map("start_on") @db.Date
+  version            Int
+  source             String       @db.VarChar(16)
+  createdAt          DateTime     @map("created_at") @db.DateTime(3)
+  receiptAmountMinor BigInt?      @map("receipt_amount_minor") @db.BigInt
+  receiptExpiresAt   DateTime?    @map("receipt_expires_at") @db.DateTime(3)
+  budget             Budget       @relation(fields: [userId, period, startOn], references: [userId, period, startOn], onDelete: Restrict, onUpdate: Restrict, map: "budget_operations_budget_fkey")
+
+  @@id([userId, keyHash])
+  @@index([userId, period, startOn], map: "budget_operations_budget_idx")
+  @@index([receiptExpiresAt], map: "budget_operations_receipt_expiry_idx")
+  @@map("budget_operations")
 }

@@ -1,0 +1,273 @@
+import 'reflect-metadata';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { migrate } from '../../scripts/db/command.mjs';
+import { ledgerId, ledgerKey } from './ledger-fixture.mjs';
+
+const week = { period: 'week', start: '2026-12-28', amount: '0', expectedVersion: 0 };
+const month = { period: 'month', start: '2026-12-01', amount: '9999999999.99', expectedVersion: 0 };
+
+async function oldRuntime(root) {
+  const baseline = process.env.BUDGET_BASELINE_SERVER;
+  if (!baseline) return null;
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
+  assert.equal(git(baseline, 'rev-parse', 'HEAD'), git(root, 'merge-base', 'HEAD', 'origin/main'));
+  assert.equal(git(baseline, 'status', '--porcelain', '--untracked-files=no'), '');
+  const require = createRequire(resolve(baseline, 'package.json'));
+  const { Test: test } = await import(pathToFileURL(require.resolve('@nestjs/testing')).href);
+  const code = (file) => import(pathToFileURL(resolve(baseline, 'dist', file)).href);
+  const { AppModule: module } = await code('app.module.js');
+  const { configureApp: configure } = await code('bootstrap.js');
+  const { AUTH_CONFIG: auth } = await code('auth/auth-config.js');
+  return { test, module, configure, auth };
+}
+
+export async function budgetChecks({ root, instance, check }) {
+  const code = (file) => import(pathToFileURL(resolve(root, 'dist', file)).href);
+  const { AppModule } = await code('app.module.js');
+  const { configureApp } = await code('bootstrap.js');
+  const { AUTH_CONFIG } = await code('auth/auth-config.js');
+  const { PrismaService } = await code('prisma/prisma.service.js');
+  const { PasswordHasher } = await code('auth/password-hasher.js');
+  const { BudgetCleanupService } = await code('budgets/budget-cleanup.service.js');
+  const database = await instance.createDatabase();
+  const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(database) };
+  delete env.MIGRATION_DATABASE_URL;
+  delete env.SHADOW_DATABASE_URL;
+  const deploy = await migrate({ root, env });
+  assert.equal(deploy.code, 0, deploy.output);
+  const previousEnv = new Map(['NODE_ENV', 'PORT', 'DATABASE_URL', 'DB_AUTH_RSA_PUBLIC_KEY', 'TZ'].map((name) => [name, process.env[name]]));
+  process.env.NODE_ENV = 'test';
+  process.env.PORT = '3001';
+  process.env.DATABASE_URL = await instance.runtimeUrl(database);
+  process.env.DB_AUTH_RSA_PUBLIC_KEY = (await instance.query(database, "SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'"))[0].Value;
+  const authConfig = { mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) };
+  const open = async ({ test, module, configure, auth }) => {
+    const built = await test.createTestingModule({ imports: [module] }).overrideProvider(auth).useValue(authConfig).compile();
+    const app = built.createNestApplication();
+    app.useLogger(false);
+    configure(app);
+    try { await app.init(); return app; }
+    catch (error) { await app.close(); throw error; }
+  };
+  const openCurrent = () => open({ test: Test, module: AppModule, configure: configureApp, auth: AUTH_CONFIG });
+  let app, peer, legacy;
+  try {
+    app = await openCurrent();
+    peer = await openCurrent();
+    const prisma = app.get(PrismaService);
+    const password = 'budget fixture password';
+    const passwordHash = await app.get(PasswordHasher).hash(password);
+    const users = ['a', 'b'].map((account) => ({ id: ledgerId(), account: `budget_fixture_${account}`, passwordHash }));
+    await prisma.user.createMany({ data: users });
+    const tokens = [];
+    for (const { account } of users) {
+      const login = await request(app.getHttpServer()).post('/auth/login').set('Idempotency-Key', ledgerKey())
+        .send({ account, password }).expect(200);
+      tokens.push(login.body.data.token);
+    }
+    const get = (cycle = week, token = tokens[0], target = app) => request(target.getHttpServer())
+      .get(`/budgets?period=${cycle.period}&start=${cycle.start}`).set('Authorization', `Bearer ${token}`);
+    const put = (input, key = ledgerKey(), token = tokens[0], target = app) => request(target.getHttpServer())
+      .put('/budgets').set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send(input);
+    const lookup = (cycle = week) => ({ userId: users[0].id, period: cycle.period, startOn: new Date(`${cycle.start}T00:00:00Z`) });
+    const weekKey = ledgerKey(), monthKey = ledgerKey();
+
+    await check('预算 HTTP：无会话拒绝、未设置、零元、最小单位、上限和本人隔离', async () => {
+      await request(app.getHttpServer()).get('/budgets?period=week&start=2026-12-28').expect(401);
+      assert.deepEqual((await get().expect(200)).body.data, { period: 'week', start: week.start, end: '2027-01-04', budget: null });
+      const first = await put(week, weekKey).expect(200);
+      assert.equal(first.headers['cache-control'], 'no-store');
+      assert.deepEqual(first.body.data.budget, { amount: '0.00', version: 1 });
+      assert.deepEqual((await get().expect(200)).body, first.body);
+      assert.equal((await get(week, tokens[1]).expect(200)).body.data.budget, null);
+      assert.deepEqual((await put({ ...week, amount: '0.01' }, weekKey, tokens[1]).expect(200)).body.data.budget,
+        { amount: '0.01', version: 1 });
+      assert.deepEqual((await put(month, monthKey).expect(200)).body.data.budget, { amount: month.amount, version: 1 });
+      assert.equal((await get({ ...week, start: '2027-01-04' }).expect(200)).body.data.budget, null);
+      assert.deepEqual((await get().expect(200)).body, first.body);
+      assert.equal((await put({ ...week, userId: users[1].id }).expect(400)).body.error.code, 'VALIDATION_ERROR');
+    });
+
+    await check('预算日期：周/月同日起点不互相覆盖，闰日、最高边界及进程/数据库时区独立', async () => {
+      const monday = { ...week, start: '2024-01-01', amount: '0.01' };
+      const january = { ...monday, period: 'month', amount: '1.00' };
+      await put(monday).expect(200);
+      await put(january).expect(200);
+      const transaction = prisma.$transaction.bind(prisma);
+      const localZone = process.env.TZ;
+      try {
+        for (const [zone, offset] of [['America/Los_Angeles', '+12:00'], ['Asia/Shanghai', '-07:00']]) {
+          process.env.TZ = zone;
+          prisma.$transaction = (work, options) => transaction(async (tx) => {
+            await tx.$executeRaw`SET SESSION time_zone = ${offset}`;
+            try { return await work(tx); }
+            finally { await tx.$executeRaw`SET SESSION time_zone = '+00:00'`; }
+          }, options);
+          assert.deepEqual((await get(monday).expect(200)).body.data.budget, { amount: '0.01', version: 1 });
+          assert.deepEqual((await get(january).expect(200)).body.data.budget, { amount: '1.00', version: 1 });
+          const leap = { period: 'week', start: '2024-02-26' };
+          assert.equal((await get(leap).expect(200)).body.data.end, '2024-03-04');
+          assert.equal((await get({ period: 'month', start: '9999-11-01' }).expect(200)).body.data.end, '9999-12-01');
+          await get({ period: 'month', start: '9999-12-01' }).expect(400);
+          await get({ period: 'week', start: '9999-12-27' }).expect(400);
+        }
+      } finally {
+        prisma.$transaction = transaction;
+        if (localZone === undefined) delete process.env.TZ; else process.env.TZ = localZone;
+      }
+      const dates = await instance.query(database, "SELECT period,CAST(start_on AS CHAR) AS start FROM budgets WHERE start_on='2024-01-01' ORDER BY period");
+      assert.deepEqual(dates, [{ period: 'week', start: '2024-01-01' }, { period: 'month', start: '2024-01-01' }]);
+    });
+
+    await check('预算并发：跨服务实例首次设置和同版更新各仅一方成功', async () => {
+      const input = { ...week, start: '2026-11-09', amount: '1.01' };
+      for (const expectedVersion of [0, 1]) {
+        const responses = await Promise.all([
+          put({ ...input, expectedVersion }), put({ ...input, expectedVersion, amount: '2.02' }, ledgerKey(), tokens[0], peer),
+        ]);
+        assert.deepEqual(responses.map((res) => res.status).sort(), [200, 409]);
+        assert.equal(responses.find((res) => res.status === 409).body.error.code, 'BUDGET_VERSION_CONFLICT');
+        assert.deepEqual((await get(input).expect(200)).body, responses.find((res) => res.status === 200).body);
+      }
+      assert.equal(await prisma.budget.count({ where: lookup(input) }), 1);
+      assert.equal(await prisma.budgetOperation.count({ where: lookup(input) }), 2);
+    });
+
+    await check('预算并发：同键跨实例只写一次，重放保留首次结果并检查语义', async () => {
+      const input = { ...week, start: '2026-11-16', amount: '1.01' }, key = ledgerKey();
+      const responses = await Promise.all([put(input, key), put(input, key, tokens[0], peer)]);
+      assert.ok(responses.every((res) => res.status === 200));
+      assert.deepEqual(responses[0].body, responses[1].body);
+      assert.equal(await prisma.budgetOperation.count({ where: lookup(input) }), 1);
+      const current = await put({ ...week, amount: '1', expectedVersion: 1 }).expect(200);
+      assert.deepEqual(current.body.data.budget, { amount: '1.00', version: 2 });
+      assert.deepEqual((await put({ ...week, amount: '0.00' }, weekKey).expect(200)).body.data.budget, { amount: '0.00', version: 1 });
+      assert.equal((await put({ ...week, amount: '0.01' }, weekKey).expect(409)).body.error.code, 'IDEMPOTENCY_CONFLICT');
+      assert.equal((await put({ ...month, amount: '0' }, weekKey).expect(409)).body.error.code, 'IDEMPOTENCY_CONFLICT');
+    });
+
+    await check('预算处理中：等待原事务退出，Retry-After 后按原键重放', async () => {
+      const key = ledgerKey(), input = { ...week, start: '2026-11-23', amount: '7.00' };
+      const transaction = prisma.$transaction.bind(prisma);
+      let release, completed;
+      const held = new Promise((resolve) => { release = resolve; });
+      const committed = new Promise((resolve) => { completed = resolve; });
+      prisma.$transaction = async (...args) => {
+        const value = await transaction(...args);
+        if (value?.budget?.amount === '7.00') { completed(); await held; }
+        return value;
+      };
+      const first = put(input, key).timeout(15000).then((response) => response);
+      try {
+        await Promise.race([committed, first.then(() => assert.fail('fixture did not reach commit'))]);
+        const response = await put(input, key).expect(409);
+        assert.equal(response.body.error.code, 'REQUEST_IN_PROGRESS');
+        assert.equal(response.headers['retry-after'], '1');
+      } finally {
+        release();
+        prisma.$transaction = transaction;
+        assert.equal((await first).status, 200);
+      }
+      assert.deepEqual((await put(input, key).expect(200)).body, (await first).body);
+      assert.equal(await prisma.budgetOperation.count({ where: lookup(input) }), 1);
+    });
+
+    await check('预算故障：审计插入失败整体回滚，保留原键重试', async () => {
+      const input = { ...week, start: '2026-11-30', amount: '4.00' }, key = ledgerKey();
+      await instance.query(database, `CREATE TRIGGER budget_fixture_fail BEFORE INSERT ON budget_operations
+        FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'synthetic audit failure'`);
+      try {
+        assert.equal((await put(input, key).expect(503)).body.error.code, 'SERVICE_UNAVAILABLE');
+        assert.equal((await get(input).expect(200)).body.data.budget, null);
+        assert.equal(await prisma.budgetOperation.count({ where: lookup(input) }), 0);
+      } finally { await instance.query(database, 'DROP TRIGGER budget_fixture_fail'); }
+      assert.deepEqual((await put(input, key).expect(200)).body.data.budget, { amount: '4.00', version: 1 });
+    });
+
+    await check('预算查询故障：数据库读取失败不会返回伪造空预算', async () => {
+      await instance.query(database, 'RENAME TABLE budgets TO fixture_budgets_unavailable');
+      try { assert.equal((await get().expect(503)).body.error.code, 'SERVICE_UNAVAILABLE'); }
+      finally { await instance.query(database, 'RENAME TABLE fixture_budgets_unavailable TO budgets'); }
+      assert.deepEqual((await get().expect(200)).body.data.budget, { amount: '1.00', version: 2 });
+    });
+
+    await check('预算回执：24h 内保持，过期只清首次金额，重放不续期或重复写入', async () => {
+      const cleanup = app.get(BudgetCleanupService);
+      const rows = await prisma.budgetOperation.findMany();
+      const created = Math.min(...rows.map((row) => row.createdAt.getTime()));
+      assert.equal((await cleanup.cleanExpiredReceipts(new Date(created + 24 * 3600000 - 1))).cleared, 0);
+      const weekRow = rows.find((row) => row.userId === users[0].id && row.period === 'week' && row.version === 1 && row.startOn.toISOString().startsWith(week.start));
+      assert.ok(weekRow);
+      await put(week, weekKey).expect(200);
+      const stored = () => prisma.budgetOperation.findUniqueOrThrow({ where: { userId_keyHash: { userId: weekRow.userId, keyHash: weekRow.keyHash } } });
+      assert.deepEqual((await stored()).receiptExpiresAt, weekRow.receiptExpiresAt);
+      const expiry = Math.max(...rows.map((row) => row.receiptExpiresAt.getTime()));
+      assert.ok(expiry < created + 48 * 3600000);
+      const [cleared, overlap] = await Promise.all([cleanup.cleanExpiredReceipts(new Date(expiry)), put(week, weekKey)]);
+      assert.deepEqual(cleared, { cleared: rows.length, complete: true });
+      if (overlap.status === 200) assert.deepEqual(overlap.body.data.budget, { amount: '0.00', version: 1 });
+      else assert.equal(overlap.body.error.code, 'IDEMPOTENCY_RESULT_UNAVAILABLE');
+      assert.deepEqual(await stored(), { ...weekRow, receiptAmountMinor: null, receiptExpiresAt: null });
+      assert.deepEqual(await cleanup.cleanExpiredReceipts(new Date(expiry)), { cleared: 0, complete: true });
+      assert.equal((await put(week, weekKey).expect(409)).body.error.code, 'IDEMPOTENCY_RESULT_UNAVAILABLE');
+      assert.equal((await put({ ...week, amount: '3' }, weekKey).expect(409)).body.error.code, 'IDEMPOTENCY_CONFLICT');
+      assert.deepEqual((await put(month, monthKey).expect(200)).body.data.budget, { amount: month.amount, version: 1 });
+      assert.equal(await prisma.budgetOperation.count(), rows.length);
+    });
+
+    const unknownKey = ledgerKey(), unknownInput = { ...week, start: '2026-12-07', amount: '19.01' };
+    await check('预算结果未知：提交后丢失确认，重启后原键确认且不会重复写入', async () => {
+      const transaction = prisma.$transaction.bind(prisma);
+      prisma.$transaction = async (...args) => {
+        const value = await transaction(...args);
+        if (value?.budget?.amount === '19.01') throw new Error('synthetic acknowledgement loss after commit');
+        return value;
+      };
+      try { assert.equal((await put(unknownInput, unknownKey).expect(503)).body.error.code, 'SERVICE_UNAVAILABLE'); }
+      finally { prisma.$transaction = transaction; }
+      assert.equal(await prisma.budgetOperation.count({ where: lookup(unknownInput) }), 1);
+      await app.close(); app = undefined;
+      const old = await oldRuntime(root);
+      if (old) {
+        legacy = await open(old);
+        await get(unknownInput, tokens[0], legacy).expect(404);
+        await put(unknownInput, unknownKey, tokens[0], legacy).expect(404);
+        for (const route of ['/healthz', '/readyz', '/auth/me', '/categories', '/ledger/entries']) {
+          await request(legacy.getHttpServer()).get(route).set('Authorization', `Bearer ${tokens[0]}`).expect(200);
+        }
+        await request(legacy.getHttpServer()).post('/categories').set('Authorization', `Bearer ${tokens[0]}`)
+          .set('Idempotency-Key', ledgerKey()).send({ name: '旧服务写入', icon: 'food', direction: 'expense' }).expect(201);
+        await legacy.close(); legacy = undefined;
+        console.log('PASS 独立构建旧主干：升级后既有接口读写兼容，预算路由 404 未改变已提交结果');
+      }
+      app = await openCurrent();
+      assert.deepEqual((await put(unknownInput, unknownKey).expect(200)).body.data.budget, { amount: '19.01', version: 1 });
+      assert.equal(await app.get(PrismaService).budgetOperation.count({ where: lookup(unknownInput) }), 1);
+    });
+
+    await check('预算授权：禁用账号或撤销会话不能读取预算或重放旧成功回执', async () => {
+      const current = app.get(PrismaService);
+      await current.user.update({ where: { id: users[0].id }, data: { enabled: false } });
+      await get().expect(401);
+      await put(unknownInput, unknownKey).expect(401);
+      await current.user.update({ where: { id: users[0].id }, data: { enabled: true } });
+      await current.authSession.updateMany({ where: { userId: users[0].id }, data: { revokedAt: new Date() } });
+      await get().expect(401);
+      await put(unknownInput, unknownKey).expect(401);
+    });
+  } finally {
+    await legacy?.close();
+    await peer?.close();
+    await app?.close();
+    for (const [name, value] of previousEnv) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  }
+}

@@ -37,6 +37,7 @@ const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.INVALID_DIRECTION,
   ErrorCode.INVALID_IDEMPOTENCY_KEY,
   ErrorCode.LEDGER_VERSION_CONFLICT,
+  ErrorCode.BUDGET_VERSION_CONFLICT,
 ]);
 
 /**

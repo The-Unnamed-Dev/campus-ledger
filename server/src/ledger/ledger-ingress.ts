@@ -1,4 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
+import { BUDGET_WRITE_FIELDS, invalidBudget } from '../budgets/budget-input.js';
 import { LedgerProblem } from './ledger-problem.js';
 
 interface LedgerHttpRequest {
@@ -17,6 +18,10 @@ const isEdit = (request: LedgerHttpRequest): boolean =>
   request.method === 'PATCH' && /^\/ledger\/entries\/[^/?]+\/?(?:\?|$)/i.test(request.url ?? '');
 const isDelete = (request: LedgerHttpRequest): boolean =>
   request.method === 'DELETE' && /^\/ledger\/entries\/[^/?]+\/?(?:\?|$)/i.test(request.url ?? '');
+const isBudget = (request: LedgerHttpRequest): boolean => /^\/budgets\/?(?:\?|$)/i.test(request.url ?? '');
+const isBudgetWrite = (request: LedgerHttpRequest): boolean => request.method === 'PUT' && isBudget(request);
+const isJson = (request: LedgerHttpRequest): boolean =>
+  /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(request.headers['content-type'] ?? '');
 
 function scanRootKeys(text: string, allowedFields: Set<string>): void {
   const seen = new Set<string>();
@@ -66,7 +71,7 @@ export function validateRawDeleteBody(
 
 export function installLedgerIngress(app: INestApplication): void {
   app.use((request: LedgerHttpRequest, response: { setHeader(name: string, value: string): void }, next: () => void) => {
-    if (isCreate(request) || isEdit(request) || isDelete(request)) response.setHeader('Cache-Control', 'no-store');
+    if (isCreate(request) || isEdit(request) || isDelete(request) || isBudget(request)) response.setHeader('Cache-Control', 'no-store');
     next();
   });
   // Use the adapter with rawBody=false: Nest's rawBody option otherwise replaces
@@ -75,13 +80,17 @@ export function installLedgerIngress(app: INestApplication): void {
   if (!adapter.useBodyParser) throw new Error('记账接口需要支持原始 JSON 校验的 HTTP 适配器');
   adapter.useBodyParser('json', false, {
     verify: (request: LedgerHttpRequest, _response: unknown, buffer: Buffer) => {
-      if (isCreate(request) || isEdit(request) || isDelete(request)) request.rawBody = buffer;
+      if (isCreate(request) || isEdit(request) || isDelete(request) || isBudgetWrite(request)) request.rawBody = buffer;
     },
   });
   app.use((error: unknown, request: LedgerHttpRequest, _response: unknown, next: (error?: unknown) => void) => {
     const status = typeof error === 'object' && error !== null && 'status' in error ? error.status : undefined;
     const isLedger = isCreate(request) || isEdit(request) || isDelete(request);
-    next(isLedger && typeof status === 'number' && status >= 400 && status < 500 ? invalid() : error);
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      if (isBudgetWrite(request)) { next(invalidBudget()); return; }
+      if (isLedger) { next(invalid()); return; }
+    }
+    next(error);
   });
   app.use((request: LedgerHttpRequest, _response: unknown, next: (error?: unknown) => void) => {
     try {
@@ -89,16 +98,20 @@ export function installLedgerIngress(app: INestApplication): void {
         validateRawDeleteBody(request.rawBody, request.headers);
         next();
       } else if (isCreate(request)) {
-        if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(request.headers['content-type'] ?? '')) throw invalid();
+        if (!isJson(request)) throw invalid();
         validateRawLedgerBody(request.rawBody, LEDGER_FIELDS);
         next();
       } else if (isEdit(request)) {
-        if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(request.headers['content-type'] ?? '')) throw invalid();
+        if (!isJson(request)) throw invalid();
         validateRawLedgerBody(request.rawBody, EDIT_FIELDS);
+        next();
+      } else if (isBudgetWrite(request)) {
+        if (!isJson(request)) throw invalidBudget();
+        validateRawLedgerBody(request.rawBody, BUDGET_WRITE_FIELDS);
         next();
       } else {
         next();
       }
-    } catch { next(invalid()); }
+    } catch { next(isBudgetWrite(request) ? invalidBudget() : invalid()); }
   });
 }

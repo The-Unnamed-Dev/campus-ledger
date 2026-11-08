@@ -1,0 +1,75 @@
+import { BadRequestException } from '@nestjs/common';
+import { ErrorCode } from '../common/errors/error-codes.js';
+import { businessMonthBounds, parseBusinessDate } from '../ledger/business-date.js';
+import { LedgerValueError } from '../ledger/ledger-value.error.js';
+import { parseEntryAmount } from '../ledger/money.js';
+
+export const MAX_BUDGET_VERSION = 2147483647;
+const DAY_MS = 86400000;
+export const BUDGET_WRITE_FIELDS = new Set(['period', 'start', 'amount', 'expectedVersion']);
+
+export interface BudgetCycle {
+  period: 'week' | 'month';
+  start: string;
+  end: string;
+}
+export interface BudgetSetting {
+  cycle: BudgetCycle;
+  amountMinor: bigint;
+  expectedVersion: number;
+}
+
+export const invalidBudget = () => new BadRequestException({
+  code: ErrorCode.VALIDATION_ERROR, message: '预算请求参数无效',
+});
+
+function cycleOf(period: unknown, value: unknown): BudgetCycle {
+  if (period !== 'week' && period !== 'month') throw invalidBudget();
+  try {
+    const start = parseBusinessDate(value);
+    if (start !== start.trim()) throw invalidBudget();
+    if (period === 'month') {
+      const bounds = businessMonthBounds(start.slice(0, 7));
+      if (bounds.start !== start || bounds.endExclusive === undefined) throw invalidBudget();
+      return { period, start, end: bounds.endExclusive };
+    }
+    // UTC is used only for arithmetic on a timezone-free civil date. The input
+    // already names the start of the period in the Asia/Shanghai calendar.
+    const monday = new Date(`${start}T00:00:00.000Z`);
+    if (monday.getUTCDay() !== 1) throw invalidBudget();
+    const next = new Date(monday.getTime() + 7 * DAY_MS).toISOString().split('T')[0];
+    return { period, start, end: parseBusinessDate(next) };
+  } catch (error) {
+    if (error instanceof LedgerValueError) throw invalidBudget();
+    throw error;
+  }
+}
+
+export function parseBudgetQuery(query: URLSearchParams): BudgetCycle {
+  const fields = new Map<string, string>();
+  for (const [key, value] of query) {
+    if ((key !== 'period' && key !== 'start') || fields.has(key)) throw invalidBudget();
+    fields.set(key, value);
+  }
+  return cycleOf(fields.get('period'), fields.get('start'));
+}
+
+export function parseBudgetSetting(value: unknown): BudgetSetting {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalidBudget();
+  const body = value as Record<string, unknown>;
+  if (Object.keys(body).some((key) => !BUDGET_WRITE_FIELDS.has(key))) throw invalidBudget();
+  const { period, start, amount, expectedVersion } = body;
+  if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion) ||
+    expectedVersion < 0 || expectedVersion > MAX_BUDGET_VERSION) throw invalidBudget();
+  if (typeof amount !== 'string' || amount.trim() !== amount) throw invalidBudget();
+  try {
+    return {
+      cycle: cycleOf(period, start),
+      amountMinor: /^0(?:\.0{1,2})?$/.test(amount) ? 0n : parseEntryAmount(amount),
+      expectedVersion,
+    };
+  } catch (error) {
+    if (error instanceof LedgerValueError) throw invalidBudget();
+    throw error;
+  }
+}

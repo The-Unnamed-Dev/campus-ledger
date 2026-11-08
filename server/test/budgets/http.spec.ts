@@ -1,0 +1,94 @@
+import { jest } from '@jest/globals';
+import { randomBytes } from 'node:crypto';
+import { Logger, type INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { AppModule } from '../../src/app.module.js';
+import { SessionService } from '../../src/auth/session.service.js';
+import { configureApp } from '../../src/bootstrap.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+
+describe('预算 HTTP 契约', () => {
+  let app: INestApplication;
+  const identity = { userId: 'trusted-owner', sessionId: 'trusted-session' };
+  const token = randomBytes(32).toString('base64url');
+  const tx = { budget: { findUnique: jest.fn() } };
+  const sessions = { authenticate: jest.fn(async () => identity), authorizeWrite: jest.fn(async () => {}) };
+  const prisma = { $transaction: async (work: (client: typeof tx) => unknown) => work(tx) };
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(SessionService).useValue(sessions)
+      .overrideProvider(PrismaService).useValue(prisma).compile();
+    app = module.createNestApplication();
+    app.useLogger(false);
+    configureApp(app);
+    await app.init();
+  });
+
+  afterAll(async () => app?.close());
+  beforeEach(() => { jest.clearAllMocks(); });
+
+  const get = (query: string) => request(app.getHttpServer()).get(`/budgets?${query}`).set('Authorization', `Bearer ${token}`);
+  const put = (path = '/budgets') => request(app.getHttpServer()).put(path).set('Authorization', `Bearer ${token}`);
+  const start = '2026-12-28';
+  const body = { period: 'week', start, amount: '0', expectedVersion: 0 };
+
+  it('以可信会话读取跨年周期，未设置返回 null 和 no-store', async () => {
+    tx.budget.findUnique.mockReturnValueOnce(null);
+    const response = await get(`period=week&start=${start}`).expect(200);
+    expect(response.body).toEqual({ data: { period: 'week', start, end: '2027-01-04', budget: null } });
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(sessions.authorizeWrite).toHaveBeenCalledWith(tx, identity);
+    expect(tx.budget.findUnique).toHaveBeenCalledWith({ where: { userId_period_startOn: {
+      userId: identity.userId, period: 'week', startOn: new Date('2026-12-28T00:00:00Z'),
+    } } });
+  });
+
+  it('未知服务端异常返回统一 500，响应和日志都不含内部指纹', async () => {
+    const fingerprint = 'private_budget_fingerprint_fixture';
+    const log = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    try {
+      tx.budget.findUnique.mockImplementationOnce(() => { throw new Error(fingerprint); });
+      const response = await get(`period=week&start=${start}`).expect(500);
+      expect(response.body.error.code).toBe('INTERNAL_ERROR');
+      expect(response.text).not.toContain(fingerprint);
+      expect(log).toHaveBeenCalled();
+      expect(JSON.stringify(log.mock.calls)).not.toContain(fingerprint);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each([
+    `period=week&start=${start}&ownerId=victim`, `period=week&start=${start}&period=month`,
+    'period=week&start=2026-12-29', 'period=month&start=9999-12-01', 'period=month&start=2026-02-29',
+    'period=month&start=0999-12-01', 'period=day&start=2026-11-01', 'period=month',
+  ])('拒绝非法 GET 查询 %s', async (query) => {
+    expect((await get(query).expect(400)).body.error.code).toBe('VALIDATION_ERROR');
+    expect(tx.budget.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('拒绝缺失和重复幂等键', async () => {
+    expect((await put().send(body).expect(400)).body.error.code).toBe('INVALID_IDEMPOTENCY_KEY');
+    // Node exposes duplicate custom headers as a comma-separated value.
+    const duplicate = ['a'.repeat(32), 'b'.repeat(32)].join(', ');
+    expect((await put().set('Idempotency-Key', duplicate).send(body).expect(400)).body.error.code)
+      .toBe('INVALID_IDEMPOTENCY_KEY');
+  });
+
+  it.each(['-1', '01', '0.001', ' 0', '+1', '1e2', '1\n', '10000000000', 0])('拒绝非法金额 %j', async (amount) => {
+    const response = await put().set('Idempotency-Key', 'a'.repeat(32)).send({ ...body, amount }).expect(400);
+    expect(response.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('拒绝原始 JSON 重复字段、伪造归属和 PUT 查询参数', async () => {
+    const key = 'a'.repeat(32);
+    const bad = JSON.stringify(body).replace('"amount":"0"', '"amount":"1","amou\\u006et":"0"');
+    for (const response of [
+      await put().set('Idempotency-Key', key).type('json').send(bad).expect(400),
+      await put().set('Idempotency-Key', key).send({ ...body, userId: 'victim' }).expect(400),
+      await put('/budgets?userId=victim').set('Idempotency-Key', key).send(body).expect(400),
+    ]) expect(response.body.error.code).toBe('VALIDATION_ERROR');
+  });
+});

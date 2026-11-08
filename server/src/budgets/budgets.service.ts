@@ -1,0 +1,123 @@
+import {
+  ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, ServiceUnavailableException,
+} from '@nestjs/common';
+import { SessionService, type Identity } from '../auth/session.service.js';
+import { ErrorCode } from '../common/errors/error-codes.js';
+import { Prisma } from '../generated/prisma/client.js';
+import { digestIdempotencyKey } from '../ledger/ledger-idempotency.js';
+import { formatMinorAmount } from '../ledger/money.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { MAX_BUDGET_VERSION, type BudgetCycle, type BudgetSetting } from './budget-input.js';
+
+const TRANSACTION_TIMEOUT_MS = 5000;
+const RECEIPT_RETAIN_MS = 24 * 60 * 60 * 1000;
+
+const versionConflict = () => new ConflictException({
+  code: ErrorCode.BUDGET_VERSION_CONFLICT, message: '预算版本已变更，请重新读取后再设置',
+});
+
+function periodKey(userId: string, cycle: BudgetCycle) {
+  return { userId, period: cycle.period, startOn: new Date(`${cycle.start}T00:00:00.000Z`) };
+}
+
+function present(cycle: BudgetCycle, value: { amountMinor: bigint; version: number } | null) {
+  return { ...cycle, budget: value === null ? null : { amount: formatMinorAmount(value.amountMinor), version: value.version } };
+}
+
+@Injectable()
+export class BudgetsService {
+  private readonly logger = new Logger(BudgetsService.name);
+  private readonly pending = new Set<string>();
+
+  constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService) {}
+
+  private async authorized<T>(identity: Identity, work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    let workCompleted = false;
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        // This locks the current user, then the session. All budget writes for the
+        // same owner are serialized even across service instances.
+        await this.sessions.authorizeWrite(tx, identity);
+        const result = await work(tx);
+        workCompleted = true;
+        return result;
+      }, { isolationLevel: 'ReadCommitted', maxWait: 1500, timeout: TRANSACTION_TIMEOUT_MS });
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      if (!workCompleted && !(error instanceof Prisma.PrismaClientKnownRequestError ||
+        error instanceof Prisma.PrismaClientUnknownRequestError || error instanceof Prisma.PrismaClientInitializationError)) {
+        // An unexpected error can include SQL parameters or Prisma invocation values.
+        throw new InternalServerErrorException('预算事务发生未预期异常');
+      }
+      // Transaction/driver errors may include request details. Never forward them
+      // or claim that a lost commit acknowledgement proves rollback.
+      this.logger.warn('预算事务结果不可确认');
+      throw new ServiceUnavailableException();
+    }
+  }
+
+  get(identity: Identity, cycle: BudgetCycle) {
+    const selector = periodKey(identity.userId, cycle);
+    return this.authorized(identity, async (tx) =>
+      present(cycle, await tx.budget.findUnique({ where: { userId_period_startOn: selector } })));
+  }
+
+  async put(identity: Identity, key: string, input: BudgetSetting) {
+    const { cycle, amountMinor, expectedVersion } = input;
+    const selector = periodKey(identity.userId, cycle);
+    const keyHash = digestIdempotencyKey(key);
+    const scope = { userId: identity.userId, keyHash };
+    const fingerprint = digestIdempotencyKey(JSON.stringify([
+      'budget:put:v1', cycle.period, cycle.start, amountMinor.toString(), expectedVersion,
+    ]));
+    const pendingKey = `${identity.userId}:${keyHash}`;
+    if (this.pending.has(pendingKey)) {
+      throw new ConflictException({
+        code: ErrorCode.REQUEST_IN_PROGRESS, message: '原预算请求仍在处理，请使用原幂等键重试',
+        details: { retryAfterSeconds: 1 },
+      });
+    }
+    this.pending.add(pendingKey);
+    try {
+      return await this.authorized(identity, async (tx) => {
+        const where = { userId_period_startOn: selector };
+        const previous = await tx.budgetOperation.findUnique({ where: { userId_keyHash: scope } });
+        if (previous) {
+          if (previous.fingerprint !== fingerprint) {
+            throw new ConflictException({ code: ErrorCode.IDEMPOTENCY_CONFLICT, message: '请求标识与原操作不一致' });
+          }
+          if (previous.receiptAmountMinor !== null) {
+            return present(cycle, { amountMinor: previous.receiptAmountMinor, version: previous.version });
+          }
+          const current = await tx.budget.findUnique({ where });
+          if (current?.version === previous.version && current.amountMinor === amountMinor) return present(cycle, current);
+          throw new ConflictException({
+            code: ErrorCode.IDEMPOTENCY_RESULT_UNAVAILABLE, message: '原预算结果已无法恢复，请读取当前预算核对',
+          });
+        }
+        if (expectedVersion === MAX_BUDGET_VERSION) throw versionConflict();
+        const version = expectedVersion + 1;
+        if (expectedVersion === 0) {
+          try {
+            await tx.budget.create({ data: { ...selector, amountMinor, version } });
+          } catch (error) {
+            if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw versionConflict();
+            throw error;
+          }
+        } else {
+          const updated = await tx.budget.updateMany({ where: { ...selector, version: expectedVersion }, data: { amountMinor, version } });
+          if (updated.count !== 1) throw versionConflict();
+        }
+        const createdAt = new Date();
+        await tx.budgetOperation.create({ data: {
+          ...selector, keyHash, fingerprint, version, source: 'api', createdAt, receiptAmountMinor: amountMinor,
+          // Include the remaining transaction budget so normal commit latency cannot shorten the receipt window.
+          receiptExpiresAt: new Date(createdAt.getTime() + RECEIPT_RETAIN_MS + TRANSACTION_TIMEOUT_MS),
+        } });
+        return present(cycle, { amountMinor, version });
+      });
+    } finally {
+      this.pending.delete(pendingKey);
+    }
+  }
+}

@@ -18,6 +18,8 @@ import { categoryChecks, categoryMigrationChecks, categoryMutationMigrationCheck
 import { ledgerChecks, ledgerMigrationChecks } from './ledger.mjs';
 import { ledgerQueryChecks } from './ledger-query.mjs';
 import { ledgerMutationsChecks } from './ledger-mutations.mjs';
+import { budgetMigrationChecks } from './budget-migration.mjs';
+import { budgetChecks } from './budgets.mjs';
 
 /**
  * 取「同一实例的另一个可达地址」，用于验证别名不能绕过影子库身份校验。
@@ -319,6 +321,7 @@ try {
   await categoryMigrationChecks({ root, base, instance, check });
   await profileMigrationChecks({ root, base, instance, check });
   await ledgerMigrationChecks({ root, base, instance, check });
+  await budgetMigrationChecks({ root, base, instance, check });
   await check('独立数据库检查入口编译真实注册服务，不依赖其他 CI job 产物', async () => {
     const generate = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'), 'generate', '--config', 'prisma.config.ts'],
       { cwd: root, env, timeout: 60000, secrets: [env.DATABASE_URL, instance.password, instance.user] });
@@ -337,7 +340,8 @@ try {
   await ledgerChecks({ root, instance, check });
   await ledgerQueryChecks({ root, instance, check });
   await ledgerMutationsChecks({ root, instance, check });
-  console.log(`RESULT ${passed.length}/${passed.length} 迁移、注册、会话、分类、资料头像、记账与记账变更集成检查通过`);
+  await budgetChecks({ root, instance, check });
+  console.log(`RESULT ${passed.length}/${passed.length} 迁移、注册、会话、分类、资料头像、记账与预算集成检查通过`);
 } catch (error) {
   console.error(`FAIL ${active}；测试未通过（不输出原始驱动异常或凭据）`);
   console.error(sanitize(error.message, [instance?.password, instance?.user]));
