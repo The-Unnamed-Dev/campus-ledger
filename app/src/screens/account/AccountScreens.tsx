@@ -17,6 +17,10 @@ import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { useAction } from '../auth/useAction';
 import { changePassword } from '../../auth/passwordChange';
 import { useClearOnBlur } from '../../auth/useClearOnBlur';
+import {
+  clearPickerImages,
+  clearPrivateImages,
+} from '../../auth/privateImages';
 
 interface Profile {
   userId: string;
@@ -57,20 +61,63 @@ function useProfile() {
 function Avatar({ profile }: { profile: Profile }) {
   const { manager } = useSession();
   const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [profile.avatarUrl]);
+  const [uri, setUri] = useState<string>();
   const path = profile.avatarUrl;
   const valid = path && /^\/users\/me\/avatar(?:\/[a-f0-9]{32})?$/.test(path);
+  useEffect(() => {
+    setFailed(false);
+    setUri(undefined);
+    if (!valid) {
+      return;
+    }
+    let live = true;
+    const controller = new AbortController();
+    const scope = manager.scope();
+    const abort = () => controller.abort();
+    scope.signal.addEventListener('abort', abort);
+    // 受保护 URL 不交给 Fresco；HTTP 禁止缓存，解码数据仅保留至组件卸载。
+    fetch(`${manager.baseUrl}${path}`, {
+      headers: {
+        Authorization: `Bearer ${scope.token}`,
+        'Cache-Control': 'no-store',
+      },
+      signal: controller.signal,
+    })
+      .then(async response => {
+        if (!response.ok) {
+          throw new Error('AVATAR');
+        }
+        const blob = await response.blob();
+        const data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+        if (live && scope.current()) {
+          setUri(data);
+        }
+      })
+      .catch(() => {
+        if (live) {
+          setFailed(true);
+        }
+      });
+    return () => {
+      live = false;
+      controller.abort();
+      scope.signal.removeEventListener('abort', abort);
+    };
+  }, [manager, path, valid]);
   return (
     <View>
-      {valid && !failed ? (
+      {uri && !failed ? (
         <Image
           accessibilityLabel="我的头像"
           accessibilityHint="当前账户保存的头像"
           accessibilityIgnoresInvertColors
           source={{
-            uri: `${manager.baseUrl}${path}`,
-            headers: { Authorization: `Bearer ${manager.scope().token}` },
-            cache: 'reload',
+            uri,
           }}
           style={ui.avatar}
           onError={() => setFailed(true)}
@@ -205,6 +252,19 @@ export function ProfileScreen() {
   const { profile, load, action } = useProfile();
   const [school, setSchool] = useState('');
   const [grade, setGrade] = useState('');
+  const dirty = useRef(false);
+  const live = useRef(true);
+  const lifetime = useRef(0);
+  useFocusEffect(
+    useCallback(() => {
+      live.current = true;
+      lifetime.current++;
+      return () => {
+        live.current = false;
+        lifetime.current++;
+      };
+    }, []),
+  );
   const [selected, setSelected] = useState<{
     blob: Blob;
     mime: string;
@@ -216,9 +276,11 @@ export function ProfileScreen() {
     setSelected(undefined);
     upload.clear();
     save.clear();
+    dirty.current = false;
+    clearPrivateImages().catch(() => manager.blockForImageCleanup());
   });
   useEffect(() => {
-    if (profile) {
+    if (profile && !dirty.current) {
       setSchool(profile.school ?? '');
       setGrade(profile.grade ?? '');
     }
@@ -235,41 +297,55 @@ export function ProfileScreen() {
               busy={action.busy}
               onPress={() =>
                 action.run(async () => {
-                  const result = await launchImageLibrary({
-                    mediaType: 'photo',
-                    selectionLimit: 1,
-                    maxWidth: 1024,
-                    maxHeight: 1024,
-                    quality: 0.8,
-                  });
-                  if (result.didCancel) {
-                    return;
+                  const started = lifetime.current;
+                  await clearPickerImages();
+                  try {
+                    const result = await launchImageLibrary({
+                      mediaType: 'photo',
+                      selectionLimit: 1,
+                      maxWidth: 1024,
+                      maxHeight: 1024,
+                      quality: 0.8,
+                    });
+                    if (
+                      result.didCancel ||
+                      !live.current ||
+                      started !== lifetime.current
+                    ) {
+                      return;
+                    }
+                    const asset = result.assets?.[0];
+                    if (
+                      asset?.fileSize !== undefined &&
+                      (!Number.isFinite(asset.fileSize) ||
+                        asset.fileSize <= 0 ||
+                        asset.fileSize > 2097152)
+                    ) {
+                      throw new Error('图片须小于 2 MiB，请选择较小的图片');
+                    }
+                    if (
+                      result.errorCode ||
+                      !asset?.uri ||
+                      !['image/png', 'image/jpeg'].includes(asset.type ?? '') ||
+                      !/^(?:file|content):\/\//.test(asset.uri)
+                    ) {
+                      throw new Error('无法读取图片，请选择 PNG 或 JPEG 图片');
+                    }
+                    const response = await fetch(asset.uri);
+                    const blob = await response.blob();
+                    if (!blob.size || blob.size > 2097152) {
+                      throw new Error('图片须小于 2 MiB，请选择较小的图片');
+                    }
+                    if (!live.current || started !== lifetime.current) {
+                      return;
+                    }
+                    setSelected({ blob, mime: asset.type!, id: requestId() });
+                    upload.clear();
+                    return '图片已选择，点击上传头像后保存';
+                  } finally {
+                    // Blob 已独立持有上传内容；成功、失败、取消和迟到返回均删除原生副本。
+                    await clearPickerImages();
                   }
-                  const asset = result.assets?.[0];
-                  if (
-                    asset?.fileSize !== undefined &&
-                    (!Number.isFinite(asset.fileSize) ||
-                      asset.fileSize <= 0 ||
-                      asset.fileSize > 2097152)
-                  ) {
-                    throw new Error('图片须小于 2 MiB，请选择较小的图片');
-                  }
-                  if (
-                    result.errorCode ||
-                    !asset?.uri ||
-                    !['image/png', 'image/jpeg'].includes(asset.type ?? '') ||
-                    !/^(?:file|content):\/\//.test(asset.uri)
-                  ) {
-                    throw new Error('无法读取图片，请选择 PNG 或 JPEG 图片');
-                  }
-                  const response = await fetch(asset.uri);
-                  const blob = await response.blob();
-                  if (!blob.size || blob.size > 2097152) {
-                    throw new Error('图片须小于 2 MiB，请选择较小的图片');
-                  }
-                  setSelected({ blob, mime: asset.type!, id: requestId() });
-                  upload.clear();
-                  return '图片已选择，点击上传头像后保存';
                 })
               }
             />
@@ -311,14 +387,20 @@ export function ProfileScreen() {
             <Field
               label="学校"
               value={school}
-              onChangeText={setSchool}
+              onChangeText={value => {
+                dirty.current = true;
+                setSchool(value);
+              }}
               editable={!action.busy}
               autoCapitalize="sentences"
             />
             <Field
               label="年级"
               value={grade}
-              onChangeText={setGrade}
+              onChangeText={value => {
+                dirty.current = true;
+                setGrade(value);
+              }}
               editable={!action.busy}
             />
             <Button
@@ -349,6 +431,7 @@ export function ProfileScreen() {
                     return;
                   }
                   save.clear();
+                  dirty.current = false;
                   await load();
                   return '个人资料已保存';
                 })

@@ -68,6 +68,16 @@ export function RootNavigator() {
       </Page>
     );
   }
+  // 密码操作结果未知时保留原表单内存及请求身份；普通业务仍由 session 门禁阻断。
+  if (reset) {
+    return (
+      <ResetScreen
+        key={reset.challengeId}
+        credentials={reset}
+        close={() => setReset(undefined)}
+      />
+    );
+  }
   if (state.status === 'blocked') {
     return (
       <Page title="确认登录状态">
@@ -94,15 +104,6 @@ export function RootNavigator() {
           <Button title="返回账户入口" onPress={() => setLinkError(false)} />
         </Panel>
       </Page>
-    );
-  }
-  if (reset) {
-    return (
-      <ResetScreen
-        key={reset.challengeId}
-        credentials={reset}
-        close={() => setReset(undefined)}
-      />
     );
   }
   return (

@@ -8,10 +8,13 @@ import {
 import { API_BASE_URL } from '../api/config';
 import { SessionManager } from './session';
 import { createSecureStore } from './storage';
+import { clearPrivateImages } from './privateImages';
 
 const defaultManager = new SessionManager(
   API_BASE_URL,
   createSecureStore(API_BASE_URL),
+  undefined,
+  clearPrivateImages,
 );
 const SessionContext = createContext(defaultManager);
 export function SessionProvider({

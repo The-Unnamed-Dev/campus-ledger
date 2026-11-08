@@ -22,6 +22,7 @@ import { ResetSecret } from '../../auth/resetLink';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { useAction } from './useAction';
 import { useClearOnBlur } from '../../auth/useClearOnBlur';
+import { PasswordReset } from '../../auth/passwordReset';
 
 type Props<T extends keyof RootStackParamList> = NativeStackScreenProps<
   RootStackParamList,
@@ -233,6 +234,7 @@ export function RegisterScreen({ navigation }: Props<'Register'>) {
               if (!validate()) {
                 return;
               }
+              setRetryAt(Date.now() + 60000);
               const result = await manager.publicClient().post<{
                 challengeId: string;
                 expiresAt: string;
@@ -289,6 +291,38 @@ export function RegisterScreen({ navigation }: Props<'Register'>) {
                 confirm.clear();
               }}
             />
+          </>
+        ) : null}
+        {action.failed ? (
+          <>
+            <Feedback text="可重试原操作确认结果；若原申请持续失败，可结束原申请后重新发起。" />
+            <Button
+              title="结束原申请并重新获取验证码"
+              secondary
+              disabled={action.busy || retryAt > now}
+              onPress={() => {
+                issue.clear();
+                confirm.clear();
+                setChallenge(undefined);
+                setCode('');
+                action.setFailed(false);
+                action.setMessage('请点击获取验证码发起新申请');
+              }}
+            />
+            {challenge ? (
+              <Button
+                title="结束原确认并重新注册"
+                secondary
+                disabled={action.busy}
+                onPress={() => {
+                  confirm.clear();
+                  action.setFailed(false);
+                  action.setMessage(
+                    '请点击验证并注册发起新确认；原操作可能已完成，也可返回登录确认',
+                  );
+                }}
+              />
+            ) : null}
           </>
         ) : null}
       </Panel>
@@ -387,6 +421,8 @@ export function ResetScreen({
   close: () => void;
 }) {
   const { manager } = useSession();
+  const reset = useRef(new PasswordReset(manager)).current;
+  useEffect(() => () => reset.cancel(), [reset]);
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [error, setError] = useState<string>();
@@ -433,16 +469,13 @@ export function ResetScreen({
                     return;
                   }
                   const body = { ...credentials, password };
-                  await manager
-                    .publicClient()
-                    .post('/auth/password-resets', body, {
-                      headers: { 'Idempotency-Key': operation.for(body) },
-                    });
-                  setPassword('');
-                  setConfirmation('');
-                  operation.clear();
-                  setDone(true);
-                  await manager.logout();
+                  await reset.submit(body, operation.for(body), () => {
+                    setPassword('');
+                    setConfirmation('');
+                    operation.clear();
+                    setDone(true);
+                    close();
+                  });
                 })
               }
             />
@@ -450,7 +483,14 @@ export function ResetScreen({
         ) : (
           <Feedback text="密码已重置，请返回登录。" />
         )}
-        <Button title={done ? '返回登录' : '取消'} secondary onPress={close} />
+        <Button
+          title={done ? '返回登录' : '取消'}
+          secondary
+          onPress={() => {
+            reset.cancel();
+            close();
+          }}
+        />
       </Panel>
     </Page>
   );

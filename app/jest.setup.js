@@ -81,6 +81,10 @@ jest.mock('react-native-image-picker', () => ({
 global.crypto = {
   getRandomValues: value => require('node:crypto').randomFillSync(value),
 };
+require('react-native').NativeModules.PrivateImages = {
+  clearPicker: jest.fn(async () => {}),
+  clearPrivate: jest.fn(async () => {}),
+};
 jest
   .spyOn(require('react-native').Linking, 'getInitialURL')
   .mockResolvedValue(null);

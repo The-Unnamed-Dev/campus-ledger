@@ -1,6 +1,7 @@
 import React from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { NavigationContainer } from '@react-navigation/native';
+import { NativeModules } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SessionProvider } from '../src/auth/context';
 import { SessionManager } from '../src/auth/session';
@@ -114,6 +115,55 @@ test('取消系统选图不发头像上传请求', async () => {
       ([, options]) => options.method === 'PUT',
     ),
   ).toBe(false);
+});
+
+test('编辑学校和年级后上传头像保留草稿，原生文件在读取后清理', async () => {
+  const { view, http } = await setup();
+  await waitFor(() =>
+    expect(view.getByRole('button', { name: '编辑个人资料' })).toBeTruthy(),
+  );
+  await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+  await waitFor(() => expect(view.getByLabelText('学校')).toBeTruthy());
+  await fireEvent.changeText(view.getByLabelText('学校'), '同济大学');
+  await fireEvent.changeText(view.getByLabelText('年级'), '大二');
+  (launchImageLibrary as jest.Mock).mockResolvedValueOnce({
+    assets: [{ uri: 'file:///picked.jpg', type: 'image/jpeg', fileSize: 24 }],
+  });
+  const original = globalThis.fetch;
+  globalThis.fetch = jest.fn(async () => ({
+    blob: async () => ({ size: 24 }),
+  })) as unknown as typeof fetch;
+  try {
+    await fireEvent.press(view.getByRole('button', { name: '从相册选择头像' }));
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: '上传头像' })).toBeTruthy(),
+    );
+    expect(NativeModules.PrivateImages.clearPicker).toHaveBeenCalled();
+    http.mockResolvedValueOnce(reply(503, 'SERVICE_UNAVAILABLE'));
+    await fireEvent.press(view.getByRole('button', { name: '上传头像' }));
+    await waitFor(() => expect(view.getByRole('alert')).toBeTruthy());
+    await fireEvent.press(view.getByRole('button', { name: '上传头像' }));
+    await waitFor(() => expect(view.getByText('头像已保存')).toBeTruthy());
+    expect(view.getByLabelText('学校').props.value).toBe('同济大学');
+    expect(view.getByLabelText('年级').props.value).toBe('大二');
+    expect(
+      http.mock.calls.some(([url]) => url.endsWith('/users/me/avatar')),
+    ).toBe(true);
+    const uploads = (
+      http.mock.calls as unknown as [string, RequestInit][]
+    ).filter(([, options]) => options.method === 'PUT');
+    expect(uploads).toHaveLength(2);
+    expect((uploads[0][1].headers as Headers).get('Idempotency-Key')).toBe(
+      (uploads[1][1].headers as Headers).get('Idempotency-Key'),
+    );
+    const cleared = NativeModules.PrivateImages.clearPrivate.mock.calls.length;
+    await view.unmount();
+    expect(
+      NativeModules.PrivateImages.clearPrivate.mock.calls.length,
+    ).toBeGreaterThan(cleared);
+  } finally {
+    globalThis.fetch = original;
+  }
 });
 test('选图返回超限文件时，在读取图片前拒绝上传', async () => {
   (launchImageLibrary as jest.Mock).mockResolvedValueOnce({

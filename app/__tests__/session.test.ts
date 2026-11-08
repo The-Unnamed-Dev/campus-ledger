@@ -1,5 +1,7 @@
 import { SessionManager } from '../src/auth/session';
 import { changePassword } from '../src/auth/passwordChange';
+import { PasswordReset } from '../src/auth/passwordReset';
+import { ApiError } from '../src/api/client';
 import { emptyVault, SecureStore, Vault } from '../src/auth/storage';
 
 const oldToken = 'a'.repeat(43),
@@ -40,6 +42,160 @@ function setup(value: Vault = emptyVault()) {
   );
   return { manager, http, store, stored: () => stored };
 }
+
+test.each(['network', 'timeout', '503'])(
+  '改密 %s 结果未知阻断旧 scope，保留凭据和回执，只读确认后恢复写入',
+  async failure => {
+    const { manager, http, store, stored } = setup({
+      ...emptyVault(),
+      active: credentials,
+    });
+    await manager.restore();
+    const old = manager.scope();
+    if (failure === '503') {
+      http.mockResolvedValueOnce(response(503, 'SERVICE_UNAVAILABLE'));
+    } else {
+      http.mockRejectedValueOnce(
+        failure === 'timeout'
+          ? new ApiError('TIMEOUT', '请求超时')
+          : new Error(failure),
+      );
+    }
+    await expect(
+      changePassword(
+        manager,
+        'student',
+        { oldPassword: 'old', newPassword: 'new' },
+        'k'.repeat(32),
+      ),
+    ).rejects.toThrow();
+    expect(manager.snapshot().status).toBe('blocked');
+    expect(stored().active).toEqual(credentials);
+    expect(manager.changeReceipt('student')).toBe('k'.repeat(32));
+    const count = http.mock.calls.length;
+    await expect(old.client.patch('/users/me', {})).rejects.toThrow();
+    expect(http).toHaveBeenCalledTimes(count);
+    expect(() => manager.scope()).toThrow();
+    const restarted = new SessionManager(
+      'https://api.example.com',
+      store,
+      http as unknown as typeof fetch,
+    );
+    expect(() => restarted.scope()).toThrow();
+    await restarted.restore();
+    expect(http.mock.calls.at(-1)![0]).toContain('/auth/me');
+    await restarted.scope().client.patch('/users/me', {});
+    expect(http.mock.calls.at(-1)![0]).toContain('/users/me');
+  },
+);
+
+test.each([true, false])(
+  '重置请求取消/卸载=%s 后旧成功响应不能退出新账号',
+  async cancel => {
+    const { manager, http } = setup();
+    await manager.restore();
+    let release!: (value: ReturnType<typeof response>) => void;
+    http.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          release = resolve;
+        }),
+    );
+    const reset = new PasswordReset(manager);
+    const task = reset.submit(
+      { challengeId: 'c', secret: 's', password: 'new' },
+      'key',
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    if (cancel) {
+      reset.cancel();
+    }
+    await manager.login({ account: 'other', password: 'pass' }, 'login');
+    release(response(200, {}));
+    expect(await task).toBe(false);
+    expect(manager.snapshot().status).toBe('authenticated');
+    expect(manager.scope().token).toBe(newToken);
+    expect(http.mock.calls.some(([url]) => url.endsWith('/auth/logout'))).toBe(
+      false,
+    );
+  },
+);
+
+test('登录态重置取消后阻断写入，迟到失败不会破坏恢复后的会话', async () => {
+  const { manager, http, stored } = setup({
+    ...emptyVault(),
+    active: credentials,
+  });
+  await manager.restore();
+  let reject!: (error: Error) => void;
+  http.mockImplementationOnce(
+    () =>
+      new Promise((_resolve, fail) => {
+        reject = fail;
+      }),
+  );
+  const reset = new PasswordReset(manager);
+  const task = reset.submit(
+    { challengeId: 'c', secret: 's', password: 'new' },
+    'key',
+  );
+  task.catch(() => undefined);
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  reset.cancel();
+  expect(() => manager.scope()).toThrow();
+  expect(stored().active).toEqual(credentials);
+  await manager.restore();
+  reject(new Error('lost'));
+  await expect(task).rejects.toThrow();
+  expect(manager.snapshot().status).toBe('authenticated');
+});
+
+test('重置 503 不清除有效凭据，重新确认失败持续阻断，成功后恢复', async () => {
+  const { manager, http, stored } = setup({
+    ...emptyVault(),
+    active: credentials,
+  });
+  await manager.restore();
+  http.mockResolvedValueOnce(response(503, 'SERVICE_UNAVAILABLE'));
+  await expect(
+    new PasswordReset(manager).submit(
+      { challengeId: 'c', secret: 's', password: 'new' },
+      'key',
+    ),
+  ).rejects.toThrow();
+  expect(() => manager.scope()).toThrow();
+  expect(stored().active).toEqual(credentials);
+  http.mockResolvedValueOnce(response(503, 'SERVICE_UNAVAILABLE'));
+  await manager.restore();
+  expect(() => manager.scope()).toThrow();
+  await manager.restore();
+  expect(manager.scope().token).toBe(oldToken);
+});
+
+test('图片清理失败阻断退出与换号，重试完成后才开放登录', async () => {
+  const { store, http } = setup({ ...emptyVault(), active: credentials });
+  const clear = jest.fn(async () => {});
+  const manager = new SessionManager(
+    'https://api.example.com',
+    store,
+    http as unknown as typeof fetch,
+    clear,
+  );
+  await manager.restore();
+  clear.mockRejectedValueOnce(new Error('cache'));
+  await manager.logout();
+  expect(manager.snapshot().status).toBe('blocked');
+  await expect(
+    manager.login({ account: 'other', password: 'pass' }, 'key'),
+  ).rejects.toThrow();
+  await manager.logout();
+  expect(manager.snapshot().status).toBe('guest');
+  expect(clear).toHaveBeenCalledTimes(3);
+});
 test('空安全存储进入未登录态，禁止业务请求', async () => {
   const { manager, http } = setup();
   await manager.restore();

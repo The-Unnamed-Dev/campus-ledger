@@ -11,6 +11,7 @@ export async function changePassword(
     throw new Error('上次改密结果尚未确认，请返回账户页查询');
   }
   const scope = manager.scope();
+  const current = manager.version();
   // 先保存非秘密请求身份，保证进程中断后仍能查询。
   await manager.rememberChange(account, key);
   try {
@@ -21,6 +22,8 @@ export async function changePassword(
   } catch (error) {
     if (error instanceof ApiError && [400, 429].includes(error.status ?? 0)) {
       await manager.clearChange(account, key);
+    } else {
+      manager.requireConfirmation(current);
     }
     throw error;
   }

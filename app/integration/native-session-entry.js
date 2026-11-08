@@ -1,12 +1,14 @@
 // 独立设备测试入口，不由正式 App 入口导入，不连接业务后端。
 import 'react-native-get-random-values';
 import React, { useEffect, useState } from 'react';
-import { AppRegistry, Text, View } from 'react-native';
+import { AppRegistry, NativeModules, Text, View } from 'react-native';
 import { createSecureStore } from '../src/auth/storage';
 import { requestId } from '../src/auth/operations';
 import { name } from '../app.json';
 
 async function verifyNativeStorage() {
+  await NativeModules.PrivateImages.verifyCleanup();
+  console.info('NATIVE_IMAGE_CLEANUP_PASS');
   const first = createSecureStore('https://native-check.invalid/first');
   const second = createSecureStore('https://native-check.invalid/second');
   try {

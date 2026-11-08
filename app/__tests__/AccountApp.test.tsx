@@ -1,11 +1,79 @@
 import React from 'react';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import App from '../App';
 import * as Keychain from 'react-native-keychain';
+import { Linking } from 'react-native';
+import * as resetLinks from '../src/auth/resetLink';
+
+beforeAll(() => {
+  (globalThis as typeof globalThis & { RN$Bridgeless: boolean }).RN$Bridgeless =
+    true;
+});
 
 beforeEach(() => {
   jest.clearAllMocks();
   (Keychain.getGenericPassword as jest.Mock).mockResolvedValue(false);
+});
+
+test('登录态重置 503 保留原表单和请求身份，显式重试成功后返回登录', async () => {
+  const original = globalThis.fetch;
+  const parser = jest
+    .spyOn(resetLinks, 'parseResetLink')
+    .mockReturnValueOnce({
+      challengeId: 'c'.repeat(32),
+      secret: 's'.repeat(43),
+    });
+  (Linking.getInitialURL as jest.Mock).mockResolvedValueOnce(
+    'https://reset.example.test/reset',
+  );
+  (Keychain.getGenericPassword as jest.Mock).mockResolvedValueOnce({
+    password: JSON.stringify({
+      active: {
+        token: 'a'.repeat(43),
+        expiresAt: new Date(Date.now() + 600000).toISOString(),
+      },
+      changes: [],
+      revocations: [],
+    }),
+  });
+  const keys: string[] = [];
+  globalThis.fetch = jest.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith('/auth/password-resets')) {
+      keys.push((init.headers as Headers).get('Idempotency-Key')!);
+    }
+    const status =
+      url.endsWith('/auth/password-resets') && keys.length === 1 ? 503 : 200;
+    return {
+      status,
+      ok: status === 200,
+      json: async () => ({ data: { userId: 'person' } }),
+      text: async () =>
+        JSON.stringify({
+          error: { code: 'SERVICE_UNAVAILABLE', message: 'safe' },
+        }),
+    };
+  }) as unknown as typeof fetch;
+  try {
+    const view = await render(<App />);
+    await waitFor(() => expect(view.getByLabelText('新密码')).toBeTruthy());
+    await fireEvent.changeText(view.getByLabelText('新密码'), 'password123');
+    await fireEvent.changeText(
+      view.getByLabelText('确认新密码'),
+      'password123',
+    );
+    await fireEvent.press(view.getByRole('button', { name: '确认重置密码' }));
+    await waitFor(() => expect(view.getByRole('alert')).toBeTruthy());
+    expect(view.getByLabelText('新密码').props.value).toBe('password123');
+    await fireEvent.press(view.getByRole('button', { name: '确认重置密码' }));
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: '登录' })).toBeTruthy(),
+    );
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+  } finally {
+    globalThis.fetch = original;
+    parser.mockRestore();
+  }
 });
 
 test('冷启动无凭据显示登录表单和操作语义', async () => {
@@ -66,3 +134,107 @@ test('密钥失效显示恢复与本机退出入口，不显示业务页面', as
   expect(view.getByRole('button', { name: '退出本机账户' })).toBeTruthy();
   expect(view.queryByRole('button', { name: '编辑个人资料' })).toBeNull();
 });
+
+test.each(['issue', 'confirm'])(
+  '注册 %s 固化 503 保留原键确认，用户明确结束后使用新键恢复',
+  async phase => {
+    const original = globalThis.fetch;
+    let now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const keys: string[] = [];
+    const http = jest.fn(async (url: string, init?: RequestInit) => {
+      const target =
+        phase === 'issue' ? '/auth/registration-challenges' : '/auth/register';
+      const isTarget = url.endsWith(target);
+      if (isTarget) {
+        keys.push((init!.headers as Headers).get('Idempotency-Key')!);
+      }
+      const status = isTarget && keys.length <= 2 ? 503 : 200;
+      return {
+        status,
+        ok: status === 200,
+        text: async () =>
+          JSON.stringify({
+            error: { code: 'SERVICE_UNAVAILABLE', message: 'failed' },
+          }),
+        json: async () => ({
+          data: {
+            challengeId: 'c'.repeat(32),
+            expiresAt: new Date(now + 600000).toISOString(),
+            retryAfterSeconds: 60,
+          },
+        }),
+      };
+    });
+    globalThis.fetch = http as unknown as typeof fetch;
+    try {
+      const view = await render(<App />);
+      await waitFor(() =>
+        expect(view.getByRole('button', { name: '创建新账号' })).toBeTruthy(),
+      );
+      await fireEvent.press(view.getByRole('button', { name: '创建新账号' }));
+      await waitFor(() => expect(view.getByLabelText('确认密码')).toBeTruthy());
+      await fireEvent.changeText(view.getByLabelText('账号'), 'student');
+      await fireEvent.changeText(view.getByLabelText('密码'), 'password123');
+      await fireEvent.changeText(
+        view.getByLabelText('确认密码'),
+        'password123',
+      );
+      await fireEvent.changeText(view.getByLabelText('邮箱'), 's@example.com');
+      await fireEvent.press(view.getByRole('button', { name: '获取验证码' }));
+      if (phase === 'confirm') {
+        await waitFor(() => expect(view.getByLabelText('验证码')).toBeTruthy());
+        await fireEvent.changeText(view.getByLabelText('验证码'), '123456');
+        await fireEvent.press(view.getByRole('button', { name: '验证并注册' }));
+      }
+      await waitFor(() =>
+        expect(
+          view.getByRole('button', { name: '结束原申请并重新获取验证码' }),
+        ).toBeTruthy(),
+      );
+      if (phase === 'issue') {
+        expect(
+          view.getByRole('button', { name: '结束原申请并重新获取验证码' }).props
+            .accessibilityState.disabled,
+        ).toBe(true);
+        now += 61000;
+        await act(async () => {
+          await new Promise<void>(resolve => setTimeout(resolve, 1100));
+        });
+      }
+      const submit = phase === 'issue' ? '获取验证码' : '验证并注册';
+      await fireEvent.press(view.getByRole('button', { name: submit }));
+      await waitFor(() => expect(keys).toHaveLength(2));
+      expect(keys[0]).toBe(keys[1]);
+      if (phase === 'issue') {
+        now += 61000;
+        await act(async () => {
+          await new Promise<void>(resolve => setTimeout(resolve, 1100));
+        });
+      }
+      await fireEvent.press(
+        view.getByRole('button', {
+          name:
+            phase === 'issue'
+              ? '结束原申请并重新获取验证码'
+              : '结束原确认并重新注册',
+        }),
+      );
+      await fireEvent.press(view.getByRole('button', { name: submit }));
+      await waitFor(() => expect(keys).toHaveLength(3));
+      expect(keys[2]).not.toBe(keys[0]);
+      await waitFor(() =>
+        expect(
+          view.getByText(
+            phase === 'issue'
+              ? '验证码已受理，请查看你的联系方式'
+              : '注册成功，请返回登录',
+          ),
+        ).toBeTruthy(),
+      );
+    } finally {
+      globalThis.fetch = original;
+      clock.mockRestore();
+    }
+  },
+);

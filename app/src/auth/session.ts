@@ -29,6 +29,7 @@ export class SessionManager {
     readonly baseUrl: string,
     private store: SecureStore,
     private fetchImpl?: typeof fetch,
+    private clearPrivateData: () => Promise<void> = async () => {},
   ) {}
   snapshot = () => this.state;
   subscribe = (fn: () => void) => {
@@ -95,6 +96,7 @@ export class SessionManager {
               });
               try {
                 await this.save(vault => ({ ...vault, active: undefined }));
+                await this.clearPrivateData();
                 this.mustClear = false;
                 this.publish({
                   status: 'guest',
@@ -122,6 +124,27 @@ export class SessionManager {
       token: this.vault.active.token,
     };
   }
+  version() {
+    const epoch = this.epoch;
+    return () => epoch === this.epoch;
+  }
+  requireConfirmation(current: () => boolean) {
+    if (current() && this.vault.active) {
+      this.rotate();
+      this.publish({
+        status: 'blocked',
+        notice: '密码操作结果尚未确认，请重新确认登录状态或退出本机账户',
+      });
+    }
+  }
+  blockForImageCleanup() {
+    this.rotate();
+    this.mustClear = true;
+    this.publish({
+      status: 'blocked',
+      notice: '私有图片清理失败，请重试退出本机账户',
+    });
+  }
   async restore() {
     if (this.mustClear) {
       await this.logout();
@@ -132,6 +155,7 @@ export class SessionManager {
     this.publish({ status: 'restoring' });
     try {
       await this.queue.catch(() => undefined);
+      await this.clearPrivateData();
       const restored = await this.store.read().catch(() => {
         this.storageUnreadable = true;
         throw new Error('安全会话无法读取');
@@ -188,6 +212,7 @@ export class SessionManager {
         throw new Error('登录操作已结束');
       }
       await this.save(vault => ({ ...vault, active: issued }));
+      await this.clearPrivateData();
       const me = await this.credentialClient(issued, epoch).get<{
         userId: string;
       }>('/auth/me');
@@ -217,6 +242,7 @@ export class SessionManager {
         }
         try {
           await this.revokePending();
+          await this.clearPrivateData();
         } catch {
           this.mustClear = true;
         }
@@ -264,6 +290,7 @@ export class SessionManager {
           ...(vault.active ? [vault.active] : []),
         ]),
       }));
+      await this.clearPrivateData();
       this.mustClear = false;
       this.publish({
         status: 'guest',
