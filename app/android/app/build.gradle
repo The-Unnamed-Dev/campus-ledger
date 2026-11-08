@@ -58,6 +58,7 @@ react {
 // 否则更改地址后，即使 Metro 缓存正确，原生打包仍可能沿用旧 bundle。
 tasks.withType(com.facebook.react.tasks.BundleHermesCTask).configureEach {
     inputs.property("apiBaseUrl", providers.environmentVariable("API_BASE_URL").orElse(""))
+    inputs.property("resetLinkUrl", providers.environmentVariable("AUTH_RESET_LINK_URL").orElse(""))
     inputs.files(rootProject.file("../.env")).optional().withPropertyName("apiDotEnv")
 }
 
@@ -80,12 +81,30 @@ def enableProguardInReleaseBuilds = false
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
 android {
+    // Windows 的深层 worktree 可能超过 Ninja 路径上限；只迁移本地编译缓存。
+    def nativeBuildRoot = System.getenv("CAMPUS_LEDGER_CXX_ROOT")
+    if (nativeBuildRoot) {
+        externalNativeBuild {
+            cmake { buildStagingDirectory file(nativeBuildRoot) }
+        }
+    }
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace "com.campusledger"
     defaultConfig {
+        def resetUrl = System.getenv("AUTH_RESET_LINK_URL")
+        if (resetUrl == null) {
+            def dotEnv = rootProject.file("../.env")
+            def line = dotEnv.exists() ? dotEnv.readLines("UTF-8").find { it ==~ /\s*AUTH_RESET_LINK_URL\s*=.*/ } : null
+            resetUrl = line ? line.replaceFirst(/\s*AUTH_RESET_LINK_URL\s*=\s*/, "").trim() : ""
+        }
+        if (resetUrl && !(resetUrl ==~ /https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\/[A-Za-z0-9\/_-]+/)) {
+            throw new GradleException("AUTH_RESET_LINK_URL 必须是固定 HTTPS 主机及路径")
+        }
+        def resetUri = resetUrl ? new URI(resetUrl) : null
+        manifestPlaceholders = [resetLinkHost: resetUri?.host ?: "unconfigured.invalid", resetLinkPath: resetUri?.path ?: "/disabled-reset"]
         applicationId "com.campusledger"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion

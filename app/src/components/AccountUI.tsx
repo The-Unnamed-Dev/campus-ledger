@@ -1,0 +1,314 @@
+import { PropsWithChildren, useState } from 'react';
+import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TextInputProps,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import LinearGradient from 'react-native-linear-gradient';
+import { colors, radius, spacing, typography } from '../theme/tokens';
+
+export function Page({
+  title,
+  children,
+}: PropsWithChildren<{ title: string }>) {
+  return (
+    <LinearGradient
+      colors={[colors.surface, colors.background, colors.backgroundDeep]}
+      style={ui.flex}
+    >
+      <SafeAreaView edges={['bottom', 'left', 'right']} style={ui.flex}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={ui.flex}
+        >
+          <ScrollView
+            contentContainerStyle={ui.page}
+            keyboardShouldPersistTaps="handled"
+          >
+            <Text accessibilityRole="header" style={ui.title}>
+              {title}
+            </Text>
+            {children}
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    </LinearGradient>
+  );
+}
+export function Panel({
+  children,
+  paper = false,
+}: PropsWithChildren<{ paper?: boolean }>) {
+  return (
+    <LinearGradient
+      colors={
+        paper
+          ? [colors.paper, colors.paper]
+          : [colors.surfaceHigh, colors.surface]
+      }
+      style={[ui.panel, paper && ui.paper]}
+    >
+      {children}
+    </LinearGradient>
+  );
+}
+export function Button({
+  title,
+  onPress,
+  busy = false,
+  disabled = false,
+  secondary = false,
+}: {
+  title: string;
+  onPress: () => void;
+  busy?: boolean;
+  disabled?: boolean;
+  secondary?: boolean;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled || busy}
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityHint={busy ? '正在处理，请等待' : undefined}
+      accessibilityState={{ disabled: disabled || busy, busy }}
+      style={({ pressed }) => [
+        ui.buttonOuter,
+        secondary && ui.secondaryOuter,
+        (disabled || busy) && ui.disabled,
+        pressed && ui.pressed,
+      ]}
+    >
+      <LinearGradient
+        colors={
+          secondary
+            ? [colors.surfaceHigh, colors.surface]
+            : [colors.primaryHigh, colors.primary]
+        }
+        style={[ui.button, secondary && ui.secondary]}
+      >
+        {busy ? (
+          <ActivityIndicator
+            color={secondary ? colors.text : colors.onPrimary}
+          />
+        ) : null}
+        <Text style={[ui.buttonText, secondary && ui.secondaryText]}>
+          {title}
+        </Text>
+      </LinearGradient>
+    </Pressable>
+  );
+}
+export function Field({
+  label,
+  error,
+  secret = false,
+  ...props
+}: TextInputProps & {
+  label: string;
+  error?: string;
+  secret?: boolean;
+}) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <View style={ui.field}>
+      <Text style={ui.label}>{label}</Text>
+      <View style={[ui.inputRow, !!error && ui.inputError]}>
+        <TextInput
+          {...props}
+          accessibilityLabel={label}
+          accessibilityHint={error}
+          placeholderTextColor={colors.muted}
+          secureTextEntry={secret && !visible}
+          autoCapitalize={props.autoCapitalize ?? 'none'}
+          autoCorrect={props.autoCorrect ?? false}
+          style={ui.input}
+        />
+        {secret ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${visible ? '隐藏' : '显示'}${label}`}
+            accessibilityHint={
+              visible ? '将密码内容隐藏' : '在屏幕上显示密码内容'
+            }
+            onPress={() => setVisible(!visible)}
+            style={ui.reveal}
+          >
+            <Text style={ui.link}>{visible ? '隐藏' : '显示'}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {error ? (
+        <Text accessibilityRole="alert" style={ui.error}>
+          {error}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+export function Feedback({
+  text,
+  error = false,
+}: {
+  text?: string;
+  error?: boolean;
+}) {
+  return text ? (
+    <View style={ui.feedback}>
+      <Text
+        accessibilityRole={error ? 'alert' : 'text'}
+        accessibilityLiveRegion="polite"
+        style={error ? ui.error : ui.caption}
+      >
+        {text}
+      </Text>
+    </View>
+  ) : null;
+}
+export function Link({
+  title,
+  onPress,
+}: {
+  title: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityHint="打开对应页面"
+      onPress={onPress}
+      style={ui.linkButton}
+    >
+      <Text style={ui.link}>{title}</Text>
+    </Pressable>
+  );
+}
+export const ui = StyleSheet.create({
+  flex: { flex: 1 },
+  page: {
+    flexGrow: 1,
+    padding: spacing.md,
+    paddingTop: spacing.lg,
+    gap: spacing.md,
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
+  },
+  title: { color: colors.text, fontSize: typography.title, fontWeight: '700' },
+  panel: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.lg,
+    padding: spacing.md,
+    gap: spacing.md,
+    borderBottomWidth: 4,
+    shadowColor: colors.shadow,
+    shadowOpacity: 0.45,
+    shadowOffset: { width: 0, height: 4 },
+    shadowRadius: 0,
+    elevation: 3,
+  },
+  paper: { backgroundColor: colors.paper },
+  buttonOuter: {
+    borderRadius: radius.md,
+    borderBottomWidth: 3,
+    borderColor: colors.primaryLow,
+    overflow: 'hidden',
+  },
+  button: {
+    minHeight: 48,
+    padding: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderWidth: 2,
+    borderColor: colors.primaryLow,
+    borderRadius: radius.md,
+    flexDirection: 'row',
+    gap: spacing.sm,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  buttonText: {
+    color: colors.onPrimary,
+    fontSize: typography.body,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  secondary: { borderColor: colors.borderHigh },
+  secondaryOuter: { borderColor: colors.borderHigh },
+  secondaryText: { color: colors.text },
+  pressed: { transform: [{ translateY: 2 }] },
+  disabled: { opacity: 0.5 },
+  field: { gap: spacing.sm },
+  label: { color: colors.textSecondary, fontSize: typography.caption },
+  inputRow: {
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderHigh,
+    backgroundColor: colors.backgroundDeep,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  input: {
+    flex: 1,
+    minHeight: 50,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    color: colors.text,
+    fontSize: typography.body,
+  },
+  inputError: { borderColor: colors.danger },
+  reveal: {
+    minHeight: 48,
+    minWidth: 52,
+    justifyContent: 'center',
+    padding: spacing.sm,
+  },
+  link: {
+    color: colors.primary,
+    fontSize: typography.caption,
+    textDecorationLine: 'underline',
+  },
+  linkButton: {
+    minHeight: 48,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: spacing.sm,
+  },
+  error: { color: colors.danger, fontSize: typography.caption, lineHeight: 22 },
+  caption: {
+    color: colors.textSecondary,
+    fontSize: typography.caption,
+    lineHeight: 23,
+  },
+  feedback: {
+    padding: spacing.sm,
+    borderLeftWidth: 3,
+    borderColor: colors.primary,
+  },
+  avatar: {
+    width: 88,
+    height: 88,
+    borderRadius: radius.round,
+    borderWidth: 3,
+    borderColor: colors.primary,
+    backgroundColor: colors.surfaceHigh,
+  },
+  avatarEmpty: { alignItems: 'center', justifyContent: 'center' },
+  avatarText: { color: colors.primary, fontSize: 30, fontWeight: '700' },
+  heading: {
+    color: colors.text,
+    fontSize: typography.heading,
+    fontWeight: '700',
+  },
+});

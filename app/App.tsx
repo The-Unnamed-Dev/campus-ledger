@@ -2,14 +2,17 @@ import { StatusBar } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { RootNavigator } from './src/navigation/RootNavigator';
+import { SessionProvider } from './src/auth/context';
 
 function App() {
   return (
     <SafeAreaProvider>
-      <StatusBar barStyle="dark-content" />
-      <NavigationContainer>
-        <RootNavigator />
-      </NavigationContainer>
+      <StatusBar barStyle="light-content" />
+      <SessionProvider>
+        <NavigationContainer>
+          <RootNavigator />
+        </NavigationContainer>
+      </SessionProvider>
     </SafeAreaProvider>
   );
 }

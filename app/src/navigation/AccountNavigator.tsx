@@ -1,0 +1,160 @@
+import { useEffect, useState } from 'react';
+import { Linking } from 'react-native';
+import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { useSession } from '../auth/context';
+import { parseResetLink, ResetSecret } from '../auth/resetLink';
+import { Button, Feedback, Page, Panel } from '../components/AccountUI';
+import {
+  ForgotScreen,
+  LoginScreen,
+  RegisterScreen,
+  ResetScreen,
+} from '../screens/auth/AuthScreens';
+import {
+  AccountScreen,
+  ChangePasswordScreen,
+  ProfileScreen,
+} from '../screens/account/AccountScreens';
+import { colors } from '../theme/tokens';
+
+export type RootStackParamList = {
+  Login: undefined;
+  Register: undefined;
+  Forgot: undefined;
+  Account: undefined;
+  Profile: undefined;
+  ChangePassword: { account: string };
+};
+const Stack = createNativeStackNavigator<RootStackParamList>();
+export function RootNavigator() {
+  const { manager, state } = useSession();
+  const [reset, setReset] = useState<ResetSecret>();
+  const [linkError, setLinkError] = useState(false);
+  useEffect(() => {
+    let live = true;
+    const receive = (url: string) => {
+      if (!live) {
+        return;
+      }
+      const secret = parseResetLink(url);
+      setReset(secret);
+      setLinkError(!secret);
+    };
+    Linking.getInitialURL()
+      .then(url => {
+        if (url) {
+          receive(url);
+        }
+      })
+      .catch(() => {
+        if (live) {
+          setLinkError(true);
+        }
+      });
+    const subscription = Linking.addEventListener('url', event =>
+      receive(event.url),
+    );
+    return () => {
+      live = false;
+      subscription.remove();
+    };
+  }, []);
+  if (state.status === 'restoring') {
+    return (
+      <Page title="正在恢复账户">
+        <Panel>
+          <Feedback text="正在安全读取并验证登录状态…" />
+        </Panel>
+      </Page>
+    );
+  }
+  // 密码操作结果未知时保留原表单内存及请求身份；普通业务仍由 session 门禁阻断。
+  if (reset) {
+    return (
+      <ResetScreen
+        key={reset.challengeId}
+        credentials={reset}
+        close={() => setReset(undefined)}
+      />
+    );
+  }
+  if (state.status === 'blocked') {
+    return (
+      <Page title="确认登录状态">
+        <Panel>
+          <Feedback text={state.notice} error />
+          <Button title="重新确认登录状态" onPress={() => manager.restore()} />
+          <Button
+            title="退出本机账户"
+            secondary
+            onPress={() => manager.logout()}
+          />
+        </Panel>
+      </Page>
+    );
+  }
+  if (linkError) {
+    return (
+      <Page title="链接无法使用">
+        <Panel>
+          <Feedback
+            text="重置链接无效，请重新申请并从已验证的链接打开。"
+            error
+          />
+          <Button title="返回账户入口" onPress={() => setLinkError(false)} />
+        </Panel>
+      </Page>
+    );
+  }
+  return (
+    <Stack.Navigator
+      key={state.status === 'authenticated' ? state.userId : 'guest'}
+      screenOptions={{
+        headerStyle: { backgroundColor: colors.backgroundDeep },
+        headerTintColor: colors.text,
+        headerTitle: '',
+        contentStyle: { backgroundColor: colors.background },
+        statusBarStyle: 'light',
+        headerBackButtonDisplayMode: 'minimal',
+      }}
+    >
+      {state.status === 'authenticated' ? (
+        <>
+          <Stack.Screen
+            name="Account"
+            component={AccountScreen}
+            options={{ title: '我的账户' }}
+          />
+          <Stack.Screen
+            name="Profile"
+            component={ProfileScreen}
+            options={{ title: '个人资料' }}
+          />
+          <Stack.Screen
+            name="ChangePassword"
+            component={ChangePasswordScreen}
+            options={{ title: '修改密码' }}
+          />
+        </>
+      ) : (
+        <>
+          <Stack.Screen
+            name="Login"
+            component={LoginScreen}
+            options={{ title: '青禾记账' }}
+          />
+          <Stack.Screen
+            name="Register"
+            component={RegisterScreen}
+            options={{ title: '注册' }}
+          />
+          <Stack.Screen
+            name="Forgot"
+            component={ForgotScreen}
+            options={{ title: '找回密码' }}
+          />
+        </>
+      )}
+    </Stack.Navigator>
+  );
+}

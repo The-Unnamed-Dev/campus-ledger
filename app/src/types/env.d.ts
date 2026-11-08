@@ -6,9 +6,11 @@ declare global {
   };
 
   interface ProcessEnv {
+    AUTH_RESET_LINK_URL?: string;
     API_BASE_URL?: string;
     NODE_ENV?: 'development' | 'production' | 'test';
   }
+  var crypto: { getRandomValues<T extends ArrayBufferView>(value: T): T };
 }
 
 export {};

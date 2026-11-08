@@ -27,5 +27,6 @@ module.exports = mergeConfig(getDefaultConfig(__dirname), {
   // Babel 内联值属于转换输入；跨 CLI 进程复用缓存时也必须区分环境。
   cacheVersion: JSON.stringify({
     apiBaseUrl: process.env.API_BASE_URL ?? null,
+    resetLinkUrl: process.env.AUTH_RESET_LINK_URL ?? null,
   }),
 });
