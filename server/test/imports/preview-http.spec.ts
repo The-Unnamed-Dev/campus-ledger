@@ -7,6 +7,7 @@ import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
 import { SessionService } from '../../src/auth/session.service.js';
 import { configureApp } from '../../src/bootstrap.js';
+import { ImportParseError, type ImportFailureCode } from '../../src/imports/import-types.js';
 import { ImportPreviewService } from '../../src/imports/import-preview.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 
@@ -26,6 +27,20 @@ describe('导入 HTTP 边界', () => {
   });
   afterAll(async () => app.close());
   beforeEach(() => jest.clearAllMocks());
+  it('解析前的导入错误响应也禁止缓存', async () => {
+    const endpoint = `/imports/${id}/cancel`;
+    for (const [path, body, expected] of [
+      [endpoint, '{', 400],
+      [endpoint, '{"version":1,"version":2}', 400],
+      ['/imports', '{', 400],
+      ['/imports', JSON.stringify({ x: 'x'.repeat(110000) }), 413],
+    ] as const) {
+      const response = await request(app.getHttpServer()).post(path).set('Content-Type', 'application/json')
+        .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send(body).expect(expected);
+      expect(response.headers['cache-control']).toBe('no-store');
+    }
+    expect(imports.upload).not.toHaveBeenCalled(); expect(imports.cancel).not.toHaveBeenCalled();
+  });
   it('真实 HTTP 发送 XLSX 字节并传递可信身份', async () => {
     const file = readFileSync('test/imports/fixtures/wechat-sanitized.xlsx');
     imports.upload.mockResolvedValueOnce({ id, state: 'preview_ready', version: 1, createdAt: '2026-11-01T00:00:00.000Z',
@@ -47,6 +62,19 @@ describe('导入 HTTP 边界', () => {
     await request(app.getHttpServer()).post('/imports').set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key)
       .set('Content-Type', 'application/json').send({ ownerId: 'victim' }).expect(400);
     expect(imports.upload).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['INVALID_FILE', 400, 'IMPORT_FILE_INVALID'], ['UNSUPPORTED_FORMAT', 400, 'IMPORT_FORMAT_UNSUPPORTED'],
+    ['AMBIGUOUS_TABLE', 400, 'IMPORT_FORMAT_UNSUPPORTED'], ['UNSAFE_WORKBOOK', 400, 'IMPORT_UNSAFE'],
+    ['RESOURCE_LIMIT', 400, 'IMPORT_RESOURCE_LIMIT'], ['PARSER_BUSY', 503, 'SERVICE_UNAVAILABLE'],
+    ['PARSER_TIMEOUT', 503, 'SERVICE_UNAVAILABLE'], ['PARSER_CANCELLED', 503, 'SERVICE_UNAVAILABLE'],
+    ['WORKER_FAILED', 503, 'SERVICE_UNAVAILABLE'],
+  ] as const)('解析失败 %s 返回固定安全状态及错误码', async (code, status, expected) => {
+    imports.upload.mockRejectedValueOnce(new ImportParseError(code as ImportFailureCode));
+    const response = await request(app.getHttpServer()).post('/imports').set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', key).set('Content-Type', mime).send(Buffer.from('test')).expect(status);
+    expect(response.body.error.code).toBe(expected);
+    expect(response.headers['cache-control']).toBe('no-store');
   });
   it('预览拒绝未知查询字段，取消拒绝伪造归属', async () => {
     await request(app.getHttpServer()).get(`/imports/${id}?version=1&userId=victim`).set('Authorization', `Bearer ${token}`).expect(400);

@@ -1,4 +1,4 @@
-import { ConflictException, HttpException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, HttpException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
 import { SessionService, type Identity } from '../auth/session.service.js';
 import { Prisma } from '../generated/prisma/client.js';
@@ -10,6 +10,10 @@ import type { ParsedImportRow } from './import-types.js';
 const TTL = 24 * 60 * 60 * 1000;
 const conflict = (code: string, message: string) => new ConflictException({ code, message });
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+const PRISMA_CATEGORIES = new Map([
+  ['P1001', 'connection'], ['P1002', 'connection'], ['P1017', 'connection'],
+  ['P2002', 'constraint'], ['P2003', 'constraint'], ['P2024', 'timeout'], ['P2028', 'transaction'], ['P2034', 'transaction'],
+]);
 export function previewRow(row: ParsedImportRow, sourceColumns: Readonly<Record<string, string>>): Prisma.InputJsonValue {
   // Invalid rows need the known source fields for later correction; never retain unrelated spreadsheet columns.
   const sourceFields = row.kind === 'invalid' ? Object.fromEntries(Object.entries(sourceColumns)
@@ -20,18 +24,30 @@ export function previewRow(row: ParsedImportRow, sourceColumns: Readonly<Record<
 
 @Injectable()
 export class ImportPreviewService {
+  private readonly logger = new Logger(ImportPreviewService.name);
   private readonly parser = new WechatBillParser();
   private readonly pending = new Set<string>();
   constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService) {}
 
-  private async tx<T>(identity: Identity, fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  private async tx<T>(identity: Identity, operation: 'upload_check' | 'upload_save' | 'preview_read' | 'cancel',
+    fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    let stage: 'begin' | 'authorize' | 'operation' | 'commit' = 'begin';
     try {
       return await this.prisma.$transaction(async (tx) => {
+        stage = 'authorize';
         await this.sessions.authorizeWrite(tx, identity);
-        return fn(tx);
+        stage = 'operation';
+        const result = await fn(tx);
+        stage = 'commit';
+        return result;
       }, { isolationLevel: 'ReadCommitted', maxWait: 1500, timeout: 30000 });
     } catch (error) {
       if (error instanceof HttpException) throw error;
+      // Never emit error.message, cause, SQL, parameters, identifiers, fingerprints or credentials.
+      const category = error instanceof Prisma.PrismaClientInitializationError ? 'connection'
+        : error instanceof Prisma.PrismaClientKnownRequestError ? PRISMA_CATEGORIES.get(error.code) ?? 'prisma_known'
+          : error instanceof Prisma.PrismaClientUnknownRequestError ? 'prisma_unknown' : 'unexpected';
+      this.logger.warn(`IMPORT_TRANSACTION_FAILED operation=${operation} stage=${stage} category=${category}`);
       throw new ServiceUnavailableException();
     }
   }
@@ -56,13 +72,13 @@ export class ImportPreviewService {
     if (this.pending.has(pendingKey)) throw conflict('REQUEST_IN_PROGRESS', '原上传仍在处理，请使用原键重试');
     this.pending.add(pendingKey);
     try {
-      const old = await this.tx(identity, async (tx) => {
+      const old = await this.tx(identity, 'upload_check', async (tx) => {
         const previous = await this.previous(tx, identity.userId, 'upload', keyHash, fingerprint);
         return previous ? tx.importBatch.findUniqueOrThrow({ where: { id: previous.batchId } }) : null;
       });
       if (old) return this.state(old);
       const parsed = await this.parser.parse(bytes, { signal });
-      return await this.tx(identity, async (tx) => {
+      return await this.tx(identity, 'upload_save', async (tx) => {
         const previous = await this.previous(tx, identity.userId, 'upload', keyHash, fingerprint);
         if (previous) return this.state(await tx.importBatch.findUniqueOrThrow({ where: { id: previous.batchId } }));
         const now = new Date();
@@ -83,7 +99,7 @@ export class ImportPreviewService {
   }
 
   async get(identity: Identity, id: string, version: number, offset: number, limit: number) {
-    return this.tx(identity, async (tx) => {
+    return this.tx(identity, 'preview_read', async (tx) => {
       // Prevent cancellation or expiry cleanup from changing the batch between its header and row queries.
       await tx.$queryRaw`SELECT id FROM import_batches WHERE id = ${id} AND user_id = ${identity.userId} FOR UPDATE`;
       const batch = await tx.importBatch.findFirst({ where: { id, userId: identity.userId } });
@@ -100,7 +116,7 @@ export class ImportPreviewService {
 
   async cancel(identity: Identity, id: string, key: string, version: number) {
     const keyHash = digestIdempotencyKey(key), fingerprint = hash(JSON.stringify(['import-cancel:v1', id, version]));
-    return this.tx(identity, async (tx) => {
+    return this.tx(identity, 'cancel', async (tx) => {
       const previous = await this.previous(tx, identity.userId, 'cancel', keyHash, fingerprint);
       if (previous) return { id, state: 'cancelled', version: previous.resultVersion };
       const batch = await tx.importBatch.findFirst({ where: { id, userId: identity.userId } });

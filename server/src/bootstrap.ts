@@ -26,7 +26,7 @@ export const VALIDATION_PIPE_OPTIONS: ValidationPipeOptions = {
  */
 export function configureApp(app: INestApplication): void {
   app.use((req: { url: string }, res: { setHeader(name: string, value: string): void }, next: () => void) => {
-    if (/^\/users(?:\/|\?|$)/i.test(req.url)) res.setHeader('Cache-Control', 'no-store');
+    if (/^\/(?:users|imports)(?:\/|\?|$)/i.test(req.url)) res.setHeader('Cache-Control', 'no-store');
     next();
   });
   installAuthIngress(app);

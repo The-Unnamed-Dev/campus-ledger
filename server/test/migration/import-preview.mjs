@@ -17,6 +17,7 @@ export async function importPreviewChecks({ root, instance, check }) {
   const { PrismaService } = await code('prisma/prisma.service.js');
   const { PasswordHasher } = await code('auth/password-hasher.js');
   const { ImportCleanupService } = await code('imports/import-cleanup.service.js');
+  const { ImportPreviewService } = await code('imports/import-preview.service.js');
   const database = await instance.createDatabase();
   const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(database) };
   delete env.MIGRATION_DATABASE_URL; delete env.SHADOW_DATABASE_URL;
@@ -47,7 +48,7 @@ export async function importPreviewChecks({ root, instance, check }) {
       .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).set('Content-Type', mime).send(file);
     const get = (id, token = tokens[0], extra = '') => request(app.getHttpServer())
       .get(`/imports/${id}?version=1&limit=100${extra}`).set('Authorization', `Bearer ${token}`);
-    const cancel = (id, key, token = tokens[0]) => request(app.getHttpServer()).post(`/imports/${id}/cancel`)
+    const cancel = (id, key, token = tokens[0], target = app) => request(target.getHttpServer()).post(`/imports/${id}/cancel`)
       .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send({ version: 1 });
     let id; const uploadKey = ledgerKey();
     await check('导入真实 HTTP/MySQL：上传、本人预览、归属和不写账', async () => {
@@ -155,6 +156,17 @@ export async function importPreviewChecks({ root, instance, check }) {
       await upload(ledgerKey(), tokens[0], app, Buffer.alloc(10 * 1024 * 1024 + 1)).expect(400);
       assert.equal(await prisma.importBatch.count(), before);
     });
+    await check('跨实例同键取消只提交一次，异版本载荷冲突', async () => {
+      const batch = (await upload(ledgerKey()).expect(201)).body.data, key = ledgerKey();
+      const [first, second] = await Promise.all([cancel(batch.id, key), cancel(batch.id, key, tokens[0], peer)]);
+      assert.equal(first.status, 201); assert.equal(second.status, 201);
+      assert.deepEqual(first.body.data, second.body.data);
+      assert.equal(await prisma.importOperation.count({ where: { batchId: batch.id, operation: 'cancel' } }), 1);
+      const changed = await request(app.getHttpServer()).post(`/imports/${batch.id}/cancel`)
+        .set('Authorization', `Bearer ${tokens[0]}`).set('Idempotency-Key', key).send({ version: 2 }).expect(409);
+      assert.equal(changed.body.error.code, 'IDEMPOTENCY_CONFLICT');
+      assert.equal(await prisma.ledgerEntry.count(), 0);
+    });
     await check('取消事务中断时状态回滚，恢复后原键重试只取消一次', async () => {
       const batch = (await upload(ledgerKey()).expect(201)).body.data, key = ledgerKey();
       await instance.query(database, "CREATE TRIGGER import_cancel_failure BEFORE INSERT ON import_operations FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected cancel failure'");
@@ -216,6 +228,24 @@ export async function importPreviewChecks({ root, instance, check }) {
       const last = (await get(batch.id, tokens[0], '&offset=9900').expect(200)).body.data;
       assert.equal(last.summary.total, 10000); assert.equal(last.rows.length, 100); assert.equal(last.nextOffset, null);
       assert.equal(await prisma.ledgerEntry.count(), 0);
+    });
+    await check('解析期间撤销会话，事务复核拒绝提交且不保留批次', async () => {
+      const service = app.get(ImportPreviewService), parser = service.parser;
+      const original = parser.parse.bind(parser); let entered, release;
+      const started = new Promise((resolve) => { entered = resolve; });
+      const held = new Promise((resolve) => { release = resolve; });
+      parser.parse = async (...args) => { entered(); await held; return original(...args); };
+      const before = await prisma.importBatch.count();
+      try {
+        const pending = upload(ledgerKey(), tokens[1]).then((response) => response);
+        await Promise.race([started, new Promise((_, reject) => setTimeout(() => reject(new Error('解析未开始')), 10000))]);
+        await prisma.authSession.updateMany({ where: { userId: users[1].id }, data: { revokedAt: new Date() } });
+        release();
+        const response = await pending;
+        assert.equal(response.status, 401);
+        assert.equal(await prisma.importBatch.count(), before);
+        assert.equal(await prisma.ledgerEntry.count(), 0);
+      } finally { release?.(); parser.parse = original; }
     });
     await check('会话撤销后上传和预览均拒绝，既有批次不改变', async () => {
       const key = ledgerKey(), batch = (await upload(key).expect(201)).body.data;
