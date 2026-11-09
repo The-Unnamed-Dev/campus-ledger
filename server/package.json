@@ -9,6 +9,7 @@
     "node": ">=22.23.4 <23"
   },
   "scripts": {
+    "account:init": "node --experimental-strip-types scripts/dev-account.mjs",
     "avatar:storage": "node scripts/avatar-storage.mjs",
     "prebuild": "prisma generate",
     "build": "npm run typecheck && nest build",
@@ -17,7 +18,7 @@
     "predev": "prisma generate",
     "dev": "nest start --watch",
     "start": "node dist/main.js",
-    "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\" \"scripts/db/**/*.mjs\" \"test/migration/**/*.mjs\" \"src/users/*.mjs\" \"src/imports/*.mjs\" \"test/imports/*.mjs\" scripts/avatar-storage.mjs \"test/users/*.mjs\" prisma.config.ts",
+    "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\" \"scripts/db/**/*.mjs\" \"test/migration/**/*.mjs\" \"src/users/*.mjs\" \"src/imports/*.mjs\" \"test/imports/*.mjs\" scripts/avatar-storage.mjs scripts/dev-account.mjs \"test/*.mjs\" \"test/users/*.mjs\" prisma.config.ts",
     "pretest": "prisma generate",
     "test": "npm run test:migration:unit && node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "test:cov": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage",
@@ -28,7 +29,7 @@
     "db:migrate:status": "node --experimental-strip-types scripts/db/migrate.mjs status",
     "db:migrate:review": "node --experimental-strip-types scripts/db/migrate.mjs review",
     "db:local": "node --experimental-strip-types scripts/db/local.mjs",
-    "test:migration:unit": "node --experimental-strip-types --test test/migration/command.test.mjs",
+    "test:migration:unit": "node --experimental-strip-types --test test/migration/command.test.mjs test/dev-account.test.mjs",
     "test:migration:lifecycle": "node --experimental-strip-types --test test/migration/external-lifecycle.test.mjs",
     "test:migration": "node --experimental-strip-types test/migration/integration.mjs",
     "verify:statement-timeouts": "node scripts/verify-statement-timeouts.mjs"

@@ -53,6 +53,23 @@ export class ConfirmRegistrationDto extends RegistrationDto {
   code!: string;
 }
 
+export interface DirectRegistrationInput { account: string; password: string }
+
+export class DirectRegistrationDto implements DirectRegistrationInput {
+  @Transform(({ value }: { value: unknown }) => typeof value === 'string'
+    ? value.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase()) : value)
+  @IsString()
+  @Matches(/^[a-z][a-z0-9_]{3,31}$/)
+  account!: string;
+
+  @IsString()
+  @ValidateBy({ name: 'passwordPolicy', validator: {
+    validate: (value: unknown, args?: ValidationArguments) =>
+      validPassword(value, (args?.object as DirectRegistrationDto | undefined)?.account),
+  } })
+  password!: string;
+}
+
 export function requestKey(value: unknown): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{22,128}$/.test(value)) {
     throw new BadRequestException({ code: 'VALIDATION_ERROR', message: '请求参数校验失败',

@@ -1,4 +1,4 @@
-// #16：真实 Metro/Babel 链路；两次 CLI 构建复用同一缓存，不使用 --reset-cache。
+// #16：真实 Metro/Babel 链路；三次 CLI 构建复用同一缓存，不使用 --reset-cache。
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -11,7 +11,7 @@ const outputDir = fs.mkdtempSync(
   path.join(os.tmpdir(), 'campus-ledger-config-'),
 );
 
-function build(baseUrl, name, resetLinkUrl) {
+function build(baseUrl, name, resetLinkUrl, directRegistration, nodeEnv = 'production', dev = 'false') {
   const bundlePath = path.join(outputDir, `${name}.bundle`);
   execFileSync(
     process.execPath,
@@ -21,7 +21,7 @@ function build(baseUrl, name, resetLinkUrl) {
       '--platform',
       'android',
       '--dev',
-      'false',
+      dev,
       '--minify',
       'false',
       '--entry-file',
@@ -37,7 +37,8 @@ function build(baseUrl, name, resetLinkUrl) {
         ...process.env,
         API_BASE_URL: baseUrl,
         AUTH_RESET_LINK_URL: resetLinkUrl,
-        NODE_ENV: 'production',
+        AUTH_DIRECT_REGISTRATION: directRegistration,
+        NODE_ENV: nodeEnv,
       },
       stdio: 'pipe',
       timeout: 120000,
@@ -54,22 +55,46 @@ function build(baseUrl, name, resetLinkUrl) {
 try {
   const first = 'https://build-first.example.com';
   const second = 'https://build-second.example.com';
-  const firstResult = build(first, 'first', 'https://first.example.com/reset');
+  const firstResult = build(
+    first,
+    'first',
+    'https://first.example.com/reset',
+    'enabled',
+  );
   assert.equal(firstResult.baseUrl, first);
   assert.equal(firstResult.resetLinkUrl, 'https://first.example.com/reset');
+  // 构建期变量确实注入，但生产构建一律不启用免验证码注册。
+  assert.equal(firstResult.injectedDirectRegistration, 'enabled');
+  assert.equal(firstResult.directRegistration, false);
   const result = build(
     second,
     'second',
     'https://second.example.com/password/reset',
+    'disabled',
   );
   assert.equal(result.baseUrl, second);
   assert.equal(result.production, true);
+  assert.equal(result.injectedDirectRegistration, 'disabled');
+  assert.equal(result.directRegistration, false);
   assert.equal(
     result.resetLinkUrl,
     'https://second.example.com/password/reset',
   );
+  // 非生产构建必须让显式开启的开关真正生效，且与同目录的生产 bundle 缓存隔离。
+  const development = build(
+    second,
+    'third',
+    'https://second.example.com/password/reset',
+    'enabled',
+    'development',
+    'true',
+  );
+  assert.equal(development.baseUrl, second);
+  assert.equal(development.production, false);
+  assert.equal(development.injectedDirectRegistration, 'enabled');
+  assert.equal(development.directRegistration, true);
   console.log(
-    'API 与重置链接配置连续两次生产 bundle 验证通过（复用 Metro 缓存）',
+    'API、重置链接与免验证开关连续三次真实 bundle 验证通过（复用 Metro 缓存）',
   );
 } finally {
   assert.equal(

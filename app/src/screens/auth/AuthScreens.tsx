@@ -23,6 +23,8 @@ import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { useAction } from './useAction';
 import { useClearOnBlur } from '../../auth/useClearOnBlur';
 import { PasswordReset } from '../../auth/passwordReset';
+import { directRegistrationEnabled } from '../../auth/registrationMode';
+import { ApiError } from '../../api/client';
 
 type Props<T extends keyof RootStackParamList> = NativeStackScreenProps<
   RootStackParamList,
@@ -104,7 +106,15 @@ export function LoginScreen({ navigation }: Props<'Login'>) {
   );
 }
 
-export function RegisterScreen({ navigation }: Props<'Register'>) {
+export function RegisterScreen(props: Props<'Register'>) {
+  return directRegistrationEnabled() ? (
+    <DirectRegisterScreen navigation={props.navigation} />
+  ) : (
+    <ChallengeRegisterScreen {...props} />
+  );
+}
+
+function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
   const { manager } = useSession();
   const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
@@ -323,6 +333,141 @@ export function RegisterScreen({ navigation }: Props<'Register'>) {
                 }}
               />
             ) : null}
+          </>
+        ) : null}
+      </Panel>
+      <Link title="返回登录" onPress={() => navigation.navigate('Login')} />
+    </Page>
+  );
+}
+
+type Failure = 'none' | 'validation' | 'conflict' | 'rateLimited' | 'disabled' | 'uncertain' | 'other';
+
+export function DirectRegisterScreen({ navigation }: Pick<Props<'Register'>, 'navigation'>) {
+  const { manager } = useSession();
+  const [account, setAccount] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmation, setConfirmation] = useState('');
+  const [errors, setErrors] = useState<Errors>({});
+  const [failure, setFailure] = useState<Failure>('none');
+  const operation = useRef(new FormOperation()).current;
+  const action = useAction();
+  useClearOnBlur(() => {
+    setPassword('');
+    setConfirmation('');
+    setFailure('none');
+    operation.clear();
+  });
+  const validate = () => {
+    const next = {
+      account: accountError(account),
+      password: passwordError(password),
+      confirmation:
+        password === confirmation ? undefined : '两次密码输入不一致',
+    };
+    setErrors(next);
+    return !Object.values(next).some(Boolean);
+  };
+  return (
+    <Page title="注册">
+      <Panel>
+        <Text style={ui.caption}>开发/测试免验证码注册模式</Text>
+        <Text style={ui.caption}>账号 4～32 位、字母开头，可含数字与半角下划线；密码 6～128 位，不能是常见弱口令或与账号相同。</Text>
+        <Field
+          label="账号"
+          value={account}
+          onChangeText={setAccount}
+          error={errors.account}
+          editable={!action.busy}
+          autoComplete="username-new"
+        />
+        <Field
+          label="密码"
+          value={password}
+          onChangeText={setPassword}
+          error={errors.password}
+          secret
+          editable={!action.busy}
+          autoComplete="new-password"
+        />
+        <Field
+          label="确认密码"
+          value={confirmation}
+          onChangeText={setConfirmation}
+          error={errors.confirmation}
+          secret
+          editable={!action.busy}
+          autoComplete="new-password"
+        />
+        {failure === 'disabled' ? null : (
+          <Feedback text={action.message} error={action.failed} />
+        )}
+        {failure === 'validation' ? (
+          <Feedback text="请检查账号与密码：账号只用半角字母、数字和下划线，密码不能是 123456 等弱口令。" />
+        ) : null}
+        {failure === 'conflict' ? (
+          <Feedback text="账号可能已存在或操作未完成，可返回登录页尝试登录。" />
+        ) : null}
+        {failure === 'rateLimited' ? (
+          <Feedback text="操作过于频繁，请等待 Retry-After 后用原键确认，不要换键或修改配置。" />
+        ) : null}
+        {failure === 'disabled' ? (
+          <Feedback text="服务端未启用免验证注册开关，请核对 server/.env 的 AUTH_DIRECT_REGISTRATION 后重启服务端。" />
+        ) : null}
+        <Button
+          title="注册"
+          busy={action.busy}
+          onPress={() =>
+            action.run(async () => {
+              setFailure('none');
+              if (!validate()) {
+                return;
+              }
+              const request = { account: accountValue(account), password };
+              try {
+                await manager.publicClient().post('/auth/dev-registration', request, {
+                  headers: { 'Idempotency-Key': operation.for(request) },
+                });
+              } catch (error) {
+                const code = error instanceof ApiError ? error.code : '';
+                const status = error instanceof ApiError ? error.status : 0;
+                if (status === 400 || code === 'VALIDATION_ERROR') {
+                  setFailure('validation');
+                } else if (code === 'REGISTRATION_UNAVAILABLE') {
+                  setFailure('conflict');
+                } else if (status === 429 || code === 'RATE_LIMITED') {
+                  setFailure('rateLimited');
+                } else if (status === 404 || code === 'NOT_FOUND') {
+                  setFailure('disabled');
+                } else if (status === 503 || ['SERVICE_UNAVAILABLE', 'NETWORK_ERROR', 'TIMEOUT',
+                  'REQUEST_IN_PROGRESS', 'IDEMPOTENCY_CONFLICT'].includes(code)) {
+                  setFailure('uncertain');
+                } else {
+                  setFailure('other');
+                }
+                throw error;
+              }
+              setPassword('');
+              setConfirmation('');
+              operation.clear();
+              navigation.navigate('Login');
+            })
+          }
+        />
+        {failure === 'uncertain' ? (
+          <>
+            <Feedback text="可重试原操作确认结果；也可结束原注册后重新发起。" />
+            <Button
+              title="结束原注册并重新提交"
+              secondary
+              disabled={action.busy}
+              onPress={() => {
+                operation.clear();
+                setFailure('none');
+                action.setFailed(false);
+                action.setMessage('请点击注册发起新操作');
+              }}
+            />
           </>
         ) : null}
       </Panel>
