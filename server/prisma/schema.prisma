@@ -58,6 +58,7 @@ model User {
   ledgerTombstones  LedgerTombstone[]
   ledgerAudits      LedgerAudit[]
   budgets           Budget[]
+  importBatches     ImportBatch[]
 
   @@map("users")
 }
@@ -414,4 +415,50 @@ model BudgetOperation {
   @@index([userId, period, startOn], map: "budget_operations_budget_idx")
   @@index([receiptExpiresAt], map: "budget_operations_receipt_expiry_idx")
   @@map("budget_operations")
+}
+
+model ImportBatch {
+  id          String   @id @db.Char(32)
+  userId      String   @map("user_id") @db.Char(32)
+  state       String   @db.VarChar(24)
+  version     Int      @default(1)
+  createdAt   DateTime @map("created_at") @db.DateTime(3)
+  expiresAt   DateTime @map("expires_at") @db.DateTime(3)
+  terminalAt  DateTime? @map("terminal_at") @db.DateTime(3)
+  cleanedAt   DateTime? @map("cleaned_at") @db.DateTime(3)
+  summary     Json?
+  user        User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  rows        ImportRow[]
+  operations  ImportOperation[]
+
+  @@unique([id, userId])
+  @@index([state, expiresAt])
+  @@index([state, terminalAt])
+  @@index([state, cleanedAt, expiresAt])
+  @@map("import_batches")
+}
+
+model ImportRow {
+  batchId String @map("batch_id") @db.Char(32)
+  userId  String @map("user_id") @db.Char(32)
+  ordinal Int
+  data    Json
+  batch   ImportBatch @relation(fields: [batchId, userId], references: [id, userId], onDelete: Cascade, onUpdate: Restrict)
+
+  @@id([batchId, ordinal])
+  @@map("import_rows")
+}
+
+model ImportOperation {
+  userId      String @map("user_id") @db.Char(32)
+  operation   String @db.VarChar(16)
+  keyHash     String @map("key_hash") @db.Char(64)
+  fingerprint String @db.Char(64)
+  batchId     String @map("batch_id") @db.Char(32)
+  resultVersion Int @map("result_version")
+  batch       ImportBatch @relation(fields: [batchId, userId], references: [id, userId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([userId, operation, keyHash])
+  @@index([batchId, userId])
+  @@map("import_operations")
 }

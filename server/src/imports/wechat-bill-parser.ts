@@ -45,6 +45,8 @@ export class WechatBillParser {
             failure = message.failure as ImportFailureCode;
           } else if ('result' in message && message.result && typeof message.result === 'object'
             && 'format' in message.result && message.result.format === 'wechat-detail-v1'
+            && 'sourceColumns' in message.result && !!message.result.sourceColumns
+            && typeof message.result.sourceColumns === 'object' && !Array.isArray(message.result.sourceColumns)
             && 'rows' in message.result && Array.isArray(message.result.rows) && message.result.rows.length <= WECHAT_IMPORT_LIMITS.rows) {
             result = message.result as WechatParseResult;
           } else stop('WORKER_FAILED');
