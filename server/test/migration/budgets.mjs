@@ -36,6 +36,8 @@ export async function budgetChecks({ root, instance, check }) {
   const { PrismaService } = await code('prisma/prisma.service.js');
   const { PasswordHasher } = await code('auth/password-hasher.js');
   const { BudgetCleanupService } = await code('budgets/budget-cleanup.service.js');
+  // #59 的进度检查需要走已交付的账目编辑/删除入口，因此开启写能力。
+  const { LEDGER_CAPABILITY } = await code('ledger/ledger-capability.js');
   const database = await instance.createDatabase();
   const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(database) };
   delete env.MIGRATION_DATABASE_URL;
@@ -49,7 +51,8 @@ export async function budgetChecks({ root, instance, check }) {
   process.env.DB_AUTH_RSA_PUBLIC_KEY = (await instance.query(database, "SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'"))[0].Value;
   const authConfig = { mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) };
   const open = async ({ test, module, configure, auth }) => {
-    const built = await test.createTestingModule({ imports: [module] }).overrideProvider(auth).useValue(authConfig).compile();
+    const built = await test.createTestingModule({ imports: [module] }).overrideProvider(auth).useValue(authConfig)
+      .overrideProvider(LEDGER_CAPABILITY).useValue({ mutationsEnabled: true }).compile();
     const app = built.createNestApplication();
     app.useLogger(false);
     configure(app);
