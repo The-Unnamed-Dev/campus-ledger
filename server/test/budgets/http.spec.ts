@@ -7,12 +7,16 @@ import { AppModule } from '../../src/app.module.js';
 import { SessionService } from '../../src/auth/session.service.js';
 import { configureApp } from '../../src/bootstrap.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { Prisma } from '../../src/generated/prisma/client.js';
 
 describe('预算 HTTP 契约', () => {
   let app: INestApplication;
   const identity = { userId: 'trusted-owner', sessionId: 'trusted-session' };
   const token = randomBytes(32).toString('base64url');
-  const tx = { budget: { findUnique: jest.fn() } };
+  const tx = {
+    budget: { findUnique: jest.fn() },
+    $queryRaw: jest.fn<(...args: unknown[]) => Promise<{ spentMinor: string }[]>>(),
+  };
   const sessions = { authenticate: jest.fn(async () => identity), authorizeWrite: jest.fn(async () => {}) };
   const prisma = { $transaction: async (work: (client: typeof tx) => unknown) => work(tx) };
 
@@ -27,7 +31,10 @@ describe('预算 HTTP 契约', () => {
   });
 
   afterAll(async () => app?.close());
-  beforeEach(() => { jest.clearAllMocks(); });
+  beforeEach(() => {
+    jest.clearAllMocks();
+    tx.$queryRaw.mockResolvedValue([{ spentMinor: '0' }]);
+  });
 
   const get = (query: string) => request(app.getHttpServer()).get(`/budgets?${query}`).set('Authorization', `Bearer ${token}`);
   const put = (path = '/budgets') => request(app.getHttpServer()).put(path).set('Authorization', `Bearer ${token}`);
@@ -37,12 +44,58 @@ describe('预算 HTTP 契约', () => {
   it('以可信会话读取跨年周期，未设置返回 null 和 no-store', async () => {
     tx.budget.findUnique.mockReturnValueOnce(null);
     const response = await get(`period=week&start=${start}`).expect(200);
-    expect(response.body).toEqual({ data: { period: 'week', start, end: '2027-01-04', budget: null } });
+    expect(response.body).toEqual({
+      data: {
+        period: 'week', start, end: '2027-01-04', budget: null,
+        progress: { spent: '0.00', remaining: null, ratioBps: null, overBudget: false },
+      },
+    });
     expect(response.headers['cache-control']).toBe('no-store');
     expect(sessions.authorizeWrite).toHaveBeenCalledWith(tx, identity);
     expect(tx.budget.findUnique).toHaveBeenCalledWith({ where: { userId_period_startOn: {
       userId: identity.userId, period: 'week', startOn: new Date('2026-12-28T00:00:00Z'),
     } } });
+    // 支出必须由数据库聚合，且限定本人、支出方向与本周期半开区间。
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { name: '未用满', amountMinor: 150_000n, spentMinor: 42_050n, amount: '1500.00',
+      progress: { spent: '420.50', remaining: '1079.50', ratioBps: 2803, overBudget: false } },
+    { name: '正好用满', amountMinor: 150_000n, spentMinor: 150_000n, amount: '1500.00',
+      progress: { spent: '1500.00', remaining: '0.00', ratioBps: 10000, overBudget: false } },
+    { name: '超预算', amountMinor: 10_000n, spentMinor: 15_000n, amount: '100.00',
+      progress: { spent: '150.00', remaining: '-50.00', ratioBps: 15000, overBudget: true } },
+    { name: '零预算有支出', amountMinor: 0n, spentMinor: 1n, amount: '0.00',
+      progress: { spent: '0.01', remaining: '-0.01', ratioBps: null, overBudget: true } },
+    { name: '零预算无支出', amountMinor: 0n, spentMinor: 0n, amount: '0.00',
+      progress: { spent: '0.00', remaining: '0.00', ratioBps: null, overBudget: false } },
+    { name: '上限金额', amountMinor: 999_999_999_999n, spentMinor: 999_999_999_999n, amount: '9999999999.99',
+      progress: { spent: '9999999999.99', remaining: '0.00', ratioBps: 10000, overBudget: false } },
+  ])('已设置预算的进度：$name', async ({ amountMinor, spentMinor, amount, progress }) => {
+    tx.budget.findUnique.mockReturnValueOnce({ amountMinor, version: 3 });
+    tx.$queryRaw.mockResolvedValueOnce([{ spentMinor: spentMinor.toString() }]);
+    const response = await get(`period=week&start=${start}`).expect(200);
+    expect(response.body.data.budget).toEqual({ amount, version: 3 });
+    expect(response.body.data.progress).toEqual(progress);
+  });
+
+  it('比例封顶，不让极端超支超出安全整数', async () => {
+    tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 1n, version: 1 });
+    tx.$queryRaw.mockResolvedValueOnce([{ spentMinor: '999999999999' }]);
+    const response = await get(`period=week&start=${start}`).expect(200);
+    expect(response.body.data.progress).toEqual({
+      spent: '9999999999.99', remaining: '-9999999999.98', ratioBps: 1000000, overBudget: true,
+    });
+  });
+
+  it('聚合失败返回 503，不把数据库故障当作零支出', async () => {
+    tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 150_000n, version: 1 });
+    tx.$queryRaw.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError('raw query failed', { code: 'P2010', clientVersion: 'test' }),
+    );
+    const response = await get(`period=week&start=${start}`).expect(503);
+    expect(response.body.error.code).toBe('SERVICE_UNAVAILABLE');
   });
 
   it('未知服务端异常返回统一 500，响应和日志都不含内部指纹', async () => {

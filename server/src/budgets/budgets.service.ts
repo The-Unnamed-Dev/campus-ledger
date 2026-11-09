@@ -8,6 +8,7 @@ import { digestIdempotencyKey } from '../ledger/ledger-idempotency.js';
 import { formatMinorAmount } from '../ledger/money.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { MAX_BUDGET_VERSION, type BudgetCycle, type BudgetSetting } from './budget-input.js';
+import { presentProgress } from './budget-progress.js';
 
 const TRANSACTION_TIMEOUT_MS = 5000;
 const RECEIPT_RETAIN_MS = 24 * 60 * 60 * 1000;
@@ -20,8 +21,11 @@ function periodKey(userId: string, cycle: BudgetCycle) {
   return { userId, period: cycle.period, startOn: new Date(`${cycle.start}T00:00:00.000Z`) };
 }
 
-function present(cycle: BudgetCycle, value: { amountMinor: bigint; version: number } | null) {
-  return { ...cycle, budget: value === null ? null : { amount: formatMinorAmount(value.amountMinor), version: value.version } };
+function present(cycle: BudgetCycle, value: { amountMinor: bigint; version: number } | null,
+  spentMinor?: bigint) {
+  const base = { ...cycle, budget: value === null ? null : { amount: formatMinorAmount(value.amountMinor), version: value.version } };
+  // 只有读取才附带进度；保存响应仍按 Spec 04 §3.3 只回预算本身。
+  return spentMinor === undefined ? base : { ...base, progress: presentProgress(value?.amountMinor ?? null, spentMinor) };
 }
 
 @Injectable()
@@ -31,7 +35,8 @@ export class BudgetsService {
 
   constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService) {}
 
-  private async authorized<T>(identity: Identity, work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  private async authorized<T>(identity: Identity, work: (tx: Prisma.TransactionClient) => Promise<T>,
+    isolationLevel: 'ReadCommitted' | 'RepeatableRead' = 'ReadCommitted'): Promise<T> {
     let workCompleted = false;
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -41,7 +46,7 @@ export class BudgetsService {
         const result = await work(tx);
         workCompleted = true;
         return result;
-      }, { isolationLevel: 'ReadCommitted', maxWait: 1500, timeout: TRANSACTION_TIMEOUT_MS });
+      }, { isolationLevel, maxWait: 1500, timeout: TRANSACTION_TIMEOUT_MS });
     } catch (error) {
       if (error instanceof HttpException) throw error;
       if (!workCompleted && !(error instanceof Prisma.PrismaClientKnownRequestError ||
@@ -58,8 +63,22 @@ export class BudgetsService {
 
   get(identity: Identity, cycle: BudgetCycle) {
     const selector = periodKey(identity.userId, cycle);
-    return this.authorized(identity, async (tx) =>
-      present(cycle, await tx.budget.findUnique({ where: { userId_period_startOn: selector } })));
+    // RepeatableRead keeps the budget row and the expense aggregate on one snapshot,
+    // so a concurrent entry cannot make the two halves of the response disagree.
+    return this.authorized(identity, async (tx) => {
+      const budget = await tx.budget.findUnique({ where: { userId_period_startOn: selector } });
+      // Aggregate in the database: never page entries back and sum them in Node.
+      const rows = await tx.$queryRaw<{ spentMinor: string }[]>(Prisma.sql`
+        SELECT /*+ MAX_EXECUTION_TIME(4000) */
+          CAST(COALESCE(SUM(amount_minor), 0) AS CHAR) AS spentMinor
+        FROM ledger_entries
+        WHERE user_id = ${identity.userId}
+          AND direction = 'expense'
+          AND occurred_on >= ${cycle.start}
+          AND occurred_on < ${cycle.end}`);
+      const spentMinor = BigInt(rows[0]?.spentMinor ?? '0');
+      return present(cycle, budget, spentMinor);
+    }, 'RepeatableRead');
   }
 
   async put(identity: Identity, key: string, input: BudgetSetting) {

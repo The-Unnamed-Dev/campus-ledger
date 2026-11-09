@@ -81,17 +81,20 @@ export async function budgetChecks({ root, instance, check }) {
 
     await check('预算 HTTP：无会话拒绝、未设置、零元、最小单位、上限和本人隔离', async () => {
       await request(app.getHttpServer()).get('/budgets?period=week&start=2026-12-28').expect(401);
-      assert.deepEqual((await get().expect(200)).body.data, { period: 'week', start: week.start, end: '2027-01-04', budget: null });
+      assert.deepEqual((await get().expect(200)).body.data, {
+        period: 'week', start: week.start, end: '2027-01-04', budget: null,
+        progress: { spent: '0.00', remaining: null, ratioBps: null, overBudget: false },
+      });
       const first = await put(week, weekKey).expect(200);
       assert.equal(first.headers['cache-control'], 'no-store');
       assert.deepEqual(first.body.data.budget, { amount: '0.00', version: 1 });
-      assert.deepEqual((await get().expect(200)).body, first.body);
+      assert.deepEqual((await get().expect(200)).body.data.budget, first.body.data.budget);
       assert.equal((await get(week, tokens[1]).expect(200)).body.data.budget, null);
       assert.deepEqual((await put({ ...week, amount: '0.01' }, weekKey, tokens[1]).expect(200)).body.data.budget,
         { amount: '0.01', version: 1 });
       assert.deepEqual((await put(month, monthKey).expect(200)).body.data.budget, { amount: month.amount, version: 1 });
       assert.equal((await get({ ...week, start: '2027-01-04' }).expect(200)).body.data.budget, null);
-      assert.deepEqual((await get().expect(200)).body, first.body);
+      assert.deepEqual((await get().expect(200)).body.data.budget, first.body.data.budget);
       assert.equal((await put({ ...week, userId: users[1].id }).expect(400)).body.error.code, 'VALIDATION_ERROR');
     });
 
@@ -134,7 +137,8 @@ export async function budgetChecks({ root, instance, check }) {
         ]);
         assert.deepEqual(responses.map((res) => res.status).sort(), [200, 409]);
         assert.equal(responses.find((res) => res.status === 409).body.error.code, 'BUDGET_VERSION_CONFLICT');
-        assert.deepEqual((await get(input).expect(200)).body, responses.find((res) => res.status === 200).body);
+        assert.deepEqual((await get(input).expect(200)).body.data.budget,
+          responses.find((res) => res.status === 200).body.data.budget);
       }
       assert.equal(await prisma.budget.count({ where: lookup(input) }), 1);
       assert.equal(await prisma.budgetOperation.count({ where: lookup(input) }), 2);
@@ -250,6 +254,72 @@ export async function budgetChecks({ root, instance, check }) {
       app = await openCurrent();
       assert.deepEqual((await put(unknownInput, unknownKey).expect(200)).body.data.budget, { amount: '19.01', version: 1 });
       assert.equal(await app.get(PrismaService).budgetOperation.count({ where: lookup(unknownInput) }), 1);
+    });
+
+    // #59：进度由数据库聚合本人有效支出，不在 Node 里累计分页明细。
+    const progressCycle = { period: 'week', start: '2027-03-01' };
+    const newEntry = (input, token = tokens[0]) => request(app.getHttpServer())
+      .post('/ledger/entries').set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', ledgerKey()).send(input);
+    const spend = async (amount, occurredOn, direction = 'expense', token = tokens[0]) =>
+      (await newEntry({ amount, direction, occurredOn }, token).expect(201)).body.data;
+    const progressOf = async (cycle = progressCycle, token = tokens[0]) =>
+      (await get(cycle, token).expect(200)).body.data.progress;
+
+    await check('预算进度：聚合本人有效支出，含未分类，排除收入/周期外/他人', async () => {
+      await put({ ...progressCycle, amount: '100.00', expectedVersion: 0 }).expect(200);
+      await spend('10.10', '2027-03-01');
+      await spend('20.20', '2027-03-07');
+      await spend('0.01', '2027-03-03');
+      await spend('999.00', '2027-03-02', 'income');
+      await spend('50.00', '2027-03-02', 'expense', tokens[1]);
+      await spend('7.77', '2027-02-28');
+      await spend('8.88', '2027-03-08');
+      assert.deepEqual(await progressOf(),
+        { spent: '30.31', remaining: '69.69', ratioBps: 3031, overBudget: false });
+      // 他人只看到自己的支出，且未设置预算不伪造额度
+      const peer = (await get(progressCycle, tokens[1]).expect(200)).body.data;
+      assert.equal(peer.budget, null);
+      assert.deepEqual(peer.progress, { spent: '50.00', remaining: null, ratioBps: null, overBudget: false });
+    });
+
+    await check('预算进度：超预算剩余为负，零预算不除零也不伪装成未设置', async () => {
+      await put({ ...progressCycle, amount: '10.00', expectedVersion: 1 }).expect(200);
+      assert.deepEqual(await progressOf(),
+        { spent: '30.31', remaining: '-20.31', ratioBps: 30310, overBudget: true });
+      await put({ ...progressCycle, amount: '0', expectedVersion: 2 }).expect(200);
+      assert.deepEqual((await get(progressCycle).expect(200)).body.data,
+        { period: 'week', start: '2027-03-01', end: '2027-03-08', budget: { amount: '0.00', version: 3 },
+          progress: { spent: '30.31', remaining: '-30.31', ratioBps: null, overBudget: true } });
+    });
+
+    await check('预算进度：账目编辑与删除后重查反映最新有效支出', async () => {
+      await put({ ...progressCycle, amount: '100.00', expectedVersion: 3 }).expect(200);
+      const editable = await spend('5.00', '2027-03-04');
+      assert.equal((await progressOf()).spent, '35.31');
+      const patched = await request(app.getHttpServer()).patch(`/ledger/entries/${editable.id}`)
+        .set('Authorization', `Bearer ${tokens[0]}`).set('Idempotency-Key', ledgerKey())
+        .send({ version: editable.version, amount: '6.00' }).expect(200);
+      assert.equal(patched.body.data.amount, '6.00');
+      assert.equal((await progressOf()).spent, '36.31');
+      const removed = await spend('9.00', '2027-03-05');
+      assert.equal((await progressOf()).spent, '45.31');
+      await request(app.getHttpServer()).delete(`/ledger/entries/${removed.id}`)
+        .set('Authorization', `Bearer ${tokens[0]}`).set('Idempotency-Key', ledgerKey())
+        .set('x-ledger-version', String(removed.version)).expect(200);
+      assert.equal((await progressOf()).spent, '36.31');
+      assert.equal(await prisma.ledgerEntry.count({ where: { userId: users[0].id, id: removed.id } }), 0);
+    });
+
+    await check('预算进度：聚合失败返回 503，不当作零支出', async () => {
+      await instance.query(database, 'RENAME TABLE ledger_entries TO fixture_ledger_entries_unavailable');
+      try {
+        const response = await get(progressCycle).expect(503);
+        assert.equal(response.body.error.code, 'SERVICE_UNAVAILABLE');
+      } finally {
+        await instance.query(database, 'RENAME TABLE fixture_ledger_entries_unavailable TO ledger_entries');
+      }
+      assert.equal((await progressOf()).spent, '36.31');
     });
 
     await check('预算授权：禁用账号或撤销会话不能读取预算或重放旧成功回执', async () => {
