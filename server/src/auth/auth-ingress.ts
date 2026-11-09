@@ -14,11 +14,12 @@ export function installAuthIngress(app: INestApplication): void {
     let path: string;
     try { path = new URL(req.url, 'http://internal.invalid').pathname; }
     catch { next(); return; }
-    if (!/^\/auth\/(?:registration-challenges|register|password-reset-requests|password-resets|login|password\/change(?:-receipts\/[^/]+)?)\/?$/i.test(path)) { next(); return; }
+    if (!/^\/auth\/(?:registration-challenges|register|dev-registration|password-reset-requests|password-resets|login|password\/change(?:-receipts\/[^/]+)?)\/?$/i.test(path)) { next(); return; }
     res.setHeader('Cache-Control', 'no-store');
     const selected = /^\/auth\/(?:login|password\/change(?:-receipts\/[^/]+)?)\/?$/i.test(path) ? loginGuard : guard;
     if (!selected) { next(); return; }
-    void selected.checkRequest(req)
-      .then(() => next(), (error: unknown) => next(error));
+    const check = /^\/auth\/dev-registration\/?$/i.test(path)
+      ? guard.checkDirectRequest(req) : selected.checkRequest(req);
+    void check.then(() => next(), (error: unknown) => next(error));
   });
 }

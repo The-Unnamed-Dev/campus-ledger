@@ -18,7 +18,7 @@ export type RequestClaim = { owned: OwnedRequest } | { replay: AuthOutcome };
 export class AuthRequests {
   constructor(private readonly keys: AuthKeys) {}
 
-  async claim(tx: AuthTransaction, key: string, operation: 'issue_registration' | 'register' | 'change_password' | 'issue_reset' | 'reset_password',
+  async claim(tx: AuthTransaction, key: string, operation: 'issue_registration' | 'register' | 'register_direct' | 'change_password' | 'issue_reset' | 'reset_password',
     semantic: readonly unknown[], now: Date): Promise<RequestClaim> {
     const id = authId(), owner = authId(), keyHash = sha256(key);
     const keyId = this.keys.config.activeKeyId;
@@ -79,7 +79,7 @@ export class AuthRequests {
       return { status: AUTH_PROBLEMS[row.resultCode as AuthProblemCode][0], problem: row.resultCode as AuthProblemCode,
         ...(typeof seconds === 'number' && Number.isInteger(seconds) && seconds > 0 && seconds <= 86400 ? { retryAfterSeconds: seconds } : {}) };
     }
-    if (row.operation === 'register') return { status: 201, data: { registered: true } };
+    if (row.operation === 'register' || row.operation === 'register_direct') return { status: 201, data: { registered: true } };
     if (row.operation === 'change_password') return { status: 200, data: { changed: true } };
     if (row.operation === 'issue_reset') return { status: 202, data: { accepted: true } };
     if (row.operation === 'reset_password') return { status: 200, data: { reset: true } };

@@ -8,6 +8,7 @@ import mariadb from 'mariadb';
 import { startInstance } from '../../scripts/db/instance.mjs';
 import { migrate, command, sanitize, lockKey, modelCovered } from '../../scripts/db/command.mjs';
 import { registrationChecks } from './registration.mjs';
+import { directRegistrationChecks } from './direct-registration.mjs';
 import { accountFailureChecks } from './account-failures.mjs';
 import { sessionChecks } from './session.mjs';
 import { passwordSecurityChecks } from './password-security.mjs';
@@ -334,6 +335,7 @@ try {
     assert.equal(build.code, 0, '服务编译失败');
   });
   await registrationChecks({ root, instance, check });
+  await directRegistrationChecks({ root, instance, check });
   await sessionChecks({ root, instance, check });
   await passwordSecurityChecks({ root, instance, check });
   await profileChecks({ root, instance, check });

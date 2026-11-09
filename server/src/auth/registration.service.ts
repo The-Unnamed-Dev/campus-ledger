@@ -8,7 +8,7 @@ import { AuthRequests, publicResult, type AuthOutcome, type OwnedRequest } from 
 import { AuthDatabaseFailure, AuthStore, type AuthTransaction } from './auth-store.js';
 import { AUTH_DELIVERY, deliverWithinBudget, type AuthDelivery } from './delivery.js';
 import { PasswordHasher } from './password-hasher.js';
-import { normalizeContact, type RegistrationInput, type ConfirmRegistrationDto } from './registration.dto.js';
+import { normalizeContact, type RegistrationInput, type ConfirmRegistrationDto, type DirectRegistrationInput } from './registration.dto.js';
 
 const invalid = (): AuthOutcome => ({ status: 400, problem: 'CHALLENGE_INVALID' });
 
@@ -21,6 +21,46 @@ export class RegistrationService {
 
   private semantic(input: RegistrationInput): readonly unknown[] {
     return [input.account, input.password, input.contactType, input.contact];
+  }
+
+  async registerDirect(raw: DirectRegistrationInput, key: string): Promise<Prisma.InputJsonObject> {
+    const input = { account: raw.account, password: raw.password };
+    const prepared = await this.store.transaction(async (tx) => {
+      const now = this.clock();
+      const claim = await this.requests.claim(tx, key, 'register_direct', [input.account, input.password], now);
+      if ('replay' in claim) return claim;
+      const buckets = await this.rates.lockTarget(tx, 'account', input.account);
+      if (claim.owned.fresh) await this.rates.verify(tx, buckets, now);
+      return claim;
+    });
+    if ('replay' in prepared) return publicResult(prepared.replay);
+    let passwordHash: string;
+    try { passwordHash = await this.hasher.hash(input.password); }
+    catch {
+      await this.store.transaction(async (tx) => {
+        await this.requests.lock(tx, prepared.owned);
+        await this.requests.finish(tx, prepared.owned, { status: 503, problem: 'SERVICE_UNAVAILABLE' });
+      });
+      throw new AuthProblem('SERVICE_UNAVAILABLE');
+    }
+    try {
+      const result = await this.store.transaction(async (tx) => {
+        await this.requests.lock(tx, prepared.owned);
+        const user = await tx.user.create({ data: { id: authId(), account: input.account, passwordHash } });
+        const success: AuthOutcome = { status: 201, data: { registered: true } };
+        await this.requests.finish(tx, prepared.owned, success, user.id);
+        return success;
+      });
+      return publicResult(result);
+    } catch (error) {
+      if (!(error instanceof AuthDatabaseFailure) || !error.duplicate) throw error;
+      const conflict: AuthOutcome = { status: 409, problem: 'REGISTRATION_UNAVAILABLE' };
+      await this.store.transaction(async (tx) => {
+        await this.requests.lock(tx, prepared.owned);
+        await this.requests.finish(tx, prepared.owned, conflict);
+      });
+      return publicResult(conflict);
+    }
   }
 
   async issue(raw: RegistrationInput, key: string): Promise<Prisma.InputJsonObject> {

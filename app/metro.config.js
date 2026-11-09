@@ -28,5 +28,7 @@ module.exports = mergeConfig(getDefaultConfig(__dirname), {
   cacheVersion: JSON.stringify({
     apiBaseUrl: process.env.API_BASE_URL ?? null,
     resetLinkUrl: process.env.AUTH_RESET_LINK_URL ?? null,
+    directRegistration: process.env.AUTH_DIRECT_REGISTRATION ?? null,
+    nodeEnv: process.env.NODE_ENV ?? null,
   }),
 });

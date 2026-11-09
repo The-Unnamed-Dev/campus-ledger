@@ -1,7 +1,7 @@
 import { BadRequestException, CanActivate, Controller, ExecutionContext, Headers, HttpCode, Injectable, Post, Body, UseGuards, Inject } from '@nestjs/common';
 import { isIP } from 'node:net';
 import { AUTH_CONFIG, type AuthConfig } from './auth-config.js';
-import { unavailable } from './auth-error.js';
+import { AuthProblem, unavailable } from './auth-error.js';
 import { AuthRateLimiter } from './auth-rate-limiter.js';
 import { ConfirmRegistrationDto, RegistrationDto, requestKey } from './registration.dto.js';
 import { RegistrationService } from './registration.service.js';
@@ -16,19 +16,22 @@ export interface AuthHttpRequest {
   [SOURCE_CHECKED]?: true;
 }
 
+// class-transformer 会跳过原型相关键；先拒绝它们，保持“未知字段拒绝”的 API 契约。
+export function rejectReservedInputKeys(body: unknown): void {
+  if (typeof body === 'object' && body !== null) {
+    const forbidden = Object.keys(body).filter((name) => RESERVED_INPUT_KEYS.has(name));
+    if (forbidden.length) throw new BadRequestException({ code: 'VALIDATION_ERROR', message: '请求参数校验失败',
+      details: forbidden.map((path) => ({ path, constraints: ['whitelistValidation'] })) });
+  }
+}
+
 @Injectable()
 export class RegistrationGuard implements CanActivate {
   constructor(@Inject(AUTH_CONFIG) private readonly config: AuthConfig, private readonly rates: AuthRateLimiter) {}
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<AuthHttpRequest>();
     await this.checkRequest(request);
-    // class-transformer 会跳过原型相关键；先拒绝它们，保持“未知字段拒绝”的 API 契约。
-    const body = request.body;
-    if (typeof body === 'object' && body !== null) {
-      const forbidden = Object.keys(body).filter((name) => RESERVED_INPUT_KEYS.has(name));
-      if (forbidden.length) throw new BadRequestException({ code: 'VALIDATION_ERROR', message: '请求参数校验失败',
-        details: forbidden.map((path) => ({ path, constraints: ['whitelistValidation'] })) });
-    }
+    rejectReservedInputKeys(request.body);
     return true;
   }
   async checkRequest(request: AuthHttpRequest, allowDisabledDelivery = false): Promise<boolean> {
@@ -40,6 +43,13 @@ export class RegistrationGuard implements CanActivate {
     // 未配置可信代理链，始终只信 socket 来源，不采信客户端 X-Forwarded-For。
     await this.rates.source(ip);
     request[SOURCE_CHECKED] = true;
+    return true;
+  }
+  // 未启用即失败关闭：不触碰限流存储，也不依赖密钥环或数据库可用性。
+  // 启用后才计入与其余认证路径一致的来源预算；是否跳过验证只由服务端开关决定。
+  async checkDirectRequest(request: AuthHttpRequest): Promise<boolean> {
+    if (this.config.directRegistration !== true) throw new AuthProblem('NOT_FOUND');
+    await this.checkRequest(request, true);
     return true;
   }
 }
