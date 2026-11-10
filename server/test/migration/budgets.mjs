@@ -91,6 +91,8 @@ export async function budgetChecks({ root, instance, check }) {
       const first = await put(week, weekKey).expect(200);
       assert.equal(first.headers['cache-control'], 'no-store');
       assert.deepEqual(first.body.data.budget, { amount: '0.00', version: 1 });
+      // 保存响应不携带进度（Spec 04 §3.3 / Spec 07 §2.3）
+      assert.equal(first.body.data.progress, undefined);
       assert.deepEqual((await get().expect(200)).body.data.budget, first.body.data.budget);
       assert.equal((await get(week, tokens[1]).expect(200)).body.data.budget, null);
       assert.deepEqual((await put({ ...week, amount: '0.01' }, weekKey, tokens[1]).expect(200)).body.data.budget,
@@ -152,6 +154,7 @@ export async function budgetChecks({ root, instance, check }) {
       const responses = await Promise.all([put(input, key), put(input, key, tokens[0], peer)]);
       assert.ok(responses.every((res) => res.status === 200));
       assert.deepEqual(responses[0].body, responses[1].body);
+      assert.equal(responses[0].body.data.progress, undefined);
       assert.equal(await prisma.budgetOperation.count({ where: lookup(input) }), 1);
       const current = await put({ ...week, amount: '1', expectedVersion: 1 }).expect(200);
       assert.deepEqual(current.body.data.budget, { amount: '1.00', version: 2 });
@@ -244,15 +247,20 @@ export async function budgetChecks({ root, instance, check }) {
       const old = await oldRuntime(root);
       if (old) {
         legacy = await open(old);
-        await get(unknownInput, tokens[0], legacy).expect(404);
-        await put(unknownInput, unknownKey, tokens[0], legacy).expect(404);
+        // 合并基点已注册预算路由：旧实例返回 200 但缺少 progress。
+        // 依赖进度的客户端必须把它识别为"能力缺失"，不能当成零支出。
+        const legacyGet = await get(unknownInput, tokens[0], legacy).expect(200);
+        assert.equal(legacyGet.body.data.progress, undefined);
+        assert.deepEqual(legacyGet.body.data.budget, { amount: '19.01', version: 1 });
+        const legacyReplay = await put(unknownInput, unknownKey, tokens[0], legacy).expect(200);
+        assert.equal(legacyReplay.body.data.progress, undefined);
         for (const route of ['/healthz', '/readyz', '/auth/me', '/categories', '/ledger/entries']) {
           await request(legacy.getHttpServer()).get(route).set('Authorization', `Bearer ${tokens[0]}`).expect(200);
         }
         await request(legacy.getHttpServer()).post('/categories').set('Authorization', `Bearer ${tokens[0]}`)
           .set('Idempotency-Key', ledgerKey()).send({ name: '旧服务写入', icon: 'food', direction: 'expense' }).expect(201);
         await legacy.close(); legacy = undefined;
-        console.log('PASS 独立构建旧主干：升级后既有接口读写兼容，预算路由 404 未改变已提交结果');
+        console.log('PASS 独立构建旧主干：升级后既有接口读写兼容，旧实例 budget 响应缺少 progress 且未改写已提交结果');
       }
       app = await openCurrent();
       assert.deepEqual((await put(unknownInput, unknownKey).expect(200)).body.data.budget, { amount: '19.01', version: 1 });
@@ -323,6 +331,122 @@ export async function budgetChecks({ root, instance, check }) {
         await instance.query(database, 'RENAME TABLE fixture_ledger_entries_unavailable TO ledger_entries');
       }
       assert.equal((await progressOf()).spent, '36.31');
+    });
+
+    // #59：跨年、时区、仅收入与超大合计都必须用真实支出验证，不能只核对日期。
+    const crossWeek = { period: 'week', start: '2025-12-29' };
+    const crossMonth = { period: 'month', start: '2024-12-01' };
+    const incomeCycle = { period: 'week', start: '2025-11-03' };
+
+    await check('预算进度：跨年周与月的半开区间、排他 end 由真实支出验证', async () => {
+      await put({ ...crossWeek, amount: '1000.00', expectedVersion: 0 }).expect(200);
+      await put({ ...crossMonth, amount: '1000.00', expectedVersion: 0 }).expect(200);
+      await spend('10.00', '2025-12-28'); // 前一周
+      await spend('20.00', '2025-12-29'); // 周起点
+      await spend('30.00', '2025-12-31');
+      await spend('40.00', '2026-01-01'); // 跨年仍在同一周
+      await spend('50.00', '2026-01-04'); // 周内最后一天
+      await spend('60.00', '2026-01-05'); // 等于 end，不计入
+      assert.deepEqual(await progressOf(crossWeek),
+        { spent: '140.00', remaining: '860.00', ratioBps: 1400, overBudget: false });
+      // 月区间同样左闭右开，跨年时 end 为 2025-01-01
+      await spend('1.00', '2024-11-30');
+      await spend('2.00', '2024-12-01');
+      await spend('3.00', '2024-12-31');
+      await spend('4.00', '2025-01-01');
+      assert.deepEqual(await progressOf(crossMonth),
+        { spent: '5.00', remaining: '995.00', ratioBps: 50, overBudget: false });
+      // 独立连接核对真实账目合计，不采信被测实例自己的说法
+      const [weekSum] = await instance.query(database,
+        `SELECT CAST(SUM(amount_minor) AS CHAR) AS total FROM ledger_entries
+         WHERE user_id = ? AND direction = 'expense'
+           AND occurred_on >= '2025-12-29' AND occurred_on < '2026-01-05'`, [users[0].id]);
+      assert.equal(weekSum.total, '14000');
+      assert.equal(await prisma.ledgerEntry.count({ where: {
+        userId: users[0].id, occurredOn: { gte: new Date('2025-12-29T00:00:00.000Z'), lt: new Date('2026-01-05T00:00:00.000Z') },
+      } }), 4);
+    });
+
+    await check('预算进度：进程与数据库会话时区变化不改变聚合结果', async () => {
+      const transaction = prisma.$transaction.bind(prisma);
+      const localZone = process.env.TZ;
+      try {
+        for (const [zone, offset] of [['America/Los_Angeles', '+12:00'], ['Asia/Shanghai', '-07:00']]) {
+          process.env.TZ = zone;
+          prisma.$transaction = (work, options) => transaction(async (tx) => {
+            await tx.$executeRaw`SET SESSION time_zone = ${offset}`;
+            try { return await work(tx); }
+            finally { await tx.$executeRaw`SET SESSION time_zone = '+00:00'`; }
+          }, options);
+          assert.deepEqual(await progressOf(crossWeek),
+            { spent: '140.00', remaining: '860.00', ratioBps: 1400, overBudget: false });
+          assert.deepEqual(await progressOf(crossMonth),
+            { spent: '5.00', remaining: '995.00', ratioBps: 50, overBudget: false });
+        }
+      } finally {
+        prisma.$transaction = transaction;
+        if (localZone === undefined) delete process.env.TZ; else process.env.TZ = localZone;
+      }
+    });
+
+    await check('预算进度：聚合服务端超时有界失败，解除后立即恢复', async () => {
+      const transaction = prisma.$transaction.bind(prisma);
+      // 定向扣留：把聚合换成一个必然超过服务端执行上限的只读查询，
+      // 验证 GET 在业务预算内失败，而不是无限挂起后伪报零支出。
+      prisma.$transaction = (work, options) => transaction((tx) => work(new Proxy(tx, {
+        get(target, prop, receiver) {
+          if (prop === '$queryRaw') {
+            return () => target.$queryRaw`SELECT /*+ MAX_EXECUTION_TIME(1000) */ SLEEP(5) AS spentMinor`;
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      })), options);
+      const started = Date.now();
+      try {
+        const response = await get(crossWeek).expect(503);
+        assert.equal(response.body.error.code, 'SERVICE_UNAVAILABLE');
+      } finally {
+        prisma.$transaction = transaction;
+      }
+      const elapsed = Date.now() - started;
+      assert.ok(elapsed < 8000, `聚合必须有界失败，实际耗时 ${elapsed}ms`);
+      assert.deepEqual(await progressOf(crossWeek),
+        { spent: '140.00', remaining: '860.00', ratioBps: 1400, overBudget: false });
+    });
+
+    await check('预算进度：仅收入不计入支出，正预算的剩余与比例为满额', async () => {
+      await put({ ...incomeCycle, amount: '500.00', expectedVersion: 0 }).expect(200);
+      await spend('999.00', '2025-11-05', 'income');
+      assert.deepEqual(await progressOf(incomeCycle),
+        { spent: '0.00', remaining: '500.00', ratioBps: 0, overBudget: false });
+      const [sum] = await instance.query(database,
+        `SELECT CAST(SUM(amount_minor) AS CHAR) AS total FROM ledger_entries
+         WHERE user_id = ? AND direction = 'expense'
+           AND occurred_on >= '2025-11-03' AND occurred_on < '2025-11-10'`, [users[0].id]);
+      assert.equal(sum.total, null);
+    });
+
+    await check('预算进度：多笔合计超过单笔上限与 JS 安全整数仍逐分精确', async () => {
+      const bulkCycle = { period: 'week', start: '2025-10-06' };
+      await put({ ...bulkCycle, amount: '9999999999.99', expectedVersion: 0 }).expect(200);
+      const each = 999_999_999_999n;
+      const count = 9100;
+      const occurredOn = new Date('2025-10-08T00:00:00.000Z');
+      await prisma.ledgerEntry.createMany({ data: Array.from({ length: count }, () => ({
+        id: ledgerId(), userId: users[0].id, amountMinor: each, direction: 'expense',
+        categoryId: null, occurredOn, version: 1, createdAt: new Date(), updatedAt: new Date(),
+      })) });
+      const expected = each * BigInt(count);
+      assert.ok(expected > BigInt(Number.MAX_SAFE_INTEGER));
+      assert.deepEqual(await progressOf(bulkCycle), {
+        spent: '90999999999909.00', remaining: '-90999989999909.01', ratioBps: 1000000, overBudget: true,
+      });
+      const [sum] = await instance.query(database,
+        `SELECT CAST(SUM(amount_minor) AS CHAR) AS total FROM ledger_entries
+         WHERE user_id = ? AND direction = 'expense'
+           AND occurred_on >= '2025-10-06' AND occurred_on < '2025-10-13'`, [users[0].id]);
+      assert.equal(sum.total, expected.toString());
     });
 
     await check('预算授权：禁用账号或撤销会话不能读取预算或重放旧成功回执', async () => {

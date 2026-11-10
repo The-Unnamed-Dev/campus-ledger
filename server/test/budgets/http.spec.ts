@@ -15,7 +15,7 @@ describe('预算 HTTP 契约', () => {
   const token = randomBytes(32).toString('base64url');
   const tx = {
     budget: { findUnique: jest.fn() },
-    $queryRaw: jest.fn<(...args: unknown[]) => Promise<{ spentMinor: string }[]>>(),
+    $queryRaw: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
   };
   const sessions = { authenticate: jest.fn(async () => identity), authorizeWrite: jest.fn(async () => {}) };
   const prisma = { $transaction: async (work: (client: typeof tx) => unknown) => work(tx) };
@@ -96,6 +96,38 @@ describe('预算 HTTP 契约', () => {
     );
     const response = await get(`period=week&start=${start}`).expect(503);
     expect(response.body.error.code).toBe('SERVICE_UNAVAILABLE');
+  });
+
+  it.each([
+    { name: '空结果集', rows: [] },
+    { name: '空字段', rows: [{ spentMinor: null }] },
+    { name: '缺字段', rows: [{}] },
+    { name: '不是数组', rows: { spentMinor: '0' } },
+    { name: '小数文本', rows: [{ spentMinor: '1.25' }] },
+    { name: '负数文本', rows: [{ spentMinor: '-1' }] },
+    { name: '前导零', rows: [{ spentMinor: '01' }] },
+    { name: '非数字', rows: [{ spentMinor: 'abc' }] },
+    { name: '空串', rows: [{ spentMinor: '' }] },
+    { name: '数值类型', rows: [{ spentMinor: 0 }] },
+    { name: '多余行', rows: [{ spentMinor: '0' }, { spentMinor: '0' }] },
+  ])('异常聚合结果按失败处理，不退化为零支出：$name', async ({ rows }) => {
+    tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 150_000n, version: 1 });
+    tx.$queryRaw.mockResolvedValueOnce(rows);
+    const response = await get(`period=week&start=${start}`).expect(503);
+    expect(response.body.error.code).toBe('SERVICE_UNAVAILABLE');
+    expect(response.body).not.toHaveProperty('data');
+  });
+
+  it('合法零与超过安全整数的合计都按精确值返回', async () => {
+    tx.budget.findUnique.mockReturnValue({ amountMinor: 150_000n, version: 1 });
+    tx.$queryRaw.mockResolvedValueOnce([{ spentMinor: '0' }]);
+    expect((await get(`period=week&start=${start}`).expect(200)).body.data.progress.spent).toBe('0.00');
+    // 9_099_999_999_999_999 分已超过 Number.MAX_SAFE_INTEGER
+    tx.$queryRaw.mockResolvedValueOnce([{ spentMinor: '9099999999999999' }]);
+    const huge = await get(`period=week&start=${start}`).expect(200);
+    expect(huge.body.data.progress).toEqual({
+      spent: '90999999999999.99', remaining: '-90999999998499.99', ratioBps: 1000000, overBudget: true,
+    });
   });
 
   it('未知服务端异常返回统一 500，响应和日志都不含内部指纹', async () => {
