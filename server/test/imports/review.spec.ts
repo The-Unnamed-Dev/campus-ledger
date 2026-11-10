@@ -2,6 +2,10 @@ import {
   canonicalCorrections, markDuplicates, parseCorrections, reviewOf, reviewView, sourceKeyOf, stagedTransactionId,
   type ReviewState, type StagedPreview,
 } from '../../src/imports/import-review.js';
+import { previewRow } from '../../src/imports/import-preview.service.js';
+import { parseWechatWorkbook } from '../../src/imports/wechat-parser.mjs';
+import { MAX_ENTRY_AMOUNT_MINOR } from '../../src/ledger/money.js';
+import { ROW, type Cell, workbook, zip } from './xlsx-fixture.js';
 
 const source = { sheet: '微信支付账单明细', row: 18 };
 const normalized = (over: Partial<NonNullable<StagedPreview['normalized']>> = {}): NonNullable<StagedPreview['normalized']> => ({
@@ -29,13 +33,34 @@ describe('来源身份', () => {
     expect(sourceKeyOf('T-1')).toMatch(/^[a-f0-9]{64}$/);
   });
   it('正常行用解析单号；异常行仅在单号未被标记为问题时使用来源字段', () => {
-    expect(stagedTransactionId(ready())).toBe('T-1');
-    expect(stagedTransactionId(invalid())).toBe('T-9');
-    expect(stagedTransactionId(invalid([{ code: 'INVALID_TRANSACTION_ID', field: 'transactionId', cell: 'I18' }]))).toBeNull();
+    expect(stagedTransactionId(ready(), 'I')).toBe('T-1');
+    expect(stagedTransactionId(invalid(), 'I')).toBe('T-9');
+    expect(stagedTransactionId(invalid([{ code: 'INVALID_TRANSACTION_ID', field: 'transactionId', cell: 'I18' }]), 'I')).toBeNull();
     for (const bad of ['', '/', 'a b', 'x'.repeat(129), 'a\u0085b']) {
-      expect(stagedTransactionId({ ...invalid(), sourceFields: { transactionId: bad } })).toBeNull();
+      expect(stagedTransactionId({ ...invalid(), sourceFields: { transactionId: bad } }, 'I')).toBeNull();
     }
-    expect(stagedTransactionId({ ...invalid(), sourceFields: {} })).toBeNull();
+    expect(stagedTransactionId({ ...invalid(), sourceFields: {} }, 'I')).toBeNull();
+  });
+  it('单号单元格的公式或非法类型问题只带单元格定位，此时缓存值不作为来源身份', () => {
+    expect(stagedTransactionId(invalid([{ code: 'FORMULA_NOT_ALLOWED', cell: 'I18' }]), 'I')).toBeNull();
+    expect(stagedTransactionId(invalid([{ code: 'INVALID_CELL_TYPE', cell: 'I18' }]), 'I')).toBeNull();
+    // A problem in another cell of the row, or in the same column of another row, does not disprove the identifier.
+    expect(stagedTransactionId(invalid([{ code: 'FORMULA_NOT_ALLOWED', cell: 'F18' }]), 'I')).toBe('T-9');
+    expect(stagedTransactionId(invalid([{ code: 'FORMULA_NOT_ALLOWED', cell: 'I1' }]), 'I')).toBe('T-9');
+    expect(stagedTransactionId(invalid(), undefined)).toBeNull();
+  });
+  it.each([
+    ['公式', { value: 'T-DUP', type: 'str', formula: '"T-DUP"' }],
+    ['非法单元格类型', { value: 'T-DUP', type: 'b' }],
+  ] as const)('真实解析：首行单号单元格为%s时不参与判重，后续同单号正常行不被标为文件内重复', async (_name, cell) => {
+    const row = (id: Cell): Cell[] => ROW.map((value, index) => index === 8 ? id : value);
+    const parsed = await parseWechatWorkbook(zip(workbook({ rows: [row({ ...cell }), row('T-DUP')] })),
+      { maxAmountMinor: MAX_ENTRY_AMOUNT_MINOR.toString() });
+    const staged = parsed.rows.map((item) => previewRow(item, parsed.sourceColumns) as unknown as StagedPreview);
+    expect(staged.map((item) => item.kind)).toEqual(['invalid', 'ready']);
+    const keys = staged.map((item) => { const id = stagedTransactionId(item, parsed.sourceColumns['transactionId']); return id && sourceKeyOf(id); });
+    expect(keys).toEqual([null, sourceKeyOf('T-DUP')]);
+    expect(markDuplicates(keys, new Set())[1]).toEqual({ duplicate: null, duplicateOf: null });
   });
 });
 
@@ -47,10 +72,14 @@ describe('判重标记', () => {
       { duplicate: null, duplicateOf: null }, { duplicate: null, duplicateOf: null }, { duplicate: 'in_file', duplicateOf: 0 },
     ]);
   });
-  it('本人历史证据优先作为原因，同文件后续行仍记录首行', () => {
-    const a = sourceKeyOf('A');
-    expect(markDuplicates([a, a], new Set([a]))).toEqual([
-      { duplicate: 'history', duplicateOf: null }, { duplicate: 'history', duplicateOf: 0 }]);
+  it('同时命中历史与文件内：首行为 history，后续行为 in_file 并指向首行，每行只计一个原因', () => {
+    const [a, b] = [sourceKeyOf('A'), sourceKeyOf('B')];
+    const marks = markDuplicates([b, a, a, a], new Set([a]));
+    expect(marks).toEqual([
+      { duplicate: null, duplicateOf: null }, { duplicate: 'history', duplicateOf: null },
+      { duplicate: 'in_file', duplicateOf: 1 }, { duplicate: 'in_file', duplicateOf: 1 }]);
+    expect(marks.filter((mark) => mark.duplicate === 'in_file')).toHaveLength(2);
+    expect(marks.filter((mark) => mark.duplicate === 'history')).toHaveLength(1);
   });
 });
 
@@ -137,4 +166,11 @@ it('行视图返回规范金额和审阅信息，不暴露来源摘要', () => {
     effective: { amount: '12300.00', direction: 'expense', occurredOn: '2026-01-02', merchant: '示例商户', note: '午餐', categoryId: 'c'.repeat(32) },
     eligible: true, blockers: [] });
   expect(JSON.stringify(view)).not.toContain(sourceKeyOf('T-1'));
+});
+
+it('修正的分类在读取时已失效，行显示不可入账；未设分类或分类可用时不受影响', () => {
+  const chosen = state(ready(), { decision: 'include', corrections: { categoryId: 'c'.repeat(32) } });
+  expect(reviewView(0, chosen, { categoryAvailable: false }).review).toMatchObject({ decision: 'include', eligible: false, blockers: ['CATEGORY_UNAVAILABLE'] });
+  expect(reviewView(0, chosen, { categoryAvailable: true }).review).toMatchObject({ eligible: true, blockers: [] });
+  expect(reviewOf(state(ready()), { categoryAvailable: false }).blockers).toEqual([]);
 });

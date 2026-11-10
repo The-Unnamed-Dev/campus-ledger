@@ -44,7 +44,13 @@ export interface ReviewState {
 }
 
 export type ReviewBlocker = 'SOURCE_ID_INVALID' | 'UNCORRECTABLE_PROBLEM' | 'CORRECTION_REQUIRED'
-  | 'DIRECTION_REQUIRED' | 'AMOUNT_REQUIRED' | 'DUPLICATE_NOT_OVERRIDDEN';
+  | 'DIRECTION_REQUIRED' | 'AMOUNT_REQUIRED' | 'DUPLICATE_NOT_OVERRIDDEN' | 'CATEGORY_UNAVAILABLE';
+
+/** Facts outside the row that eligibility depends on, checked at read time. */
+export interface ReviewContext {
+  /** false when the corrected category no longer belongs to the user or no longer matches the effective direction. */
+  readonly categoryAvailable?: boolean;
+}
 
 export interface Effective {
   readonly amountMinor: string | null;
@@ -81,10 +87,16 @@ export function sourceKeyOf(transactionId: string): string {
   return createHash('sha256').update(`wechat-transaction:v1\0${transactionId}`, 'utf8').digest('hex');
 }
 
-/** The validated transaction id of a staged row, or null when the parser did not prove it valid. */
-export function stagedTransactionId(data: StagedPreview): string | null {
+/**
+ * The validated transaction id of a staged row, or null when the parser did not prove it valid.
+ * transactionColumn is the sheet column of the transaction id: the parser reports formula and cell-type
+ * problems by cell reference only, and the cached value of such a cell is not a proven identity.
+ */
+export function stagedTransactionId(data: StagedPreview, transactionColumn: string | undefined): string | null {
   if (data.normalized) return data.normalized.transactionId;
-  if (data.problems.some((problem) => problem.field === 'transactionId')) return null;
+  if (!transactionColumn) return null;
+  const cell = `${transactionColumn}${data.source.row}`;
+  if (data.problems.some((problem) => problem.field === 'transactionId' || problem.cell === cell)) return null;
   const raw = data.sourceFields?.['transactionId'];
   if (typeof raw !== 'string') return null;
   const value = raw.trim();
@@ -118,7 +130,7 @@ export function effectiveValues(state: Pick<ReviewState, 'data' | 'corrections'>
   };
 }
 
-export function reviewOf(state: ReviewState): Review {
+export function reviewOf(state: ReviewState, context: ReviewContext = {}): Review {
   const { data } = state, c = state.corrections ?? {};
   const blockers: ReviewBlocker[] = [];
   if (state.sourceKey === null) blockers.push('SOURCE_ID_INVALID');
@@ -131,6 +143,7 @@ export function reviewOf(state: ReviewState): Review {
     if (!Object.hasOwn(c, 'amountMinor')) blockers.push('AMOUNT_REQUIRED');
   } else if (isNeutral(data) && !Object.hasOwn(c, 'direction')) blockers.push('DIRECTION_REQUIRED');
   if (state.duplicate !== null && !state.duplicateOverride) blockers.push('DUPLICATE_NOT_OVERRIDDEN');
+  if (context.categoryAvailable === false && effectiveValues(state).categoryId !== null) blockers.push('CATEGORY_UNAVAILABLE');
   const fallback = defaultDecision(state);
   const decision = state.decision ?? fallback;
   // A default skip only arises on exceptional rows; until the user decides explicitly it stays pending.
@@ -140,8 +153,8 @@ export function reviewOf(state: ReviewState): Review {
 }
 
 /** Public row view: the stored preview plus ordinal and review; never exposes the source digest. */
-export function reviewView(ordinal: number, state: ReviewState) {
-  const review = reviewOf(state);
+export function reviewView(ordinal: number, state: ReviewState, context: ReviewContext = {}) {
+  const review = reviewOf(state, context);
   const amount = (minor: string | null) => minor === null ? null : formatMinorAmount(BigInt(minor));
   let corrections: Record<string, unknown> | null = null;
   if (state.corrections !== null) {
@@ -209,14 +222,19 @@ export function canonicalCorrections(value: Corrections | null | undefined): unk
     .map((key) => Object.hasOwn(value, key) ? [key, value[key as keyof Corrections]] : [key])];
 }
 
-/** Mark in-file and history duplicates for freshly parsed rows. history wins over in_file as the reason. */
+/**
+ * Mark in-file and history duplicates for freshly parsed rows; each row gets exactly one reason.
+ * The second and later occurrences of a source in the file are in_file and point at its first row; only that
+ * first row can be history. A source both in history and repeated in the file is therefore one history row
+ * plus in_file rows pointing at it, and the two counts never overlap.
+ */
 export function markDuplicates(keys: readonly (string | null)[], history: ReadonlySet<string>) {
   const first = new Map<string, number>();
   return keys.map((key, ordinal) => {
     if (key === null) return { duplicate: null, duplicateOf: null };
     const seen = first.get(key);
-    if (seen === undefined) first.set(key, ordinal);
-    const duplicate: DuplicateReason | null = history.has(key) ? 'history' : seen !== undefined ? 'in_file' : null;
-    return { duplicate, duplicateOf: seen ?? null };
+    if (seen !== undefined) return { duplicate: 'in_file' as DuplicateReason, duplicateOf: seen };
+    first.set(key, ordinal);
+    return { duplicate: history.has(key) ? 'history' as DuplicateReason : null, duplicateOf: null };
   });
 }

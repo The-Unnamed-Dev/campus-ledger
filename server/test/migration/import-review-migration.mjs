@@ -99,12 +99,15 @@ export async function importReviewMigrationChecks({ root, base, instance, check 
           await instance.query(db, 'INSERT INTO import_rows(batch_id,user_id,ordinal,data) VALUES (?,?,2,?)', [batchId, fixture.userId, '{}']);
           await assert.rejects(instance.query(db, "UPDATE import_rows SET decision='maybe' WHERE ordinal=2"), (error) => error.errno === 3819);
           await assert.rejects(instance.query(db, "UPDATE import_rows SET duplicate='other' WHERE ordinal=2"), (error) => error.errno === 3819);
-          const evidence = (occurrence, override, entry = ledgerId()) => instance.query(db, `INSERT INTO import_source_evidences
-            (id,user_id,source_type,source_key,occurrence,entry_id,batch_id,override,created_at) VALUES (?,?,'wechat',?,?,?,?,?,NOW(3))`,
-          [ledgerId(), fixture.userId, 'c'.repeat(64), occurrence, entry, batchId, override]);
+          const evidence = (occurrence, override, entry = ledgerId(), previous = occurrence > 0 ? occurrence - 1 : null) => instance.query(db,
+            `INSERT INTO import_source_evidences (id,user_id,source_type,source_key,occurrence,previous_occurrence,entry_id,batch_id,override,created_at)
+            VALUES (?,?,'wechat',?,?,?,?,?,?,NOW(3))`, [ledgerId(), fixture.userId, 'c'.repeat(64), occurrence, previous, entry, batchId, override]);
+          await assert.rejects(evidence(1, true), (error) => error.errno === 1452);
           await evidence(0, false, entryId);
           await assert.rejects(evidence(0, false), (error) => error.errno === 1062);
+          await assert.rejects(evidence(0, true), (error) => error.errno === 1062);
           await assert.rejects(evidence(1, false), (error) => error.errno === 3819);
+          await assert.rejects(evidence(1, true, ledgerId(), null), (error) => error.errno === 3819);
           await evidence(1, true);
           // Evidence never blocks or follows ledger deletion.
           await instance.query(db, 'DELETE FROM ledger_entries WHERE id=?', [entryId]);

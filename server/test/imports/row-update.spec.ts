@@ -27,6 +27,8 @@ function fixture() {
   const rows = [row(0, ready(2)), row(1, neutral(3)), row(2, ready(4), { duplicate: 'history' })];
   const operations: { userId: string; operation: string; keyHash: string; fingerprint: string; resultVersion: number }[] = [];
   const categories = [{ id: category, userId: owner.userId, direction: 'income' }];
+  /** Runs between the row read and the batch write, to model time passing or a concurrent writer. */
+  const hooks: { afterRowRead?: () => Promise<void> | void } = {};
   const tx = {
     $queryRaw: async () => [],
     importOperation: {
@@ -36,14 +38,18 @@ function fixture() {
     },
     importBatch: {
       findFirst: async ({ where }: { where: { id: string; userId: string } }) => where.id === batch.id && where.userId === batch.userId ? { ...batch } : null,
-      updateMany: async ({ where, data }: { where: { version: number }; data: { summary: Record<string, unknown> } }) => {
-        if (where.version !== batch.version) return { count: 0 };
+      updateMany: async ({ where, data }: { where: { version: number; state: string; expiresAt: { gt: Date } };
+        data: { summary: Record<string, unknown> } }) => {
+        if (where.version !== batch.version || where.state !== batch.state || !(batch.expiresAt > where.expiresAt.gt)) return { count: 0 };
         batch.version++; batch.summary = data.summary; return { count: 1 };
       },
     },
     importRow: {
-      findFirst: async ({ where }: { where: { batchId: string; userId: string; ordinal: number } }) =>
-        rows.find((r) => r.batchId === where.batchId && r.userId === where.userId && r.ordinal === where.ordinal) ?? null,
+      findFirst: async ({ where }: { where: { batchId: string; userId: string; ordinal: number } }) => {
+        const found = rows.find((r) => r.batchId === where.batchId && r.userId === where.userId && r.ordinal === where.ordinal) ?? null;
+        await hooks.afterRowRead?.();
+        return found;
+      },
       update: async ({ where, data }: { where: { batchId_ordinal: { ordinal: number } }; data: Partial<Row> }) => {
         const target = rows.find((r) => r.ordinal === where.batchId_ordinal.ordinal)!;
         Object.assign(target, data, { corrections: data.corrections === Prisma.DbNull ? null : data.corrections });
@@ -56,7 +62,7 @@ function fixture() {
   };
   const prisma = { $transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx) } as unknown as PrismaService;
   const sessions = { authorizeWrite: async () => undefined } as unknown as SessionService;
-  return { service: new ImportPreviewService(prisma, sessions), batch, rows, operations };
+  return { service: new ImportPreviewService(prisma, sessions), batch, rows, operations, hooks };
 }
 
 const code = async (promise: Promise<unknown>) => {
@@ -132,6 +138,19 @@ describe('逐行审阅写入', () => {
     expect(operations[0]!.keyHash).not.toContain(key);
     expect(await code(service.updateRow(owner, id, 0, key, update({ decision: 'include' })))).toEqual([409, 'IDEMPOTENCY_CONFLICT']);
     expect(await code(service.updateRow(owner, id, 0, key, update({ corrections: { merchant: null } })))).toEqual([409, 'IDEMPOTENCY_CONFLICT']);
+  });
+  it('读取时未到期、写入前跨过到期时间：写入点复核到期，不递增版本也不保存', async () => {
+    const { service, batch, rows, operations, hooks } = fixture();
+    batch.expiresAt = new Date(Date.now() + 30);
+    hooks.afterRowRead = () => new Promise((done) => setTimeout(done, 60));
+    expect(await code(service.updateRow(owner, id, 0, key, update()))).toEqual([409, 'IMPORT_VERSION_CONFLICT']);
+    expect(batch.version).toBe(1); expect(rows[0]!.decision).toBeNull(); expect(operations).toHaveLength(0);
+  });
+  it('与清理竞争：读取后批次被清理置为到期，写入失败且不留部分状态', async () => {
+    const { service, batch, rows, operations, hooks } = fixture();
+    hooks.afterRowRead = () => { batch.state = 'expired'; };
+    expect(await code(service.updateRow(owner, id, 0, key, update()))).toEqual([409, 'IMPORT_VERSION_CONFLICT']);
+    expect(batch.version).toBe(1); expect(rows[0]!.decision).toBeNull(); expect(operations).toHaveLength(0);
   });
   it('清空修正恢复解析值；同一版本的第二个不同请求因版本冲突失败', async () => {
     const { service, rows } = fixture();

@@ -177,18 +177,44 @@ export async function importReviewChecks({ root, instance, check }) {
     await check('来源证据：数据库拒绝无覆盖的同源二次写入，覆盖证据独立且账目删除不清除', async () => {
       const key = sourceKeyOf(tx(5)), evidence = (over) => ({ id: ledgerId(), userId: users[0].id, sourceType: 'wechat', sourceKey: key,
         occurrence: 0, entryId: ledgerId(), batchId: batch, override: false, createdAt: new Date(), ...over });
+      const raw = (source, occurrence, previous, override) => instance.query(database, `INSERT INTO import_source_evidences
+        (id,user_id,source_type,source_key,occurrence,previous_occurrence,entry_id,batch_id,override,created_at) VALUES (?,?,?,?,?,?,?,?,?,NOW(3))`,
+      [ledgerId(), users[0].id, 'wechat', source, occurrence, previous, ledgerId(), batch, override]);
       const entry = (await request(app.getHttpServer()).post('/ledger/entries').set('Authorization', `Bearer ${tokens[0]}`)
         .set('Idempotency-Key', ledgerKey()).send({ amount: '12.30', direction: 'expense', occurredOn: '2026-01-02' }).expect(201)).body.data;
       await prisma.importSourceEvidence.create({ data: evidence({ entryId: entry.id }) });
       await assert.rejects(prisma.importSourceEvidence.create({ data: evidence() }), (error) => error.code === 'P2002');
-      await assert.rejects(instance.query(database, `INSERT INTO import_source_evidences(id,user_id,source_type,source_key,occurrence,entry_id,batch_id,override,created_at)
-        VALUES (?,?,?,?,1,?,?,false,NOW(3))`, [ledgerId(), users[0].id, 'wechat', key, ledgerId(), batch]), (error) => error.errno === 3819);
-      await assert.rejects(instance.query(database, `INSERT INTO import_source_evidences(id,user_id,source_type,source_key,occurrence,entry_id,batch_id,override,created_at)
-        VALUES (?,?,?,?,0,?,?,true,NOW(3))`, [ledgerId(), users[0].id, 'wechat', sourceKeyOf('fresh'), ledgerId(), batch]), (error) => error.errno === 3819);
-      await assert.rejects(prisma.importSourceEvidence.create({ data: evidence({ occurrence: 1, override: true, entryId: entry.id }) }),
+      await assert.rejects(raw(key, 1, 0, false), (error) => error.errno === 3819);
+      await assert.rejects(raw(key, 1, null, true), (error) => error.errno === 3819);
+      await assert.rejects(raw(key, 2, 0, true), (error) => error.errno === 3819);
+      await assert.rejects(prisma.importSourceEvidence.create({ data: evidence({ occurrence: 1, previousOccurrence: 0, override: true, entryId: entry.id }) }),
         (error) => error.code === 'P2002');
-      await prisma.importSourceEvidence.create({ data: evidence({ occurrence: 1, override: true }) });
+      await prisma.importSourceEvidence.create({ data: evidence({ occurrence: 1, previousOccurrence: 0, override: true }) });
       await assert.rejects(prisma.importSourceEvidence.create({ data: evidence({ userId: users[1].id }) }));
+      // Override evidence first (e.g. the first in-file row skipped, a later one overridden): a later non-override write still fails.
+      const overrideFirst = sourceKeyOf('override-first');
+      await raw(overrideFirst, 0, null, true);
+      await assert.rejects(raw(overrideFirst, 0, null, false), (error) => error.errno === 1062);
+      // Out of order or gapped chains are rejected; nothing can start at occurrence > 0.
+      const ordered = sourceKeyOf('ordered');
+      await assert.rejects(raw(ordered, 1, 0, true), (error) => error.errno === 1452);
+      await raw(ordered, 0, null, false);
+      await assert.rejects(raw(ordered, 2, 1, true), (error) => error.errno === 1452);
+      await raw(ordered, 1, 0, true);
+      await raw(ordered, 2, 1, true);
+      await assert.rejects(instance.query(database, 'DELETE FROM import_source_evidences WHERE source_key=? AND occurrence=0', [ordered]),
+        (error) => error.errno === 1451);
+      // Cross-instance, cross-batch: an override and a non-override first write of one source; exactly one commits.
+      const second = (await upload().expect(201)).body.data.id;
+      for (const [source, first] of [[sourceKeyOf('race-a'), true], [sourceKeyOf('race-b'), false]]) {
+        const write = (client, batchId, override) => client.$transaction(async (t) => {
+          await t.importSourceEvidence.create({ data: evidence({ sourceKey: source, batchId, override }) });
+          await new Promise((done) => setTimeout(done, 200));
+        });
+        const results = await Promise.allSettled([write(prisma, batch, first), write(peer.get(PrismaService), second, !first)]);
+        assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
+        assert.equal(await prisma.importSourceEvidence.count({ where: { sourceKey: source } }), 1);
+      }
       await request(app.getHttpServer()).delete(`/ledger/entries/${entry.id}`).set('Authorization', `Bearer ${tokens[0]}`)
         .set('Idempotency-Key', ledgerKey()).set('X-Ledger-Version', String(entry.version)).expect(200);
       assert.equal(await prisma.ledgerEntry.count({ where: { id: entry.id } }), 0);
@@ -207,7 +233,42 @@ export async function importReviewChecks({ root, instance, check }) {
       const theirs = await read((await upload(sample, tokens[1]).expect(201)).body.data.id, tokens[1]);
       assert.deepEqual(theirs.summary.duplicates, { inFile: 1, history: 0 });
       assert.equal(at(theirs.rows, 5).review.defaultDecision, 'include');
-      assert.equal(await prisma.importSourceEvidence.count(), 2);
+      assert.equal(await prisma.importSourceEvidence.count({ where: { sourceKey: sourceKeyOf(tx(5)) } }), 2);
+    });
+
+    await check('导入审阅：单号单元格含公式或非法类型时不参与判重，后续同单号正常行不被误标', async () => {
+      const id = (await upload(file([row(9, { 8: { value: tx(9), type: 'str', formula: 'A1' } }), row(9),
+        row(10, { 8: { value: tx(10), type: 'b' } }), row(10)])).expect(201)).body.data.id;
+      const data = await read(id);
+      assert.deepEqual(data.summary.duplicates, { inFile: 0, history: 0 });
+      for (const ordinal of [0, 2]) assert.ok(at(data.rows, ordinal).review.blockers.includes('SOURCE_ID_INVALID'));
+      for (const ordinal of [1, 3]) assert.deepEqual([at(data.rows, ordinal).review.duplicate, at(data.rows, ordinal).review.defaultDecision], [null, 'include']);
+    });
+
+    await check('导入审阅：同一来源既有历史又在文件内重复时，首行为 history、后续行为 in_file，计数不重叠', async () => {
+      await prisma.importSourceEvidence.create({ data: { id: ledgerId(), userId: users[0].id, sourceType: 'wechat', sourceKey: sourceKeyOf(tx(11)),
+        occurrence: 0, entryId: ledgerId(), batchId: batch, override: false, createdAt: new Date() } });
+      const data = await read((await upload(file([row(12), row(11), row(11), row(11)])).expect(201)).body.data.id);
+      assert.deepEqual(data.summary.duplicates, { inFile: 2, history: 1 });
+      assert.deepEqual(data.rows.map((item) => item.review.duplicate), [null, { reason: 'history', firstOrdinal: null },
+        { reason: 'in_file', firstOrdinal: 1 }, { reason: 'in_file', firstOrdinal: 1 }]);
+      assert.equal(data.summary.review.pendingDuplicate, 3);
+    });
+
+    await check('导入审阅：已选分类被删除后预览显示不可入账，再次入账被拒、改为不入账可行', async () => {
+      const id = (await upload(file([row(13)])).expect(201)).body.data.id, source = { sheet: '微信明细', row: 2 };
+      const category = (await request(app.getHttpServer()).post('/categories').set('Authorization', `Bearer ${tokens[0]}`)
+        .set('Idempotency-Key', ledgerKey()).send({ name: '临时', icon: 'food', direction: 'expense' }).expect(201)).body.data;
+      await patch(id, 0, { version: 1, source, corrections: { categoryId: category.id }, decision: 'include' }).expect(200);
+      assert.deepEqual((await read(id)).rows[0].review.blockers, []);
+      await request(app.getHttpServer()).delete(`/categories/${category.id}`).set('Authorization', `Bearer ${tokens[0]}`)
+        .set('Idempotency-Key', ledgerKey()).expect(200);
+      const row0 = (await read(id)).rows[0].review;
+      assert.deepEqual([row0.decision, row0.eligible, row0.blockers], ['include', false, ['CATEGORY_UNAVAILABLE']]);
+      assert.equal((await patch(id, 0, { version: 2, source, decision: 'include' }).expect(400)).body.error.code, 'CATEGORY_UNAVAILABLE');
+      await patch(id, 0, { version: 2, source, decision: 'skip' }).expect(200);
+      await patch(id, 0, { version: 3, source, corrections: { categoryId: null }, decision: 'include' }).expect(200);
+      assert.deepEqual((await read(id)).rows[0].review.blockers, []);
     });
 
     await check('导入审阅：全部跳过与空可入账集合如实计数，不伪装为可入账', async () => {

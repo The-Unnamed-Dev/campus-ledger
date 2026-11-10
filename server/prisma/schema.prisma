@@ -483,14 +483,19 @@ model ImportSourceEvidence {
   sourceType String   @map("source_type") @db.VarChar(16)
   sourceKey  String   @map("source_key") @db.Char(64)
   occurrence Int
+  // #66: one source's evidence forms a chain from occurrence 0 (see the migration CHECK).
+  previousOccurrence Int? @map("previous_occurrence")
   entryId    String   @unique @map("entry_id") @db.Char(32)
   batchId    String   @map("batch_id") @db.Char(32)
   override   Boolean
   createdAt  DateTime @map("created_at") @db.DateTime(3)
   user       User        @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   batch      ImportBatch @relation(fields: [batchId, userId], references: [id, userId], onDelete: Restrict, onUpdate: Restrict)
+  previous   ImportSourceEvidence? @relation("ImportSourceEvidenceChain", fields: [userId, sourceType, sourceKey, previousOccurrence], references: [userId, sourceType, sourceKey, occurrence], onDelete: Restrict, onUpdate: Restrict, map: "import_source_evidences_previous_fkey")
+  next       ImportSourceEvidence[] @relation("ImportSourceEvidenceChain")
 
   @@unique([userId, sourceType, sourceKey, occurrence], map: "import_source_evidences_source_occurrence_key")
+  @@index([userId, sourceType, sourceKey, previousOccurrence], map: "import_source_evidences_previous_idx")
   @@index([batchId, userId])
   @@map("import_source_evidences")
 }

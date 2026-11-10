@@ -66,7 +66,7 @@
 - `ordinal`：行序号（从 0 开始），逐行操作的路径参数；与 `source`（工作表名、Excel 行号）一起定位一行。
 - `review.defaultDecision`：服务端给的审阅初值。解析正常且非重复的行为 `include`，异常、中性交易、退款和重复行为 `skip`。默认值只用于展示，不授权入账。
 - `review.decision`、`review.explicit`：当前生效的决策，以及它是否由用户显式设置。
-- `review.duplicate`：`null`，或 `{ "reason": "in_file" | "history", "firstOrdinal": number | null }`。`in_file` 表示同一文件内重复，`firstOrdinal` 指向首次出现的行；`history` 表示本人以前导入过同一来源（含已删除的账目）。
+- `review.duplicate`：`null`，或 `{ "reason": "in_file" | "history", "firstOrdinal": number | null }`。`in_file` 表示同一文件内重复，`firstOrdinal` 指向首次出现的行；`history` 表示本人以前导入过同一来源（含已删除的账目）。同一来源既有历史又在文件内重复时，文件内首行为 `history`，其后各行为 `in_file` 并指向该首行；每行只有一个原因，`summary.duplicates` 两项计数不重叠。交易单号无效（含单号单元格为公式或非法类型）的行不参与判重。
 - `review.corrections`：用户已提交的修正。只包含提交过的字段，金额为两位小数的元字符串。
 - `review.effective`：入账时将使用的值（修正优先，其次是解析值）。异常行未修正的字段为 `null`；退款行在用户选择前方向和金额为 `null`；中性交易在用户选择前方向为 `null`。
 - `review.eligible`、`review.blockers`：能否入账，以及不能入账的原因：
@@ -79,8 +79,9 @@
 | `DIRECTION_REQUIRED` | 中性交易或退款需要用户选择方向 | 修正 `direction` |
 | `AMOUNT_REQUIRED` | 退款需要用户确认金额 | 修正 `amount` |
 | `DUPLICATE_NOT_OVERRIDDEN` | 重复行未确认“非重复” | 提交 `duplicateOverride: true` |
+| `CATEGORY_UNAVAILABLE` | 修正中选定的分类已被删除，或与生效方向不一致（读取时按当前分类判断） | 重新选择分类、清空分类，或改为不入账 |
 
-- `summary.review`：`include`、`skip` 为生效决策计数；`pending*` 为仍按默认值不入账、用户尚未处理的异常行、待确认行（中性、退款）和重复行。界面不得在存在待处理项时表述为“全部可入账”。
+- `summary.review`：`include`、`skip` 为生效决策计数，不含资格判断（已选入账的行若之后因分类被删除而不可入账，仍计入 `include`，以行的 `eligible` 为准）；`pending*` 为仍按默认值不入账、用户尚未处理的异常行、待确认行（中性、退款）和重复行。界面不得在存在待处理项时表述为“全部可入账”。
 
 ## 逐行修正与决策
 
@@ -123,7 +124,7 @@ Content-Type: application/json
 | 400 | `CATEGORY_UNAVAILABLE` | 分类不属于本人，或与生效方向不一致 | 重新选择分类或方向 |
 | 401 | `AUTHENTICATION_FAILED` | 会话无效或已撤销 | 重新登录为同一用户后重试 |
 | 404 | `NOT_FOUND` | 批次不存在、属于他人，或行号超出范围 | 回到批次列表 |
-| 409 | `IMPORT_VERSION_CONFLICT` | 版本已变更，或批次已取消、到期 | 重新读取预览，用新版本重新操作 |
+| 409 | `IMPORT_VERSION_CONFLICT` | 版本已变更，或批次已取消、到期（含请求处理中跨过到期时间） | 重新读取预览，用新版本重新操作 |
 | 409 | `IMPORT_ROW_NOT_ELIGIBLE` | 入账条件不满足（`details.blockers` 列出原因），或对非重复行确认非重复 | 按 blockers 补齐后再提交 |
 | 409 | `IMPORT_REVIEW_UNAVAILABLE` | #65 时期上传的批次不支持审阅 | 重新上传 |
 | 409 | `IDEMPOTENCY_CONFLICT` | 同一幂等键用于不同载荷 | 新操作使用新键 |

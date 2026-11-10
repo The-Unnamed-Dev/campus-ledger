@@ -7,7 +7,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { WechatBillParser } from './wechat-bill-parser.js';
 import type { ParsedImportRow } from './import-types.js';
 import {
-  REVIEW_STAGING_VERSION, SOURCE_TYPE, canonicalCorrections, emptyCounts, markDuplicates, reviewOf, reviewView,
+  REVIEW_STAGING_VERSION, SOURCE_TYPE, canonicalCorrections, effectiveValues, emptyCounts, markDuplicates, reviewOf, reviewView,
   sourceKeyOf, stagedTransactionId, type Corrections, type Decision, type DuplicateReason, type ReviewCounts,
   type ReviewState, type StagedPreview,
 } from './import-review.js';
@@ -96,8 +96,8 @@ export class ImportPreviewService {
   }
 
   /** Source digests, in-file/history duplicates and initial review counts for freshly parsed rows. */
-  private async detect(tx: Prisma.TransactionClient, userId: string, rows: readonly StagedPreview[]) {
-    const keys = rows.map((data) => { const id = stagedTransactionId(data); return id === null ? null : sourceKeyOf(id); });
+  private async detect(tx: Prisma.TransactionClient, userId: string, rows: readonly StagedPreview[], transactionColumn: string | undefined) {
+    const keys = rows.map((data) => { const id = stagedTransactionId(data, transactionColumn); return id === null ? null : sourceKeyOf(id); });
     const unique = [...new Set(keys.filter((key): key is string => key !== null))];
     const history = new Set<string>();
     for (let start = 0; start < unique.length; start += EVIDENCE_LOOKUP_CHUNK) {
@@ -131,7 +131,7 @@ export class ImportPreviewService {
         if (previous) return this.state(await tx.importBatch.findUniqueOrThrow({ where: { id: previous.batchId } }));
         const now = new Date();
         const staged = parsed.rows.map((row) => previewRow(row, parsed.sourceColumns));
-        const detected = await this.detect(tx, identity.userId, staged as unknown as StagedPreview[]);
+        const detected = await this.detect(tx, identity.userId, staged as unknown as StagedPreview[], parsed.sourceColumns['transactionId']);
         const batch = await tx.importBatch.create({ data: { id: randomBytes(16).toString('hex'), userId: identity.userId,
           state: 'preview_ready', version: 1, createdAt: now, expiresAt: new Date(now.getTime() + TTL),
           summary: { ...parsed.summary, sourceFormat: parsed.format, stagingVersion: REVIEW_STAGING_VERSION,
@@ -160,10 +160,17 @@ export class ImportPreviewService {
       if (version !== batch.version) throw conflict('IMPORT_VERSION_CONFLICT', '预览版本已变更，请重新读取');
       const rows = await tx.importRow.findMany({ where: { batchId: id, userId: identity.userId, ordinal: { gte: offset } },
         orderBy: { ordinal: 'asc' }, take: limit + 1 });
-      const review = reviewable(batch.summary);
-      return { ...state, summary: batch.summary, rows: rows.slice(0, limit)
-        .map((row) => review ? reviewView(row.ordinal, stateOf(row)) : { ...(row.data as object), ordinal: row.ordinal }),
-        nextOffset: rows.length > limit ? rows[limit]!.ordinal : null };
+      const page = rows.slice(0, limit), nextOffset = rows.length > limit ? rows[limit]!.ordinal : null;
+      if (!reviewable(batch.summary)) return { ...state, summary: batch.summary, rows: page.map((row) => ({ ...(row.data as object), ordinal: row.ordinal })), nextOffset };
+      // Categories live outside the batch and may be deleted after review; eligibility reflects the current ones.
+      const states = page.map(stateOf);
+      const ids = [...new Set(states.map((item) => effectiveValues(item).categoryId).filter((value): value is string => value !== null))];
+      const categories = new Map(ids.length ? (await tx.category.findMany({ where: { userId: identity.userId, id: { in: ids } },
+        select: { id: true, direction: true } })).map((category) => [category.id, category.direction]) : []);
+      return { ...state, summary: batch.summary, nextOffset, rows: page.map((row, index) => {
+        const { categoryId, direction } = effectiveValues(states[index]!);
+        return reviewView(row.ordinal, states[index]!, { categoryAvailable: categoryId === null || (direction !== null && categories.get(categoryId) === direction) });
+      }) };
     });
   }
 
@@ -228,9 +235,11 @@ export class ImportPreviewService {
       const summary = batch.summary as Record<string, unknown> & { review: ReviewCounts };
       const counts = { ...summary.review };
       counts[reviewOf(before).bucket]--; counts[review.bucket]++;
-      const updated = await tx.importBatch.updateMany({ where: { id, userId: identity.userId, state: 'preview_ready', version: update.version },
+      // Re-check expiry at the atomic write: the batch may have expired since it was read.
+      const updated = await tx.importBatch.updateMany({ where: { id, userId: identity.userId, state: 'preview_ready', version: update.version,
+        expiresAt: { gt: new Date() } },
         data: { version: { increment: 1 }, summary: { ...summary, review: counts } as Prisma.InputJsonValue } });
-      if (updated.count !== 1) throw conflict('IMPORT_VERSION_CONFLICT', '预览版本已变更，请重新读取');
+      if (updated.count !== 1) throw conflict('IMPORT_VERSION_CONFLICT', '批次状态或版本已变更');
       await tx.importRow.update({ where: { batchId_ordinal: { batchId: id, ordinal } }, data: {
         corrections: after.corrections === null ? Prisma.DbNull : after.corrections as Prisma.InputJsonValue,
         duplicateOverride: after.duplicateOverride, decision: after.decision } });
