@@ -398,9 +398,38 @@ export async function budgetChecks({ root, instance, check }) {
       }
     });
 
-    await check('预算进度：聚合被阻塞时有界失败，解除后立即恢复', async () => {
-      // 不伪造客户端异常：用另一条独立会话持有真实表锁，让聚合 SQL 停在服务端，
-      // 验证 GET 在事务预算内明确失败，而不是挂到驱动 socket 超时或伪报零支出。
+    // #59：两条失败路径分别验证——执行慢由语句上限截断，等待锁由 socket 上限兜底。
+    await check('预算进度：聚合执行超时按语句上限失败，期间同账号鉴权正常', async () => {
+      // 用视图注入 SLEEP 让这条聚合真的慢下来。只影响 ledger_entries，
+      // 不会像 LOCK TABLES 那样拖住同库其他表的元数据锁。
+      await instance.query(database, 'RENAME TABLE `ledger_entries` TO `ledger_entries_slow`');
+      await instance.query(database, 'CREATE VIEW `ledger_entries` AS SELECT * FROM `ledger_entries_slow` WHERE SLEEP(6) = 0');
+      const started = Date.now();
+      try {
+        const pending = get(crossWeek).expect(503).then((response) => response);
+        const probeStart = Date.now();
+        await request(app.getHttpServer()).get('/auth/me')
+          .set('Authorization', `Bearer ${tokens[0]}`).expect(200);
+        const probeElapsed = Date.now() - probeStart;
+        const response = await pending;
+        assert.equal(response.body.error.code, 'SERVICE_UNAVAILABLE');
+        // 慢查询只在预算这条连接上发生，同账号鉴权不应被拖住。
+        assert.ok(probeElapsed < 6000, `慢查询期间 /auth/me 应在 6s 内返回，实际 ${probeElapsed}ms`);
+      } finally {
+        await instance.query(database, 'DROP VIEW `ledger_entries`');
+        await instance.query(database, 'RENAME TABLE `ledger_entries_slow` TO `ledger_entries`');
+      }
+      const elapsed = Date.now() - started;
+      // 语句上限 4000ms：若优化器提示未生效，耗时会被 SLEEP(6) 拉到 6s 以上。
+      assert.ok(elapsed < 5500, `聚合应在语句上限内失败，实际 ${elapsed}ms`);
+      assert.deepEqual(await progressOf(crossWeek),
+        { spent: '140.00', remaining: '860.00', ratioBps: 1400, overBudget: false });
+    });
+
+    await check('预算进度：聚合等待表锁时由 socket 上限兜底，解除后立即恢复', async () => {
+      // 注意：LOCK TABLES 会连带阻塞同库其他表的元数据锁（实测用户鉴权查询
+      // 也在等 MDL），因此本用例只验证「等待锁」路径的端到端时限与恢复，
+      // 不用于评估对鉴权的影响——那一点以「执行慢」用例为准。
       const target = new URL(instance.url(database));
       const locker = await mariadb.createConnection({
         host: target.hostname, port: Number(target.port),
