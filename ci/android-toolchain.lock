@@ -1,18 +1,15 @@
-# Linux CI 工具链内容基线；更新组件或安装脚本时同步更新并递增 CACHE_VERSION。
-CACHE_VERSION=v1
-INSTALLER_SHA256=03db5f431154e462a8b7dbb4833fea105ce23c77e9f40def52b7b29b50d1c381
-JDK_JAVA_VERSION=17.0.21
-hash licenses/android-sdk-license c43fa37686457c3f18caa3607945f4ec52a9d1beaaad8117e50dc4e863270c85
-hash platforms/android-35/android.jar 4566663c3876e022b4fa4ced8c8697c4ab1688267f090114fd92d027b32e619b
-hash platforms/android-35/source.properties 2c3764446f335ad2cc44383a0360fe247620b7c774ec100d5087771ac8ed3b28
-hash platforms/android-37.0/android.jar bf1b4387cc7ca94fc6ef684f040d9d16fbf16248e181819f020736ea2053f177
-hash platforms/android-37.0/source.properties fa89029fc0cee414cb5e44a37cd3033771217eeecb5086577bb6d9b1b03b5b5f
-hash build-tools/37.0.0/aapt2 0f1c0e560f99db510a76ebc99ad5c3e68438f62e8e8617018a716ca4a589a699
-hash build-tools/37.0.0/source.properties fbd87c8567afbc6dc78e140097fcde234f4a61fa7065e85081d43e442ccd3d24
-hash build-tools/36.0.0/aapt2 1a6a396b9cd071f7040071fdd108718cb98c3c9f4960044f373b288993d19eb7
-hash build-tools/36.0.0/source.properties 7dee6632e9ad6cb111da2bb99d747211e27927061b1276d040bb1d71fded5ebb
-hash ndk/27.1.12297006/ndk-build 4dab4ba20f79dc510ce760110d897d07a89d7389c2af162c416d14133a7102c7
-hash ndk/27.1.12297006/source.properties e9b907b9c90bc2f0aaa87049580cc0c3ee0bb6aff50b58e4d1a8876ba3aeb026
-hash cmake/3.22.1/bin/cmake c8c39aee0443330e9b1866e1d85cc2405a4eec5dfbb468c5017c3eaecb4964f5
-hash cmake/3.22.1/source.properties 3f61a0382a6c9d14b1d2bbef580f5c058b9281babbc0d36b18e5c36aa9a0b5dc
-hash cmdline-tools/latest/source.properties a22ee118ce3bc68e682c16b4ad7a710f00f3ad7c7b01a4c67b63ad5e384d6b64
+# Linux x86-64. Google SDK ZIPs from repository2-3.xml, verified against upstream
+# checksums before recording SHA-256. Archive roots are relative to each ZIP.
+# archive <destination> <root (- for tar.gz)> <HTTPS URL> <SHA-256> [revision [api extension]]
+archive jdk - https://mirrors.tuna.tsinghua.edu.cn/Adoptium/17/jdk/x64/linux/OpenJDK17U-jdk_x64_linux_hotspot_17.0.21_9.tar.gz 8b9b611d917e3dfd8419d3566b5949226f69b052fed7e109c1368add1dfe8711
+archive sdk/platform-tools platform-tools https://dl.google.com/android/repository/platform-tools_r37.0.1-linux.zip d230f13842f60f782a8645f9c813f8f845bf36089ea7289f28c48f17979313f1 37.0.1
+archive sdk/platforms/android-35 android-35 https://dl.google.com/android/repository/platform-35_r02.zip 0988cacad01b38a18a47bac14a0695f246bc76c1b06c0eeb8eb0dc825ab0c8e0 2 35 13
+archive sdk/platforms/android-37.0 android-37.0 https://dl.google.com/android/repository/platform-37.0_r02.zip 840b23e827f96e64aea4c89a1194aac3dc5f6bad37edb231c5c795d890330e8d 2 37.0 22
+archive sdk/build-tools/36.0.0 android-16 https://dl.google.com/android/repository/build-tools_r36_linux.zip 5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b 36.0.0
+archive sdk/build-tools/37.0.0 android-37.0 https://dl.google.com/android/repository/build-tools_r37_linux.zip 01af179347cbcd9c208b7f8171f7b21f6dd1d2f85bcd15e88caa51d5d7b86060 37.0.0
+archive sdk/ndk/27.1.12297006 android-ndk-r27b https://dl.google.com/android/repository/android-ndk-r27b-linux.zip 33e16af1a6bbabe12cad54b2117085c07eab7e4fa67cdd831805f0e94fd826c1 27.1.12297006
+archive sdk/cmake/3.22.1 . https://dl.google.com/android/repository/cmake-3.22.1-linux.zip 9196644852a978012caf7a4067ba1898debf6cc204c3341562771e31080d6869 3.22.1
+archive sdk/cmdline-tools/latest cmdline-tools https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip 0877a1d048fe4a24efe2eff536ca4223f7adeb58648bb81909d33c446918cfa8
+# Canonical trees after extracting the same archives, for preinstalled images.
+tree jdk c406a23ac53718ab011b093c9308bb738950f2aaf0f7328f48abef849fca40df
+tree sdk 039992b701aa617381f102c43f16efffedc76c1895dedfda55f21db0616b739d

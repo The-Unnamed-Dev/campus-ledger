@@ -3,14 +3,9 @@
 #
 # 平台前置：只需一个可用的 GitLab Runner（Docker executor），不依赖项目镜像仓库或 Docker socket。
 #
-#   1. app:verify 按固定版本准备 JDK 17、platform 35 与 37.0、build-tools 37.0.0 与 36.0.0、
-#      NDK 27.1.12297006、CMake 3.22.1。安装脚本依次检查外部预装工具链
-#      （JAVA_HOME / ANDROID_HOME，可来自预装镜像或 Runner 只读挂载）、按 ci/android-toolchain.lock
-#      校验的工作区缓存，最后才在工作区完整冷安装。完整命中时不下载 JDK/cmdline-tools/SDK/NDK；
-#      Gradle wrapper 缓存未命中时仍单独下载并校验发行包。组件缺失、版本或哈希校验失败都会回退
-#      或让作业失败，不会接受损坏的缓存。
-#      项目未启用 Container Registry；将来若有可用镜像，把 CI/CD Variable
-#      `ANDROID_BUILDER_IMAGE` 覆盖成 `image@sha256:...` 即可走外部预装复用路径。
+#   1. app:verify 复用通过整树校验的预装 JDK/SDK，或按锁文件校验原始归档并解包。
+#      默认 Node 镜像可冷安装，不依赖项目镜像仓库。预装镜像可用时，将
+#      ANDROID_BUILDER_IMAGE 配成 image@sha256:...。Gradle 发行包按 wrapper 的 SHA-256 校验。
 #   2. db:migration-verify 使用 GitLab services 提供 MySQL 8.4.11（别名 mysql），
 #      由 Runner 接入同一网络。不需要挂 /var/run/docker.sock，也不在 job 内再启动容器：
 #      容器内 `docker run -p 127.0.0.1` 的端口绑在宿主机回环上，job 容器从 127.0.0.1
@@ -72,7 +67,7 @@ app:verify:
   # 真正的判据是下面空间诊断输出的容量/inode，以及修复后的 main 流水线结果。
   tags:
     - unicom-docker
-  # 冷启动要装 JDK/SDK（约 1.6GB）再跑一次四 ABI 构建；有缓存时 15 分钟内。
+  # 冷启动需下载并解包 Android/JDK/Gradle 归档，再执行四 ABI 构建。
   timeout: 90 minutes
   cache:
     - key:
@@ -82,37 +77,29 @@ app:verify:
       paths:
         - .npm-cache/
     - key:
-        # GitLab 限制 cache:key:files 最多两个文件，所以只取真正决定工具链版本的两个：
-        # wrapper 决定 Gradle 版本，根 build.gradle 的 ext 决定 AGP/compileSdk/NDK 版本。
-        # app/build.gradle 属于模块配置，改动不影响缓存复用，不参与 key。
         files:
           - app/android/gradle/wrapper/gradle-wrapper.properties
           - app/android/build.gradle
-        # 首次启用 wrapper 摘要校验，弃用旧的未校验发行包缓存。
-        prefix: gradle-app-verified
+        prefix: gradle-app-dependencies-v1
       paths:
         - .gradle-home/caches/
-        - .gradle-home/wrapper/
     - key:
-        # 锁文件记录安装脚本摘要、CACHE_VERSION 与全部组件哈希；build.gradle 固定 compileSdk/NDK。
         files:
           - ci/android-toolchain.lock
-          - app/android/build.gradle
-        # CI_COMMIT_REF_SLUG 是 Runner 可展开的预定义变量，隔离 MR 分支与 main 的缓存。
-        prefix: android-toolchain-$CI_COMMIT_REF_SLUG
+          - app/android/gradle/wrapper/gradle-wrapper.properties
+        prefix: android-archives-$CI_COMMIT_REF_SLUG-$CI_MERGE_REQUEST_IID
       paths:
-        - .android-toolchain/jdk/
-        - .android-toolchain/sdk/
-  # 只缓存工具链本体，不缓存 env.sh；外部预装命中不会把空壳目录归档到该 key。
-  # 恢复后按仓库锁文件逐项校验，损坏或版本不符会完整冷回退；更新锁文件的 CACHE_VERSION 可强制冷启动。
+        - .android-toolchain-cache/*.zip
+        - .android-toolchain-cache/*.tar.gz
+  # 即使复用预装镜像，也归档经校验的 Gradle ZIP。工作区解压目录始终排除。
   before_script:
     # 记录实际接单 Runner、宿主机、磁盘余量和外部预装入口，供冷/热对照复核。
-    - echo "[metric] runner id=$CI_RUNNER_ID desc=$CI_RUNNER_DESCRIPTION tags=$CI_RUNNER_TAGS"
+    - echo "[metric] runner id=$CI_RUNNER_ID desc=$CI_RUNNER_DESCRIPTION tags=$CI_RUNNER_TAGS slot=$CI_CONCURRENT_PROJECT_ID"
     - echo "[metric] host=$(uname -n) kernel=$(uname -r)"
     - df -Pm "$CI_PROJECT_DIR"
     - echo "[metric] external JAVA_HOME=${JAVA_HOME:-unset} ANDROID_HOME=${ANDROID_HOME:-unset} ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
     - echo "[metric] toolchain_prepare_start=$(date +%s)"
-    - bash ci/install-android-toolchain.sh
+    - PATH=/usr/local/bin:/usr/bin:/bin /bin/bash ci/install-android-toolchain.sh
     - . .android-toolchain-env.sh
     - echo "[metric] toolchain_prepare_end=$(date +%s)"
     - node --version && java -version && echo "SDK=$ANDROID_HOME"
