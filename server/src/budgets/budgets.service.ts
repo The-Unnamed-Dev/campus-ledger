@@ -17,6 +17,20 @@ const versionConflict = () => new ConflictException({
   code: ErrorCode.BUDGET_VERSION_CONFLICT, message: '预算版本已变更，请重新读取后再设置',
 });
 
+const invalidAggregate = () => new ServiceUnavailableException('预算进度暂时不可用，请稍后重试');
+
+/**
+ * 聚合结果必须是恰好一行、且为非负十进制整数文本。
+ * 缺行、null、小数、负数、前导零、多行都说明驱动或数据库没有给出预期结果，
+ * 一律按失败处理；把它们当成 0 会向用户伪报"本周期没有支出"。
+ */
+function spentMinorOf(rows: unknown): bigint {
+  if (!Array.isArray(rows) || rows.length !== 1) throw invalidAggregate();
+  const value = (rows[0] as { spentMinor?: unknown } | null | undefined)?.spentMinor;
+  if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(value)) throw invalidAggregate();
+  return BigInt(value);
+}
+
 function periodKey(userId: string, cycle: BudgetCycle) {
   return { userId, period: cycle.period, startOn: new Date(`${cycle.start}T00:00:00.000Z`) };
 }
@@ -68,7 +82,7 @@ export class BudgetsService {
     return this.authorized(identity, async (tx) => {
       const budget = await tx.budget.findUnique({ where: { userId_period_startOn: selector } });
       // Aggregate in the database: never page entries back and sum them in Node.
-      const rows = await tx.$queryRaw<{ spentMinor: string }[]>(Prisma.sql`
+      const rows = await tx.$queryRaw<unknown>(Prisma.sql`
         SELECT /*+ MAX_EXECUTION_TIME(4000) */
           CAST(COALESCE(SUM(amount_minor), 0) AS CHAR) AS spentMinor
         FROM ledger_entries
@@ -76,8 +90,7 @@ export class BudgetsService {
           AND direction = 'expense'
           AND occurred_on >= ${cycle.start}
           AND occurred_on < ${cycle.end}`);
-      const spentMinor = BigInt(rows[0]?.spentMinor ?? '0');
-      return present(cycle, budget, spentMinor);
+      return present(cycle, budget, spentMinorOf(rows));
     }, 'RepeatableRead');
   }
 
