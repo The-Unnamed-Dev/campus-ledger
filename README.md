@@ -149,20 +149,20 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实
 | 命令 | 需要什么 |
 |---|---|
 | `preflight:server` | Node 22.23.4（根 `.nvmrc`）、`server` 依赖已按 lockfile 安装 |
-| `preflight:app` | 同上；工具链回归测试使用 Bash（Windows 从已安装的 Git for Windows 定位 Bash）；另需 `JAVA_HOME` 指向 JDK 17、`ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）指向含 platform 37（目录名 `platforms/android-37.0`）、build-tools 37.0.0 与 36.0.0、NDK 27.1.12297006、CMake 3.22.1 的 SDK |
+| `preflight:app` | 同上；工具链回归测试使用 Bash（也可在 Linux 容器中运行）；另需 `JAVA_HOME` 指向 JDK 17、`ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）指向含 platform 35、platform 37（目录名 `platforms/android-37.0`）、build-tools 37.0.0 与 36.0.0、NDK 27.1.12297006、CMake 3.22.1 及已接受许可文件的 SDK；Linux CI 按 `ci/android-toolchain.lock` 校验工具链归档或预装目录 |
 | `preflight:db` | 三选一：Docker 引擎（自动起一次性 MySQL 8.4.11，tag 与摘要锁定在 `server/scripts/db/mysql-image.json`）；`MIGRATION_MYSQL_URL` 指向一台已存在且同版本的 MySQL（CI 用 GitLab services 走这条）；`MIGRATION_MYSQLD` 指向原生 mysqld（见 `docs/runbooks/数据库迁移.md`） |
 
-Android 那步走 `scripts/android-build.mjs`：先检查 `JAVA_HOME`、`ANDROID_HOME` 与五个 SDK 组件是否存在，缺什么直接列出，再调用 `gradlew assembleDebug assembleRelease --no-daemon`（Windows 用 `gradlew.bat`，正确引用含空格的路径和参数），最后用 JDK 自带的 `jar tf` 检查 release APK 内确有 `assets/index.android.bundle`。工具链不全、或 release 产物没带 bundle，都会**失败**，不会静默跳过。
+Android 那步走 `scripts/android-build.mjs`：先检查 `JAVA_HOME`、`ANDROID_HOME`、六个必要组件的关键文件和已接受许可，缺什么直接列出；Linux CI 在调用构建入口之前按锁文件校验工具链归档或预装目录。随后调用 `gradlew assembleDebug assembleRelease --no-daemon`（Windows 用 `gradlew.bat`，正确引用含空格的路径和参数），最后用 JDK 自带的 `jar tf` 检查 release APK 内确有 `assets/index.android.bundle`。`app/android/gradle.properties` 禁止 AGP 隐式补装 SDK，工具链不全、或 release 产物没带 bundle，都会**失败**，不会静默跳过。
 
-`npm run test:tooling` 可单独运行工具链与 wrapper 调用的回归测试，覆盖缓存命中/冷下载校验、版本变更、SDK 许可/安装失败、残留目录和含空格/特殊字符的路径参数。测试只使用合成夹具，不下载 SDK，不运行完整 Android 构建；完整 preflight 仍会执行真实构建。
+`npm run test:tooling` 可单独验证冷安装、缓存命中和损坏恢复、外部工具链完整性、Gradle 校验、路径参数以及 Windows 和 Linux 的构建前置检查。测试使用本地夹具。
 
 Linux 上不想手工装 SDK 时，可以直接用 CI 同一套脚本准备：
 
 ```bash
-bash ci/install-android-toolchain.sh && . .android-toolchain/env.sh
+bash ci/install-android-toolchain.sh && . .android-toolchain-env.sh
 ```
 
-它按固定版本装 JDK 17 与五个 SDK 组件，下载物带校验值；已有完整 SDK/JDK 时复用必要组件文件，残留空目录不算安装成功。SDK 许可与安装失败均传递非零退出码，只接受输入生产者 `yes` 的预期 SIGPIPE。脚本还会把 Gradle 发行包预置到 wrapper 的缓存目录——wrapper 自己的读超时只有 10 秒，网络稍慢就会以 `timeout (10000ms)` 失败。Gradle URL 和 SHA-256 唯一取自 `app/android/gradle/wrapper/gradle-wrapper.properties`；缓存 ZIP 与新下载 ZIP 都要校验。不匹配的缓存会被移除并明确失败，修正后重新执行；不会直接交给 wrapper。
+锁文件指定 Linux x86-64 的 JDK 和七个 SDK 包的原始归档、固定修订版与 SHA-256。安装脚本先校验归档，再解包到新的工作区目录，自动替换残缺安装。Android SDK 许可沿用此前 CI 接受的版本。Gradle 发行包取自 wrapper 配置，按其中的 SHA-256 校验并放入 wrapper 正常查找的目录。任何必需归档校验或解包失败都会以非零退出。
 
 debug 构建用于验证日常开发变体；React Native 默认不为 debug 打 JS bundle，所以另构建 release 来验证「产物不依赖 Metro」。本工程 release 使用 debug keystore 签名，仅作为 CI 验证产物，不是生产签名发布。两项构建都必须成功，CI 同时保留两个 APK。
 
@@ -172,9 +172,11 @@ platform 37 的包名要注意：Google 仓库里只有 `platforms;android-37.0`
 
 `.gitlab-ci.yml` 里三个 job 都没有 `allow_failure`、`|| true` 或跳过开关。
 
-Android 工具链**不依赖任何镜像仓库**：`app:verify` 在 job 内执行 `ci/install-android-toolchain.sh`，按固定版本安装 JDK 17 与五个 SDK 组件（下载物带 sha256 / sha1 校验），安装到 `.android-toolchain/`；该目录不进入 GitLab cache。之所以不用预装镜像——本项目未启用 Container Registry（`/<项目>/container_registry` 返回 404），校内也没有可推送的镜像仓库，拿不到一个带 digest 的镜像引用。
+Android 工具链默认使用纯 Node 镜像。工具链缓存只包含 `.android-toolchain-cache/` 下的原始 ZIP 和 tar.gz，JDK/SDK 解压目录、生成的环境脚本和 Gradle wrapper 解压目录留在作业工作区。Gradle 发行 ZIP 与 JDK/SDK 归档使用同一组缓存，键由 `ci/android-toolchain.lock`、wrapper 配置、分支 slug 和 MR 编号构成。每次使用前都按预期摘要校验，缓存缺失或损坏时重新下载对应归档；失败时保留错误诊断。完整命中时只校验、解包，无须再次下载工具链。
 
-将来若有可用镜像，把 CI/CD Variable `ANDROID_BUILDER_IMAGE` 覆盖成 `image@sha256:...` 即可：安装脚本检测到工具链完整会自动跳过，不下载任何东西。镜像的可复现构建定义保留在 `ci/android-builder.Dockerfile`，版本号与安装脚本保持一致。
+项目未启用 Container Registry。将来若有可用镜像，可把 `ANDROID_BUILDER_IMAGE` 设为 `image@sha256:...`，镜像由 `ci/android-builder.Dockerfile` 使用同一安装脚本构建。Runner 运维也可将同样方式生成的 JDK 和 SDK 按只读目录挂载，并设置 `JAVA_HOME` 与 `ANDROID_HOME`。安装脚本在运行其中任何程序前对两棵目录的名称、内容、权限与符号链接做整树校验。匹配时只准备 Gradle 发行包，校验不匹配时回到工作区安装。
+
+维护工具链版本时，在锁文件中更新下载地址和归档摘要。用默认 Node 镜像从已验证的归档解包，再对 JDK 和 SDK 目录分别运行 `tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu -cf - -C "$dir" . | sha256sum` 更新整树摘要。锁文件变更会切换 CI 缓存键。需要对同一提交验证冷跑时可清理该作业的 Runner 缓存或使用没有该键的 Runner 执行槽位。本地冷跑前可清理工作区的 `.android-toolchain-cache/`。如果上游撤下某修订版，请用相同 SHA-256 的归档恢复缓存，或随 MR 更新固定修订版及摘要；作业超时保持 90 分钟。
 
 `db:migration-verify` 的 MySQL 也用不可变摘要：`.gitlab-ci.yml` 的 `MYSQL_SERVICE_IMAGE` 默认值与 `server/scripts/db/mysql-image.json` 是同一个 `image@sha256` 引用，job 的 `before_script` 会比对两者；换成内网 registry 时必须保留同一摘要，否则直接失败——只写 tag 时 `@@version` 只能证明版本号相同，证明不了镜像内容一致。
 
@@ -186,23 +188,23 @@ Android 工具链**不依赖任何镜像仓库**：`app:verify` 在 job 内执�
 
 这套断言是补上上一轮的缺口：把 `createdUsers` 的删除循环临时停用后，原有的迁移套件仍然全绿，而本套件会直接报「账号未回收」。
 
-缓存只覆盖 npm 下载缓存与 Gradle 缓存，从不缓存 `node_modules`：缓存未命中只会变慢，安装与检查每次都真实执行。
+缓存覆盖 npm 下载缓存、Gradle 缓存与经校验的工具链，从不缓存 `node_modules`：缓存未命中只会变慢，安装与检查每次都真实执行。工具链缓存会带来额外归档开销，因此验收必须在同一提交、同一 Runner 对照冷/热作业的工具链准备、缓存恢复/归档及总耗时，不能只统计省掉的下载步骤。
 
 ### 磁盘空间与 Runner 选择
 
 `app:verify` 要在 job 内装 JDK + SDK + Gradle 发行包再构建，对磁盘余量敏感。main 流水线 #143002 就是在这里报 `No space left on device`（`build-tools/36.0.0` 下载阶段）。
 
-安装脚本现在在每个阶段前后打印同一组指标，失败时再补一份现场：工作区、工具链目录、`GRADLE_USER_HOME`、`TMPDIR` 所在文件系统的**可用容量与 inode**，以及各目录占用。这些同时写入 `.disk-report.txt`，作为 artifact 保留一周，便于事后复核而不是只看到一句 ENOSPC。
+安装脚本在安装前、完成或失败时打印同一组指标，失败时再补一份现场：工作区、工具链目录、`GRADLE_USER_HOME`、`TMPDIR` 所在文件系统的**可用容量与 inode**，以及解压目录和原始归档占用。这些同时写入 `.disk-report.txt`，作为 artifact 保留一周，便于事后复核而不是只看到一句 ENOSPC。
 
-实测占用（Linux 容器、冷缓存、`assembleDebug + assembleRelease` 全跑）：
+占用参考（历史构建实测采用 Linux 容器、冷缓存、`assembleDebug + assembleRelease` 全跑）：
 
 | 阶段 | 占用 |
 |---|---|
-| 工具链安装峰值 | **3831 MB**（NDK 解压时最高；收尾 3016 MB，其中 JDK 319、SDK 2698、Gradle 包 132） |
-| 完整 job 峰值 | **约 11.4 GB** |
-| 结束后工作区 | 11.1 GB：`.gradle-home` 4347、`.android-toolchain` 3016、`app/android/app/build` 2621、`node_modules` 559、`.cxx` 528 |
+| 新版工具链占用 | 约 3,158 MB 解包目录，另有约 1,402 MB 原始归档（含 Gradle ZIP） |
+| 历史完整 job 峰值 | **约 11.4 GB** |
+| 历史工作区占用 | 11.1 GB：`.gradle-home` 4347、`.android-toolchain` 3016、`app/android/app/build` 2621、`node_modules` 559、`.cxx` 528 |
 
-也就是说，跑完一个 `app:verify` 至少要有 **12 GB** 级余量；空间不足时**在开始下载前就失败**：`ANDROID_MIN_FREE_MB`（默认 4096，对应安装阶段）低于阈值会直接报出还差多少、是哪个文件系统，避免装到一半留下半成品 SDK。构建阶段另有兜底：`scripts/android-build.mjs` 在低于 2048MB 时失败、低于 6144MB 时告警，并在构建前后打印各目录可用容量。
+也就是说，跑完一个 `app:verify` 建议准备 **14 GB** 级余量；空间不足时**在开始下载前就失败**。`ANDROID_MIN_FREE_MB`（默认 5120，对应归档和解包阶段）低于阈值会直接报出还差多少、是哪个文件系统，避免装到一半留下半成品 SDK。构建阶段另有兜底：`scripts/android-build.mjs` 在低于 2048MB 时失败、低于 6144MB 时告警，并在构建前后打印各目录可用容量。
 
 `app:verify` 通过 `tags: [unicom-docker]` 定向到历史上构建成功过的 Runner。**这只是调度假设，不是修复**：两个 Runner 注册项的 system ID 相同，可能共用宿主机存储，换过去未必避开瓶颈。job 开头会打印 `CI_RUNNER_ID` / `CI_RUNNER_DESCRIPTION` / `CI_RUNNER_TAGS` 与 `uname -n`，确保"这次到底是谁跑的"有据可查；真正的判据仍是空间诊断里的数字和修复后的 main 流水线结果。
 
@@ -247,7 +249,7 @@ Android 工具链**不依赖任何镜像仓库**：`app:verify` 在 job 内执�
 | Node / JDK | Node 22.23.4 / JDK 17 | 根 .nvmrc、app engines 与 server/.nvmrc 对齐；Gradle 使用 JDK 17 |
 | Gradle / Android Gradle Plugin（AGP） | 9.4.1 / 9.2.1 | wrapper 固定 Gradle；AGP 来自锁定的 `@react-native/gradle-plugin/gradle/libs.versions.toml` |
 | Kotlin | 2.2.0 | 与 RN Gradle plugin 版本目录一致 |
-| Android SDK | compile 37 / target 36 / min 24 | build-tools 37.0.0；NDK 27.1.12297006；CMake 3.22.1 |
+| Android SDK | compile 37 / target 36 / min 24 | 依赖模块另需 Platform 35 与 build-tools 36.0.0；主工程还需 Platform 37.0、build-tools 37.0.0、NDK 27.1.12297006、CMake 3.22.1 |
 | TypeScript / Jest / ESLint | 6.0.3 / 29.7.0 / 8.57.1 | 以 package-lock.json 为准 |
 | Navigation / native-stack | 7.5.1 / 7.21.0 | screens 4.30.0；safe-area-context 5.11.0 |
 
@@ -259,7 +261,7 @@ $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 $env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\cmdline-tools\latest\bin;$env:Path"
 java -version
 sdkmanager.bat --licenses
-sdkmanager.bat 'platform-tools' 'platforms;android-37' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+sdkmanager.bat 'platform-tools' 'platforms;android-35' 'platforms;android-37.0' 'build-tools;37.0.0' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
 ```
 
 如使用 `ANDROID_SDK_ROOT`，须与 `ANDROID_HOME` 一致。也可在 `app/android/local.properties` 写 `sdk.dir=C:/Users/<用户名>/AppData/Local/Android/Sdk`；该文件不入库。模拟器需另外通过 Android Studio Device Manager 安装 API 36 / x86_64 镜像并启动，或连接已启用 USB 调试的 Android ≥ 24 真机；`adb devices` 应显示 `device`。

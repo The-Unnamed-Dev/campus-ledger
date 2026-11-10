@@ -13,10 +13,11 @@
  * 这里先做前置检查并给出「缺什么、要哪个版本」，再执行真实构建。
  *
  * 版本与 app/AGENTS.md、README 的 S2 基线一致：
- * JDK 17 / compileSdk 37 / build-tools 37.0.0 与 36.0.0 / NDK 27.1.12297006 / CMake 3.22.1。
+ * JDK 17 / compileSdk 37 / Platform 35 / build-tools 37.0.0 与 36.0.0 /
+ * NDK 27.1.12297006 / CMake 3.22.1。
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runGradle } from './run-gradle.mjs';
@@ -37,15 +38,20 @@ const BUNDLE_ENTRY = 'assets/index.android.bundle';
  * `platforms;android-37`。若写死裸路径，即使工具链完整也会误判为缺失并让 CI 变红。
  * 同时保留裸 android-37，兼容可能预装成旧布局的镜像。
  */
+const executableSuffix = process.platform === 'win32' ? '.exe' : '';
+const ndkBuild = process.platform === 'win32' ? 'ndk-build.cmd' : 'ndk-build';
 const REQUIRED_COMPONENTS = [
-  { name: 'Android SDK Platform 37', candidates: ['platforms/android-37.0', 'platforms/android-37'] },
-  { name: 'Build-Tools 37.0.0', candidates: ['build-tools/37.0.0'] },
+  { name: 'Android SDK Platform 37', candidates: ['platforms/android-37.0/android.jar', 'platforms/android-37/android.jar'] },
+  // 依赖模块按 API 35 编译；缺失时 AGP 会试图在构建中联网补装。
+  { name: 'Android SDK Platform 35', candidates: ['platforms/android-35/android.jar'] },
+  { name: 'Build-Tools 37.0.0', candidates: [`build-tools/37.0.0/aapt2${executableSuffix}`] },
   // AGP 9.2 的默认 build-tools 是 36.0.0，library 模块（如 react-native-screens）
   // 会用到它。缺了会触发 AGP 在构建中途联网补装，无外网的 CI 就在那里失败，
   // 报错位置跟 Android 配置看不出关系，所以必须前置检查。
-  { name: 'Build-Tools 36.0.0（AGP 9.2 默认值）', candidates: ['build-tools/36.0.0'] },
-  { name: 'NDK 27.1.12297006', candidates: ['ndk/27.1.12297006'] },
-  { name: 'CMake 3.22.1', candidates: ['cmake/3.22.1'] },
+  { name: 'Build-Tools 36.0.0（AGP 9.2 默认值）', candidates: [`build-tools/36.0.0/aapt2${executableSuffix}`] },
+  { name: 'NDK 27.1.12297006', candidates: [`ndk/27.1.12297006/${ndkBuild}`] },
+  { name: 'CMake 3.22.1', candidates: [`cmake/3.22.1/bin/cmake${executableSuffix}`] },
+  { name: '已接受的 Android SDK 许可', candidates: ['licenses/android-sdk-license'] },
 ];
 
 function fail(lines) {
@@ -79,7 +85,10 @@ function checkToolchain() {
     problems.push('ANDROID_HOME 与 ANDROID_SDK_ROOT 都未设置，无法定位 Android SDK');
   } else {
     for (const component of REQUIRED_COMPONENTS) {
-      if (!component.candidates.some((relative) => existsSync(join(sdk, relative)))) {
+      if (!component.candidates.some((relative) => {
+        const info = statSync(join(sdk, relative), { throwIfNoEntry: false });
+        return info?.isFile() && info.size > 0;
+      })) {
         problems.push(`SDK 缺少 ${component.name}（期望路径：${component.candidates.join(' 或 ')}）`);
       }
     }
@@ -184,7 +193,9 @@ const args = ['assembleDebug', 'assembleRelease', '--no-daemon', ...extraArgs];
 console.log(`Android debug + release 构建：${wrapper} ${args.join(' ')}`);
 console.log(`SDK=${sdkRoot()}  JAVA_HOME=${process.env['JAVA_HOME']}`);
 
+const buildStartedAt = Date.now();
 const result = runGradle(wrapper, args, { cwd: ANDROID_DIR, stdio: 'inherit' });
+console.log(`[metric] gradle_build_seconds=${((Date.now() - buildStartedAt) / 1000).toFixed(1)}`);
 if (result.error !== undefined) {
   fail([`启动 Gradle 失败：${result.error.message}`]);
 }

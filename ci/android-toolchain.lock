@@ -1,0 +1,15 @@
+# Linux x86-64. Google SDK ZIPs from repository2-3.xml, verified against upstream
+# checksums before recording SHA-256. Archive roots are relative to each ZIP.
+# archive <destination> <root (- for tar.gz)> <HTTPS URL> <SHA-256> [revision [api extension]]
+archive jdk - https://mirrors.tuna.tsinghua.edu.cn/Adoptium/17/jdk/x64/linux/OpenJDK17U-jdk_x64_linux_hotspot_17.0.21_9.tar.gz 8b9b611d917e3dfd8419d3566b5949226f69b052fed7e109c1368add1dfe8711
+archive sdk/platform-tools platform-tools https://dl.google.com/android/repository/platform-tools_r37.0.1-linux.zip d230f13842f60f782a8645f9c813f8f845bf36089ea7289f28c48f17979313f1 37.0.1
+archive sdk/platforms/android-35 android-35 https://dl.google.com/android/repository/platform-35_r02.zip 0988cacad01b38a18a47bac14a0695f246bc76c1b06c0eeb8eb0dc825ab0c8e0 2 35 13
+archive sdk/platforms/android-37.0 android-37.0 https://dl.google.com/android/repository/platform-37.0_r02.zip 840b23e827f96e64aea4c89a1194aac3dc5f6bad37edb231c5c795d890330e8d 2 37.0 22
+archive sdk/build-tools/36.0.0 android-16 https://dl.google.com/android/repository/build-tools_r36_linux.zip 5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b 36.0.0
+archive sdk/build-tools/37.0.0 android-37.0 https://dl.google.com/android/repository/build-tools_r37_linux.zip 01af179347cbcd9c208b7f8171f7b21f6dd1d2f85bcd15e88caa51d5d7b86060 37.0.0
+archive sdk/ndk/27.1.12297006 android-ndk-r27b https://dl.google.com/android/repository/android-ndk-r27b-linux.zip 33e16af1a6bbabe12cad54b2117085c07eab7e4fa67cdd831805f0e94fd826c1 27.1.12297006
+archive sdk/cmake/3.22.1 . https://dl.google.com/android/repository/cmake-3.22.1-linux.zip 9196644852a978012caf7a4067ba1898debf6cc204c3341562771e31080d6869 3.22.1
+archive sdk/cmdline-tools/latest cmdline-tools https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip 0877a1d048fe4a24efe2eff536ca4223f7adeb58648bb81909d33c446918cfa8
+# Canonical trees after extracting the same archives, for preinstalled images.
+tree jdk c406a23ac53718ab011b093c9308bb738950f2aaf0f7328f48abef849fca40df
+tree sdk 039992b701aa617381f102c43f16efffedc76c1895dedfda55f21db0616b739d

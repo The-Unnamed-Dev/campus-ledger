@@ -1,16 +1,11 @@
 # 仓库级 CI。三个 job 各自只调用一条根 preflight 命令，
 # 检查逻辑全部留在 server/app 自己的 package.json 里，避免 CI 与本地形成两套定义。
 #
-# 平台前置：只需一个可用的 GitLab Runner（Docker executor），其余都在代码里自给自足。
+# 平台前置：只需一个可用的 GitLab Runner（Docker executor），不依赖项目镜像仓库或 Docker socket。
 #
-#   1. app:verify 的 Android 工具链由 ci/install-android-toolchain.sh 在 job 内按固定版本安装：
-#      JDK 17、platform 37.0（包名 platforms;android-37.0，不存在裸 platforms;android-37）、
-#      build-tools 37.0.0 与 36.0.0（36.0.0 是 AGP 9.2 的默认版本，library 模块会用到）、
-#      NDK 27.1.12297006、CMake 3.22.1。下载物都带校验值，装到 .android-toolchain/。
-#      为什么不用预装镜像：本项目未启用 Container Registry（/<项目>/container_registry 返回 404），
-#      校内也没有可推送的镜像仓库，拿不到带 digest 的镜像引用。
-#      将来若有可用镜像，把 CI/CD Variable `ANDROID_BUILDER_IMAGE` 覆盖成 `image@sha256:...`
-#      即可：安装脚本检测到工具链完整会自动跳过，不做任何下载。
+#   1. app:verify 复用通过整树校验的预装 JDK/SDK，或按锁文件校验原始归档并解包。
+#      默认 Node 镜像可冷安装，不依赖项目镜像仓库。预装镜像可用时，将
+#      ANDROID_BUILDER_IMAGE 配成 image@sha256:...。Gradle 发行包按 wrapper 的 SHA-256 校验。
 #   2. db:migration-verify 使用 GitLab services 提供 MySQL 8.4.11（别名 mysql），
 #      由 Runner 接入同一网络。不需要挂 /var/run/docker.sock，也不在 job 内再启动容器：
 #      容器内 `docker run -p 127.0.0.1` 的端口绑在宿主机回环上，job 容器从 127.0.0.1
@@ -36,8 +31,8 @@ default:
 variables:
   # 精确版本，不用浮动 tag（server/.nvmrc 与 package.json 的 engines 同为 22.23.4）
   NODE_IMAGE: node:22.23.4-bookworm
-  # Android 构建镜像。默认是纯 Node 镜像，工具链由 ci/install-android-toolchain.sh 安装；
-  # 有可用镜像时用项目级变量覆盖成 image@sha256 引用，脚本检测到工具链完整会自动跳过。
+  # Android 构建镜像。默认是纯 Node 镜像，由安装脚本准备或复用工具链；
+  # 有可用镜像时用项目级变量覆盖成 image@sha256 引用。
   ANDROID_BUILDER_IMAGE: node:22.23.4-bookworm
   # app 依赖必须走官方 registry：npmmirror 缺 RN 0.88 系列包
   npm_config_registry: https://registry.npmjs.org
@@ -72,7 +67,7 @@ app:verify:
   # 真正的判据是下面空间诊断输出的容量/inode，以及修复后的 main 流水线结果。
   tags:
     - unicom-docker
-  # 冷启动要装 JDK/SDK（约 1.6GB）再跑一次四 ABI 构建；有缓存时 15 分钟内。
+  # 冷启动需下载并解包 Android/JDK/Gradle 归档，再执行四 ABI 构建。
   timeout: 90 minutes
   cache:
     - key:
@@ -82,32 +77,39 @@ app:verify:
       paths:
         - .npm-cache/
     - key:
-        # GitLab 限制 cache:key:files 最多两个文件，所以只取真正决定工具链版本的两个：
-        # wrapper 决定 Gradle 版本，根 build.gradle 的 ext 决定 AGP/compileSdk/NDK 版本。
-        # app/build.gradle 属于模块配置，改动不影响缓存复用，不参与 key。
         files:
           - app/android/gradle/wrapper/gradle-wrapper.properties
           - app/android/build.gradle
-        # 首次启用 wrapper 摘要校验，弃用旧的未校验发行包缓存。
-        prefix: gradle-app-verified
+        prefix: gradle-app-dependencies-v1
       paths:
         - .gradle-home/caches/
-        - .gradle-home/wrapper/
-  # 工具链不做 GitLab cache：解压后约 3.9GB，而每次重装的下载量只有 1.6GB，
-  # 缓存反而让每个 job 多搬 2GB 以上。这里选择每次重装（约 4 分钟），
-  # 换来「缓存未命中也会通过」的确定性。
+    - key:
+        files:
+          - ci/android-toolchain.lock
+          - app/android/gradle/wrapper/gradle-wrapper.properties
+        prefix: android-archives-$CI_COMMIT_REF_SLUG-$CI_MERGE_REQUEST_IID
+      paths:
+        - .android-toolchain-cache/*.zip
+        - .android-toolchain-cache/*.tar.gz
+  # 即使复用预装镜像，也归档经校验的 Gradle ZIP。工作区解压目录始终排除。
   before_script:
-    # 先记录实际接单的 Runner 与宿主机，避免事后无法判断「这次是谁跑的」。
-    - echo "runner id=$CI_RUNNER_ID desc=$CI_RUNNER_DESCRIPTION tags=$CI_RUNNER_TAGS"
-    - echo "host=$(uname -n) kernel=$(uname -r)"
-    # 先保证工具链与 Gradle 发行包到位（幂等：镜像自带完整工具链时直接跳过），
-    # 再把它写进本 job 的环境。
-    - bash ci/install-android-toolchain.sh
-    - . .android-toolchain/env.sh
+    # 记录实际接单 Runner、宿主机、磁盘余量和外部预装入口，供冷/热对照复核。
+    - echo "[metric] runner id=$CI_RUNNER_ID desc=$CI_RUNNER_DESCRIPTION tags=$CI_RUNNER_TAGS slot=$CI_CONCURRENT_PROJECT_ID"
+    - echo "[metric] host=$(uname -n) kernel=$(uname -r)"
+    - df -Pm "$CI_PROJECT_DIR"
+    - echo "[metric] external JAVA_HOME=${JAVA_HOME:-unset} ANDROID_HOME=${ANDROID_HOME:-unset} ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
+    - echo "[metric] toolchain_prepare_start=$(date +%s)"
+    - PATH=/usr/local/bin:/usr/bin:/bin /bin/bash ci/install-android-toolchain.sh
+    - . .android-toolchain-env.sh
+    - echo "[metric] toolchain_prepare_end=$(date +%s)"
     - node --version && java -version && echo "SDK=$ANDROID_HOME"
   script:
+    - echo "[metric] npm_install_start=$(date +%s)"
     - npm --prefix app ci --cache "$CI_PROJECT_DIR/.npm-cache" --registry "$npm_config_registry"
+    - echo "[metric] npm_install_end=$(date +%s)"
+    - echo "[metric] preflight_app_start=$(date +%s)"
     - npm run preflight:app
+    - echo "[metric] preflight_app_end=$(date +%s)"
   artifacts:
     # 产物留档：审查者可以直接下载 APK 核对是否自带 JS bundle，
     # 不必只依赖日志里那一行「产物包含 assets/index.android.bundle」。
