@@ -20,6 +20,7 @@ export async function importPreviewMigrationChecks({ root, base, instance, check
     await cp(join(root, 'test/migration/fixtures/prisma.config.ts'), config);
     await cp(join(root, 'prisma/schema.prisma'), join(scratch, 'schema.prisma'));
     await mkdir(target);
+    const later = (await readdir(source)).filter((name) => name !== 'migration_lock.toml' && name > migration);
     for (const name of await readdir(source)) {
       if (name === 'migration_lock.toml' || name < migration) await cp(join(source, name), join(target, name), { recursive: true });
     }
@@ -67,6 +68,9 @@ export async function importPreviewMigrationChecks({ root, base, instance, check
           assert.equal((await checkTables(db)).length, 3);
           const cleanupIndex = await instance.query(db, "SELECT COLUMN_NAME AS name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME='import_batches' AND INDEX_NAME='import_batches_state_cleaned_at_expires_at_idx' ORDER BY SEQ_IN_INDEX", [db]);
           assert.deepEqual(cleanupIndex.map((row) => row.name), ['state', 'cleaned_at', 'expires_at']);
+          // Later migrations build on these tables; apply them so the schema coverage check sees the full model.
+          for (const name of later) await cp(join(source, name), join(target, name), { recursive: true });
+          const forward = await run(); assert.equal(forward.code, 0, forward.output);
           const history = await instance.query(db, 'SELECT * FROM _prisma_migrations ORDER BY id');
           assert.equal((await run()).code, 0);
           assert.deepEqual(await instance.query(db, 'SELECT * FROM _prisma_migrations ORDER BY id'), history);
@@ -79,6 +83,7 @@ export async function importPreviewMigrationChecks({ root, base, instance, check
         } finally {
           assert.equal(dirname(dirname(candidate)), target);
           await rm(dirname(candidate), { recursive: true, force: true, maxRetries: 5 });
+          for (const name of later) await rm(join(target, name), { recursive: true, force: true, maxRetries: 5 });
         }
       });
     }

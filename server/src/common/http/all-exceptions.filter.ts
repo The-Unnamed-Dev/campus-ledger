@@ -43,6 +43,8 @@ const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.IMPORT_UNSAFE,
   ErrorCode.IMPORT_RESOURCE_LIMIT,
   ErrorCode.IMPORT_VERSION_CONFLICT,
+  ErrorCode.IMPORT_REVIEW_UNAVAILABLE,
+  ErrorCode.IMPORT_ROW_NOT_ELIGIBLE,
 ]);
 
 /**

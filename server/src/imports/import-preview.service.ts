@@ -1,4 +1,4 @@
-import { ConflictException, HttpException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
 import { SessionService, type Identity } from '../auth/session.service.js';
 import { Prisma } from '../generated/prisma/client.js';
@@ -6,8 +6,33 @@ import { digestIdempotencyKey } from '../ledger/ledger-idempotency.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { WechatBillParser } from './wechat-bill-parser.js';
 import type { ParsedImportRow } from './import-types.js';
+import {
+  REVIEW_STAGING_VERSION, SOURCE_TYPE, canonicalCorrections, emptyCounts, markDuplicates, reviewOf, reviewView,
+  sourceKeyOf, stagedTransactionId, type Corrections, type Decision, type DuplicateReason, type ReviewCounts,
+  type ReviewState, type StagedPreview,
+} from './import-review.js';
 
 const TTL = 24 * 60 * 60 * 1000;
+const EVIDENCE_LOOKUP_CHUNK = 500;
+
+export interface RowUpdate {
+  readonly version: number;
+  readonly source: { readonly sheet: string; readonly row: number };
+  readonly corrections?: Corrections | null;
+  readonly duplicateOverride?: boolean;
+  readonly decision?: Decision;
+}
+
+interface StoredRow {
+  ordinal: number; data: unknown; sourceKey: string | null; duplicate: string | null; duplicateOf: number | null;
+  duplicateOverride: boolean; decision: string | null; corrections: unknown;
+}
+const stateOf = (row: StoredRow): ReviewState => ({ data: row.data as StagedPreview, sourceKey: row.sourceKey,
+  duplicate: row.duplicate as DuplicateReason | null, duplicateOf: row.duplicateOf, duplicateOverride: row.duplicateOverride,
+  decision: row.decision as Decision | null, corrections: row.corrections as Corrections | null });
+/** Batches staged by the #65 service have no duplicate detection or review state and cannot be reviewed. */
+const reviewable = (summary: unknown) => !!summary && typeof summary === 'object'
+  && (summary as { stagingVersion?: unknown }).stagingVersion === REVIEW_STAGING_VERSION;
 const conflict = (code: string, message: string) => new ConflictException({ code, message });
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const PRISMA_CATEGORIES = new Map([
@@ -29,7 +54,7 @@ export class ImportPreviewService {
   private readonly pending = new Set<string>();
   constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService) {}
 
-  private async tx<T>(identity: Identity, operation: 'upload_check' | 'upload_save' | 'preview_read' | 'cancel',
+  private async tx<T>(identity: Identity, operation: 'upload_check' | 'upload_save' | 'preview_read' | 'cancel' | 'row_update',
     fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
     let stage: 'begin' | 'authorize' | 'operation' | 'commit' = 'begin';
     try {
@@ -43,6 +68,10 @@ export class ImportPreviewService {
       }, { isolationLevel: 'ReadCommitted', maxWait: 1500, timeout: 30000 });
     } catch (error) {
       if (error instanceof HttpException) throw error;
+      // A concurrent request committed the same row-update key first; retrying with that key replays or conflicts.
+      if (operation === 'row_update' && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw conflict('REQUEST_IN_PROGRESS', '同一请求正在处理，请使用原键重试');
+      }
       // Never emit error.message, cause, SQL, parameters, identifiers, fingerprints or credentials.
       const category = error instanceof Prisma.PrismaClientInitializationError ? 'connection'
         : error instanceof Prisma.PrismaClientKnownRequestError ? PRISMA_CATEGORIES.get(error.code) ?? 'prisma_known'
@@ -59,10 +88,29 @@ export class ImportPreviewService {
     return previous;
   }
 
-  private state(batch: { id: string; state: string; version: number; createdAt: Date; expiresAt: Date }) {
+  private state(batch: { id: string; state: string; version: number; createdAt: Date; expiresAt: Date; summary: unknown }) {
+    // Confirmation stays unavailable until the confirmation API ships; review defaults never authorize writes.
     return { id: batch.id, state: batch.state === 'preview_ready' && batch.expiresAt <= new Date() ? 'expired' : batch.state,
       version: batch.version, createdAt: batch.createdAt.toISOString(), expiresAt: batch.expiresAt.toISOString(),
-      duplicateDetection: 'unavailable', confirmationAvailable: false };
+      duplicateDetection: reviewable(batch.summary) ? 'complete' : 'unavailable', confirmationAvailable: false };
+  }
+
+  /** Source digests, in-file/history duplicates and initial review counts for freshly parsed rows. */
+  private async detect(tx: Prisma.TransactionClient, userId: string, rows: readonly StagedPreview[]) {
+    const keys = rows.map((data) => { const id = stagedTransactionId(data); return id === null ? null : sourceKeyOf(id); });
+    const unique = [...new Set(keys.filter((key): key is string => key !== null))];
+    const history = new Set<string>();
+    for (let start = 0; start < unique.length; start += EVIDENCE_LOOKUP_CHUNK) {
+      const found = await tx.importSourceEvidence.findMany({ where: { userId, sourceType: SOURCE_TYPE,
+        sourceKey: { in: unique.slice(start, start + EVIDENCE_LOOKUP_CHUNK) } }, select: { sourceKey: true } });
+      for (const { sourceKey } of found) history.add(sourceKey);
+    }
+    const marks = markDuplicates(keys, history), counts = emptyCounts();
+    rows.forEach((data, ordinal) => {
+      counts[reviewOf({ data, sourceKey: keys[ordinal] ?? null, ...marks[ordinal]!, duplicateOverride: false, decision: null, corrections: null }).bucket]++;
+    });
+    return { keys, marks, counts, duplicates: { inFile: marks.filter((mark) => mark.duplicate === 'in_file').length,
+      history: marks.filter((mark) => mark.duplicate === 'history').length } };
   }
 
   async upload(identity: Identity, key: string, bytes: Buffer, signal?: AbortSignal) {
@@ -82,13 +130,16 @@ export class ImportPreviewService {
         const previous = await this.previous(tx, identity.userId, 'upload', keyHash, fingerprint);
         if (previous) return this.state(await tx.importBatch.findUniqueOrThrow({ where: { id: previous.batchId } }));
         const now = new Date();
+        const staged = parsed.rows.map((row) => previewRow(row, parsed.sourceColumns));
+        const detected = await this.detect(tx, identity.userId, staged as unknown as StagedPreview[]);
         const batch = await tx.importBatch.create({ data: { id: randomBytes(16).toString('hex'), userId: identity.userId,
           state: 'preview_ready', version: 1, createdAt: now, expiresAt: new Date(now.getTime() + TTL),
-          summary: { ...parsed.summary, sourceFormat: parsed.format, stagingVersion: 1 } as Prisma.InputJsonValue } });
-        for (let start = 0; start < parsed.rows.length; start += 100) {
-          await tx.importRow.createMany({ data: parsed.rows.slice(start, start + 100).map((row, index) => ({
-            batchId: batch.id, userId: identity.userId, ordinal: start + index,
-            data: previewRow(row, parsed.sourceColumns),
+          summary: { ...parsed.summary, sourceFormat: parsed.format, stagingVersion: REVIEW_STAGING_VERSION,
+            duplicates: detected.duplicates, review: detected.counts } as Prisma.InputJsonValue } });
+        for (let start = 0; start < staged.length; start += 100) {
+          await tx.importRow.createMany({ data: staged.slice(start, start + 100).map((data, index) => ({
+            batchId: batch.id, userId: identity.userId, ordinal: start + index, data,
+            sourceKey: detected.keys[start + index] ?? null, ...detected.marks[start + index]!,
           })) });
         }
         await tx.importOperation.create({ data: { userId: identity.userId, operation: 'upload', keyHash, fingerprint,
@@ -109,7 +160,9 @@ export class ImportPreviewService {
       if (version !== batch.version) throw conflict('IMPORT_VERSION_CONFLICT', '预览版本已变更，请重新读取');
       const rows = await tx.importRow.findMany({ where: { batchId: id, userId: identity.userId, ordinal: { gte: offset } },
         orderBy: { ordinal: 'asc' }, take: limit + 1 });
-      return { ...state, summary: batch.summary, rows: rows.slice(0, limit).map((row) => row.data),
+      const review = reviewable(batch.summary);
+      return { ...state, summary: batch.summary, rows: rows.slice(0, limit)
+        .map((row) => review ? reviewView(row.ordinal, stateOf(row)) : { ...(row.data as object), ordinal: row.ordinal }),
         nextOffset: rows.length > limit ? rows[limit]!.ordinal : null };
     });
   }
@@ -131,6 +184,59 @@ export class ImportPreviewService {
       await tx.importOperation.create({ data: { userId: identity.userId, operation: 'cancel', keyHash, fingerprint,
         batchId: id, resultVersion: version + 1 } });
       return { id, state: 'cancelled', version: version + 1 };
+    });
+  }
+
+  /** Persist one row's corrections, duplicate override and decision. Never writes ledger entries or evidence. */
+  async updateRow(identity: Identity, id: string, ordinal: number, key: string, update: RowUpdate) {
+    const keyHash = digestIdempotencyKey(key);
+    const fingerprint = hash(JSON.stringify(['import-row:v1', id, ordinal, update.version, update.source.sheet, update.source.row,
+      canonicalCorrections(update.corrections), update.duplicateOverride ?? null, update.decision ?? null]));
+    return this.tx(identity, 'row_update', async (tx) => {
+      // Serialize review changes with cancellation, expiry cleanup and other row updates of this batch.
+      await tx.$queryRaw`SELECT id FROM import_batches WHERE id = ${id} AND user_id = ${identity.userId} FOR UPDATE`;
+      const previous = await this.previous(tx, identity.userId, 'row_update', keyHash, fingerprint);
+      if (previous) return { id, ordinal, version: previous.resultVersion };
+      const batch = await tx.importBatch.findFirst({ where: { id, userId: identity.userId } });
+      if (!batch) throw new NotFoundException();
+      if (batch.state !== 'preview_ready' || batch.expiresAt <= new Date()) throw conflict('IMPORT_VERSION_CONFLICT', '批次状态或版本已变更');
+      if (!reviewable(batch.summary)) throw conflict('IMPORT_REVIEW_UNAVAILABLE', '该批次不支持逐行审阅，请重新上传');
+      if (batch.version !== update.version) throw conflict('IMPORT_VERSION_CONFLICT', '预览版本已变更，请重新读取');
+      const stored = await tx.importRow.findFirst({ where: { batchId: id, userId: identity.userId, ordinal } });
+      if (!stored) throw new NotFoundException();
+      const before = stateOf(stored);
+      if (before.data.source.sheet !== update.source.sheet || before.data.source.row !== update.source.row) {
+        throw new BadRequestException({ code: 'INVALID_REQUEST', message: '行定位与预览不一致' });
+      }
+      if (update.duplicateOverride === true && before.duplicate === null) throw conflict('IMPORT_ROW_NOT_ELIGIBLE', '该行不是重复项');
+      const corrections = update.corrections === undefined ? before.corrections
+        : update.corrections === null ? null : { ...before.corrections ?? {}, ...update.corrections };
+      const after: ReviewState = { ...before, corrections, duplicateOverride: update.duplicateOverride ?? before.duplicateOverride,
+        decision: update.decision ?? before.decision };
+      const review = reviewOf(after);
+      // Persisted state never holds an include decision on an ineligible row, whichever field the request changed.
+      if (review.decision === 'include' && !review.eligible) {
+        throw new ConflictException({ code: 'IMPORT_ROW_NOT_ELIGIBLE', message: '该行尚不满足入账条件', details: { blockers: review.blockers } });
+      }
+      const { categoryId, direction } = review.effective;
+      if (categoryId !== null && (update.corrections !== undefined || review.decision === 'include')) {
+        // Spec 03 §3.3: the category must belong to the user and match the effective direction; it is never replaced.
+        const category = direction === null ? null : await tx.category.findFirst({ where: { id: categoryId, userId: identity.userId, direction },
+          select: { id: true } });
+        if (!category) throw new BadRequestException({ code: 'CATEGORY_UNAVAILABLE', message: '分类不可用' });
+      }
+      const summary = batch.summary as Record<string, unknown> & { review: ReviewCounts };
+      const counts = { ...summary.review };
+      counts[reviewOf(before).bucket]--; counts[review.bucket]++;
+      const updated = await tx.importBatch.updateMany({ where: { id, userId: identity.userId, state: 'preview_ready', version: update.version },
+        data: { version: { increment: 1 }, summary: { ...summary, review: counts } as Prisma.InputJsonValue } });
+      if (updated.count !== 1) throw conflict('IMPORT_VERSION_CONFLICT', '预览版本已变更，请重新读取');
+      await tx.importRow.update({ where: { batchId_ordinal: { batchId: id, ordinal } }, data: {
+        corrections: after.corrections === null ? Prisma.DbNull : after.corrections as Prisma.InputJsonValue,
+        duplicateOverride: after.duplicateOverride, decision: after.decision } });
+      await tx.importOperation.create({ data: { userId: identity.userId, operation: 'row_update', keyHash, fingerprint,
+        batchId: id, resultVersion: update.version + 1 } });
+      return { id, ordinal, version: update.version + 1 };
     });
   }
 }

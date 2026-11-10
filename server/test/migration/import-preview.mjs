@@ -53,7 +53,7 @@ export async function importPreviewChecks({ root, instance, check }) {
     let id; const uploadKey = ledgerKey();
     await check('导入真实 HTTP/MySQL：上传、本人预览、归属和不写账', async () => {
       const first = await upload(uploadKey).expect(201); id = first.body.data.id;
-      assert.equal(first.body.data.confirmationAvailable, false); assert.equal(first.body.data.duplicateDetection, 'unavailable');
+      assert.equal(first.body.data.confirmationAvailable, false); assert.equal(first.body.data.duplicateDetection, 'complete');
       const preview = (await get(id).expect(200)).body.data;
       assert.equal(preview.summary.total, 151); assert.equal(preview.rows.length, 100); assert.equal(preview.nextOffset, 100);
       assert.equal((await get(id, tokens[0], '&offset=100').expect(200)).body.data.rows.length, 51);
@@ -132,7 +132,7 @@ export async function importPreviewChecks({ root, instance, check }) {
       const original = prisma.$transaction.bind(prisma);
       prisma.$transaction = async (...args) => {
         const result = await original(...args);
-        if (result?.state === 'preview_ready' && result?.duplicateDetection === 'unavailable') throw new Error('simulated lost commit acknowledgment');
+        if (result?.state === 'preview_ready' && result?.duplicateDetection === 'complete') throw new Error('simulated lost commit acknowledgment');
         return result;
       };
       try { await upload(key).expect(503); } finally { prisma.$transaction = original; }
@@ -213,7 +213,7 @@ export async function importPreviewChecks({ root, instance, check }) {
       const batch = (await upload(ledgerKey(), tokens[0], app, file).expect(201)).body.data;
       const result = (await get(batch.id).expect(200)).body.data;
       assert.equal(result.summary.invalid, 1); assert.equal(result.summary.sourceFormat, 'wechat-detail-v1');
-      assert.equal(result.summary.stagingVersion, 1);
+      assert.equal(result.summary.stagingVersion, 2);
       assert.equal(result.rows[0].sourceFields.amount, '0.001');
       assert.equal(result.rows[0].sourceFields.merchant, '示例商户');
       assert.equal(result.rows[0].sourceTime, '2026-01-02T12:30:45+08:00');

@@ -1,10 +1,11 @@
-import { BadRequestException, Body, ConflictException, Controller, Get, Headers, Param, Post, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Get, Headers, Param, Patch, Post, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { AuthProblem } from '../auth/auth-error.js';
 import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import { ledgerIdempotencyKey } from '../ledger/create-entry.dto.js';
 import { ImportParseError } from './import-types.js';
-import { ImportPreviewService } from './import-preview.service.js';
+import { ImportPreviewService, type RowUpdate } from './import-preview.service.js';
+import { parseCorrections } from './import-review.js';
 
 const invalid = () => new BadRequestException({ code: 'INVALID_REQUEST', message: '导入请求无效' });
 const who = (request: AuthenticatedRequest) => { if (!request.identity) throw new AuthProblem('AUTHENTICATION_FAILED'); return request.identity; };
@@ -13,6 +14,26 @@ const integer = (value: unknown, min: number, max: number) => {
   const n = Number(value); if (!Number.isSafeInteger(n) || n < min || n > max) throw invalid(); return n;
 };
 const batchId = (id: string) => { if (!/^[a-f0-9]{32}$/.test(id)) throw invalid(); return id; };
+const UPDATE_FIELDS = ['version', 'source', 'corrections', 'duplicateOverride', 'decision'];
+/** Strict row-update body: declared fields only, a version and row locator, and at least one change. */
+export function parseRowUpdate(body: unknown): RowUpdate {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid();
+  const input = body as Record<string, unknown>, keys = Object.keys(input);
+  if (keys.some((name) => !UPDATE_FIELDS.includes(name))) throw invalid();
+  const { version, source } = input;
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version >= 2147483647) throw invalid();
+  if (!source || typeof source !== 'object' || Array.isArray(source)) throw invalid();
+  const locator = source as Record<string, unknown>;
+  if (Object.keys(locator).length !== 2 || typeof locator['sheet'] !== 'string' || typeof locator['row'] !== 'number'
+    || !Number.isInteger(locator['row']) || locator['row'] < 1 || locator['row'] > 1048576) throw invalid();
+  if (!['corrections', 'duplicateOverride', 'decision'].some((name) => Object.hasOwn(input, name))) throw invalid();
+  if (Object.hasOwn(input, 'duplicateOverride') && typeof input['duplicateOverride'] !== 'boolean') throw invalid();
+  if (Object.hasOwn(input, 'decision') && input['decision'] !== 'include' && input['decision'] !== 'skip') throw invalid();
+  return { version, source: { sheet: locator['sheet'], row: locator['row'] },
+    ...(Object.hasOwn(input, 'corrections') ? { corrections: parseCorrections(input['corrections']) } : {}),
+    ...(Object.hasOwn(input, 'duplicateOverride') ? { duplicateOverride: input['duplicateOverride'] as boolean } : {}),
+    ...(Object.hasOwn(input, 'decision') ? { decision: input['decision'] as 'include' | 'skip' } : {}) };
+}
 function requireSingleHeader(request: IncomingMessage, name: string): void {
   let count = 0;
   for (let i = 0; i < request.rawHeaders.length; i += 2) if (request.rawHeaders[i]!.toLowerCase() === name) count++;
@@ -66,6 +87,14 @@ export class ImportPreviewController {
     if (Object.keys(query).some((k) => !['version', 'offset', 'limit'].includes(k))) throw invalid();
     return this.imports.get(who(request), batchId(id), integer(query.version, 1, 2147483647),
       integer(query.offset ?? '0', 0, 10000), integer(query.limit ?? '100', 1, 100));
+  }
+
+  @Patch(':id/rows/:ordinal')
+  updateRow(@Req() request: IncomingMessage & AuthenticatedRequest & { originalUrl: string }, @Param('id') id: string,
+    @Param('ordinal') ordinal: string, @Headers('idempotency-key') key: unknown, @Body() body: unknown) {
+    if (request.originalUrl.includes('?')) throw invalid();
+    requireSingleHeader(request, 'content-type'); requireSingleHeader(request, 'idempotency-key');
+    return this.imports.updateRow(who(request), batchId(id), integer(ordinal, 0, 9999), ledgerIdempotencyKey(key), parseRowUpdate(body));
   }
 
   @Post(':id/cancel')
