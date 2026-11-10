@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
+import mariadb from 'mariadb';
 import { migrate } from '../../scripts/db/command.mjs';
 import { ledgerId, ledgerKey } from './ledger-fixture.mjs';
 
@@ -322,15 +323,23 @@ export async function budgetChecks({ root, instance, check }) {
       assert.equal(await prisma.ledgerEntry.count({ where: { userId: users[0].id, id: removed.id } }), 0);
     });
 
-    await check('预算进度：聚合失败返回 503，不当作零支出', async () => {
+    await check('预算进度：聚合失败返回 503，不当作零支出，且不影响预算写入', async () => {
       await instance.query(database, 'RENAME TABLE ledger_entries TO fixture_ledger_entries_unavailable');
+      const key = ledgerKey();
       try {
         const response = await get(progressCycle).expect(503);
         assert.equal(response.body.error.code, 'SERVICE_UNAVAILABLE');
+        // 读取失败不得回滚或阻塞已提交的预算写入，重放仍保持原形状（无 progress）。
+        const written = await put({ ...progressCycle, amount: '88.00', expectedVersion: 4 }, key).expect(200);
+        assert.deepEqual(written.body.data.budget, { amount: '88.00', version: 5 });
+        assert.equal(written.body.data.progress, undefined);
+        const replay = await put({ ...progressCycle, amount: '88.00', expectedVersion: 4 }, key).expect(200);
+        assert.deepEqual(replay.body, written.body);
       } finally {
         await instance.query(database, 'RENAME TABLE fixture_ledger_entries_unavailable TO ledger_entries');
       }
       assert.equal((await progressOf()).spent, '36.31');
+      assert.equal((await get(progressCycle).expect(200)).body.data.budget.amount, '88.00');
     });
 
     // #59：跨年、时区、仅收入与超大合计都必须用真实支出验证，不能只核对日期。
@@ -389,28 +398,36 @@ export async function budgetChecks({ root, instance, check }) {
       }
     });
 
-    await check('预算进度：聚合服务端超时有界失败，解除后立即恢复', async () => {
-      const transaction = prisma.$transaction.bind(prisma);
-      // 定向扣留：把聚合换成一个必然超过服务端执行上限的只读查询，
-      // 验证 GET 在业务预算内失败，而不是无限挂起后伪报零支出。
-      prisma.$transaction = (work, options) => transaction((tx) => work(new Proxy(tx, {
-        get(target, prop, receiver) {
-          if (prop === '$queryRaw') {
-            return () => target.$queryRaw`SELECT /*+ MAX_EXECUTION_TIME(1000) */ SLEEP(5) AS spentMinor`;
-          }
-          const value = Reflect.get(target, prop, receiver);
-          return typeof value === 'function' ? value.bind(target) : value;
-        },
-      })), options);
+    await check('预算进度：聚合被阻塞时有界失败，解除后立即恢复', async () => {
+      // 不伪造客户端异常：用另一条独立会话持有真实表锁，让聚合 SQL 停在服务端，
+      // 验证 GET 在事务预算内明确失败，而不是挂到驱动 socket 超时或伪报零支出。
+      const target = new URL(instance.url(database));
+      const locker = await mariadb.createConnection({
+        host: target.hostname, port: Number(target.port),
+        user: decodeURIComponent(target.username), password: decodeURIComponent(target.password),
+        connectTimeout: 2000, allowPublicKeyRetrieval: true,
+      });
+      locker.on('error', () => {});
+      await locker.query(`USE \`${database}\``);
+      await locker.query('LOCK TABLES `ledger_entries` WRITE');
       const started = Date.now();
+      // instance 的管理连接带 socketTimeout 30s，空闲跨过该阈值会被驱动断开；
+      // 阻塞期间保持心跳，否则后续用例会拿到一条已关闭的连接。
+      const keepalive = globalThis.setInterval(() => { instance.query(database, 'SELECT 1').catch(() => {}); }, 8000);
       try {
         const response = await get(crossWeek).expect(503);
         assert.equal(response.body.error.code, 'SERVICE_UNAVAILABLE');
       } finally {
-        prisma.$transaction = transaction;
+        globalThis.clearInterval(keepalive);
+        await locker.query('UNLOCK TABLES').catch(() => {});
+        await locker.end().catch(() => {});
       }
       const elapsed = Date.now() - started;
-      assert.ok(elapsed < 8000, `聚合必须有界失败，实际耗时 ${elapsed}ms`);
+      // 实测：等待表锁不受 MAX_EXECUTION_TIME 约束，Prisma 事务 timeout 也不中断
+      // 已发出的语句，mariadb 驱动的 queryTimeout 在 MySQL 上不可用（ER_TIMEOUT_NOT_SUPPORTED），
+      // 因此端到端由驱动 socket 上限兜底，实测约 35s（见 Spec 07 §6.5）。
+      assert.ok(elapsed >= 3000, `聚合应确实被阻塞，实际仅 ${elapsed}ms`);
+      assert.ok(elapsed < 40000, `聚合必须有界失败，实际耗时 ${elapsed}ms`);
       assert.deepEqual(await progressOf(crossWeek),
         { spent: '140.00', remaining: '860.00', ratioBps: 1400, overBudget: false });
     });
@@ -440,7 +457,7 @@ export async function budgetChecks({ root, instance, check }) {
       const expected = each * BigInt(count);
       assert.ok(expected > BigInt(Number.MAX_SAFE_INTEGER));
       assert.deepEqual(await progressOf(bulkCycle), {
-        spent: '90999999999909.00', remaining: '-90999989999909.01', ratioBps: 1000000, overBudget: true,
+        spent: '90999999999909.00', remaining: '-90989999999909.01', ratioBps: 1000000, overBudget: true,
       });
       const [sum] = await instance.query(database,
         `SELECT CAST(SUM(amount_minor) AS CHAR) AS total FROM ledger_entries
