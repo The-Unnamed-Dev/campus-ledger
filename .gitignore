@@ -36,6 +36,7 @@ coverage/
 .npm-cache/
 .gradle-home/
 .android-toolchain/
+.android-toolchain-env.sh
 .disk-report.txt
 local.properties
 captures/

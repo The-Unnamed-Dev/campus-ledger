@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # 在当前环境里按固定版本准备 Android 构建环境，并写出可直接 source 的环境文件。
 #
-# 为什么不是「用预装好的工具链镜像」：
-# 本项目的 GitLab 没有启用 Container Registry（/<项目>/container_registry 返回 404），
-# 校内也没有可推送的镜像仓库，因此拿不到一个带 digest 的镜像引用。这里用
-# 固定版本 + 校验值把同一套工具链装进工作目录，效果等价于镜像，
-# 但不需要任何镜像仓库或平台权限。
+# 按以下顺序选择工具链：
+#   1. JAVA_HOME 与 ANDROID_HOME/ANDROID_SDK_ROOT 指向的完整外部预装工具链，
+#      可以是预装镜像或 Runner 提供的只读挂载；
+#   2. .android-toolchain/ 中经校验的工作区工具链缓存；
+#   3. 在工作区按固定版本完整冷安装，供干净环境和故障恢复使用。
+# 完整命中时不下载 JDK、cmdline-tools、SDK/NDK；Gradle 发行包仍按 wrapper 的
+# SHA-256 校验。组件不全、版本不符或校验失败都要明确失败或回退，不静默跳过。
 #
 # 准备两样东西：
-#   1. JDK 17 与五个 SDK 组件（工具链）
+#   1. JDK 17 与七个 SDK 包（工具链）
 #   2. Gradle 发行包（预置到 wrapper 期望的位置，绕开 wrapper 的 10 秒读超时）
-#
-# 幂等：已具备的部分一律跳过，不重复下载。
 #
 # 用法（CI 里两行）：
 #   bash ci/install-android-toolchain.sh
-#   . .android-toolchain/env.sh
+#   . .android-toolchain-env.sh
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/sdkmanager.sh"
 
@@ -34,27 +34,22 @@ CMDLINE_TOOLS_SHA1='e025545c62a8e64c7559119566a569fb1dec5f60'
 # 放到 wrapper 期望的目录里。URL 和 SHA-256 唯一取自 wrapper 配置；
 # 缓存命中也要验证，禁止把另一版本或未经校验的 ZIP 交给 wrapper。
 
-# build-tools 36.0.0 是 AGP 9.2 的默认值，library 模块会用到，必须一起装。
+# Platform 35 与 build-tools 36.0.0 由依赖模块使用，缺了会让 AGP 在构建中途补装。
 SDK_PACKAGES=(
   'platform-tools'
+  'platforms;android-35'
   'platforms;android-37.0'
   'build-tools;37.0.0'
   'build-tools;36.0.0'
   'ndk;27.1.12297006'
   'cmake;3.22.1'
 )
-REQUIRED_PATHS=(
-  'platforms/android-37.0/android.jar'
-  'build-tools/37.0.0/aapt2'
-  'build-tools/36.0.0/aapt2'
-  'ndk/27.1.12297006/ndk-build'
-  'cmake/3.22.1/bin/cmake'
-)
 
 ROOT="${CI_PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 PREFIX="$ROOT/.android-toolchain"
 SDK="$PREFIX/sdk"
-ENV_FILE="$PREFIX/env.sh"
+ENV_FILE="$ROOT/.android-toolchain-env.sh"
+LOCK_FILE="$ROOT/ci/android-toolchain.lock"
 GRADLE_PROPS="$ROOT/app/android/gradle/wrapper/gradle-wrapper.properties"
 
 log() { printf '[toolchain] %s\n' "$*"; }
@@ -136,15 +131,90 @@ java_major() {
   "$home/bin/java" -version 2>&1 | sed -n 's/.*version "\([0-9][0-9]*\).*/\1/p' | head -1
 }
 
-# 检查组件的必要文件，残留空目录不能代表安装成功。
-sdk_complete() {
-  local dir="${1:-}"
-  [ -n "$dir" ] || return 1
-  local p
-  for p in "${REQUIRED_PATHS[@]}"; do
-    [ -s "$dir/$p" ] || return 1
+# 外部预装和缓存复用都要求 JDK 的三个关键命令、release 版本和运行时版本一致。
+jdk_verified() {
+  local home="${1:-}" expected actual tool
+  [ -n "$home" ] && [ -f "$LOCK_FILE" ] || return 1
+  for tool in java javac jar; do
+    [ -x "$home/bin/$tool" ] || return 1
   done
-  return 0
+  expected="$(sed -n 's/^JDK_JAVA_VERSION=//p' "$LOCK_FILE" | head -1 | tr -d '\r')"
+  [ -n "$expected" ] || return 1
+  [ -s "$home/release" ] || return 1
+  actual="$(sed -n 's/^JAVA_VERSION="\([^"]*\)".*/\1/p' "$home/release" | head -1 | tr -d '\r')"
+  [ "$actual" = "$expected" ] || return 1
+  "$home/bin/java" -version 2>&1 | grep -F "\"$expected" > /dev/null
+}
+
+declare -a SDK_MISSING=()
+
+# 新版仓库只发布 android-37.0；兼容预装镜像可能的旧布局 android-37。
+resolve_sdk_path() {
+  local dir="$1" p="$2" alt
+  if [ -s "$dir/$p" ]; then printf '%s' "$dir/$p"; return 0; fi
+  if [[ "$p" == platforms/android-37.0/* ]]; then
+    alt="${p/android-37.0/android-37}"
+    if [ -s "$dir/$alt" ]; then printf '%s' "$dir/$alt"; return 0; fi
+  fi
+  return 1
+}
+
+locked_hash() {
+  awk -v p="$1" '$1 == "hash" && $2 == p { gsub(/\r/, "", $3); print tolower($3); exit }' "$LOCK_FILE"
+}
+
+cmdline_tools_verified() {
+  local dir="$1" manager props expected actual
+  manager="$dir/cmdline-tools/latest/bin/sdkmanager"
+  props="$dir/cmdline-tools/latest/source.properties"
+  [ -x "$manager" ] && [ -s "$props" ] || return 1
+  expected="$(locked_hash 'cmdline-tools/latest/source.properties')"
+  [ -n "$expected" ] || return 1
+  actual="$(sha256sum "$props" | cut -d' ' -f1)" || return 1
+  [ "$actual" = "$expected" ]
+}
+
+# 按仓库锁文件逐项校验内容哈希；非空垃圾文件和版本元数据改动都不能冒充缓存命中。
+sdk_complete() {
+  local dir="${1:-}" marker p expected resolved actual entries=0
+  SDK_MISSING=()
+  if [ -z "$dir" ]; then
+    SDK_MISSING=('未设置 SDK 路径')
+    return 1
+  fi
+  if [ ! -f "$LOCK_FILE" ]; then
+    SDK_MISSING+=("缺少锁文件 $LOCK_FILE")
+    return 1
+  fi
+  while read -r marker p expected; do
+    [ "$marker" = 'hash' ] || continue
+    entries=$((entries + 1))
+    expected="${expected%$'\r'}"
+    expected="$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')"
+    if ! [[ "$expected" =~ ^[a-f0-9]{64}$ ]]; then
+      SDK_MISSING+=("锁文件格式错误：$p")
+      continue
+    fi
+    if ! resolved="$(resolve_sdk_path "$dir" "$p")"; then
+      SDK_MISSING+=("组件缺失或为空：$p")
+      continue
+    fi
+    if ! actual="$(sha256sum "$resolved" | cut -d' ' -f1)"; then
+      SDK_MISSING+=("无法计算校验值：$p")
+      continue
+    fi
+    [ "$actual" = "$expected" ] || SDK_MISSING+=("组件校验失败：$p")
+  done < "$LOCK_FILE"
+  [ "$entries" -gt 0 ] || SDK_MISSING+=('锁文件没有校验项')
+  [ "${#SDK_MISSING[@]}" -eq 0 ]
+}
+
+report_sdk_missing() {
+  local p
+  [ "${#SDK_MISSING[@]}" -gt 0 ] || return 0
+  for p in "${SDK_MISSING[@]}"; do
+    log "  $p"
+  done
 }
 
 write_env() {
@@ -221,27 +291,71 @@ ensure_gradle_dist() {
   fail "Gradle 发行包下载或校验失败：$name"
 }
 
-# ------------------------------------------------- 1. 已有完整工具链则直接复用
+reuse_toolchain() {
+  local label="$1" java_home="$2" sdk_dir="$3"
+  log "复用$label：JDK 17 与全部 SDK 组件已通过校验"
+  "$java_home/bin/java" -version 2>&1 | sed 's/^/[toolchain]   /'
+  log "JAVA_HOME=$java_home"
+  log "ANDROID_HOME=$sdk_dir"
+  write_env "$java_home" "$sdk_dir"
+  ensure_gradle_dist
+  disk_report "复用$label"
+  log '构建环境就绪'
+}
+
+# ------------------------------------------------- 1. 完整外部预装工具链则直接复用
 existing_java_home="${JAVA_HOME:-}"
 existing_sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-if [ "$(java_major "$existing_java_home")" = '17' ] && sdk_complete "$existing_sdk"; then
-  log "当前环境已具备 JDK 17 与全部 SDK 组件，跳过安装"
-  log "JAVA_HOME=$existing_java_home"
-  log "ANDROID_HOME=$existing_sdk"
-  write_env "$existing_java_home" "$existing_sdk"
-  ensure_gradle_dist
-  disk_report '复用现有工具链'
-  log '构建环境就绪'
+existing_java_major="$(java_major "$existing_java_home")"
+if jdk_verified "$existing_java_home"; then existing_jdk_ok=1; else existing_jdk_ok=0; fi
+if sdk_complete "$existing_sdk"; then sdk_ok=1; else sdk_ok=0; fi
+if [ "$existing_jdk_ok" -eq 1 ] && [ "$sdk_ok" -eq 1 ]; then
+  reuse_toolchain '外部预装工具链' "$existing_java_home" "$existing_sdk"
   exit 0
 fi
+if [ -n "$existing_java_home" ] || [ -n "$existing_sdk" ]; then
+  log '外部预装工具链不可复用，继续检查工作区工具链：'
+  [ "$existing_jdk_ok" -eq 1 ] || log "  JDK 校验未通过（大版本 ${existing_java_major:-未检出}）"
+  report_sdk_missing
+fi
 
+# ------------------------------------------------- 2. 完整工作区工具链缓存则直接复用
+cached_java_home="$PREFIX/jdk"
+cached_java_major="$(java_major "$cached_java_home")"
+if jdk_verified "$cached_java_home"; then cached_jdk_ok=1; else cached_jdk_ok=0; fi
+if sdk_complete "$SDK"; then cached_sdk_ok=1; else cached_sdk_ok=0; fi
+if [ "$cached_jdk_ok" -eq 1 ] && [ "$cached_sdk_ok" -eq 1 ]; then
+  reuse_toolchain '工作区工具链缓存' "$cached_java_home" "$SDK"
+  exit 0
+fi
+if [ -e "$PREFIX" ]; then
+  log '工作区工具链缓存不完整，执行校验安装：'
+  [ "$cached_jdk_ok" -eq 1 ] || log "  JDK 校验未通过（大版本 ${cached_java_major:-未检出}）"
+  report_sdk_missing
+  cache_corrupt=0
+  if [ "${#SDK_MISSING[@]}" -gt 0 ]; then
+    for issue in "${SDK_MISSING[@]}"; do
+      case "$issue" in
+        *'校验失败'*|*'锁文件格式错误'*|*'无法计算校验值'*|*'锁文件没有校验项'*|*'缺少锁文件'*) cache_corrupt=1 ;;
+      esac
+    done
+  fi
+  if [ "$cache_corrupt" -eq 1 ]; then
+    log '缓存内容校验失败，清除工作区 SDK 后完整重装'
+    rm -rf "$SDK"
+  fi
+fi
+
+# ------------------------------------------------- 3. 干净环境完整冷安装
 stage '工具链安装'
 log "开始准备工具链（目标目录：$PREFIX）"
+export ANDROID_HOME="$SDK"
+export ANDROID_SDK_ROOT="$SDK"
 require_space '安装前'
 disk_report '安装前'
 mkdir -p "$PREFIX" "$PREFIX/downloads"
 
-# ------------------------------------------------- 2. 依赖的外部命令
+# ------------------------------------------------- 4. 依赖的外部命令
 if ! command -v unzip > /dev/null 2>&1; then
   log '安装 unzip'
   apt-get update -qq
@@ -249,12 +363,13 @@ if ! command -v unzip > /dev/null 2>&1; then
 fi
 command -v curl > /dev/null 2>&1 || fail '缺少 curl'
 command -v sha256sum > /dev/null 2>&1 || fail '缺少 sha256sum'
+command -v sha1sum > /dev/null 2>&1 || fail '缺少 sha1sum'
 command -v node > /dev/null 2>&1 || fail '缺少 node（用于计算 Gradle 缓存目录）'
 
-# ------------------------------------------------- 3. JDK 17
+# ------------------------------------------------- 5. JDK 17
 stage 'JDK'
-if [ "$(java_major "$PREFIX/jdk")" = '17' ]; then
-  log "JDK $JDK_VERSION 已存在，跳过下载"
+if jdk_verified "$PREFIX/jdk"; then
+  log "JDK $JDK_VERSION 已校验，跳过下载"
 else
   archive="$PREFIX/downloads/jdk.tar.gz"
   if [ ! -f "$archive" ]; then
@@ -274,13 +389,13 @@ else
   mv "$(find "$PREFIX/jdk.tmp" -maxdepth 1 -mindepth 1 -type d | head -1)" "$PREFIX/jdk"
   rm -rf "$PREFIX/jdk.tmp" "$archive"
 fi
-[ "$(java_major "$PREFIX/jdk")" = '17' ] || fail '解压后的 JDK 不是 17'
+jdk_verified "$PREFIX/jdk" || fail '解压后的 JDK 未通过版本校验'
 
-# ------------------------------------------------- 4. Android cmdline-tools
+# ------------------------------------------------- 6. Android cmdline-tools
 stage 'cmdline-tools'
 sdkmanager="$SDK/cmdline-tools/latest/bin/sdkmanager"
-if [ -x "$sdkmanager" ]; then
-  log 'cmdline-tools 已存在，跳过下载'
+if cmdline_tools_verified "$SDK"; then
+  log 'cmdline-tools 已校验，跳过下载'
 else
   zip="$PREFIX/downloads/cmdline-tools.zip"
   if [ ! -f "$zip" ]; then
@@ -300,12 +415,12 @@ else
   mv "$PREFIX/downloads/ct/cmdline-tools" "$SDK/cmdline-tools/latest"
   rm -rf "$PREFIX/downloads/ct" "$zip"
 fi
-[ -x "$sdkmanager" ] || fail "cmdline-tools 解压后找不到 sdkmanager：$sdkmanager"
+cmdline_tools_verified "$SDK" || fail 'cmdline-tools 重装后仍未通过版本校验'
 
 export JAVA_HOME="$PREFIX/jdk"
 export PATH="$JAVA_HOME/bin:$PATH"
 
-# ------------------------------------------------- 5. SDK 组件
+# ------------------------------------------------- 7. SDK 组件
 stage 'SDK 组件'
 # NDK 解压后约 2.5GB，是这一步的主要占用；装之前必须有足够余量，
 # 否则会出现「装了一半 + ENOSPC」这种最难定位的失败。
@@ -320,24 +435,20 @@ else
   sdkmanager_with_yes "$sdkmanager" --sdk_root="$SDK" --install "${SDK_PACKAGES[@]}"
 fi
 
-missing=()
-for p in "${REQUIRED_PATHS[@]}"; do
-  [ -s "$SDK/$p" ] || missing+=("$p")
-done
-if [ "${#missing[@]}" -gt 0 ]; then
-  fail "SDK 组件缺失：${missing[*]}（sdkmanager 输出见上方日志）"
+if ! sdk_complete "$SDK"; then
+  fail "SDK 组件缺失：${SDK_MISSING[*]}（sdkmanager 输出见上方日志）"
 fi
 
 # sdkmanager 会在 SDK 根目录留解压暂存；装完确认无误后再删，避免留下半个包。
 rm -rf "$SDK/.temp" "$SDK/.downloadIntermediates" 2>/dev/null || true
 disk_report 'SDK 组件安装完成'
 
-# ------------------------------------------------- 6. Gradle 发行包
+# ------------------------------------------------- 8. Gradle 发行包
 stage 'Gradle 发行包'
 require_space 'Gradle 发行包预取前'
 ensure_gradle_dist
 
-# ------------------------------------------------- 7. 写出环境并自检
+# ------------------------------------------------- 9. 写出环境并自检
 stage '自检'
 write_env "$PREFIX/jdk" "$SDK"
 log '自检：'

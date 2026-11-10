@@ -1,16 +1,16 @@
 # 仓库级 CI。三个 job 各自只调用一条根 preflight 命令，
 # 检查逻辑全部留在 server/app 自己的 package.json 里，避免 CI 与本地形成两套定义。
 #
-# 平台前置：只需一个可用的 GitLab Runner（Docker executor），其余都在代码里自给自足。
+# 平台前置：只需一个可用的 GitLab Runner（Docker executor），不依赖项目镜像仓库或 Docker socket。
 #
-#   1. app:verify 的 Android 工具链由 ci/install-android-toolchain.sh 在 job 内按固定版本安装：
-#      JDK 17、platform 37.0（包名 platforms;android-37.0，不存在裸 platforms;android-37）、
-#      build-tools 37.0.0 与 36.0.0（36.0.0 是 AGP 9.2 的默认版本，library 模块会用到）、
-#      NDK 27.1.12297006、CMake 3.22.1。下载物都带校验值，装到 .android-toolchain/。
-#      为什么不用预装镜像：本项目未启用 Container Registry（/<项目>/container_registry 返回 404），
-#      校内也没有可推送的镜像仓库，拿不到带 digest 的镜像引用。
-#      将来若有可用镜像，把 CI/CD Variable `ANDROID_BUILDER_IMAGE` 覆盖成 `image@sha256:...`
-#      即可：安装脚本检测到工具链完整会自动跳过，不做任何下载。
+#   1. app:verify 按固定版本准备 JDK 17、platform 35 与 37.0、build-tools 37.0.0 与 36.0.0、
+#      NDK 27.1.12297006、CMake 3.22.1。安装脚本依次检查外部预装工具链
+#      （JAVA_HOME / ANDROID_HOME，可来自预装镜像或 Runner 只读挂载）、按 ci/android-toolchain.lock
+#      校验的工作区缓存，最后才在工作区完整冷安装。完整命中时不下载 JDK/cmdline-tools/SDK/NDK；
+#      Gradle wrapper 缓存未命中时仍单独下载并校验发行包。组件缺失、版本或哈希校验失败都会回退
+#      或让作业失败，不会接受损坏的缓存。
+#      项目未启用 Container Registry；将来若有可用镜像，把 CI/CD Variable
+#      `ANDROID_BUILDER_IMAGE` 覆盖成 `image@sha256:...` 即可走外部预装复用路径。
 #   2. db:migration-verify 使用 GitLab services 提供 MySQL 8.4.11（别名 mysql），
 #      由 Runner 接入同一网络。不需要挂 /var/run/docker.sock，也不在 job 内再启动容器：
 #      容器内 `docker run -p 127.0.0.1` 的端口绑在宿主机回环上，job 容器从 127.0.0.1
@@ -36,8 +36,8 @@ default:
 variables:
   # 精确版本，不用浮动 tag（server/.nvmrc 与 package.json 的 engines 同为 22.23.4）
   NODE_IMAGE: node:22.23.4-bookworm
-  # Android 构建镜像。默认是纯 Node 镜像，工具链由 ci/install-android-toolchain.sh 安装；
-  # 有可用镜像时用项目级变量覆盖成 image@sha256 引用，脚本检测到工具链完整会自动跳过。
+  # Android 构建镜像。默认是纯 Node 镜像，由安装脚本准备或复用工具链；
+  # 有可用镜像时用项目级变量覆盖成 image@sha256 引用。
   ANDROID_BUILDER_IMAGE: node:22.23.4-bookworm
   # app 依赖必须走官方 registry：npmmirror 缺 RN 0.88 系列包
   npm_config_registry: https://registry.npmjs.org
@@ -93,21 +93,36 @@ app:verify:
       paths:
         - .gradle-home/caches/
         - .gradle-home/wrapper/
-  # 工具链不做 GitLab cache：解压后约 3.9GB，而每次重装的下载量只有 1.6GB，
-  # 缓存反而让每个 job 多搬 2GB 以上。这里选择每次重装（约 4 分钟），
-  # 换来「缓存未命中也会通过」的确定性。
+    - key:
+        # 锁文件记录安装脚本摘要、CACHE_VERSION 与全部组件哈希；build.gradle 固定 compileSdk/NDK。
+        files:
+          - ci/android-toolchain.lock
+          - app/android/build.gradle
+        # CI_COMMIT_REF_SLUG 是 Runner 可展开的预定义变量，隔离 MR 分支与 main 的缓存。
+        prefix: android-toolchain-$CI_COMMIT_REF_SLUG
+      paths:
+        - .android-toolchain/jdk/
+        - .android-toolchain/sdk/
+  # 只缓存工具链本体，不缓存 env.sh；外部预装命中不会把空壳目录归档到该 key。
+  # 恢复后按仓库锁文件逐项校验，损坏或版本不符会完整冷回退；更新锁文件的 CACHE_VERSION 可强制冷启动。
   before_script:
-    # 先记录实际接单的 Runner 与宿主机，避免事后无法判断「这次是谁跑的」。
-    - echo "runner id=$CI_RUNNER_ID desc=$CI_RUNNER_DESCRIPTION tags=$CI_RUNNER_TAGS"
-    - echo "host=$(uname -n) kernel=$(uname -r)"
-    # 先保证工具链与 Gradle 发行包到位（幂等：镜像自带完整工具链时直接跳过），
-    # 再把它写进本 job 的环境。
+    # 记录实际接单 Runner、宿主机、磁盘余量和外部预装入口，供冷/热对照复核。
+    - echo "[metric] runner id=$CI_RUNNER_ID desc=$CI_RUNNER_DESCRIPTION tags=$CI_RUNNER_TAGS"
+    - echo "[metric] host=$(uname -n) kernel=$(uname -r)"
+    - df -Pm "$CI_PROJECT_DIR"
+    - echo "[metric] external JAVA_HOME=${JAVA_HOME:-unset} ANDROID_HOME=${ANDROID_HOME:-unset} ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
+    - echo "[metric] toolchain_prepare_start=$(date +%s)"
     - bash ci/install-android-toolchain.sh
-    - . .android-toolchain/env.sh
+    - . .android-toolchain-env.sh
+    - echo "[metric] toolchain_prepare_end=$(date +%s)"
     - node --version && java -version && echo "SDK=$ANDROID_HOME"
   script:
+    - echo "[metric] npm_install_start=$(date +%s)"
     - npm --prefix app ci --cache "$CI_PROJECT_DIR/.npm-cache" --registry "$npm_config_registry"
+    - echo "[metric] npm_install_end=$(date +%s)"
+    - echo "[metric] preflight_app_start=$(date +%s)"
     - npm run preflight:app
+    - echo "[metric] preflight_app_end=$(date +%s)"
   artifacts:
     # 产物留档：审查者可以直接下载 APK 核对是否自带 JS bundle，
     # 不必只依赖日志里那一行「产物包含 assets/index.android.bundle」。
