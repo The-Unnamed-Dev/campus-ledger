@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -27,6 +28,28 @@ async function oldRuntime(root) {
   const { configureApp: configure } = await code('bootstrap.js');
   const { AUTH_CONFIG: auth } = await code('auth/auth-config.js');
   return { test, module, configure, auth };
+}
+
+/**
+ * 「预算路由上线前」的旧实例：用于演练 404 回退路径（Spec 04 与恢复手册）。
+ * 与 oldRuntime 的区别是它**不含**预算路由，因此 GET/PUT 必须 404，
+ * 而当前合并基点已经注册路由、只缺 progress——两者是不同代基线，不能互相替代。
+ */
+async function preRouteRuntime() {
+  const baseline = process.env.BUDGET_PREROUTE_BASELINE_SERVER;
+  if (!baseline) return null;
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
+  assert.equal(git(baseline, 'status', '--porcelain', '--untracked-files=no'), '');
+  // 语义校验：该基线不得包含预算控制器，否则说明指向了错误的提交。
+  assert.equal(existsSync(resolve(baseline, 'dist/budgets/budgets.controller.js')), false,
+    'BUDGET_PREROUTE_BASELINE_SERVER 必须指向预算路由上线之前的构建');
+  const require = createRequire(resolve(baseline, 'package.json'));
+  const { Test: test } = await import(pathToFileURL(require.resolve('@nestjs/testing')).href);
+  const code = (file) => import(pathToFileURL(resolve(baseline, 'dist', file)).href);
+  const { AppModule: module } = await code('app.module.js');
+  const { configureApp: configure } = await code('bootstrap.js');
+  const { AUTH_CONFIG: auth } = await code('auth/auth-config.js');
+  return { test, module, configure, auth, sha: git(baseline, 'rev-parse', '--short', 'HEAD') };
 }
 
 export async function budgetChecks({ root, instance, check }) {
@@ -244,7 +267,10 @@ export async function budgetChecks({ root, instance, check }) {
       try { assert.equal((await put(unknownInput, unknownKey).expect(503)).body.error.code, 'SERVICE_UNAVAILABLE'); }
       finally { prisma.$transaction = transaction; }
       assert.equal(await prisma.budgetOperation.count({ where: lookup(unknownInput) }), 1);
+      // 记录新版首次保存的完整回执，用于与旧实例重放逐字段对比。
+      const savedBody = (await put(unknownInput, unknownKey).expect(200)).body;
       await app.close(); app = undefined;
+      // 两代基线要分开演练：本段是「预算路由已上线、进度未上线」的一代。
       const old = await oldRuntime(root);
       if (old) {
         legacy = await open(old);
@@ -253,7 +279,9 @@ export async function budgetChecks({ root, instance, check }) {
         const legacyGet = await get(unknownInput, tokens[0], legacy).expect(200);
         assert.equal(legacyGet.body.data.progress, undefined);
         assert.deepEqual(legacyGet.body.data.budget, { amount: '19.01', version: 1 });
+        // 旧实例的同键重放必须与新版首次保存的回执完全一致，而不只是"没有 progress"。
         const legacyReplay = await put(unknownInput, unknownKey, tokens[0], legacy).expect(200);
+        assert.deepEqual(legacyReplay.body, savedBody);
         assert.equal(legacyReplay.body.data.progress, undefined);
         for (const route of ['/healthz', '/readyz', '/auth/me', '/categories', '/ledger/entries']) {
           await request(legacy.getHttpServer()).get(route).set('Authorization', `Bearer ${tokens[0]}`).expect(200);
@@ -263,7 +291,26 @@ export async function budgetChecks({ root, instance, check }) {
         await legacy.close(); legacy = undefined;
         console.log('PASS 独立构建旧主干：升级后既有接口读写兼容，旧实例 budget 响应缺少 progress 且未改写已提交结果');
       }
+      // 另一代基线：预算路由尚未上线，GET/PUT 必须 404（Spec 04 与恢复手册的路径）。
+      const preRoute = await preRouteRuntime();
+      let earlyInput, earlyKey;
+      if (preRoute) {
+        const early = await open(preRoute);
+        try {
+          earlyInput = { period: 'week', start: '2026-03-02', amount: '10.00', expectedVersion: 0 };
+          earlyKey = ledgerKey();
+          await get(earlyInput, tokens[0], early).expect(404);
+          await put(earlyInput, earlyKey, tokens[0], early).expect(404);
+          console.log(`PASS 预算路由上线前的旧实例（${preRoute.sha}）：GET/PUT 返回 404，未写入预算`);
+        } finally { await early.close(); }
+      }
       app = await openCurrent();
+      if (earlyInput) {
+        // 切回新版本：旧实例从未接受过该请求，原键应当正常创建。
+        const created = await put(earlyInput, earlyKey).expect(200);
+        assert.deepEqual(created.body.data.budget, { amount: '10.00', version: 1 });
+        console.log('PASS 切回新版本后同一原键正常创建预算');
+      }
       assert.deepEqual((await put(unknownInput, unknownKey).expect(200)).body.data.budget, { amount: '19.01', version: 1 });
       assert.equal(await app.get(PrismaService).budgetOperation.count({ where: lookup(unknownInput) }), 1);
     });
@@ -461,6 +508,99 @@ export async function budgetChecks({ root, instance, check }) {
         { spent: '140.00', remaining: '860.00', ratioBps: 1400, overBudget: false });
     });
 
+    await check('预算进度：聚合执行期间读取不持有账号与会话的排他锁', async () => {
+      // 用 SLEEP(6) 让聚合真正执行（语句上限 4s 截断），在窗口内验证两件事：
+      // 1) 独立连接对同账号 user 行执行 FOR UPDATE NOWAIT 不应得到 3572（锁冲突）；
+      // 2) 同账号的鉴权、预算设置与登出不必等待聚合。
+      const putKey = ledgerKey();
+      await instance.query(database, 'RENAME TABLE `ledger_entries` TO `ledger_entries_slow`');
+      await instance.query(database, 'CREATE VIEW `ledger_entries` AS SELECT * FROM `ledger_entries_slow` WHERE SLEEP(6) = 0');
+      let putBody;
+      try {
+        const pending = get(crossWeek).expect(503).then((response) => response);
+        await new Promise((r) => setTimeout(r, 1500));
+
+        // 与评审相同的判定手段：能拿到 NOWAIT 就说明读取没有占着排他锁。
+        const target = new URL(instance.url(database));
+        const probe = await mariadb.createConnection({
+          host: target.hostname, port: Number(target.port),
+          user: decodeURIComponent(target.username), password: decodeURIComponent(target.password),
+          connectTimeout: 2000, allowPublicKeyRetrieval: true,
+        });
+        probe.on('error', () => {});
+        try {
+          await probe.query(`USE \`${database}\``);
+          const locked = await probe.query('SELECT id FROM users WHERE id = ? FOR UPDATE NOWAIT', [users[0].id]);
+          assert.equal(locked.length, 1);
+        } catch (error) {
+          assert.fail(`聚合执行期间仍持有账号行锁：${String(error.code ?? error.message)}`);
+        } finally {
+          await probe.end().catch(() => {});
+        }
+
+        const measure = async (label, work) => {
+          const startedAt = Date.now();
+          const value = await work();
+          assert.ok(Date.now() - startedAt < 2000, `${label} 不应等待聚合，实际 ${Date.now() - startedAt}ms`);
+          return value;
+        };
+        await measure('同账号鉴权', () => request(app.getHttpServer()).get('/auth/me')
+          .set('Authorization', `Bearer ${tokens[0]}`).expect(200));
+        putBody = (await measure('预算设置', () => put(
+          { ...crossWeek, amount: '1500.00', expectedVersion: 1 }, putKey).expect(200))).body;
+        await measure('登出', () => request(app.getHttpServer()).post('/auth/logout')
+          .set('Authorization', `Bearer ${tokens[0]}`).expect(200));
+
+        const response = await pending;
+        assert.equal(response.body.error.code, 'SERVICE_UNAVAILABLE');
+      } finally {
+        await instance.query(database, 'DROP VIEW `ledger_entries`');
+        await instance.query(database, 'RENAME TABLE `ledger_entries_slow` TO `ledger_entries`');
+      }
+
+      // 故障解除后：读取恢复，写入沿用原键重试不重复。
+      const login = await request(app.getHttpServer()).post('/auth/login')
+        .set('Idempotency-Key', ledgerKey()).send({ account: users[0].account, password }).expect(200);
+      const fresh = login.body.data.token;
+      const recovered = (await get(crossWeek, fresh).expect(200)).body.data;
+      assert.deepEqual(recovered.budget, { amount: '1500.00', version: 2 });
+      assert.equal(recovered.progress.spent, '140.00');
+      assert.deepEqual((await put({ ...crossWeek, amount: '1500.00', expectedVersion: 1 },
+        putKey, fresh).expect(200)).body, putBody);
+      // 上一步登出撤销了原会话，后续用例改用新会话。
+      tokens[0] = fresh;
+    });
+
+    await check('预算进度：预算行与支出合计来自同一快照，不出现混读', async () => {
+      const snapshot = { period: 'week', start: '2025-09-01' };
+      await put({ ...snapshot, amount: '100.00', expectedVersion: 0 }).expect(200);
+      await spend('10.00', '2025-09-03');
+      await instance.query(database, 'RENAME TABLE `ledger_entries` TO `ledger_entries_slow`');
+      await instance.query(database, 'CREATE VIEW `ledger_entries` AS SELECT * FROM `ledger_entries_slow` WHERE SLEEP(1.2) = 0');
+      const pending = get(snapshot).expect(200).then((response) => response);
+      try {
+        // 预算行已读取、聚合正在执行：此刻由独立连接提交预算与账目两项更新。
+        // 注入时长 1.2s 留足余量，避免逐行求值时撞上 4s 语句上限。
+        await new Promise((r) => setTimeout(r, 400));
+        await instance.query(database,
+          "UPDATE budgets SET amount_minor = 20000, version = version + 1 "
+          + "WHERE user_id = ? AND period = 'week' AND start_on = '2025-09-01'", [users[0].id]);
+        await instance.query(database,
+          'INSERT INTO ledger_entries (id, user_id, amount_minor, direction, occurred_on, version, created_at, updated_at) '
+          + "VALUES (?, ?, 500, 'expense', '2025-09-03', 1, NOW(3), NOW(3))", [ledgerId(), users[0].id]);
+        const first = (await pending).body.data;
+        // 首次读取必须是旧的完整快照：预算与支出都不包含刚提交的更新。
+        assert.deepEqual(first.budget, { amount: '100.00', version: 1 });
+        assert.equal(first.progress.spent, '10.00');
+      } finally {
+        await instance.query(database, 'DROP VIEW `ledger_entries`');
+        await instance.query(database, 'RENAME TABLE `ledger_entries_slow` TO `ledger_entries`');
+      }
+      const second = (await get(snapshot).expect(200)).body.data;
+      assert.deepEqual(second.budget, { amount: '200.00', version: 2 });
+      assert.equal(second.progress.spent, '15.00');
+    });
+
     await check('预算进度：仅收入不计入支出，正预算的剩余与比例为满额', async () => {
       await put({ ...incomeCycle, amount: '500.00', expectedVersion: 0 }).expect(200);
       await spend('999.00', '2025-11-05', 'income');
@@ -477,7 +617,9 @@ export async function budgetChecks({ root, instance, check }) {
       const bulkCycle = { period: 'week', start: '2025-10-06' };
       await put({ ...bulkCycle, amount: '9999999999.99', expectedVersion: 0 }).expect(200);
       const each = 999_999_999_999n;
-      const count = 9100;
+      // 奇数笔：9100 × N 是偶数，超过 2^53 后仍可被 Number 精确表示，
+      // 中途误转浮点也能通过；9009 笔的合计是奇数，浮点一定丢精度。
+      const count = 9009;
       const occurredOn = new Date('2025-10-08T00:00:00.000Z');
       await prisma.ledgerEntry.createMany({ data: Array.from({ length: count }, () => ({
         id: ledgerId(), userId: users[0].id, amountMinor: each, direction: 'expense',
@@ -486,7 +628,7 @@ export async function budgetChecks({ root, instance, check }) {
       const expected = each * BigInt(count);
       assert.ok(expected > BigInt(Number.MAX_SAFE_INTEGER));
       assert.deepEqual(await progressOf(bulkCycle), {
-        spent: '90999999999909.00', remaining: '-90989999999909.01', ratioBps: 1000000, overBudget: true,
+        spent: '90089999999909.91', remaining: '-90079999999909.92', ratioBps: 1000000, overBudget: true,
       });
       const [sum] = await instance.query(database,
         `SELECT CAST(SUM(amount_minor) AS CHAR) AS total FROM ledger_entries

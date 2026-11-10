@@ -21,7 +21,7 @@ export interface BudgetProgress {
 }
 
 /**
- * 按 Spec 06 计算预算进度。金额全程使用整数分，比例由 BigInt 整除得到，
+ * 按 Spec 07 计算预算进度。金额全程使用整数分，比例由 BigInt 整除得到，
  * 不经过浮点元，也不存在零预算除零路径。
  */
 export function presentProgress(amountMinor: bigint | null, spentMinor: bigint): BudgetProgress {
