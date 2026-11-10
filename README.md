@@ -22,6 +22,7 @@ campus-ledger/
 ├── deploy/                    ← 部署资产：华为云部署脚本、容器编排文件、环境配置模板
 ├── docs/
 │   ├── adr/                   ← 决策记录（README.md 为 ADR 元规则，INDEX.md 为索引）
+│   ├── api/                   ← 后端接口交接说明（README.md 为交接入口）
 │   ├── specs/                 ← 阶段契约（README.md 为 Spec 元规则，INDEX.md 为索引）
 │   ├── runbooks/              ← 操作手册
 │   ├── issue与epic管理.md     ← Issue/Epic 分级、标签体系、模板
@@ -331,4 +332,4 @@ cd android
 
 ## 协作流程
 
-need → issue → 分支 → MR → Owner 评审合并。分支保护、标签体系、issue/MR 模板与 glab 命令基线见根 `AGENTS.md` 与 `docs/issue与epic管理.md`。
+need → issue → 分支 → MR → 按改动范围满足合并条件 → Owner 合并。分支保护、评审边界、标签体系、issue/MR 模板与 glab 命令基线见根 `AGENTS.md` 与 `docs/issue与epic管理.md`。
