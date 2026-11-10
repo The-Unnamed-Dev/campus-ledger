@@ -50,13 +50,16 @@ export class BudgetsService {
   constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService) {}
 
   private async authorized<T>(identity: Identity, work: (tx: Prisma.TransactionClient) => Promise<T>,
-    isolationLevel: 'ReadCommitted' | 'RepeatableRead' = 'ReadCommitted'): Promise<T> {
+    isolationLevel: 'ReadCommitted' | 'RepeatableRead' = 'ReadCommitted',
+    mode: 'read' | 'write' = 'write'): Promise<T> {
     let workCompleted = false;
     try {
       return await this.prisma.$transaction(async (tx) => {
-        // This locks the current user, then the session. All budget writes for the
-        // same owner are serialized even across service instances.
-        await this.sessions.authorizeWrite(tx, identity);
+        // 写入路径锁住账号与会话，使同一所有者的预算写入串行化（含跨实例）。
+        // 读取路径只做快照校验：聚合可能长时间等待数据库，持排他锁等待会把同账号的
+        // 鉴权、登出与写入一起拖住，因此读取不取锁。
+        if (mode === 'read') await this.sessions.authorizeRead(tx, identity);
+        else await this.sessions.authorizeWrite(tx, identity);
         const result = await work(tx);
         workCompleted = true;
         return result;
@@ -91,7 +94,7 @@ export class BudgetsService {
           AND occurred_on >= ${cycle.start}
           AND occurred_on < ${cycle.end}`);
       return present(cycle, budget, spentMinorOf(rows));
-    }, 'RepeatableRead');
+    }, 'RepeatableRead', 'read');
   }
 
   async put(identity: Identity, key: string, input: BudgetSetting) {

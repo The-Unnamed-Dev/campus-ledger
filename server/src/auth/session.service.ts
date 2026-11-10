@@ -120,16 +120,51 @@ export class SessionService {
       SELECT id, user_id AS userId, security_version AS securityVersion,
         expires_at AS expiresAt, last_used_at AS lastUsedAt, revoked_at AS revokedAt
       FROM auth_sessions WHERE id = ${identity.sessionId} FOR UPDATE`;
-    const user = users[0], session = sessions[0], now = this.clock();
+    const result = this.evaluate(users[0], sessions[0]);
+    if (!result) return null;
+    if (touch) await tx.authSession.update({ where: { id: result.sessionId }, data: { lastUsedAt: this.clock() } });
+    return result;
+  }
+
+  /**
+   * 只读校验：不做 `FOR UPDATE`，因此不会在事务存活期间占住账号与会话的排他锁。
+   * 读取路径（如预算进度）可能长时间等待数据库，若持锁等待会把同账号的鉴权、
+   * 登出与写入一起拖住；这里改为在调用方事务的快照内读取状态。
+   * 代价是看不到「事务开始之后」才发生的撤销——那等价于请求在撤销前到达。
+   */
+  private async checkSnapshot(tx: AuthTransaction, identity: Identity): Promise<Identity | null> {
+    const users = await tx.$queryRaw<Array<{ id: string; enabled: boolean | number | bigint; securityVersion: number }>>`
+      SELECT id, enabled, security_version AS securityVersion FROM users
+      WHERE id = ${identity.userId}`;
+    const sessions = await tx.$queryRaw<Array<{
+      id: string; userId: string; securityVersion: number;
+      expiresAt: Date; lastUsedAt: Date; revokedAt: Date | null;
+    }>>`
+      SELECT id, user_id AS userId, security_version AS securityVersion,
+        expires_at AS expiresAt, last_used_at AS lastUsedAt, revoked_at AS revokedAt
+      FROM auth_sessions WHERE id = ${identity.sessionId}`;
+    return this.evaluate(users[0], sessions[0]);
+  }
+
+  private evaluate(user: { id: string; enabled: boolean | number | bigint; securityVersion: number } | undefined,
+    session: {
+      id: string; userId: string; securityVersion: number;
+      expiresAt: Date; lastUsedAt: Date; revokedAt: Date | null;
+    } | undefined): Identity | null {
+    const now = this.clock();
     if (!user || !session || session.userId !== user.id || Number(user.enabled) !== 1 ||
       session.revokedAt || session.expiresAt <= now || session.lastUsedAt.getTime() + DAY <= now.getTime() ||
       session.securityVersion !== user.securityVersion) return null;
-    if (touch) await tx.authSession.update({ where: { id: session.id }, data: { lastUsedAt: now } });
     return { userId: user.id, sessionId: session.id };
   }
 
   async authorizeWrite(tx: AuthTransaction, identity: Identity): Promise<void> {
     if (!await this.checkLocked(tx, identity)) throw invalid();
+  }
+
+  /** 只读路径使用：校验撤销、过期与安全版本，但不取排他锁。 */
+  async authorizeRead(tx: AuthTransaction, identity: Identity): Promise<void> {
+    if (!await this.checkSnapshot(tx, identity)) throw invalid();
   }
 
   async logout(token: string): Promise<{ loggedOut: true }> {

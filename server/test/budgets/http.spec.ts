@@ -17,7 +17,11 @@ describe('预算 HTTP 契约', () => {
     budget: { findUnique: jest.fn() },
     $queryRaw: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
   };
-  const sessions = { authenticate: jest.fn(async () => identity), authorizeWrite: jest.fn(async () => {}) };
+  const sessions = {
+    authenticate: jest.fn(async () => identity),
+    authorizeWrite: jest.fn(async () => {}),
+    authorizeRead: jest.fn(async () => {}),
+  };
   const prisma = { $transaction: async (work: (client: typeof tx) => unknown) => work(tx) };
 
   beforeAll(async () => {
@@ -51,7 +55,8 @@ describe('预算 HTTP 契约', () => {
       },
     });
     expect(response.headers['cache-control']).toBe('no-store');
-    expect(sessions.authorizeWrite).toHaveBeenCalledWith(tx, identity);
+    expect(sessions.authorizeRead).toHaveBeenCalledWith(tx, identity);
+    expect(sessions.authorizeWrite).not.toHaveBeenCalled();
     expect(tx.budget.findUnique).toHaveBeenCalledWith({ where: { userId_period_startOn: {
       userId: identity.userId, period: 'week', startOn: new Date('2026-12-28T00:00:00Z'),
     } } });
