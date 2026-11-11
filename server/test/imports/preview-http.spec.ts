@@ -18,7 +18,7 @@ const identity = { userId: 'trusted-user', sessionId: 'trusted-session' };
 describe('导入 HTTP 边界', () => {
   let app: INestApplication;
   const imports = { upload: jest.fn<ImportPreviewService['upload']>(), get: jest.fn<ImportPreviewService['get']>(),
-    cancel: jest.fn<ImportPreviewService['cancel']>() };
+    cancel: jest.fn<ImportPreviewService['cancel']>(), updateRow: jest.fn<ImportPreviewService['updateRow']>() };
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SessionService).useValue({ authenticate: async () => identity })
@@ -85,5 +85,71 @@ describe('导入 HTTP 边界', () => {
     await request(app.getHttpServer()).post(`/imports/${id}/cancel?userId=victim`).set('Authorization', `Bearer ${token}`)
       .set('Idempotency-Key', key).send({ version: 1 }).expect(400);
     expect(imports.get).not.toHaveBeenCalled(); expect(imports.cancel).not.toHaveBeenCalled();
+  });
+  describe('逐行审阅 PATCH', () => {
+    const patch = (body: unknown, path = `/imports/${id}/rows/3`) => request(app.getHttpServer()).patch(path)
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).set('Content-Type', 'application/json')
+      .send(typeof body === 'string' ? body : JSON.stringify(body));
+    const base = { version: 2, source: { sheet: '账单', row: 18 } };
+    it('严格解析后把规范化修正与可信身份交给服务', async () => {
+      imports.updateRow.mockResolvedValueOnce({ id, ordinal: 3, version: 3 });
+      const response = await patch({ ...base, corrections: { amount: '12.3', direction: 'income', occurredOn: '2026-01-02',
+        merchant: ' 商户 ', note: '', categoryId: null }, duplicateOverride: true, decision: 'include' }).expect(200);
+      expect(response.body.data).toEqual({ id, ordinal: 3, version: 3 });
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(imports.updateRow).toHaveBeenCalledWith(identity, id, 3, key, { ...base,
+        corrections: { amountMinor: '1230', direction: 'income', occurredOn: '2026-01-02', merchant: '商户', note: null, categoryId: null },
+        duplicateOverride: true, decision: 'include' });
+    });
+    it('清空修正与单独决策均可提交', async () => {
+      imports.updateRow.mockResolvedValue({ id, ordinal: 3, version: 3 });
+      await patch({ ...base, corrections: null }).expect(200);
+      expect(imports.updateRow).toHaveBeenLastCalledWith(identity, id, 3, key, { ...base, corrections: null });
+      await patch({ ...base, decision: 'skip' }).expect(200);
+      expect(imports.updateRow).toHaveBeenLastCalledWith(identity, id, 3, key, { ...base, decision: 'skip' });
+    });
+    it.each([
+      ['未声明字段', { ...base, decision: 'skip', userId: 'victim' }],
+      ['缺少版本', { source: base.source, decision: 'skip' }],
+      ['字符串版本', { ...base, version: '2', decision: 'skip' }],
+      ['缺少行定位', { version: 2, decision: 'skip' }],
+      ['行定位多字段', { ...base, source: { ...base.source, ordinal: 3 }, decision: 'skip' }],
+      ['行号非法', { ...base, source: { sheet: '账单', row: 0 }, decision: 'skip' }],
+      ['没有任何变更', base],
+      ['未知决策', { ...base, decision: 'maybe' }],
+      ['覆盖非布尔', { ...base, duplicateOverride: 'true' }],
+      ['修正未知字段', { ...base, corrections: { amountMinor: '100' } }],
+      ['修正空对象', { ...base, corrections: {} }],
+      ['数组体', [base]],
+      ['修正内重复字段', '{"version":2,"source":{"sheet":"账单","row":18},"corrections":{"amount":"1.00","amount":"9.00"}}'],
+      ['行定位内重复字段', '{"version":2,"source":{"sheet":"账单","row":1,"row":18},"decision":"skip"}'],
+      ['非 JSON 类型', 'version=2'],
+      ['重复字段', '{"version":2,"version":3,"source":{"sheet":"账单","row":18},"decision":"skip"}'],
+    ])('拒绝%s', async (_name, body) => {
+      const response = await patch(body).expect(400);
+      expect(['INVALID_REQUEST', 'VALIDATION_ERROR']).toContain(response.body.error.code);
+      expect(imports.updateRow).not.toHaveBeenCalled();
+    });
+    it.each([
+      [{ amount: '1.000' }, 'INVALID_AMOUNT'], [{ amount: '10000000000.00' }, 'INVALID_AMOUNT'], [{ amount: 1 }, 'INVALID_AMOUNT'],
+      [{ occurredOn: '2026-02-30' }, 'INVALID_BUSINESS_DATE'], [{ direction: '收入' }, 'INVALID_DIRECTION'],
+      [{ merchant: 'm'.repeat(101) }, 'INVALID_REQUEST'], [{ note: 'n'.repeat(501) }, 'INVALID_REQUEST'],
+    ])('修正 %p 返回 %s 且不调用服务', async (corrections, expected) => {
+      const response = await patch({ ...base, corrections }).expect(400);
+      expect(response.body.error.code).toBe(expected);
+      expect(imports.updateRow).not.toHaveBeenCalled();
+    });
+    it('拒绝非法批次、行序号、查询参数、缺少幂等键和未登录', async () => {
+      await patch({ ...base, decision: 'skip' }, '/imports/not-a-batch/rows/3').expect(400);
+      await patch({ ...base, decision: 'skip' }, `/imports/${id}/rows/-1`).expect(400);
+      await patch({ ...base, decision: 'skip' }, `/imports/${id}/rows/10000`).expect(400);
+      await patch({ ...base, decision: 'skip' }, `/imports/${id}/rows/03`).expect(400);
+      await patch({ ...base, decision: 'skip' }, `/imports/${id}/rows/3?userId=victim`).expect(400);
+      await request(app.getHttpServer()).patch(`/imports/${id}/rows/3`).set('Authorization', `Bearer ${token}`)
+        .send({ ...base, decision: 'skip' }).expect(400);
+      await request(app.getHttpServer()).patch(`/imports/${id}/rows/3`).set('Idempotency-Key', key)
+        .send({ ...base, decision: 'skip' }).expect(401);
+      expect(imports.updateRow).not.toHaveBeenCalled();
+    });
   });
 });

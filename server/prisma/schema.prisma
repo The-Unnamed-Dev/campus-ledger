@@ -59,6 +59,7 @@ model User {
   ledgerAudits      LedgerAudit[]
   budgets           Budget[]
   importBatches     ImportBatch[]
+  importEvidences   ImportSourceEvidence[]
 
   @@map("users")
 }
@@ -430,6 +431,7 @@ model ImportBatch {
   user        User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   rows        ImportRow[]
   operations  ImportOperation[]
+  evidences   ImportSourceEvidence[]
 
   @@unique([id, userId])
   @@index([state, expiresAt])
@@ -443,6 +445,13 @@ model ImportRow {
   userId  String @map("user_id") @db.Char(32)
   ordinal Int
   data    Json
+  // #66: review state. Null on rows staged by the #65 service, which cannot be reviewed.
+  sourceKey         String?  @map("source_key") @db.Char(64)
+  duplicate         String?  @db.VarChar(16)
+  duplicateOf       Int?     @map("duplicate_of")
+  duplicateOverride Boolean  @default(false) @map("duplicate_override")
+  decision          String?  @db.VarChar(8)
+  corrections       Json?
   batch   ImportBatch @relation(fields: [batchId, userId], references: [id, userId], onDelete: Cascade, onUpdate: Restrict)
 
   @@id([batchId, ordinal])
@@ -461,4 +470,32 @@ model ImportOperation {
   @@id([userId, operation, keyHash])
   @@index([batchId, userId])
   @@map("import_operations")
+}
+
+// #66: durable source evidence for confirmed imports (written by the confirmation transaction).
+// Holds only the versioned source digest; no amount, note or bill copy. entryId has no foreign key so
+// deleting the entry neither cascades nor is blocked, and later imports of the same source stay duplicates.
+// occurrence 0 is the only slot a non-override write may take (CHECK in migration), so a second write of
+// the same source without an explicit user override is rejected by the unique key.
+model ImportSourceEvidence {
+  id         String   @id @db.Char(32)
+  userId     String   @map("user_id") @db.Char(32)
+  sourceType String   @map("source_type") @db.VarChar(16)
+  sourceKey  String   @map("source_key") @db.Char(64)
+  occurrence Int
+  // #66: one source's evidence forms a chain from occurrence 0 (see the migration CHECK).
+  previousOccurrence Int? @map("previous_occurrence")
+  entryId    String   @unique @map("entry_id") @db.Char(32)
+  batchId    String   @map("batch_id") @db.Char(32)
+  override   Boolean
+  createdAt  DateTime @map("created_at") @db.DateTime(3)
+  user       User        @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  batch      ImportBatch @relation(fields: [batchId, userId], references: [id, userId], onDelete: Restrict, onUpdate: Restrict)
+  previous   ImportSourceEvidence? @relation("ImportSourceEvidenceChain", fields: [userId, sourceType, sourceKey, previousOccurrence], references: [userId, sourceType, sourceKey, occurrence], onDelete: Restrict, onUpdate: Restrict, map: "import_source_evidences_previous_fkey")
+  next       ImportSourceEvidence[] @relation("ImportSourceEvidenceChain")
+
+  @@unique([userId, sourceType, sourceKey, occurrence], map: "import_source_evidences_source_occurrence_key")
+  @@index([userId, sourceType, sourceKey, previousOccurrence], map: "import_source_evidences_previous_idx")
+  @@index([batchId, userId])
+  @@map("import_source_evidences")
 }

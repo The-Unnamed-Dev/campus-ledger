@@ -21,6 +21,8 @@ const isDelete = (request: LedgerHttpRequest): boolean =>
 const isBudget = (request: LedgerHttpRequest): boolean => /^\/budgets\/?(?:\?|$)/i.test(request.url ?? '');
 const isBudgetWrite = (request: LedgerHttpRequest): boolean => request.method === 'PUT' && isBudget(request);
 const isImportCancel = (request: LedgerHttpRequest): boolean => request.method === 'POST' && /^\/imports\/[^/?]+\/cancel\/?(?:\?|$)/i.test(request.url ?? '');
+const isImportRowUpdate = (request: LedgerHttpRequest): boolean => request.method === 'PATCH' && /^\/imports\/[^/?]+\/rows\/[^/?]+\/?(?:\?|$)/i.test(request.url ?? '');
+const IMPORT_ROW_FIELDS = new Set(['version', 'source', 'corrections', 'duplicateOverride', 'decision']);
 const isJson = (request: LedgerHttpRequest): boolean =>
   /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(request.headers['content-type'] ?? '');
 
@@ -43,6 +45,31 @@ function scanRootKeys(text: string, allowedFields: Set<string>): void {
       const name = JSON.parse(text.slice(start, index + 1)) as string;
       if (!allowedFields.has(name) || seen.has(name)) throw invalid();
       seen.add(name);
+    }
+  }
+}
+
+/** #66: nested row-update objects (source, corrections) must not hide duplicate members either. */
+function rejectNestedDuplicates(text: string): void {
+  const objects: (Set<string> | null)[] = [];
+  for (let index = 0; index < text.length; index++) {
+    const character = text[index];
+    if (character === '{') objects.push(new Set());
+    else if (character === '[') objects.push(null);
+    else if (character === '}' || character === ']') objects.pop();
+    else if (character === '"') {
+      const start = index;
+      while (++index < text.length) {
+        if (text[index] === '\\') index++;
+        else if (text[index] === '"') break;
+      }
+      let next = index + 1;
+      while (next < text.length && /\s/.test(text[next]!)) next++;
+      const members = objects.at(-1);
+      if (!members || text[next] !== ':') continue;
+      const name = JSON.parse(text.slice(start, index + 1)) as string;
+      if (members.has(name)) throw invalid();
+      members.add(name);
     }
   }
 }
@@ -81,7 +108,8 @@ export function installLedgerIngress(app: INestApplication): void {
   if (!adapter.useBodyParser) throw new Error('记账接口需要支持原始 JSON 校验的 HTTP 适配器');
   adapter.useBodyParser('json', false, {
     verify: (request: LedgerHttpRequest, _response: unknown, buffer: Buffer) => {
-      if (isCreate(request) || isEdit(request) || isDelete(request) || isBudgetWrite(request) || isImportCancel(request)) request.rawBody = buffer;
+      if (isCreate(request) || isEdit(request) || isDelete(request) || isBudgetWrite(request) || isImportCancel(request)
+        || isImportRowUpdate(request)) request.rawBody = buffer;
     },
   });
   app.use((error: unknown, request: LedgerHttpRequest, _response: unknown, next: (error?: unknown) => void) => {
@@ -109,6 +137,11 @@ export function installLedgerIngress(app: INestApplication): void {
       } else if (isImportCancel(request)) {
         if (!isJson(request)) throw invalid();
         validateRawLedgerBody(request.rawBody, new Set(['version']));
+        next();
+      } else if (isImportRowUpdate(request)) {
+        if (!isJson(request)) throw invalid();
+        validateRawLedgerBody(request.rawBody, IMPORT_ROW_FIELDS);
+        rejectNestedDuplicates(new TextDecoder('utf-8', { fatal: true }).decode(request.rawBody));
         next();
       } else if (isBudgetWrite(request)) {
         if (!isJson(request)) throw invalidBudget();
