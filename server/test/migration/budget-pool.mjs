@@ -72,6 +72,8 @@ export async function budgetPoolChecks({ root, instance, check }) {
       const target = new URL(await instance.runtimeUrl(db));
       proxy = await proxyFor(target);
       const endpoint = new URL(target.href);
+      // 代理监听在本测试进程的回环；沿用实例主机（外部实例下是 mysql）只会得到 ECONNREFUSED。
+      endpoint.hostname = '127.0.0.1';
       endpoint.port = String(proxy.port);
       process.env.NODE_ENV = 'test';
       process.env.PORT = '3001';
