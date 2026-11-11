@@ -2,11 +2,13 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
+import mariadb from 'mariadb';
 import { migrate } from '../../scripts/db/command.mjs';
 import { ledgerId, ledgerKey } from './ledger-fixture.mjs';
 
@@ -17,8 +19,10 @@ async function oldRuntime(root) {
   const baseline = process.env.BUDGET_BASELINE_SERVER;
   if (!baseline) return null;
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
-  assert.equal(git(baseline, 'rev-parse', 'HEAD'), git(root, 'merge-base', 'HEAD', 'origin/main'));
   assert.equal(git(baseline, 'status', '--porcelain', '--untracked-files=no'), '');
+  // 合并之后 merge-base 已包含进度功能，不能再把它当作不含 progress 的旧版。
+  // 基线必须是当前版本的祖先；是否具备旧语义由真实 HTTP 响应继续验证。
+  git(root, 'merge-base', '--is-ancestor', git(baseline, 'rev-parse', 'HEAD'), 'HEAD');
   const require = createRequire(resolve(baseline, 'package.json'));
   const { Test: test } = await import(pathToFileURL(require.resolve('@nestjs/testing')).href);
   const code = (file) => import(pathToFileURL(resolve(baseline, 'dist', file)).href);
@@ -28,14 +32,40 @@ async function oldRuntime(root) {
   return { test, module, configure, auth };
 }
 
+/**
+ * 「预算路由上线前」的旧实例：用于演练 404 回退路径（Spec 04 与恢复手册）。
+ * 与 oldRuntime 的区别是它**不含**预算路由，因此 GET/PUT 必须 404，
+ * 而另一代基线已注册路由、只缺 progress——两者是不同代基线，不能互相替代。
+ */
+async function preRouteRuntime(root) {
+  const baseline = process.env.BUDGET_PREROUTE_BASELINE_SERVER;
+  if (!baseline) return null;
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
+  assert.equal(git(baseline, 'status', '--porcelain', '--untracked-files=no'), '');
+  git(root, 'merge-base', '--is-ancestor', git(baseline, 'rev-parse', 'HEAD'), 'HEAD');
+  // 语义校验：该基线不得包含预算控制器，否则说明指向了错误的提交。
+  assert.equal(existsSync(resolve(baseline, 'dist/budgets/budgets.controller.js')), false,
+    'BUDGET_PREROUTE_BASELINE_SERVER 必须指向预算路由上线之前的构建');
+  const require = createRequire(resolve(baseline, 'package.json'));
+  const { Test: test } = await import(pathToFileURL(require.resolve('@nestjs/testing')).href);
+  const code = (file) => import(pathToFileURL(resolve(baseline, 'dist', file)).href);
+  const { AppModule: module } = await code('app.module.js');
+  const { configureApp: configure } = await code('bootstrap.js');
+  const { AUTH_CONFIG: auth } = await code('auth/auth-config.js');
+  return { test, module, configure, auth, sha: git(baseline, 'rev-parse', '--short', 'HEAD') };
+}
+
 export async function budgetChecks({ root, instance, check }) {
   const code = (file) => import(pathToFileURL(resolve(root, 'dist', file)).href);
   const { AppModule } = await code('app.module.js');
   const { configureApp } = await code('bootstrap.js');
   const { AUTH_CONFIG } = await code('auth/auth-config.js');
   const { PrismaService } = await code('prisma/prisma.service.js');
+  const { BudgetReadPrismaService } = await code('budgets/budget-read-prisma.service.js');
   const { PasswordHasher } = await code('auth/password-hasher.js');
   const { BudgetCleanupService } = await code('budgets/budget-cleanup.service.js');
+  // #59 的进度检查需要走已交付的账目编辑/删除入口，因此开启写能力。
+  const { LEDGER_CAPABILITY } = await code('ledger/ledger-capability.js');
   const database = await instance.createDatabase();
   const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(database) };
   delete env.MIGRATION_DATABASE_URL;
@@ -49,7 +79,8 @@ export async function budgetChecks({ root, instance, check }) {
   process.env.DB_AUTH_RSA_PUBLIC_KEY = (await instance.query(database, "SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'"))[0].Value;
   const authConfig = { mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) };
   const open = async ({ test, module, configure, auth }) => {
-    const built = await test.createTestingModule({ imports: [module] }).overrideProvider(auth).useValue(authConfig).compile();
+    const built = await test.createTestingModule({ imports: [module] }).overrideProvider(auth).useValue(authConfig)
+      .overrideProvider(LEDGER_CAPABILITY).useValue({ mutationsEnabled: true }).compile();
     const app = built.createNestApplication();
     app.useLogger(false);
     configure(app);
@@ -62,6 +93,7 @@ export async function budgetChecks({ root, instance, check }) {
     app = await openCurrent();
     peer = await openCurrent();
     const prisma = app.get(PrismaService);
+    const budgetReads = app.get(BudgetReadPrismaService);
     const password = 'budget fixture password';
     const passwordHash = await app.get(PasswordHasher).hash(password);
     const users = ['a', 'b'].map((account) => ({ id: ledgerId(), account: `budget_fixture_${account}`, passwordHash }));
@@ -76,22 +108,39 @@ export async function budgetChecks({ root, instance, check }) {
       .get(`/budgets?period=${cycle.period}&start=${cycle.start}`).set('Authorization', `Bearer ${token}`);
     const put = (input, key = ledgerKey(), token = tokens[0], target = app) => request(target.getHttpServer())
       .put('/budgets').set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send(input);
+    const waitForAggregate = async (pending) => {
+      let finished = false;
+      void pending.then(() => { finished = true; }, () => { finished = true; });
+      for (const deadline = Date.now() + 3500; Date.now() < deadline;) {
+        assert.equal(finished, false, '请求在观察到聚合前已结束');
+        const running = await instance.query(database,
+          "SELECT INFO AS info FROM information_schema.PROCESSLIST WHERE DB = ? AND COMMAND <> 'Sleep' AND INFO IS NOT NULL", [database]);
+        if (running.some((row) => /SUM\s*\(\s*amount_minor\s*\)/i.test(row.info))) return () => finished;
+        await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+      }
+      assert.fail('未观察到真实预算聚合 SQL');
+    };
     const lookup = (cycle = week) => ({ userId: users[0].id, period: cycle.period, startOn: new Date(`${cycle.start}T00:00:00Z`) });
     const weekKey = ledgerKey(), monthKey = ledgerKey();
 
     await check('预算 HTTP：无会话拒绝、未设置、零元、最小单位、上限和本人隔离', async () => {
       await request(app.getHttpServer()).get('/budgets?period=week&start=2026-12-28').expect(401);
-      assert.deepEqual((await get().expect(200)).body.data, { period: 'week', start: week.start, end: '2027-01-04', budget: null });
+      assert.deepEqual((await get().expect(200)).body.data, {
+        period: 'week', start: week.start, end: '2027-01-04', budget: null,
+        progress: { spent: '0.00', remaining: null, ratioBps: null, overBudget: false },
+      });
       const first = await put(week, weekKey).expect(200);
       assert.equal(first.headers['cache-control'], 'no-store');
       assert.deepEqual(first.body.data.budget, { amount: '0.00', version: 1 });
-      assert.deepEqual((await get().expect(200)).body, first.body);
+      // 保存响应不携带进度（Spec 04 §3.3 / Spec 07 §2.3）
+      assert.equal(first.body.data.progress, undefined);
+      assert.deepEqual((await get().expect(200)).body.data.budget, first.body.data.budget);
       assert.equal((await get(week, tokens[1]).expect(200)).body.data.budget, null);
       assert.deepEqual((await put({ ...week, amount: '0.01' }, weekKey, tokens[1]).expect(200)).body.data.budget,
         { amount: '0.01', version: 1 });
       assert.deepEqual((await put(month, monthKey).expect(200)).body.data.budget, { amount: month.amount, version: 1 });
       assert.equal((await get({ ...week, start: '2027-01-04' }).expect(200)).body.data.budget, null);
-      assert.deepEqual((await get().expect(200)).body, first.body);
+      assert.deepEqual((await get().expect(200)).body.data.budget, first.body.data.budget);
       assert.equal((await put({ ...week, userId: users[1].id }).expect(400)).body.error.code, 'VALIDATION_ERROR');
     });
 
@@ -100,12 +149,12 @@ export async function budgetChecks({ root, instance, check }) {
       const january = { ...monday, period: 'month', amount: '1.00' };
       await put(monday).expect(200);
       await put(january).expect(200);
-      const transaction = prisma.$transaction.bind(prisma);
+      const transaction = budgetReads.$transaction.bind(budgetReads);
       const localZone = process.env.TZ;
       try {
         for (const [zone, offset] of [['America/Los_Angeles', '+12:00'], ['Asia/Shanghai', '-07:00']]) {
           process.env.TZ = zone;
-          prisma.$transaction = (work, options) => transaction(async (tx) => {
+          budgetReads.$transaction = (work, options) => transaction(async (tx) => {
             await tx.$executeRaw`SET SESSION time_zone = ${offset}`;
             try { return await work(tx); }
             finally { await tx.$executeRaw`SET SESSION time_zone = '+00:00'`; }
@@ -119,7 +168,7 @@ export async function budgetChecks({ root, instance, check }) {
           await get({ period: 'week', start: '9999-12-27' }).expect(400);
         }
       } finally {
-        prisma.$transaction = transaction;
+        budgetReads.$transaction = transaction;
         if (localZone === undefined) delete process.env.TZ; else process.env.TZ = localZone;
       }
       const dates = await instance.query(database, "SELECT period,CAST(start_on AS CHAR) AS start FROM budgets WHERE start_on='2024-01-01' ORDER BY period");
@@ -134,7 +183,8 @@ export async function budgetChecks({ root, instance, check }) {
         ]);
         assert.deepEqual(responses.map((res) => res.status).sort(), [200, 409]);
         assert.equal(responses.find((res) => res.status === 409).body.error.code, 'BUDGET_VERSION_CONFLICT');
-        assert.deepEqual((await get(input).expect(200)).body, responses.find((res) => res.status === 200).body);
+        assert.deepEqual((await get(input).expect(200)).body.data.budget,
+          responses.find((res) => res.status === 200).body.data.budget);
       }
       assert.equal(await prisma.budget.count({ where: lookup(input) }), 1);
       assert.equal(await prisma.budgetOperation.count({ where: lookup(input) }), 2);
@@ -145,6 +195,7 @@ export async function budgetChecks({ root, instance, check }) {
       const responses = await Promise.all([put(input, key), put(input, key, tokens[0], peer)]);
       assert.ok(responses.every((res) => res.status === 200));
       assert.deepEqual(responses[0].body, responses[1].body);
+      assert.equal(responses[0].body.data.progress, undefined);
       assert.equal(await prisma.budgetOperation.count({ where: lookup(input) }), 1);
       const current = await put({ ...week, amount: '1', expectedVersion: 1 }).expect(200);
       assert.deepEqual(current.body.data.budget, { amount: '1.00', version: 2 });
@@ -233,23 +284,376 @@ export async function budgetChecks({ root, instance, check }) {
       try { assert.equal((await put(unknownInput, unknownKey).expect(503)).body.error.code, 'SERVICE_UNAVAILABLE'); }
       finally { prisma.$transaction = transaction; }
       assert.equal(await prisma.budgetOperation.count({ where: lookup(unknownInput) }), 1);
+      // 记录新版首次保存的完整回执，用于与旧实例重放逐字段对比。
+      const savedBody = (await put(unknownInput, unknownKey).expect(200)).body;
       await app.close(); app = undefined;
+      // 两代基线要分开演练：本段是「预算路由已上线、进度未上线」的一代。
       const old = await oldRuntime(root);
       if (old) {
         legacy = await open(old);
-        await get(unknownInput, tokens[0], legacy).expect(404);
-        await put(unknownInput, unknownKey, tokens[0], legacy).expect(404);
+        // 预算路由已上线的旧实例返回 200 但缺少 progress。
+        // 依赖进度的客户端必须把它识别为"能力缺失"，不能当成零支出。
+        const legacyGet = await get(unknownInput, tokens[0], legacy).expect(200);
+        assert.equal(legacyGet.body.data.progress, undefined);
+        assert.deepEqual(legacyGet.body.data.budget, { amount: '19.01', version: 1 });
+        // 旧实例的同键重放必须与新版首次保存的回执完全一致，而不只是"没有 progress"。
+        const legacyReplay = await put(unknownInput, unknownKey, tokens[0], legacy).expect(200);
+        assert.deepEqual(legacyReplay.body, savedBody);
+        assert.equal(legacyReplay.body.data.progress, undefined);
         for (const route of ['/healthz', '/readyz', '/auth/me', '/categories', '/ledger/entries']) {
           await request(legacy.getHttpServer()).get(route).set('Authorization', `Bearer ${tokens[0]}`).expect(200);
         }
         await request(legacy.getHttpServer()).post('/categories').set('Authorization', `Bearer ${tokens[0]}`)
           .set('Idempotency-Key', ledgerKey()).send({ name: '旧服务写入', icon: 'food', direction: 'expense' }).expect(201);
         await legacy.close(); legacy = undefined;
-        console.log('PASS 独立构建旧主干：升级后既有接口读写兼容，预算路由 404 未改变已提交结果');
+        console.log('PASS 独立构建旧主干：升级后既有接口读写兼容，旧实例 budget 响应缺少 progress 且未改写已提交结果');
+      }
+      // 另一代基线：预算路由尚未上线，GET/PUT 必须 404（Spec 04 与恢复手册的路径）。
+      const preRoute = await preRouteRuntime(root);
+      let earlyInput, earlyKey;
+      if (preRoute) {
+        const early = await open(preRoute);
+        try {
+          earlyInput = { period: 'week', start: '2026-03-02', amount: '10.00', expectedVersion: 0 };
+          earlyKey = ledgerKey();
+          await get(earlyInput, tokens[0], early).expect(404);
+          await put(earlyInput, earlyKey, tokens[0], early).expect(404);
+          console.log(`PASS 预算路由上线前的旧实例（${preRoute.sha}）：GET/PUT 返回 404，未写入预算`);
+        } finally { await early.close(); }
       }
       app = await openCurrent();
+      if (earlyInput) {
+        // 切回新版本：旧实例从未接受过该请求，原键应当正常创建。
+        const created = await put(earlyInput, earlyKey).expect(200);
+        assert.deepEqual(created.body.data.budget, { amount: '10.00', version: 1 });
+        console.log('PASS 切回新版本后同一原键正常创建预算');
+      }
       assert.deepEqual((await put(unknownInput, unknownKey).expect(200)).body.data.budget, { amount: '19.01', version: 1 });
       assert.equal(await app.get(PrismaService).budgetOperation.count({ where: lookup(unknownInput) }), 1);
+    });
+
+    // #59：进度由数据库聚合本人有效支出，不在 Node 里累计分页明细。
+    const progressCycle = { period: 'week', start: '2027-03-01' };
+    const newEntry = (input, token = tokens[0]) => request(app.getHttpServer())
+      .post('/ledger/entries').set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', ledgerKey()).send(input);
+    const spend = async (amount, occurredOn, direction = 'expense', token = tokens[0]) =>
+      (await newEntry({ amount, direction, occurredOn }, token).expect(201)).body.data;
+    const progressOf = async (cycle = progressCycle, token = tokens[0]) =>
+      (await get(cycle, token).expect(200)).body.data.progress;
+
+    await check('预算进度：聚合本人有效支出，含未分类，排除收入/周期外/他人', async () => {
+      await put({ ...progressCycle, amount: '100.00', expectedVersion: 0 }).expect(200);
+      await spend('10.10', '2027-03-01');
+      await spend('20.20', '2027-03-07');
+      await spend('0.01', '2027-03-03');
+      await spend('999.00', '2027-03-02', 'income');
+      await spend('50.00', '2027-03-02', 'expense', tokens[1]);
+      await spend('7.77', '2027-02-28');
+      await spend('8.88', '2027-03-08');
+      assert.deepEqual(await progressOf(),
+        { spent: '30.31', remaining: '69.69', ratioBps: 3031, overBudget: false });
+      // 他人只看到自己的支出，且未设置预算不伪造额度
+      const peer = (await get(progressCycle, tokens[1]).expect(200)).body.data;
+      assert.equal(peer.budget, null);
+      assert.deepEqual(peer.progress, { spent: '50.00', remaining: null, ratioBps: null, overBudget: false });
+    });
+
+    await check('预算进度：超预算剩余为负，零预算不除零也不伪装成未设置', async () => {
+      await put({ ...progressCycle, amount: '10.00', expectedVersion: 1 }).expect(200);
+      assert.deepEqual(await progressOf(),
+        { spent: '30.31', remaining: '-20.31', ratioBps: 30310, overBudget: true });
+      await put({ ...progressCycle, amount: '0', expectedVersion: 2 }).expect(200);
+      assert.deepEqual((await get(progressCycle).expect(200)).body.data,
+        { period: 'week', start: '2027-03-01', end: '2027-03-08', budget: { amount: '0.00', version: 3 },
+          progress: { spent: '30.31', remaining: '-30.31', ratioBps: null, overBudget: true } });
+    });
+
+    await check('预算进度：账目编辑与删除后重查反映最新有效支出', async () => {
+      await put({ ...progressCycle, amount: '100.00', expectedVersion: 3 }).expect(200);
+      const editable = await spend('5.00', '2027-03-04');
+      assert.equal((await progressOf()).spent, '35.31');
+      const patched = await request(app.getHttpServer()).patch(`/ledger/entries/${editable.id}`)
+        .set('Authorization', `Bearer ${tokens[0]}`).set('Idempotency-Key', ledgerKey())
+        .send({ version: editable.version, amount: '6.00' }).expect(200);
+      assert.equal(patched.body.data.amount, '6.00');
+      assert.equal((await progressOf()).spent, '36.31');
+      const removed = await spend('9.00', '2027-03-05');
+      assert.equal((await progressOf()).spent, '45.31');
+      await request(app.getHttpServer()).delete(`/ledger/entries/${removed.id}`)
+        .set('Authorization', `Bearer ${tokens[0]}`).set('Idempotency-Key', ledgerKey())
+        .set('x-ledger-version', String(removed.version)).expect(200);
+      assert.equal((await progressOf()).spent, '36.31');
+      assert.equal(await prisma.ledgerEntry.count({ where: { userId: users[0].id, id: removed.id } }), 0);
+    });
+
+    await check('预算进度：聚合失败返回 503，不当作零支出，且不影响预算写入', async () => {
+      await instance.query(database, 'RENAME TABLE ledger_entries TO fixture_ledger_entries_unavailable');
+      const key = ledgerKey();
+      try {
+        const response = await get(progressCycle).expect(503);
+        assert.equal(response.body.error.code, 'SERVICE_UNAVAILABLE');
+        // 读取失败不得回滚或阻塞已提交的预算写入，重放仍保持原形状（无 progress）。
+        const written = await put({ ...progressCycle, amount: '88.00', expectedVersion: 4 }, key).expect(200);
+        assert.deepEqual(written.body.data.budget, { amount: '88.00', version: 5 });
+        assert.equal(written.body.data.progress, undefined);
+        const replay = await put({ ...progressCycle, amount: '88.00', expectedVersion: 4 }, key).expect(200);
+        assert.deepEqual(replay.body, written.body);
+      } finally {
+        await instance.query(database, 'RENAME TABLE fixture_ledger_entries_unavailable TO ledger_entries');
+      }
+      assert.equal((await progressOf()).spent, '36.31');
+      assert.equal((await get(progressCycle).expect(200)).body.data.budget.amount, '88.00');
+    });
+
+    // #59：跨年、时区、仅收入与超大合计都必须用真实支出验证，不能只核对日期。
+    const crossWeek = { period: 'week', start: '2025-12-29' };
+    const crossMonth = { period: 'month', start: '2024-12-01' };
+    const incomeCycle = { period: 'week', start: '2025-11-03' };
+
+    await check('预算进度：跨年周与月的半开区间、排他 end 由真实支出验证', async () => {
+      await put({ ...crossWeek, amount: '1000.00', expectedVersion: 0 }).expect(200);
+      await put({ ...crossMonth, amount: '1000.00', expectedVersion: 0 }).expect(200);
+      await spend('10.00', '2025-12-28'); // 前一周
+      await spend('20.00', '2025-12-29'); // 周起点
+      await spend('30.00', '2025-12-31');
+      await spend('40.00', '2026-01-01'); // 跨年仍在同一周
+      await spend('50.00', '2026-01-04'); // 周内最后一天
+      await spend('60.00', '2026-01-05'); // 等于 end，不计入
+      assert.deepEqual(await progressOf(crossWeek),
+        { spent: '140.00', remaining: '860.00', ratioBps: 1400, overBudget: false });
+      // 月区间同样左闭右开，跨年时 end 为 2025-01-01
+      await spend('1.00', '2024-11-30');
+      await spend('2.00', '2024-12-01');
+      await spend('3.00', '2024-12-31');
+      await spend('4.00', '2025-01-01');
+      assert.deepEqual(await progressOf(crossMonth),
+        { spent: '5.00', remaining: '995.00', ratioBps: 50, overBudget: false });
+      // 独立连接核对真实账目合计，不采信被测实例自己的说法
+      const [weekSum] = await instance.query(database,
+        `SELECT CAST(SUM(amount_minor) AS CHAR) AS total FROM ledger_entries
+         WHERE user_id = ? AND direction = 'expense'
+           AND occurred_on >= '2025-12-29' AND occurred_on < '2026-01-05'`, [users[0].id]);
+      assert.equal(weekSum.total, '14000');
+      assert.equal(await prisma.ledgerEntry.count({ where: {
+        userId: users[0].id, occurredOn: { gte: new Date('2025-12-29T00:00:00.000Z'), lt: new Date('2026-01-05T00:00:00.000Z') },
+      } }), 4);
+    });
+
+    await check('预算进度：进程与数据库会话时区变化不改变聚合结果', async () => {
+      const transaction = budgetReads.$transaction.bind(budgetReads);
+      const localZone = process.env.TZ;
+      try {
+        for (const [zone, offset] of [['America/Los_Angeles', '+12:00'], ['Asia/Shanghai', '-07:00']]) {
+          process.env.TZ = zone;
+          budgetReads.$transaction = (work, options) => transaction(async (tx) => {
+            await tx.$executeRaw`SET SESSION time_zone = ${offset}`;
+            try { return await work(tx); }
+            finally { await tx.$executeRaw`SET SESSION time_zone = '+00:00'`; }
+          }, options);
+          assert.deepEqual(await progressOf(crossWeek),
+            { spent: '140.00', remaining: '860.00', ratioBps: 1400, overBudget: false });
+          assert.deepEqual(await progressOf(crossMonth),
+            { spent: '5.00', remaining: '995.00', ratioBps: 50, overBudget: false });
+        }
+      } finally {
+        budgetReads.$transaction = transaction;
+        if (localZone === undefined) delete process.env.TZ; else process.env.TZ = localZone;
+      }
+    });
+
+    // #59：两条失败路径分别验证——执行慢由语句上限截断，等待锁由 socket 上限兜底。
+    await check('预算进度：聚合执行超时按语句上限失败，期间同账号鉴权正常', async () => {
+      // 用视图注入 SLEEP 让这条聚合真的慢下来。只影响 ledger_entries，
+      // 不会像 LOCK TABLES 那样拖住同库其他表的元数据锁。
+      await instance.query(database, 'RENAME TABLE `ledger_entries` TO `ledger_entries_slow`');
+      await instance.query(database, 'CREATE VIEW `ledger_entries` AS SELECT * FROM `ledger_entries_slow` WHERE SLEEP(6) = 0');
+      const started = Date.now();
+      try {
+        const pending = get(crossWeek).expect(503).then((response) => response);
+        const probeStart = Date.now();
+        await request(app.getHttpServer()).get('/auth/me')
+          .set('Authorization', `Bearer ${tokens[0]}`).expect(200);
+        const probeElapsed = Date.now() - probeStart;
+        const response = await pending;
+        assert.equal(response.body.error.code, 'SERVICE_UNAVAILABLE');
+        // 慢查询只在预算这条连接上发生，同账号鉴权不应被拖住。
+        assert.ok(probeElapsed < 6000, `慢查询期间 /auth/me 应在 6s 内返回，实际 ${probeElapsed}ms`);
+      } finally {
+        await instance.query(database, 'DROP VIEW `ledger_entries`');
+        await instance.query(database, 'RENAME TABLE `ledger_entries_slow` TO `ledger_entries`');
+      }
+      const elapsed = Date.now() - started;
+      // 语句上限 4000ms：若优化器提示未生效，耗时会被 SLEEP(6) 拉到 6s 以上。
+      assert.ok(elapsed < 5500, `聚合应在语句上限内失败，实际 ${elapsed}ms`);
+      assert.deepEqual(await progressOf(crossWeek),
+        { spent: '140.00', remaining: '860.00', ratioBps: 1400, overBudget: false });
+    });
+
+    await check('预算进度：聚合等待表锁时由 socket 上限兜底，解除后立即恢复', async () => {
+      // 注意：LOCK TABLES 会连带阻塞同库其他表的元数据锁（实测用户鉴权查询
+      // 也在等 MDL），因此本用例只验证「等待锁」路径的端到端时限与恢复，
+      // 不用于评估对鉴权的影响——那一点以「执行慢」用例为准。
+      const target = new URL(instance.url(database));
+      const locker = await mariadb.createConnection({
+        host: target.hostname, port: Number(target.port),
+        user: decodeURIComponent(target.username), password: decodeURIComponent(target.password),
+        connectTimeout: 2000, allowPublicKeyRetrieval: true,
+      });
+      locker.on('error', () => {});
+      await locker.query(`USE \`${database}\``);
+      await locker.query('LOCK TABLES `ledger_entries` WRITE');
+      const started = Date.now();
+      // instance 的管理连接带 socketTimeout 30s，空闲跨过该阈值会被驱动断开；
+      // 阻塞期间保持心跳，否则后续用例会拿到一条已关闭的连接。
+      const keepalive = globalThis.setInterval(() => { instance.query(database, 'SELECT 1').catch(() => {}); }, 8000);
+      try {
+        const response = await get(crossWeek).expect(503);
+        assert.equal(response.body.error.code, 'SERVICE_UNAVAILABLE');
+      } finally {
+        globalThis.clearInterval(keepalive);
+        await locker.query('UNLOCK TABLES').catch(() => {});
+        await locker.end().catch(() => {});
+      }
+      const elapsed = Date.now() - started;
+      // 实测：等待表锁不受 MAX_EXECUTION_TIME 约束，Prisma 事务 timeout 也不中断
+      // 已发出的语句，mariadb 驱动的 queryTimeout 在 MySQL 上不可用（ER_TIMEOUT_NOT_SUPPORTED），
+      // 因此端到端由驱动 socket 上限兜底，实测约 35s（见 Spec 07 §6.5）。
+      assert.ok(elapsed >= 3000, `聚合应确实被阻塞，实际仅 ${elapsed}ms`);
+      assert.ok(elapsed < 40000, `聚合必须有界失败，实际耗时 ${elapsed}ms`);
+      assert.deepEqual(await progressOf(crossWeek),
+        { spent: '140.00', remaining: '860.00', ratioBps: 1400, overBudget: false });
+    });
+
+    await check('预算进度：聚合执行期间读取不持有账号与会话的排他锁', async () => {
+      // 用 SLEEP(6) 让聚合真正执行（语句上限 4s 截断），在窗口内验证两件事：
+      // 1) 独立连接对同账号 user 行执行 FOR UPDATE NOWAIT 不应得到 3572（锁冲突）；
+      // 2) 同账号的鉴权、预算设置与登出不必等待聚合。
+      const putKey = ledgerKey();
+      await instance.query(database, 'RENAME TABLE `ledger_entries` TO `ledger_entries_slow`');
+      await instance.query(database, 'CREATE VIEW `ledger_entries` AS SELECT * FROM `ledger_entries_slow` WHERE SLEEP(6) = 0');
+      let putBody;
+      try {
+        const pending = get(crossWeek).expect(503).then((response) => response);
+        const finished = await waitForAggregate(pending);
+
+        // 与评审相同的判定手段：能拿到 NOWAIT 就说明读取没有占着排他锁。
+        const target = new URL(instance.url(database));
+        const probe = await mariadb.createConnection({
+          host: target.hostname, port: Number(target.port),
+          user: decodeURIComponent(target.username), password: decodeURIComponent(target.password),
+          connectTimeout: 2000, allowPublicKeyRetrieval: true,
+        });
+        probe.on('error', () => {});
+        try {
+          await probe.query(`USE \`${database}\``);
+          const locked = await probe.query('SELECT id FROM users WHERE id = ? FOR UPDATE NOWAIT', [users[0].id]);
+          assert.equal(locked.length, 1);
+        } catch (error) {
+          assert.fail(`聚合执行期间仍持有账号行锁：${String(error.code ?? error.message)}`);
+        } finally {
+          await probe.end().catch(() => {});
+        }
+
+        const measure = async (label, work) => {
+          const startedAt = Date.now();
+          const value = await work();
+          assert.ok(Date.now() - startedAt < 2000, `${label} 不应等待聚合，实际 ${Date.now() - startedAt}ms`);
+          return value;
+        };
+        await measure('同账号鉴权', () => request(app.getHttpServer()).get('/auth/me')
+          .set('Authorization', `Bearer ${tokens[0]}`).expect(200));
+        putBody = (await measure('预算设置', () => put(
+          { ...crossWeek, amount: '1500.00', expectedVersion: 1 }, putKey).expect(200))).body;
+        await measure('登出', () => request(app.getHttpServer()).post('/auth/logout')
+          .set('Authorization', `Bearer ${tokens[0]}`).expect(200));
+        assert.equal(finished(), false, '同账号操作完成时聚合必须仍在执行');
+
+        const response = await pending;
+        assert.equal(response.body.error.code, 'SERVICE_UNAVAILABLE');
+      } finally {
+        await instance.query(database, 'DROP VIEW `ledger_entries`');
+        await instance.query(database, 'RENAME TABLE `ledger_entries_slow` TO `ledger_entries`');
+      }
+
+      // 故障解除后：读取恢复，写入沿用原键重试不重复。
+      const login = await request(app.getHttpServer()).post('/auth/login')
+        .set('Idempotency-Key', ledgerKey()).send({ account: users[0].account, password }).expect(200);
+      const fresh = login.body.data.token;
+      const recovered = (await get(crossWeek, fresh).expect(200)).body.data;
+      assert.deepEqual(recovered.budget, { amount: '1500.00', version: 2 });
+      assert.equal(recovered.progress.spent, '140.00');
+      assert.deepEqual((await put({ ...crossWeek, amount: '1500.00', expectedVersion: 1 },
+        putKey, fresh).expect(200)).body, putBody);
+      // 上一步登出撤销了原会话，后续用例改用新会话。
+      tokens[0] = fresh;
+    });
+
+    await check('预算进度：预算行与支出合计来自同一快照，不出现混读', async () => {
+      const snapshot = { period: 'week', start: '2025-09-01' };
+      await put({ ...snapshot, amount: '100.00', expectedVersion: 0 }).expect(200);
+      await spend('10.00', '2025-09-03');
+      await instance.query(database, 'RENAME TABLE `ledger_entries` TO `ledger_entries_slow`');
+      await instance.query(database, 'CREATE VIEW `ledger_entries` AS SELECT * FROM `ledger_entries_slow` WHERE SLEEP(1.2) = 0');
+      const pending = get(snapshot).expect(200).then((response) => response);
+      try {
+        // 预算行已读取、聚合正在执行：此刻由独立连接提交预算与账目两项更新。
+        // 注入时长 1.2s 留足余量，避免逐行求值时撞上 4s 语句上限。
+        const finished = await waitForAggregate(pending);
+        await instance.query(database,
+          "UPDATE budgets SET amount_minor = 20000, version = version + 1 "
+          + "WHERE user_id = ? AND period = 'week' AND start_on = '2025-09-01'", [users[0].id]);
+        await instance.query(database,
+          'INSERT INTO ledger_entries (id, user_id, amount_minor, direction, occurred_on, version, created_at, updated_at) '
+          + "VALUES (?, ?, 500, 'expense', '2025-09-03', 1, NOW(3), NOW(3))", [ledgerId(), users[0].id]);
+        assert.equal(finished(), false, '两项更新提交时聚合必须仍在执行');
+        const first = (await pending).body.data;
+        // 首次读取必须是旧的完整快照：预算与支出都不包含刚提交的更新。
+        assert.deepEqual(first.budget, { amount: '100.00', version: 1 });
+        assert.equal(first.progress.spent, '10.00');
+      } finally {
+        await instance.query(database, 'DROP VIEW `ledger_entries`');
+        await instance.query(database, 'RENAME TABLE `ledger_entries_slow` TO `ledger_entries`');
+      }
+      const second = (await get(snapshot).expect(200)).body.data;
+      assert.deepEqual(second.budget, { amount: '200.00', version: 2 });
+      assert.equal(second.progress.spent, '15.00');
+    });
+
+    await check('预算进度：仅收入不计入支出，正预算的剩余与比例为满额', async () => {
+      await put({ ...incomeCycle, amount: '500.00', expectedVersion: 0 }).expect(200);
+      await spend('999.00', '2025-11-05', 'income');
+      assert.deepEqual(await progressOf(incomeCycle),
+        { spent: '0.00', remaining: '500.00', ratioBps: 0, overBudget: false });
+      const [sum] = await instance.query(database,
+        `SELECT CAST(SUM(amount_minor) AS CHAR) AS total FROM ledger_entries
+         WHERE user_id = ? AND direction = 'expense'
+           AND occurred_on >= '2025-11-03' AND occurred_on < '2025-11-10'`, [users[0].id]);
+      assert.equal(sum.total, null);
+    });
+
+    await check('预算进度：多笔合计超过单笔上限与 JS 安全整数仍逐分精确', async () => {
+      const bulkCycle = { period: 'week', start: '2025-10-06' };
+      await put({ ...bulkCycle, amount: '9999999999.99', expectedVersion: 0 }).expect(200);
+      const each = 999_999_999_999n;
+      // 奇数笔：9100 × N 是偶数，超过 2^53 后仍可被 Number 精确表示，
+      // 中途误转浮点也能通过；9009 笔的合计是奇数，浮点一定丢精度。
+      const count = 9009;
+      const occurredOn = new Date('2025-10-08T00:00:00.000Z');
+      await prisma.ledgerEntry.createMany({ data: Array.from({ length: count }, () => ({
+        id: ledgerId(), userId: users[0].id, amountMinor: each, direction: 'expense',
+        categoryId: null, occurredOn, version: 1, createdAt: new Date(), updatedAt: new Date(),
+      })) });
+      const expected = each * BigInt(count);
+      assert.ok(expected > BigInt(Number.MAX_SAFE_INTEGER));
+      assert.deepEqual(await progressOf(bulkCycle), {
+        spent: '90089999999909.91', remaining: '-90079999999909.92', ratioBps: 1000000, overBudget: true,
+      });
+      const [sum] = await instance.query(database,
+        `SELECT CAST(SUM(amount_minor) AS CHAR) AS total FROM ledger_entries
+         WHERE user_id = ? AND direction = 'expense'
+           AND occurred_on >= '2025-10-06' AND occurred_on < '2025-10-13'`, [users[0].id]);
+      assert.equal(sum.total, expected.toString());
     });
 
     await check('预算授权：禁用账号或撤销会话不能读取预算或重放旧成功回执', async () => {

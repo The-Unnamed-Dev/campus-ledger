@@ -7,19 +7,29 @@ import { AppModule } from '../../src/app.module.js';
 import { SessionService } from '../../src/auth/session.service.js';
 import { configureApp } from '../../src/bootstrap.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { Prisma } from '../../src/generated/prisma/client.js';
+import { BudgetReadPrismaService } from '../../src/budgets/budget-read-prisma.service.js';
 
 describe('预算 HTTP 契约', () => {
   let app: INestApplication;
   const identity = { userId: 'trusted-owner', sessionId: 'trusted-session' };
   const token = randomBytes(32).toString('base64url');
-  const tx = { budget: { findUnique: jest.fn() } };
-  const sessions = { authenticate: jest.fn(async () => identity), authorizeWrite: jest.fn(async () => {}) };
+  const tx = {
+    budget: { findUnique: jest.fn() },
+    $queryRaw: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+  };
+  const sessions = {
+    authenticate: jest.fn(async () => identity),
+    authorizeWrite: jest.fn(async () => {}),
+    authorizeRead: jest.fn(async () => {}),
+  };
   const prisma = { $transaction: async (work: (client: typeof tx) => unknown) => work(tx) };
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SessionService).useValue(sessions)
-      .overrideProvider(PrismaService).useValue(prisma).compile();
+      .overrideProvider(PrismaService).useValue(prisma)
+      .overrideProvider(BudgetReadPrismaService).useValue(prisma).compile();
     app = module.createNestApplication();
     app.useLogger(false);
     configureApp(app);
@@ -27,7 +37,10 @@ describe('预算 HTTP 契约', () => {
   });
 
   afterAll(async () => app?.close());
-  beforeEach(() => { jest.clearAllMocks(); });
+  beforeEach(() => {
+    jest.clearAllMocks();
+    tx.$queryRaw.mockResolvedValue([{ spentMinor: '0' }]);
+  });
 
   const get = (query: string) => request(app.getHttpServer()).get(`/budgets?${query}`).set('Authorization', `Bearer ${token}`);
   const put = (path = '/budgets') => request(app.getHttpServer()).put(path).set('Authorization', `Bearer ${token}`);
@@ -37,12 +50,99 @@ describe('预算 HTTP 契约', () => {
   it('以可信会话读取跨年周期，未设置返回 null 和 no-store', async () => {
     tx.budget.findUnique.mockReturnValueOnce(null);
     const response = await get(`period=week&start=${start}`).expect(200);
-    expect(response.body).toEqual({ data: { period: 'week', start, end: '2027-01-04', budget: null } });
+    expect(response.body).toEqual({
+      data: {
+        period: 'week', start, end: '2027-01-04', budget: null,
+        progress: { spent: '0.00', remaining: null, ratioBps: null, overBudget: false },
+      },
+    });
     expect(response.headers['cache-control']).toBe('no-store');
-    expect(sessions.authorizeWrite).toHaveBeenCalledWith(tx, identity);
+    expect(sessions.authorizeRead).toHaveBeenCalledWith(tx, identity);
+    expect(sessions.authorizeWrite).not.toHaveBeenCalled();
     expect(tx.budget.findUnique).toHaveBeenCalledWith({ where: { userId_period_startOn: {
       userId: identity.userId, period: 'week', startOn: new Date('2026-12-28T00:00:00Z'),
     } } });
+    // 支出必须由数据库聚合，且限定本人、支出方向与本周期半开区间。
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { name: '未用满', amountMinor: 150_000n, spentMinor: 42_050n, amount: '1500.00',
+      progress: { spent: '420.50', remaining: '1079.50', ratioBps: 2803, overBudget: false } },
+    { name: '正好用满', amountMinor: 150_000n, spentMinor: 150_000n, amount: '1500.00',
+      progress: { spent: '1500.00', remaining: '0.00', ratioBps: 10000, overBudget: false } },
+    { name: '超预算', amountMinor: 10_000n, spentMinor: 15_000n, amount: '100.00',
+      progress: { spent: '150.00', remaining: '-50.00', ratioBps: 15000, overBudget: true } },
+    { name: '零预算有支出', amountMinor: 0n, spentMinor: 1n, amount: '0.00',
+      progress: { spent: '0.01', remaining: '-0.01', ratioBps: null, overBudget: true } },
+    { name: '零预算无支出', amountMinor: 0n, spentMinor: 0n, amount: '0.00',
+      progress: { spent: '0.00', remaining: '0.00', ratioBps: null, overBudget: false } },
+    { name: '上限金额', amountMinor: 999_999_999_999n, spentMinor: 999_999_999_999n, amount: '9999999999.99',
+      progress: { spent: '9999999999.99', remaining: '0.00', ratioBps: 10000, overBudget: false } },
+  ])('已设置预算的进度：$name', async ({ amountMinor, spentMinor, amount, progress }) => {
+    tx.budget.findUnique.mockReturnValueOnce({ amountMinor, version: 3 });
+    tx.$queryRaw.mockResolvedValueOnce([{ spentMinor: spentMinor.toString() }]);
+    const response = await get(`period=week&start=${start}`).expect(200);
+    expect(response.body.data.budget).toEqual({ amount, version: 3 });
+    expect(response.body.data.progress).toEqual(progress);
+  });
+
+  it('比例封顶，不让极端超支超出安全整数', async () => {
+    tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 1n, version: 1 });
+    tx.$queryRaw.mockResolvedValueOnce([{ spentMinor: '999999999999' }]);
+    const response = await get(`period=week&start=${start}`).expect(200);
+    expect(response.body.data.progress).toEqual({
+      spent: '9999999999.99', remaining: '-9999999999.98', ratioBps: 1000000, overBudget: true,
+    });
+  });
+
+  it('聚合失败返回 503，不把数据库故障当作零支出', async () => {
+    const log = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 150_000n, version: 1 });
+    tx.$queryRaw.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError('private_driver_detail', { code: 'P2010', clientVersion: 'test',
+        meta: { driverAdapterError: { cause: { originalCode: '1146', originalMessage: 'private_parameter_detail' } } } }),
+    );
+    try {
+      const response = await get(`period=week&start=${start}`).expect(503);
+      expect(response.body.error.code).toBe('SERVICE_UNAVAILABLE');
+      expect(log).toHaveBeenCalledWith('预算事务结果不可确认，Prisma 错误码=P2010，驱动错误码=1146');
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private_driver_detail');
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private_parameter_detail');
+      expect(response.text).not.toContain('private_driver_detail');
+    } finally { log.mockRestore(); }
+  });
+
+  it.each([
+    { name: '空结果集', rows: [] },
+    { name: '空字段', rows: [{ spentMinor: null }] },
+    { name: '缺字段', rows: [{}] },
+    { name: '不是数组', rows: { spentMinor: '0' } },
+    { name: '小数文本', rows: [{ spentMinor: '1.25' }] },
+    { name: '负数文本', rows: [{ spentMinor: '-1' }] },
+    { name: '前导零', rows: [{ spentMinor: '01' }] },
+    { name: '非数字', rows: [{ spentMinor: 'abc' }] },
+    { name: '空串', rows: [{ spentMinor: '' }] },
+    { name: '数值类型', rows: [{ spentMinor: 0 }] },
+    { name: '多余行', rows: [{ spentMinor: '0' }, { spentMinor: '0' }] },
+  ])('异常聚合结果按失败处理，不退化为零支出：$name', async ({ rows }) => {
+    tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 150_000n, version: 1 });
+    tx.$queryRaw.mockResolvedValueOnce(rows);
+    const response = await get(`period=week&start=${start}`).expect(503);
+    expect(response.body.error.code).toBe('SERVICE_UNAVAILABLE');
+    expect(response.body).not.toHaveProperty('data');
+  });
+
+  it('合法零与超过安全整数的合计都按精确值返回', async () => {
+    tx.budget.findUnique.mockReturnValue({ amountMinor: 150_000n, version: 1 });
+    tx.$queryRaw.mockResolvedValueOnce([{ spentMinor: '0' }]);
+    expect((await get(`period=week&start=${start}`).expect(200)).body.data.progress.spent).toBe('0.00');
+    // 9_099_999_999_999_999 分已超过 Number.MAX_SAFE_INTEGER
+    tx.$queryRaw.mockResolvedValueOnce([{ spentMinor: '9099999999999999' }]);
+    const huge = await get(`period=week&start=${start}`).expect(200);
+    expect(huge.body.data.progress).toEqual({
+      spent: '90999999999999.99', remaining: '-90999999998499.99', ratioBps: 1000000, overBudget: true,
+    });
   });
 
   it('未知服务端异常返回统一 500，响应和日志都不含内部指纹', async () => {
@@ -66,6 +166,15 @@ describe('预算 HTTP 契约', () => {
     'period=month&start=0999-12-01', 'period=day&start=2026-11-01', 'period=month',
   ])('拒绝非法 GET 查询 %s', async (query) => {
     expect((await get(query).expect(400)).body.error.code).toBe('VALIDATION_ERROR');
+    expect(tx.budget.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('GET 带普通请求体返回 400，超过全局大小限制时返回 413', async () => {
+    const url = `period=week&start=${start}`;
+    expect((await get(url).type('json').send('{"unexpected":true}').expect(400)).body.error.code)
+      .toBe('VALIDATION_ERROR');
+    const body = `{"padding":"${'x'.repeat(110000)}"}`;
+    expect((await get(url).type('json').send(body).expect(413)).body.error.code).toBe('HTTP_ERROR');
     expect(tx.budget.findUnique).not.toHaveBeenCalled();
   });
 
