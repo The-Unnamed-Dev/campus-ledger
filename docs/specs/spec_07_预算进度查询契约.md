@@ -93,7 +93,7 @@
 
 4. 数据库不可用、读取池繁忙、聚合语句失败或超时返回 `503 / SERVICE_UNAVAILABLE`，**不得**退化为 `spent: "0.00"` 或 `budget: null`。客户端应把 503 当作未知，而不是"本周期没有支出"。失败不改变已提交的预算，重试不产生预算或账目写入。
 
-   该 503 的响应体由全局异常出口统一固定为 `{"error":{"code":"SERVICE_UNAVAILABLE","message":"服务暂时不可用"}}`。日志只记录安全的失败类别或 Prisma 错误码，不记录原始 SQL、参数或凭据；客户端只能按 `code` 分支，**不得**匹配 `message` 文本区分成因。
+   该 503 的响应体由全局异常出口统一固定为 `{"error":{"code":"SERVICE_UNAVAILABLE","message":"服务暂时不可用"}}`。日志只记录安全的失败类别、Prisma 或驱动错误码，不记录原始 SQL、参数或凭据；客户端只能按 `code` 分支，**不得**匹配 `message` 文本区分成因。
 
 5. 端到端时限分三种情形，**实测数值**如下（隔离 MySQL 8.4.11，进程默认配置）：
 
@@ -133,4 +133,4 @@
 
 真实数据验证使用隔离 MySQL，经 HTTP 读取同一接口，并用独立连接核对数据库中的实际账目状态；跨年与边界用例必须由真实支出驱动，不能只核对日期。大额用例须包含分位可核对、且合计超过 `Number.MAX_SAFE_INTEGER` 的多笔账目。最终候选执行根 `preflight:server`；涉及模型或迁移变更时另跑 `preflight:db`。本功能不改 schema，但新增的集成检查由 `preflight:db` 携带。
 
-本契约以文档变更随 #59 提交，使用 `Refs #59`；实现与测试在同一功能分支交付，全部验收完成后的最终 MR 才使用 `Closes #59`。
+本契约按[本次评审记录](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/merge_requests/39#note_41151)所载的特例与 #59 的实现和测试在同一 MR 评审；全部验收完成后的最终 MR 使用 `Closes #59`。该特例不改变 [Spec 元规则](README.md)的默认先行要求。

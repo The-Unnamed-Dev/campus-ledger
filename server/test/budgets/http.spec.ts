@@ -100,13 +100,15 @@ describe('预算 HTTP 契约', () => {
     const log = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
     tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 150_000n, version: 1 });
     tx.$queryRaw.mockRejectedValueOnce(
-      new Prisma.PrismaClientKnownRequestError('private_driver_detail', { code: 'P2010', clientVersion: 'test' }),
+      new Prisma.PrismaClientKnownRequestError('private_driver_detail', { code: 'P2010', clientVersion: 'test',
+        meta: { driverAdapterError: { cause: { originalCode: '1146', originalMessage: 'private_parameter_detail' } } } }),
     );
     try {
       const response = await get(`period=week&start=${start}`).expect(503);
       expect(response.body.error.code).toBe('SERVICE_UNAVAILABLE');
-      expect(log).toHaveBeenCalledWith('预算事务结果不可确认，Prisma 错误码=P2010');
+      expect(log).toHaveBeenCalledWith('预算事务结果不可确认，Prisma 错误码=P2010，驱动错误码=1146');
       expect(JSON.stringify(log.mock.calls)).not.toContain('private_driver_detail');
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private_parameter_detail');
       expect(response.text).not.toContain('private_driver_detail');
     } finally { log.mockRestore(); }
   });

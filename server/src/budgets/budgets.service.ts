@@ -76,10 +76,16 @@ export class BudgetsService {
       }
       // Transaction/driver errors may include request details. Never forward them
       // or claim that a lost commit acknowledgement proves rollback.
-      // 只记录安全的 Prisma 错误码，不记录可能包含 SQL、参数或凭据的消息。
+      // 只记录安全的 Prisma 和驱动错误码，不记录可能包含 SQL、参数或凭据的消息。
       const code = error instanceof Prisma.PrismaClientKnownRequestError && /^P\d{4}$/.test(error.code)
         ? error.code : 'UNKNOWN';
-      this.logger.warn(`预算事务结果不可确认，Prisma 错误码=${code}`);
+      const meta = error instanceof Prisma.PrismaClientKnownRequestError
+        ? error.meta as { code?: unknown; driverAdapterError?: { cause?: { originalCode?: unknown } } } | undefined
+        : undefined;
+      const original = meta?.driverAdapterError?.cause?.originalCode ?? meta?.code;
+      const driver = typeof original === 'string' && /^(?:\d{1,5}|ER_[A-Z0-9_]{1,48})$/.test(original)
+        ? original : 'UNKNOWN';
+      this.logger.warn(`预算事务结果不可确认，Prisma 错误码=${code}，驱动错误码=${driver}`);
       throw new ServiceUnavailableException();
     }
   }
