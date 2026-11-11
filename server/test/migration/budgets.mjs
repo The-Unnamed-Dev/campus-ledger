@@ -593,27 +593,62 @@ export async function budgetChecks({ root, instance, check }) {
       const snapshot = { period: 'week', start: '2025-09-01' };
       await put({ ...snapshot, amount: '100.00', expectedVersion: 0 }).expect(200);
       await spend('10.00', '2025-09-03');
-      await instance.query(database, 'RENAME TABLE `ledger_entries` TO `ledger_entries_slow`');
-      await instance.query(database, 'CREATE VIEW `ledger_entries` AS SELECT * FROM `ledger_entries_slow` WHERE SLEEP(1.2) = 0');
+      // 门闩挂在真实聚合 SQL 即将发出时：预算行已读、快照由产品自己建立，
+      // 两项更新的提交时机由测试决定，不再靠 SLEEP 时长与 PROCESSLIST 轮询竞速。
+      // 前面的恢复用例重建过 app，读取池要取当前实例，不能用开局缓存的引用。
+      const reads = app.get(BudgetReadPrismaService);
+      const transaction = reads.$transaction.bind(reads);
+      let release, reached, timer, isolation = null, observed = false, budgetSeen = false;
+      const gate = new Promise((resolveGate) => { release = resolveGate; });
+      const aggregateReady = new Promise((resolveReady, rejectReady) => {
+        reached = resolveReady;
+        timer = setTimeout(() => rejectReady(new Error('未观察到真实预算聚合 SQL')), 3000);
+      });
+      reads.$transaction = (work, options) => {
+        isolation = options?.isolationLevel ?? null;
+        return transaction((tx) => work(new Proxy(tx, {
+          get(target, property, receiver) {
+            if (property === 'budget') {
+              budgetSeen = true;
+              return Reflect.get(target, property, receiver);
+            }
+            if (property !== '$queryRaw') return Reflect.get(target, property, receiver);
+            return async (sql, ...args) => {
+              const text = Array.isArray(sql) ? sql.join('') : (sql?.sql ?? '');
+              if (!observed && /SUM\s*\(\s*amount_minor\s*\)/i.test(text)) {
+                observed = true;
+                reached();
+                await gate;
+              }
+              return target.$queryRaw(sql, ...args);
+            };
+          },
+        })), options);
+      };
+      let finished = false;
       const pending = get(snapshot).expect(200).then((response) => response);
+      void pending.then(() => { finished = true; }, () => { finished = true; });
       try {
-        // 预算行已读取、聚合正在执行：此刻由独立连接提交预算与账目两项更新。
-        // 注入时长 1.2s 留足余量，避免逐行求值时撞上 4s 语句上限。
-        const finished = await waitForAggregate(pending);
+        await aggregateReady;
+        assert.equal(isolation, 'RepeatableRead', '预算读取必须使用可重复读');
+        assert.equal(budgetSeen, true, '预算行必须经由同一读取事务');
         await instance.query(database,
           "UPDATE budgets SET amount_minor = 20000, version = version + 1 "
           + "WHERE user_id = ? AND period = 'week' AND start_on = '2025-09-01'", [users[0].id]);
         await instance.query(database,
           'INSERT INTO ledger_entries (id, user_id, amount_minor, direction, occurred_on, version, created_at, updated_at) '
           + "VALUES (?, ?, 500, 'expense', '2025-09-03', 1, NOW(3), NOW(3))", [ledgerId(), users[0].id]);
-        assert.equal(finished(), false, '两项更新提交时聚合必须仍在执行');
+        assert.equal(finished, false, '两项更新提交时聚合必须仍在执行');
+        release();
         const first = (await pending).body.data;
         // 首次读取必须是旧的完整快照：预算与支出都不包含刚提交的更新。
         assert.deepEqual(first.budget, { amount: '100.00', version: 1 });
         assert.equal(first.progress.spent, '10.00');
       } finally {
-        await instance.query(database, 'DROP VIEW `ledger_entries`');
-        await instance.query(database, 'RENAME TABLE `ledger_entries_slow` TO `ledger_entries`');
+        clearTimeout(timer);
+        release();
+        reads.$transaction = transaction;
+        await pending.catch(() => {});
       }
       const second = (await get(snapshot).expect(200)).body.data;
       assert.deepEqual(second.budget, { amount: '200.00', version: 2 });
