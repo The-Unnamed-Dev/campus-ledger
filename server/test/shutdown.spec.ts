@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import { AppModule } from '../src/app.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { BudgetReadPrismaService } from '../src/budgets/budget-read-prisma.service.js';
 import { configureApp } from '../src/bootstrap.js';
 
 /**
@@ -16,6 +17,7 @@ import { configureApp } from '../src/bootstrap.js';
 describe('应用关闭路径', () => {
   let app: INestApplication;
   let disconnect: jest.Mock<() => Promise<void>>;
+  let budgetDisconnect: jest.Mock<() => Promise<void>>;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -29,10 +31,13 @@ describe('应用关闭路径', () => {
     const prisma = app.get(PrismaService);
     disconnect = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
     (prisma as unknown as { $disconnect: () => Promise<void> }).$disconnect = disconnect;
+    budgetDisconnect = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    (app.get(BudgetReadPrismaService) as unknown as { $disconnect: () => Promise<void> }).$disconnect = budgetDisconnect;
   });
 
   it('关闭应用时释放 Prisma 连接', async () => {
     await app.close();
     expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(budgetDisconnect).toHaveBeenCalledTimes(1);
   });
 });

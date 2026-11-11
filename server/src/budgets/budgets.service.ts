@@ -9,6 +9,7 @@ import { formatMinorAmount } from '../ledger/money.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { MAX_BUDGET_VERSION, type BudgetCycle, type BudgetSetting } from './budget-input.js';
 import { presentProgress } from './budget-progress.js';
+import { BudgetReadPrismaService } from './budget-read-prisma.service.js';
 
 const TRANSACTION_TIMEOUT_MS = 5000;
 const RECEIPT_RETAIN_MS = 24 * 60 * 60 * 1000;
@@ -17,7 +18,7 @@ const versionConflict = () => new ConflictException({
   code: ErrorCode.BUDGET_VERSION_CONFLICT, message: '预算版本已变更，请重新读取后再设置',
 });
 
-const invalidAggregate = () => new ServiceUnavailableException('预算进度暂时不可用，请稍后重试');
+const invalidAggregate = () => new ServiceUnavailableException('预算聚合结果格式异常');
 
 /**
  * 聚合结果必须是恰好一行、且为非负十进制整数文本。
@@ -47,14 +48,16 @@ export class BudgetsService {
   private readonly logger = new Logger(BudgetsService.name);
   private readonly pending = new Set<string>();
 
-  constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService) {}
+  constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService,
+    private readonly budgetReads: BudgetReadPrismaService) {}
 
   private async authorized<T>(identity: Identity, work: (tx: Prisma.TransactionClient) => Promise<T>,
     isolationLevel: 'ReadCommitted' | 'RepeatableRead' = 'ReadCommitted',
     mode: 'read' | 'write' = 'write'): Promise<T> {
     let workCompleted = false;
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const client = mode === 'read' ? this.budgetReads : this.prisma;
+      return await client.$transaction(async (tx) => {
         // 写入路径锁住账号与会话，使同一所有者的预算写入串行化（含跨实例）。
         // 读取路径只做快照校验：聚合可能长时间等待数据库，持排他锁等待会把同账号的
         // 鉴权、登出与写入一起拖住，因此读取不取锁。
@@ -73,7 +76,10 @@ export class BudgetsService {
       }
       // Transaction/driver errors may include request details. Never forward them
       // or claim that a lost commit acknowledgement proves rollback.
-      this.logger.warn('预算事务结果不可确认');
+      // 只记录安全的 Prisma 错误码，不记录可能包含 SQL、参数或凭据的消息。
+      const code = error instanceof Prisma.PrismaClientKnownRequestError && /^P\d{4}$/.test(error.code)
+        ? error.code : 'UNKNOWN';
+      this.logger.warn(`预算事务结果不可确认，Prisma 错误码=${code}`);
       throw new ServiceUnavailableException();
     }
   }

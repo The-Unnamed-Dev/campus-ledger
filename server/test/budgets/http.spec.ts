@@ -8,6 +8,7 @@ import { SessionService } from '../../src/auth/session.service.js';
 import { configureApp } from '../../src/bootstrap.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { Prisma } from '../../src/generated/prisma/client.js';
+import { BudgetReadPrismaService } from '../../src/budgets/budget-read-prisma.service.js';
 
 describe('预算 HTTP 契约', () => {
   let app: INestApplication;
@@ -27,7 +28,8 @@ describe('预算 HTTP 契约', () => {
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SessionService).useValue(sessions)
-      .overrideProvider(PrismaService).useValue(prisma).compile();
+      .overrideProvider(PrismaService).useValue(prisma)
+      .overrideProvider(BudgetReadPrismaService).useValue(prisma).compile();
     app = module.createNestApplication();
     app.useLogger(false);
     configureApp(app);
@@ -95,12 +97,18 @@ describe('预算 HTTP 契约', () => {
   });
 
   it('聚合失败返回 503，不把数据库故障当作零支出', async () => {
+    const log = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
     tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 150_000n, version: 1 });
     tx.$queryRaw.mockRejectedValueOnce(
-      new Prisma.PrismaClientKnownRequestError('raw query failed', { code: 'P2010', clientVersion: 'test' }),
+      new Prisma.PrismaClientKnownRequestError('private_driver_detail', { code: 'P2010', clientVersion: 'test' }),
     );
-    const response = await get(`period=week&start=${start}`).expect(503);
-    expect(response.body.error.code).toBe('SERVICE_UNAVAILABLE');
+    try {
+      const response = await get(`period=week&start=${start}`).expect(503);
+      expect(response.body.error.code).toBe('SERVICE_UNAVAILABLE');
+      expect(log).toHaveBeenCalledWith('预算事务结果不可确认，Prisma 错误码=P2010');
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private_driver_detail');
+      expect(response.text).not.toContain('private_driver_detail');
+    } finally { log.mockRestore(); }
   });
 
   it.each([
@@ -156,6 +164,15 @@ describe('预算 HTTP 契约', () => {
     'period=month&start=0999-12-01', 'period=day&start=2026-11-01', 'period=month',
   ])('拒绝非法 GET 查询 %s', async (query) => {
     expect((await get(query).expect(400)).body.error.code).toBe('VALIDATION_ERROR');
+    expect(tx.budget.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('GET 带普通请求体返回 400，超过全局大小限制时返回 413', async () => {
+    const url = `period=week&start=${start}`;
+    expect((await get(url).type('json').send('{"unexpected":true}').expect(400)).body.error.code)
+      .toBe('VALIDATION_ERROR');
+    const body = `{"padding":"${'x'.repeat(110000)}"}`;
+    expect((await get(url).type('json').send(body).expect(413)).body.error.code).toBe('HTTP_ERROR');
     expect(tx.budget.findUnique).not.toHaveBeenCalled();
   });
 

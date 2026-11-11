@@ -21,6 +21,7 @@ import { ledgerQueryChecks } from './ledger-query.mjs';
 import { ledgerMutationsChecks } from './ledger-mutations.mjs';
 import { budgetMigrationChecks } from './budget-migration.mjs';
 import { budgetChecks } from './budgets.mjs';
+import { budgetPoolChecks } from './budget-pool.mjs';
 import { importPreviewChecks } from './import-preview.mjs';
 import { importPreviewMigrationChecks } from './import-preview-migration.mjs';
 import { importReviewChecks } from './import-review.mjs';
@@ -349,6 +350,7 @@ try {
   await ledgerQueryChecks({ root, instance, check });
   await ledgerMutationsChecks({ root, instance, check });
   await budgetChecks({ root, instance, check });
+  await budgetPoolChecks({ root, instance, check });
   await importPreviewChecks({ root, instance, check });
   await importReviewChecks({ root, instance, check });
   console.log(`RESULT ${passed.length}/${passed.length} 迁移、注册、会话、分类、资料头像、记账与预算集成检查通过`);

@@ -19,8 +19,10 @@ async function oldRuntime(root) {
   const baseline = process.env.BUDGET_BASELINE_SERVER;
   if (!baseline) return null;
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
-  assert.equal(git(baseline, 'rev-parse', 'HEAD'), git(root, 'merge-base', 'HEAD', 'origin/main'));
   assert.equal(git(baseline, 'status', '--porcelain', '--untracked-files=no'), '');
+  // 合并之后 merge-base 已包含进度功能，不能再把它当作不含 progress 的旧版。
+  // 基线必须是当前版本的祖先；是否具备旧语义由真实 HTTP 响应继续验证。
+  git(root, 'merge-base', '--is-ancestor', git(baseline, 'rev-parse', 'HEAD'), 'HEAD');
   const require = createRequire(resolve(baseline, 'package.json'));
   const { Test: test } = await import(pathToFileURL(require.resolve('@nestjs/testing')).href);
   const code = (file) => import(pathToFileURL(resolve(baseline, 'dist', file)).href);
@@ -33,13 +35,14 @@ async function oldRuntime(root) {
 /**
  * 「预算路由上线前」的旧实例：用于演练 404 回退路径（Spec 04 与恢复手册）。
  * 与 oldRuntime 的区别是它**不含**预算路由，因此 GET/PUT 必须 404，
- * 而当前合并基点已经注册路由、只缺 progress——两者是不同代基线，不能互相替代。
+ * 而另一代基线已注册路由、只缺 progress——两者是不同代基线，不能互相替代。
  */
-async function preRouteRuntime() {
+async function preRouteRuntime(root) {
   const baseline = process.env.BUDGET_PREROUTE_BASELINE_SERVER;
   if (!baseline) return null;
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
   assert.equal(git(baseline, 'status', '--porcelain', '--untracked-files=no'), '');
+  git(root, 'merge-base', '--is-ancestor', git(baseline, 'rev-parse', 'HEAD'), 'HEAD');
   // 语义校验：该基线不得包含预算控制器，否则说明指向了错误的提交。
   assert.equal(existsSync(resolve(baseline, 'dist/budgets/budgets.controller.js')), false,
     'BUDGET_PREROUTE_BASELINE_SERVER 必须指向预算路由上线之前的构建');
@@ -58,6 +61,7 @@ export async function budgetChecks({ root, instance, check }) {
   const { configureApp } = await code('bootstrap.js');
   const { AUTH_CONFIG } = await code('auth/auth-config.js');
   const { PrismaService } = await code('prisma/prisma.service.js');
+  const { BudgetReadPrismaService } = await code('budgets/budget-read-prisma.service.js');
   const { PasswordHasher } = await code('auth/password-hasher.js');
   const { BudgetCleanupService } = await code('budgets/budget-cleanup.service.js');
   // #59 的进度检查需要走已交付的账目编辑/删除入口，因此开启写能力。
@@ -89,6 +93,7 @@ export async function budgetChecks({ root, instance, check }) {
     app = await openCurrent();
     peer = await openCurrent();
     const prisma = app.get(PrismaService);
+    const budgetReads = app.get(BudgetReadPrismaService);
     const password = 'budget fixture password';
     const passwordHash = await app.get(PasswordHasher).hash(password);
     const users = ['a', 'b'].map((account) => ({ id: ledgerId(), account: `budget_fixture_${account}`, passwordHash }));
@@ -103,6 +108,18 @@ export async function budgetChecks({ root, instance, check }) {
       .get(`/budgets?period=${cycle.period}&start=${cycle.start}`).set('Authorization', `Bearer ${token}`);
     const put = (input, key = ledgerKey(), token = tokens[0], target = app) => request(target.getHttpServer())
       .put('/budgets').set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send(input);
+    const waitForAggregate = async (pending) => {
+      let finished = false;
+      void pending.then(() => { finished = true; }, () => { finished = true; });
+      for (const deadline = Date.now() + 3500; Date.now() < deadline;) {
+        assert.equal(finished, false, '请求在观察到聚合前已结束');
+        const running = await instance.query(database,
+          "SELECT INFO AS info FROM information_schema.PROCESSLIST WHERE DB = ? AND COMMAND <> 'Sleep' AND INFO IS NOT NULL", [database]);
+        if (running.some((row) => /SUM\s*\(\s*amount_minor\s*\)/i.test(row.info))) return () => finished;
+        await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+      }
+      assert.fail('未观察到真实预算聚合 SQL');
+    };
     const lookup = (cycle = week) => ({ userId: users[0].id, period: cycle.period, startOn: new Date(`${cycle.start}T00:00:00Z`) });
     const weekKey = ledgerKey(), monthKey = ledgerKey();
 
@@ -132,12 +149,12 @@ export async function budgetChecks({ root, instance, check }) {
       const january = { ...monday, period: 'month', amount: '1.00' };
       await put(monday).expect(200);
       await put(january).expect(200);
-      const transaction = prisma.$transaction.bind(prisma);
+      const transaction = budgetReads.$transaction.bind(budgetReads);
       const localZone = process.env.TZ;
       try {
         for (const [zone, offset] of [['America/Los_Angeles', '+12:00'], ['Asia/Shanghai', '-07:00']]) {
           process.env.TZ = zone;
-          prisma.$transaction = (work, options) => transaction(async (tx) => {
+          budgetReads.$transaction = (work, options) => transaction(async (tx) => {
             await tx.$executeRaw`SET SESSION time_zone = ${offset}`;
             try { return await work(tx); }
             finally { await tx.$executeRaw`SET SESSION time_zone = '+00:00'`; }
@@ -151,7 +168,7 @@ export async function budgetChecks({ root, instance, check }) {
           await get({ period: 'week', start: '9999-12-27' }).expect(400);
         }
       } finally {
-        prisma.$transaction = transaction;
+        budgetReads.$transaction = transaction;
         if (localZone === undefined) delete process.env.TZ; else process.env.TZ = localZone;
       }
       const dates = await instance.query(database, "SELECT period,CAST(start_on AS CHAR) AS start FROM budgets WHERE start_on='2024-01-01' ORDER BY period");
@@ -274,7 +291,7 @@ export async function budgetChecks({ root, instance, check }) {
       const old = await oldRuntime(root);
       if (old) {
         legacy = await open(old);
-        // 合并基点已注册预算路由：旧实例返回 200 但缺少 progress。
+        // 预算路由已上线的旧实例返回 200 但缺少 progress。
         // 依赖进度的客户端必须把它识别为"能力缺失"，不能当成零支出。
         const legacyGet = await get(unknownInput, tokens[0], legacy).expect(200);
         assert.equal(legacyGet.body.data.progress, undefined);
@@ -292,7 +309,7 @@ export async function budgetChecks({ root, instance, check }) {
         console.log('PASS 独立构建旧主干：升级后既有接口读写兼容，旧实例 budget 响应缺少 progress 且未改写已提交结果');
       }
       // 另一代基线：预算路由尚未上线，GET/PUT 必须 404（Spec 04 与恢复手册的路径）。
-      const preRoute = await preRouteRuntime();
+      const preRoute = await preRouteRuntime(root);
       let earlyInput, earlyKey;
       if (preRoute) {
         const early = await open(preRoute);
@@ -424,12 +441,12 @@ export async function budgetChecks({ root, instance, check }) {
     });
 
     await check('预算进度：进程与数据库会话时区变化不改变聚合结果', async () => {
-      const transaction = prisma.$transaction.bind(prisma);
+      const transaction = budgetReads.$transaction.bind(budgetReads);
       const localZone = process.env.TZ;
       try {
         for (const [zone, offset] of [['America/Los_Angeles', '+12:00'], ['Asia/Shanghai', '-07:00']]) {
           process.env.TZ = zone;
-          prisma.$transaction = (work, options) => transaction(async (tx) => {
+          budgetReads.$transaction = (work, options) => transaction(async (tx) => {
             await tx.$executeRaw`SET SESSION time_zone = ${offset}`;
             try { return await work(tx); }
             finally { await tx.$executeRaw`SET SESSION time_zone = '+00:00'`; }
@@ -440,7 +457,7 @@ export async function budgetChecks({ root, instance, check }) {
             { spent: '5.00', remaining: '995.00', ratioBps: 50, overBudget: false });
         }
       } finally {
-        prisma.$transaction = transaction;
+        budgetReads.$transaction = transaction;
         if (localZone === undefined) delete process.env.TZ; else process.env.TZ = localZone;
       }
     });
@@ -518,7 +535,7 @@ export async function budgetChecks({ root, instance, check }) {
       let putBody;
       try {
         const pending = get(crossWeek).expect(503).then((response) => response);
-        await new Promise((r) => setTimeout(r, 1500));
+        const finished = await waitForAggregate(pending);
 
         // 与评审相同的判定手段：能拿到 NOWAIT 就说明读取没有占着排他锁。
         const target = new URL(instance.url(database));
@@ -550,6 +567,7 @@ export async function budgetChecks({ root, instance, check }) {
           { ...crossWeek, amount: '1500.00', expectedVersion: 1 }, putKey).expect(200))).body;
         await measure('登出', () => request(app.getHttpServer()).post('/auth/logout')
           .set('Authorization', `Bearer ${tokens[0]}`).expect(200));
+        assert.equal(finished(), false, '同账号操作完成时聚合必须仍在执行');
 
         const response = await pending;
         assert.equal(response.body.error.code, 'SERVICE_UNAVAILABLE');
@@ -581,13 +599,14 @@ export async function budgetChecks({ root, instance, check }) {
       try {
         // 预算行已读取、聚合正在执行：此刻由独立连接提交预算与账目两项更新。
         // 注入时长 1.2s 留足余量，避免逐行求值时撞上 4s 语句上限。
-        await new Promise((r) => setTimeout(r, 400));
+        const finished = await waitForAggregate(pending);
         await instance.query(database,
           "UPDATE budgets SET amount_minor = 20000, version = version + 1 "
           + "WHERE user_id = ? AND period = 'week' AND start_on = '2025-09-01'", [users[0].id]);
         await instance.query(database,
           'INSERT INTO ledger_entries (id, user_id, amount_minor, direction, occurred_on, version, created_at, updated_at) '
           + "VALUES (?, ?, 500, 'expense', '2025-09-03', 1, NOW(3), NOW(3))", [ledgerId(), users[0].id]);
+        assert.equal(finished(), false, '两项更新提交时聚合必须仍在执行');
         const first = (await pending).body.data;
         // 首次读取必须是旧的完整快照：预算与支出都不包含刚提交的更新。
         assert.deepEqual(first.budget, { amount: '100.00', version: 1 });
