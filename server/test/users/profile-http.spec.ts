@@ -52,10 +52,36 @@ describe('本人资料 HTTP 白名单与传输边界', () => {
     users.patch.mockResolvedValue({ saved: true, version: 1 });
     expect((await patch({ version: 0, school: '😀'.repeat(100), grade: '😀'.repeat(32) })).status).toBe(200);
   });
+  it.each(['禾', '😀'.repeat(20)])('允许昵称边界并去除首尾空白', async (nickname) => {
+    users.patch.mockResolvedValue({ saved: true, version: 1 });
+    const response = await patch({ version: 0, nickname: `\u3000${nickname} ` });
+    expect(response.status).toBe(200);
+    expect(users.patch).toHaveBeenCalledWith(who, key, { version: 0, nickname });
+  });
+  it.each(['', '\u3000 ', null, 20, {}, '😀'.repeat(21), '昵称\u0000', '\n昵称', '\uD800'])(
+    '拒绝无效昵称且不回显原始值 %#', async (nickname) => {
+      const response = await patch({ version: 0, nickname, school: '合法学校' });
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ error: {
+        code: 'VALIDATION_ERROR', message: '请求参数校验失败',
+        details: [{ path: 'nickname', constraints: expect.any(Array) }],
+      } });
+      if (nickname === '' || nickname === '\u3000 ') {
+        expect(response.body.error.details).toEqual([{ path: 'nickname', constraints: ['isNotEmpty'] }]);
+      }
+      expect(users.patch).not.toHaveBeenCalled();
+    },
+  );
   it('没有合法 Bearer 时拒绝读取，且没有缓存', async () => {
     const response = await request(app.getHttpServer()).get('/users/me');
     expect(response.status).toBe(401); expect(response.headers['cache-control']).toBe('no-store');
     expect(users.get).not.toHaveBeenCalled();
+  });
+  it('没有合法 Bearer 时不能保存昵称', async () => {
+    const response = await request(app.getHttpServer()).patch('/users/me')
+      .set('Idempotency-Key', key).send({ version: 0, nickname: '禾' });
+    expect(response.status).toBe(401);
+    expect(users.patch).not.toHaveBeenCalled();
   });
   it('头像是受保护二进制 PNG，不进入 JSON 包装', async () => {
     const png = Buffer.from('89504e470d0a1a0a', 'hex'); users.avatar.mockResolvedValue(png);

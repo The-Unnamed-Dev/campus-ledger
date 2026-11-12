@@ -69,19 +69,25 @@ export async function profileChecks({ root, instance, check }) {
     await check('资料真实 HTTP：本人读取、字段白名单、省略/清空与回执重放', async () => {
       const initial = await get(person.token); assert.equal(initial.status, 200);
       assert.deepEqual(initial.body.data, { userId: person.userId, account: initial.body.data.account,
-        school: null, grade: null, version: 0, avatarUrl: null });
+        nickname: null, school: null, grade: null, version: 0, avatarUrl: null });
       assert.ok(!JSON.stringify(initial.body).includes('password'));
       for (const field of ['userId', 'role', 'enabled', 'account']) assert.equal((await patch(person.token, { version: 0, [field]: other.userId })).status, 400);
-      const operation = key(), body = { version: 0, school: ' 同济大学 ', grade: '一年级' };
+      const operation = key(), body = { version: 0, school: ' 同济大学 ', grade: '一年级', nickname: ' 青禾😀 ' };
       const saved = await patch(person.token, body, operation); assert.equal(saved.status, 200);
       assert.equal((await patch(other.token, { version: 0, school: '本用户' }, operation)).status, 409);
       assert.equal((await upload(person.token, png, 1, operation)).status, 409);
       assert.deepEqual((await patch(person.token, body, operation)).body, saved.body);
+      assert.deepEqual((await patch(person.token, { ...body, nickname: '青禾😀' }, operation)).body, saved.body);
+      assert.equal((await patch(person.token, { ...body, nickname: '别名' }, operation)).body.error.code, 'IDEMPOTENCY_CONFLICT');
       assert.equal((await patch(person.token, { ...body, school: '改变' }, operation)).status, 409);
       assert.equal((await patch(person.token, { version: 1, school: null })).status, 200);
       const after = (await get(person.token)).body.data;
       assert.equal(after.school, null); assert.equal(after.grade, '一年级'); assert.equal(after.version, 2);
-      assert.equal((await get(other.token)).body.data.grade, null);
+      assert.equal(after.nickname, '青禾😀');
+      const otherProfile = (await get(other.token)).body.data;
+      assert.equal(otherProfile.grade, null); assert.equal(otherProfile.nickname, null);
+      assert.equal((await patch(other.token, { version: 0, nickname: '青禾😀' })).status, 200);
+      assert.equal((await get(other.token)).body.data.nickname, '青禾😀');
     });
     await check('资料真实 MySQL：并发版本冲突及事务内再次授权', async () => {
       const responses = await Promise.all([patch(person.token, { version: 2, grade: '二年级' }),

@@ -16,7 +16,8 @@ type Row = Record<string, unknown>;
 
 function harness() {
   const keys = new AuthKeys({ mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) });
-  const profile = { userId: identity.userId, version: 0, school: null as string | null, grade: null as string | null, avatarId: null as string | null };
+  const profile = { userId: identity.userId, version: 0, nickname: null as string | null,
+    school: null as string | null, grade: null as string | null, avatarId: null as string | null };
   let request: Row | null = null;
   const asset = { id: 'b'.repeat(32), requestId: 'c'.repeat(32), userId: identity.userId,
     volumeId: 'd'.repeat(32), state: 'reserved', bytes: 2097152, checksum: '0'.repeat(64), retainUntil: new Date(Date.now() - 1) };
@@ -27,6 +28,7 @@ function harness() {
       upsert: jest.fn(async () => ({ ...profile })), findUnique: jest.fn(async () => ({ ...profile }) as typeof profile | null),
       findFirst: jest.fn(async () => null as Row | null),
       update: jest.fn(async ({ data }: { data: Row }) => {
+        if ('nickname' in data) profile.nickname = data.nickname as string;
         if ('school' in data) profile.school = data.school as string | null;
         if ('grade' in data) profile.grade = data.grade as string | null;
         if ('avatarId' in data) profile.avatarId = data.avatarId as string;
@@ -70,7 +72,8 @@ function harness() {
 describe('资料服务的授权、回执和资源失败边界', () => {
   it('读取仅投影公开资料，无资料行时返回空字段', async () => {
     const h = harness(); h.tx.userProfile.findUnique.mockResolvedValueOnce(null);
-    expect(await h.service.get(identity)).toEqual({ userId: identity.userId, account: 'fixture_account', school: null, grade: null, version: 0, avatarUrl: null });
+    expect(await h.service.get(identity)).toEqual({ userId: identity.userId, account: 'fixture_account',
+      nickname: null, school: null, grade: null, version: 0, avatarUrl: null });
     h.profile.avatarId = h.asset.id;
     expect((await h.service.get(identity)).avatarUrl).toBe(`/users/me/avatar/${h.asset.id}`);
   });
@@ -95,6 +98,21 @@ describe('资料服务的授权、回执和资源失败边界', () => {
     h.sessions.authorizeWrite.mockRejectedValueOnce(new AuthProblem('AUTHENTICATION_FAILED'));
     await expect(h.service.get(identity)).rejects.toMatchObject({ status: 401 });
     expect(h.tx.userProfile.update).not.toHaveBeenCalled();
+  });
+  it('仅修改昵称时保留其他字段；旧版本请求和同键修改均不覆盖昵称', async () => {
+    const h = harness();
+    h.profile.school = '保留学校';
+    const body = { version: 0, nickname: '青禾' };
+    const saved = await h.service.patch(identity, operation, body);
+    expect(saved).toEqual({ saved: true, version: 1 });
+    await expect(h.service.get(identity)).resolves.toMatchObject({ nickname: '青禾', school: '保留学校', version: 1 });
+    await expect(h.service.patch(identity, operation, body)).resolves.toEqual(saved);
+    await expect(h.service.patch(identity, operation, { ...body, nickname: '别名' })).rejects
+      .toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    h.setRequest(null);
+    await expect(h.service.patch(identity, 'z'.repeat(32), { ...body, nickname: '迟到' })).rejects
+      .toMatchObject({ status: 409 });
+    expect(h.tx.userProfile.update).toHaveBeenCalledTimes(1);
   });
   it('新文件写完后才替换引用；替换旧图仅延长保留期，不删除旧文件', async () => {
     const h = harness(); h.profile.avatarId = 'e'.repeat(32);

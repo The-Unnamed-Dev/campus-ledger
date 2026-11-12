@@ -23,21 +23,37 @@ export async function profileMigrationChecks({ root, base, instance, check }) {
     instance.query(database, `SELECT * FROM ${table} ORDER BY id`))));
   const structure = async (database) => Promise.all(['user_profiles', 'profile_requests', 'avatar_resources', 'avatar_volumes']
     .map((table) => instance.query(database, `SHOW CREATE TABLE ${table}`)));
+  async function prepareScratch(scratch) {
+    await cp(join(base, 'fixtures/prisma.config.ts'), join(scratch, 'prisma.config.ts'));
+    await cp(resolve(root, 'prisma/schema.prisma'), join(scratch, 'schema.prisma'));
+    await mkdir(join(scratch, 'migrations'));
+    for (const previous of names.filter((value) => value < name))
+      await cp(join(source, previous), join(scratch, 'migrations', previous), { recursive: true });
+    await cp(join(source, 'migration_lock.toml'), join(scratch, 'migrations/migration_lock.toml'));
+  }
+  async function removeScratch(scratch) {
+    assert.equal(dirname(resolve(scratch)), resolve(base)); assert.ok(basename(scratch).startsWith('.work-profile-ddl-'));
+    await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
+  }
   const reference = await instance.createDatabase();
   const referenceEnv = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(reference) };
   delete referenceEnv.MIGRATION_DATABASE_URL; delete referenceEnv.SHADOW_DATABASE_URL;
-  assert.equal((await migrate({ root, env: referenceEnv })).code, 0);
-  const expectedStructure = await structure(reference);
+  const referenceScratch = await mkdtemp(join(base, '.work-profile-ddl-'));
+  let expectedStructure;
+  try {
+    // The recovery fixture stops at this migration. Compare it with the same historical schema.
+    await prepareScratch(referenceScratch);
+    await cp(join(source, name), join(referenceScratch, 'migrations', name), { recursive: true });
+    assert.equal((await migrate({ root, config: join(referenceScratch, 'prisma.config.ts'), env: referenceEnv })).code, 0);
+    expectedStructure = await structure(reference);
+  } finally {
+    await removeScratch(referenceScratch);
+  }
   for (let boundary = 1; boundary <= statements.length; boundary++) {
     await check(`资料迁移第 ${boundary} 条 DDL 后中断：部分结构、失败历史、拒绝盲重试与重建恢复`, async () => {
       const scratch = await mkdtemp(join(base, '.work-profile-ddl-'));
       try {
-        await cp(join(base, 'fixtures/prisma.config.ts'), join(scratch, 'prisma.config.ts'));
-        await cp(resolve(root, 'prisma/schema.prisma'), join(scratch, 'schema.prisma'));
-        await mkdir(join(scratch, 'migrations'));
-        for (const previous of names.filter((value) => value < name))
-          await cp(join(source, previous), join(scratch, 'migrations', previous), { recursive: true });
-        await cp(join(source, 'migration_lock.toml'), join(scratch, 'migrations/migration_lock.toml'));
+        await prepareScratch(scratch);
         const database = await instance.createDatabase();
         const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(database) };
         delete env.MIGRATION_DATABASE_URL; delete env.SHADOW_DATABASE_URL;
@@ -83,8 +99,7 @@ export async function profileMigrationChecks({ root, base, instance, check }) {
         assert.equal((await instance.query(database,
           "SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=? AND TABLE_NAME IN ('user_profiles','profile_requests','avatar_resources')", [database])).length, 5);
       } finally {
-        assert.equal(dirname(resolve(scratch)), resolve(base)); assert.ok(basename(scratch).startsWith('.work-profile-ddl-'));
-        await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
+        await removeScratch(scratch);
       }
     });
   }
