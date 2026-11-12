@@ -2,6 +2,7 @@ import React from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { launchImageLibrary } from 'react-native-image-picker';
 import { SessionProvider } from '../src/auth/context';
 import { SessionManager } from '../src/auth/session';
 import { RootNavigator } from '../src/navigation/RootNavigator';
@@ -247,4 +248,90 @@ test('注册页联系方式与验证码留空仍能真实建号并回到登录�
     password: 'Z7!kP2',
   });
   expect(view.getByLabelText('账号').props.value).toBe('student_7');
+});
+
+test('资料版本冲突保留草稿，确认服务端内容后用新请求身份保存', async () => {
+  const { view, http } = await setup();
+  await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+  await waitFor(() => expect(view.getByLabelText('昵称')).toBeTruthy());
+  await fireEvent.changeText(view.getByLabelText('昵称'), '我的草稿');
+  http.mockImplementationOnce(async () => reply(409, 'HTTP_ERROR'));
+  await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(view.getByText(/资料版本已改变/)).toBeTruthy());
+  expect(view.getByLabelText('昵称').props.value).toBe('我的草稿');
+  expect(view.getByRole('button', { name: '更新资料' })).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '更新资料' }));
+  await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(view.getByText('我的草稿')).toBeTruthy());
+  const requests = patchCalls(http);
+  expect(requests).toHaveLength(2);
+  expect((requests[0][1].headers as Headers).get('Idempotency-Key')).not.toBe(
+    (requests[1][1].headers as Headers).get('Idempotency-Key'),
+  );
+});
+
+test('幂等冲突保持原请求身份并提示结果未知', async () => {
+  const { view, http } = await setup();
+  await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+  await waitFor(() => expect(view.getByLabelText('昵称')).toBeTruthy());
+  await fireEvent.changeText(view.getByLabelText('昵称'), '青禾同学');
+  http.mockImplementationOnce(async () => reply(409, 'IDEMPOTENCY_CONFLICT'));
+  await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(view.getByText(/原操作结果尚未确认/)).toBeTruthy());
+  await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(view.getByText('青禾同学')).toBeTruthy());
+  const requests = patchCalls(http);
+  expect(requests).toHaveLength(2);
+  expect((requests[0][1].headers as Headers).get('Idempotency-Key')).toBe(
+    (requests[1][1].headers as Headers).get('Idempotency-Key'),
+  );
+});
+
+test('保存回执未确认时不关闭弹层、不提示成功', async () => {
+  const { view, http } = await setup();
+  await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+  await waitFor(() => expect(view.getByLabelText('昵称')).toBeTruthy());
+  await fireEvent.changeText(view.getByLabelText('昵称'), '小林');
+  http.mockImplementationOnce(async () => reply(200, { saved: false, version: 9 }));
+  await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(view.getByText(/资料保存结果尚未确认/)).toBeTruthy());
+  expect(view.queryByText('个人资料已保存')).toBeNull();
+  expect(view.getByRole('button', { name: '保存资料' })).toBeTruthy();
+});
+
+test('资料已保存但头像失败时分别反馈并保留重试入口', async () => {
+  const { view } = await setup();
+  const originalReader = globalThis.FileReader;
+  const originalFetch = globalThis.fetch;
+  const globals = globalThis as unknown as { FileReader: unknown };
+  globals.FileReader = class {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    result = 'data:image/jpeg;base64,AAAA';
+    readAsDataURL() {
+      this.onload?.();
+    }
+  };
+  (launchImageLibrary as jest.Mock).mockResolvedValueOnce({
+    assets: [{ uri: 'file:///picked.jpg', type: 'image/jpeg', fileSize: 24 }],
+  });
+  globalThis.fetch = jest.fn(async () => ({
+    blob: async () => ({ size: 24 }),
+  })) as unknown as typeof fetch;
+  try {
+    await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+    await waitFor(() => expect(view.getByLabelText('昵称')).toBeTruthy());
+    await fireEvent.changeText(view.getByLabelText('昵称'), '小林');
+    await fireEvent.press(view.getByRole('button', { name: '上传头像' }));
+    await waitFor(() => expect(view.getByLabelText('我的头像')).toBeTruthy());
+    await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+    await waitFor(() =>
+      expect(view.getByText(/资料已保存，头像未保存/)).toBeTruthy(),
+    );
+    expect(view.getByRole('button', { name: '重试上传头像' })).toBeTruthy();
+    expect(view.queryByText('个人资料已保存')).toBeNull();
+  } finally {
+    globalThis.fetch = originalFetch;
+    globals.FileReader = originalReader;
+  }
 });

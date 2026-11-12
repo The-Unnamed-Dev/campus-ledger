@@ -52,8 +52,20 @@ export function useHomeProfile() {
   return { profile, load, action, revision, loadFailed };
 }
 
-export function isProfileConflict(error: unknown) {
-  return error instanceof ApiError && error.status === 409;
+export function isProfileVersionConflict(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    error.status === 409 &&
+    error.code === 'HTTP_ERROR'
+  );
+}
+
+export function isIdempotencyConflict(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    (error.code === 'IDEMPOTENCY_CONFLICT' ||
+      error.code === 'REQUEST_IN_PROGRESS')
+  );
 }
 
 // 头像以禁止缓存的认证请求读入内存；无头像时用原型的默认头像。

@@ -1,6 +1,7 @@
 import { ComponentRef, RefObject, useEffect, useRef, useState } from 'react';
-import { Text, View, StyleSheet , Pressable } from 'react-native';
+import { Text, View, StyleSheet, Pressable } from 'react-native';
 import { launchImageLibrary } from 'react-native-image-picker';
+import { ApiError } from '../../api/client';
 import { Button, Feedback, Field } from '../../components/AccountUI';
 import { Sheet } from '../../components/Sheet';
 import { EMPTY, LogoutConfirm } from '../../components/HomeParts';
@@ -14,13 +15,28 @@ import { errorMessage } from '../auth/useAction';
 import {
   HomeAvatar,
   HomeProfile,
-  isProfileConflict,
+  isIdempotencyConflict,
+  isProfileVersionConflict,
 } from '../account/profileState';
 import { colors, typography } from '../../theme/tokens';
 
 const MAX_IMAGE = 2097152;
 
 type Selected = { blob: Blob; mime: string; id: string };
+
+function isUnknownResult(cause: unknown) {
+  return (
+    cause instanceof ApiError &&
+    (cause.status === 503 ||
+      ['NETWORK_ERROR', 'TIMEOUT', 'SERVICE_UNAVAILABLE'].includes(cause.code))
+  );
+}
+
+function saveFailure(cause: unknown) {
+  return isUnknownResult(cause)
+    ? '保存结果尚未确认，请保持表单内容与原请求身份重试'
+    : errorMessage(cause);
+}
 
 export function ProfileSheet({
   visible,
@@ -52,9 +68,13 @@ export function ProfileSheet({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [retryVersion, setRetryVersion] = useState<number>();
+  const [conflict, setConflict] = useState<HomeProfile | null>(null);
   const live = useRef(true);
+  const chosen = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
   const saveKey = useRef(new FormOperation()).current;
   const uploadKey = useRef(new FormOperation()).current;
 
@@ -62,7 +82,10 @@ export function ProfileSheet({
     live.current = true;
     return () => {
       live.current = false;
-      clearPrivateImages().catch(() => manager.blockForImageCleanup());
+      abortRef.current?.abort();
+      if (chosen.current) {
+        clearPrivateImages().catch(() => manager.blockForImageCleanup());
+      }
     };
   }, [manager]);
 
@@ -75,9 +98,10 @@ export function ProfileSheet({
     });
 
   const chooseAvatar = async () => {
-    if (busy) {
+    if (busy || choosing) {
       return;
     }
+    setChoosing(true);
     setError('');
     await clearPickerImages();
     try {
@@ -113,11 +137,13 @@ export function ProfileSheet({
       if (!blob.size || blob.size > MAX_IMAGE) {
         throw new Error('图片须小于 2 MiB，请选择较小的图片');
       }
+      const dataUrl = await readAsDataUrl(blob);
       if (!live.current) {
         return;
       }
+      chosen.current = true;
       setSelected({ blob, mime: asset.type!, id: requestId() });
-      setPreview(await readAsDataUrl(blob));
+      setPreview(dataUrl);
       setRetryVersion(undefined);
       setError('');
     } catch (cause) {
@@ -125,28 +151,42 @@ export function ProfileSheet({
         setError(cause instanceof Error ? cause.message : '图片无法读取，请更换图片');
       }
     } finally {
+      if (live.current) {
+        setChoosing(false);
+      }
       await clearPickerImages();
     }
   };
 
-  const uploadAvatar = async (version: number, item: Selected) => {
+  const uploadAvatar = async (
+    version: number,
+    item: Selected,
+    signal: AbortSignal,
+  ) => {
     const scope = manager.scope();
-    await scope.client.putImage('/users/me/avatar', item.blob, {
-      signal: scope.signal,
-      headers: {
-        'Content-Type': item.mime,
-        'Idempotency-Key': uploadKey.for({
-          version,
-          id: item.id,
-          mime: item.mime,
-        }),
-        'X-Profile-Version': String(version),
+    const result = await scope.client.putImage<{ saved: boolean }>(
+      '/users/me/avatar',
+      item.blob,
+      {
+        signal,
+        headers: {
+          'Content-Type': item.mime,
+          'Idempotency-Key': uploadKey.for({
+            version,
+            id: item.id,
+            mime: item.mime,
+          }),
+          'X-Profile-Version': String(version),
+        },
       },
-    });
+    );
+    if (result?.saved !== true) {
+      throw new Error('头像保存结果尚未确认，请重试上传头像');
+    }
   };
 
   const save = async () => {
-    if (busy) {
+    if (busy || choosing) {
       return;
     }
     const nick = nickname.trim();
@@ -154,20 +194,27 @@ export function ProfileSheet({
       setError('请填写昵称');
       return;
     }
+    if (Array.from(nick).length > 20 || /[\p{Cc}\p{Cs}]/u.test(nick)) {
+      setError('昵称需为 1～20 个有效字符');
+      return;
+    }
     if (
-      Array.from(nick).length > 20 ||
-      /[\p{Cc}\p{Cs}]/u.test(nick) ||
       Array.from(school).length > 100 ||
       Array.from(grade).length > 32 ||
       /[\p{Cc}\p{Cs}]/u.test(school + grade)
     ) {
-      setError('昵称需为 1～20 个有效字符，学校最多 100 个，年级最多 32 个');
+      setError('学校最多 100 个字符，年级最多 32 个字符，请勿输入控制字符');
       return;
     }
     setError('');
     setNotice('');
+    setConflict(null);
     setBusy(true);
     const scope = manager.scope();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const onSessionAbort = () => controller.abort();
+    scope.signal.addEventListener('abort', onSessionAbort);
     try {
       const body = {
         version: profile.version,
@@ -179,36 +226,66 @@ export function ProfileSheet({
         '/users/me',
         body,
         {
-          signal: scope.signal,
+          signal: controller.signal,
           headers: { 'Idempotency-Key': saveKey.for(body) },
         },
       );
-      if (!scope.current()) {
+      if (!live.current || !scope.current()) {
         return;
       }
-      const version =
-        typeof saved?.version === 'number' ? saved.version : profile.version + 1;
+      if (saved?.saved !== true || typeof saved.version !== 'number') {
+        setError('资料保存结果尚未确认，请保持表单内容重试');
+        return;
+      }
+      const version = saved.version;
       if (selected) {
         try {
-          await uploadAvatar(version, selected);
-        } catch {
+          await uploadAvatar(version, selected, controller.signal);
+        } catch (cause) {
+          if (!live.current || !scope.current()) {
+            return;
+          }
           setRetryVersion(version);
           await load().catch(() => undefined);
-          setError('资料已保存，头像未保存，请重试上传头像');
+          setError(
+            isUnknownResult(cause)
+              ? '资料已保存，头像保存结果未知，请重试上传头像'
+              : '资料已保存，头像未保存，请重试上传头像',
+          );
+          return;
+        }
+        if (!live.current || !scope.current()) {
           return;
         }
       }
       await load();
+      if (!live.current || !scope.current()) {
+        return;
+      }
       onSaved('个人资料已保存');
     } catch (cause) {
-      if (isProfileConflict(cause)) {
-        await load().catch(() => undefined);
-        setError('资料版本已改变，请重新读取后再保存');
+      if (!live.current) {
+        return;
+      }
+      if (isProfileVersionConflict(cause)) {
+        const latest = await load().catch(() => undefined);
+        if (!live.current) {
+          return;
+        }
+        setConflict(latest ?? null);
+        saveKey.clear();
+        setError('资料版本已改变，请确认服务端最新内容后再保存');
+      } else if (isIdempotencyConflict(cause)) {
+        setError('原操作结果尚未确认，请保持表单内容与原请求身份重试');
       } else {
-        setError(errorMessage(cause));
+        setError(saveFailure(cause));
       }
     } finally {
-      setBusy(false);
+      scope.signal.removeEventListener('abort', onSessionAbort);
+      abortRef.current = null;
+      if (live.current) {
+        setBusy(false);
+      }
     }
   };
 
@@ -218,14 +295,31 @@ export function ProfileSheet({
     }
     setBusy(true);
     setError('');
+    const scope = manager.scope();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const onSessionAbort = () => controller.abort();
+    scope.signal.addEventListener('abort', onSessionAbort);
     try {
-      await uploadAvatar(retryVersion, selected);
+      await uploadAvatar(retryVersion, selected, controller.signal);
+      if (!live.current || !scope.current()) {
+        return;
+      }
       await load();
+      if (!live.current || !scope.current()) {
+        return;
+      }
       onSaved('头像已保存');
     } catch (cause) {
-      setError(errorMessage(cause));
+      if (live.current) {
+        setError(saveFailure(cause));
+      }
     } finally {
-      setBusy(false);
+      scope.signal.removeEventListener('abort', onSessionAbort);
+      abortRef.current = null;
+      if (live.current) {
+        setBusy(false);
+      }
     }
   };
 
@@ -234,6 +328,7 @@ export function ProfileSheet({
       visible={visible}
       title="个人信息"
       onClose={onClose}
+      closable={!busy}
       returnFocus={returnFocus}
     >
       <Text style={styles.account}>账号：{profile.account}</Text>
@@ -244,13 +339,13 @@ export function ProfileSheet({
           previewUri={preview}
           size={72}
         />
-        <Button title="上传头像" secondary onPress={chooseAvatar} />
+        <Button title="上传头像" secondary onPress={chooseAvatar} busy={choosing} />
       </View>
       <Field
         label="昵称"
         value={nickname}
         onChangeText={setNickname}
-        maxLength={20}
+        maxLength={40}
         autoComplete="nickname"
         editable={!busy}
         placeholder="填写昵称"
@@ -305,11 +400,27 @@ export function ProfileSheet({
       </View>
       <Feedback text={error} error />
       <Feedback text={notice} />
+      {conflict ? (
+        <View style={styles.conflict}>
+          <Text style={styles.muted}>
+            服务端当前：{conflict.nickname || EMPTY} · {conflict.school || EMPTY} ·{' '}
+            {conflict.grade || EMPTY}
+          </Text>
+          <Button
+            title="更新资料"
+            secondary
+            onPress={() => {
+              setConflict(null);
+              setError('');
+            }}
+          />
+        </View>
+      ) : null}
       {retryVersion !== undefined ? (
         <Button title="重试上传头像" onPress={retryUpload} busy={busy} />
       ) : null}
       <View style={styles.rowButtons}>
-        <Button title="取消" secondary onPress={onClose} />
+        <Button title="取消" secondary onPress={onClose} disabled={busy} />
         <Button title="保存资料" onPress={save} busy={busy} />
       </View>
       {confirmLogout ? (
@@ -334,5 +445,6 @@ const styles = StyleSheet.create({
   section: { gap: 8, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 8 },
   sectionTitle: { color: colors.text, fontSize: typography.body, fontWeight: '700' },
   muted: { color: colors.muted, fontSize: typography.small + 1 },
+  conflict: { gap: 8, padding: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.borderHigh },
   rowButtons: { flexDirection: 'row', gap: 8 },
 });

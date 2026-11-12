@@ -86,7 +86,9 @@ export function HomeScreen({ navigation }: Props) {
             }
             name={name}
             detail={detail}
-            onAvatarPress={() => open('profile')}
+            onAvatarPress={() =>
+              profile ? open('profile') : showToast('个人资料尚未读取，请稍后重试')
+            }
             avatarRef={avatarRef}
           />
           <Segmented
@@ -140,6 +142,10 @@ export function HomeScreen({ navigation }: Props) {
           onClose={close}
           account={account}
           onChangePassword={() => {
+            if (!account) {
+              showToast('账号尚未读取，请稍后重试');
+              return;
+            }
             close();
             navigation.navigate('ChangePassword', { account });
           }}

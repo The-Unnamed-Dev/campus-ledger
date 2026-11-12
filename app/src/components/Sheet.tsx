@@ -20,12 +20,14 @@ export function Sheet({
   visible,
   title,
   onClose,
+  closable = true,
   returnFocus,
   children,
 }: PropsWithChildren<{
   visible: boolean;
   title: string;
   onClose: () => void;
+  closable?: boolean;
   returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
 }>) {
   useEffect(
@@ -46,14 +48,16 @@ export function Sheet({
       transparent
       animationType="fade"
       statusBarTranslucent
-      onRequestClose={onClose}
+      onRequestClose={closable ? onClose : () => {}}
     >
       <View style={styles.scrim}>
         <Pressable
           style={styles.backdrop}
           accessibilityRole="button"
           accessibilityLabel="关闭弹层" accessibilityHint="关闭当前弹层"
-          onPress={onClose}
+          accessibilityState={{ disabled: !closable }}
+          disabled={!closable}
+          onPress={closable ? onClose : undefined}
         />
         <LinearGradient
           colors={[colors.surfaceHigh, colors.background]}
