@@ -107,4 +107,4 @@
 
 实现须覆盖：未分类与已分类混合、仅收入或仅支出、同名分类不合并、方向切换后分子分母同向、空周期、金额相同时的排序与未分类位置、极大合计（超过安全整数）、分类改名后新查询、账目编辑与删除后重查、本人与他人隔离、聚合期间数据库失败返回 503 且恢复后可重查、分类行之和与 `total` 一致性校验。
 
-用真实隔离 MySQL 与真实 HTTP 执行，运行 `preflight:server` 与 `preflight:db`。
+用真实隔离 MySQL 与真实 HTTP 执行，运行 `preflight:server` 与 `preflight:db:groups -- ledger`。本契约不改 schema 与迁移，按影响面选 `ledger` 组覆盖分类、账单查询与周期统计；只有触及 schema/迁移时才需要追加 `migration` 组。
