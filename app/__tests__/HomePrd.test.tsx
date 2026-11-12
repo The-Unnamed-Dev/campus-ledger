@@ -433,7 +433,53 @@ test('头像上传成功后发出 PUT 并关闭弹层', async () => {
   }
 });
 
-test('重新选图会撤销旧头像的重试入口', async () => {
+test('选到新图会撤销旧头像的重试入口', async () => {
+  const { view } = await setup();
+  const originalReader = globalThis.FileReader;
+  const originalFetch = globalThis.fetch;
+  const globals = globalThis as unknown as { FileReader: unknown };
+  globals.FileReader = class {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    result = 'data:image/jpeg;base64,AAAA';
+    readAsDataURL() {
+      this.onload?.();
+    }
+  };
+  globalThis.fetch = jest.fn(async () => ({
+    blob: async () => ({ size: 24 }),
+  })) as unknown as typeof fetch;
+  (launchImageLibrary as jest.Mock).mockReset();
+  (launchImageLibrary as jest.Mock).mockResolvedValue({ didCancel: true });
+  (launchImageLibrary as jest.Mock)
+    .mockResolvedValueOnce({
+      assets: [{ uri: 'file:///a.jpg', type: 'image/jpeg', fileSize: 24 }],
+    })
+    .mockResolvedValueOnce({
+      assets: [{ uri: 'file:///b.jpg', type: 'image/jpeg', fileSize: 24 }],
+    });
+  try {
+    await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+    await waitFor(() => expect(view.getByLabelText('昵称')).toBeTruthy());
+    await fireEvent.changeText(view.getByLabelText('昵称'), '小林');
+    await fireEvent.press(view.getByRole('button', { name: '上传头像' }));
+    await waitFor(() => expect(view.getByLabelText('我的头像')).toBeTruthy());
+    await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+    await waitFor(() =>
+      expect(view.getByText(/头像保存结果未知/)).toBeTruthy(),
+    );
+    expect(view.getByLabelText('重试上传头像')).toBeTruthy();
+    await fireEvent.press(view.getByRole('button', { name: '上传头像' }));
+    await waitFor(() =>
+      expect(view.queryByLabelText('重试上传头像')).toBeNull(),
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    globals.FileReader = originalReader;
+  }
+});
+
+test('取消选图保留头像结果未知状态与原键重试入口', async () => {
   const { view } = await setup();
   const originalReader = globalThis.FileReader;
   const originalFetch = globalThis.fetch;
@@ -464,11 +510,12 @@ test('重新选图会撤销旧头像的重试入口', async () => {
     await waitFor(() =>
       expect(view.getByText(/头像保存结果未知/)).toBeTruthy(),
     );
-    expect(view.getByLabelText('重试上传头像')).toBeTruthy();
     await fireEvent.press(view.getByRole('button', { name: '上传头像' }));
     await waitFor(() =>
-      expect(view.queryByLabelText('重试上传头像')).toBeNull(),
+      expect(launchImageLibrary).toHaveBeenCalledTimes(2),
     );
+    expect(view.getByText(/头像保存结果未知/)).toBeTruthy();
+    expect(view.getByLabelText('重试上传头像')).toBeTruthy();
   } finally {
     globalThis.fetch = originalFetch;
     globals.FileReader = originalReader;

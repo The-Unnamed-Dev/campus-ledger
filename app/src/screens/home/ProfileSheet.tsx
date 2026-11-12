@@ -111,8 +111,6 @@ export function ProfileSheet({
     }
     choosingRef.current = true;
     setChoosing(true);
-    setRetryVersion(undefined);
-    setError('');
     try {
       await clearPickerImages().catch(() => undefined);
       const result = await launchImageLibrary({
@@ -155,10 +153,18 @@ export function ProfileSheet({
       setSelected({ blob, mime: asset.type!, id: requestId() });
       setPreview(dataUrl);
       setRetryVersion(undefined);
-      setError('');
+      setError(
+        retryVersion !== undefined
+          ? '已更换图片，原头像请求结果未知；请重新保存后按服务端状态核对'
+          : '',
+      );
     } catch (cause) {
       if (live.current) {
-        setError(cause instanceof Error ? cause.message : '图片无法读取，请更换图片');
+        const message =
+          cause instanceof Error ? cause.message : '图片无法读取，请更换图片';
+        setError(previous =>
+          retryVersion !== undefined && previous ? previous : message,
+        );
       }
     } finally {
       choosingRef.current = false;
@@ -476,7 +482,7 @@ export function ProfileSheet({
           title="保存资料"
           onPress={save}
           busy={busy}
-          disabled={conflict !== null}
+          disabled={conflict !== null || choosing}
         />
       </View>
       {confirmLogout ? (
