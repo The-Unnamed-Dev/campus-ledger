@@ -1,5 +1,5 @@
 import { ComponentProps, PropsWithChildren, ReactNode } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import campus from '../assets/campus.jpg';
 import xiaohe from '../assets/xiaohe.jpg';
@@ -185,13 +185,16 @@ export function Scene({
   onSettings: () => void;
   settingsRef?: ComponentProps<typeof Pressable>['ref'];
 }) {
+  const { width } = useWindowDimensions();
+  const source = Image.resolveAssetSource(campus);
+  const imageHeight = width * ((source?.height ?? 1024) / (source?.width ?? 768));
   return (
     <View style={styles.scene}>
       <Image
         accessibilityIgnoresInvertColors
         source={campus}
         resizeMode="cover"
-        style={styles.sceneImage}
+        style={[styles.sceneImage, { height: imageHeight }]}
         accessibilityHint="查看对应信息" accessibilityLabel="校园小路插画：小林走在去食堂的路上"
       />
       <View style={styles.ribbon}>
@@ -316,7 +319,9 @@ export function TabBar() {
         style={styles.diamondWrap}
       >
         <View style={styles.diamond}>
-          <Icon name="plus" size={26} color={colors.bubble} />
+          <View style={styles.diamondIcon}>
+            <Icon name="plus" size={26} color={colors.bubble} />
+          </View>
         </View>
       </Pressable>
       {tab('小禾', 'sprout')}
@@ -338,8 +343,8 @@ export function LogoutConfirm({
     <View style={styles.logoutBox}>
       <Text style={styles.logoutText}>确定退出登录吗？退出后需要重新登录。</Text>
       <View style={styles.rowButtons}>
-        <Button title="取消" secondary onPress={onCancel} disabled={disabled} />
-        <Button title="退出登录" danger onPress={onConfirm} disabled={disabled} />
+        <Button title="取消" secondary onPress={onCancel} disabled={disabled} grow />
+        <Button title="退出登录" danger onPress={onConfirm} disabled={disabled} grow />
       </View>
     </View>
   );
@@ -476,7 +481,7 @@ const styles = StyleSheet.create({
   dot: { width: 6, height: 6, backgroundColor: colors.primary, transform: [{ rotate: '45deg' }] },
   dayEmpty: { color: colors.textSecondary, fontSize: typography.caption },
   scene: { height: 318, marginHorizontal: -spacing.md, overflow: 'hidden', borderBottomWidth: 2, borderBottomColor: colors.border },
-  sceneImage: { width: '100%', height: '100%' },
+  sceneImage: { position: 'absolute', left: 0, bottom: 0, width: '100%' },
   ribbon: {
     position: 'absolute',
     left: 0,
@@ -586,6 +591,7 @@ const styles = StyleSheet.create({
   tabLabel: { color: colors.muted, fontSize: typography.small },
   tabLabelActive: { color: colors.primary, fontWeight: '700' },
   diamondWrap: { flex: 1, alignItems: 'center', minHeight: 50 },
+  diamondIcon: { transform: [{ rotate: '-45deg' }] },
   diamond: {
     width: 54,
     height: 54,

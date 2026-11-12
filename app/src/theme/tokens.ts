@@ -51,6 +51,7 @@ export const typography = {
   body: 16,
   form: 15,
   caption: 14,
+  label: 12.5,
   small: 12,
   chip: 11.5,
   stat: 26,

@@ -416,7 +416,7 @@ export function ProfileSheet({
         <Text accessibilityRole="header" style={styles.sectionTitle}>
           绑定手机
         </Text>
-        <Text style={styles.muted}>绑定状态 {EMPTY}</Text>
+        <Text style={styles.muted}>尚未绑定手机号</Text>
         <Field
           label="手机号"
           value={phone}
@@ -425,19 +425,23 @@ export function ProfileSheet({
           maxLength={11}
           placeholder="请输入手机号"
         />
-        <Field
-          label="验证码"
-          value={code}
-          onChangeText={setCode}
-          keyboardType="number-pad"
-          maxLength={6}
-          placeholder="6 位验证码"
-        />
-        <Button
-          title="获取验证码"
-          secondary
-          onPress={() => setNotice('手机号绑定暂未接入')}
-        />
+        <View style={styles.codeRow}>
+          <View style={styles.codeField}>
+            <Field
+              label="验证码"
+              value={code}
+              onChangeText={setCode}
+              keyboardType="number-pad"
+              maxLength={6}
+              placeholder="6 位验证码"
+            />
+          </View>
+          <Button
+            title="获取验证码"
+            secondary
+            onPress={() => setNotice('手机号绑定暂未接入')}
+          />
+        </View>
         <Button
           title="验证并绑定"
           secondary
@@ -477,12 +481,13 @@ export function ProfileSheet({
         />
       ) : null}
       <View style={styles.rowButtons}>
-        <Button title="取消" secondary onPress={onClose} disabled={busy} />
+        <Button title="取消" secondary onPress={onClose} disabled={busy} grow />
         <Button
           title="保存资料"
           onPress={save}
           busy={busy}
           disabled={conflict !== null || choosing}
+          grow
         />
       </View>
       {confirmLogout ? (
@@ -509,6 +514,8 @@ const styles = StyleSheet.create({
   section: { gap: 8, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 8 },
   sectionTitle: { color: colors.text, fontSize: typography.body, fontWeight: '700' },
   muted: { color: colors.muted, fontSize: typography.small + 1 },
+  codeRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
+  codeField: { flex: 1 },
   conflict: { gap: 8, padding: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.borderHigh },
-  rowButtons: { flexDirection: 'row', gap: 8 },
+  rowButtons: { flexDirection: 'row', gap: 10 },
 });

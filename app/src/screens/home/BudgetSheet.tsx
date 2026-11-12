@@ -42,10 +42,11 @@ export function BudgetSheet({
       </Text>
       <Feedback text={notice} />
       <View style={styles.rowButtons}>
-        <Button title="取消" secondary onPress={onClose} />
+        <Button title="取消" secondary onPress={onClose} grow />
         <Button
           title="保存"
           onPress={() => setNotice('预算设置暂未接入')}
+          grow
         />
       </View>
     </Sheet>
@@ -55,5 +56,5 @@ export function BudgetSheet({
 const styles = StyleSheet.create({
   range: { color: colors.muted, fontSize: typography.small + 1 },
   hint: { color: colors.muted, fontSize: typography.small },
-  rowButtons: { flexDirection: 'row', gap: 8 },
+  rowButtons: { flexDirection: 'row', gap: 10 },
 });

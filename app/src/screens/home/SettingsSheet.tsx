@@ -37,8 +37,8 @@ export function SettingsSheet({
         />
       ) : (
         <View style={styles.rowButtons}>
-          <Button title="关闭" secondary onPress={onClose} />
-          <Button title="退出登录" danger onPress={() => setConfirmLogout(true)} />
+          <Button title="关闭" secondary onPress={onClose} grow />
+          <Button title="退出登录" danger onPress={() => setConfirmLogout(true)} grow />
         </View>
       )}
     </Sheet>
@@ -47,5 +47,5 @@ export function SettingsSheet({
 
 const styles = StyleSheet.create({
   account: { color: colors.muted, fontSize: typography.small + 1 },
-  rowButtons: { flexDirection: 'row', gap: 8 },
+  rowButtons: { flexDirection: 'row', gap: 10 },
 });

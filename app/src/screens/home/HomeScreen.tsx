@@ -21,7 +21,11 @@ import {
 } from '../../components/HomeParts';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { colors, spacing } from '../../theme/tokens';
-import { HomeAvatar, useHomeProfile } from '../account/profileState';
+import {
+  clearAvatarCache,
+  HomeAvatar,
+  useHomeProfile,
+} from '../account/profileState';
 import { BudgetSheet } from './BudgetSheet';
 import { ProfileSheet } from './ProfileSheet';
 import { SettingsSheet } from './SettingsSheet';
@@ -45,6 +49,7 @@ export function HomeScreen({ navigation }: Props) {
       if (toastTimer.current) {
         clearTimeout(toastTimer.current);
       }
+      clearAvatarCache();
     },
     [],
   );

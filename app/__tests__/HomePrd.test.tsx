@@ -7,6 +7,7 @@ import { NativeModules, Text } from 'react-native';
 import { Sheet } from '../src/components/Sheet';
 import { SessionProvider } from '../src/auth/context';
 import { SessionManager } from '../src/auth/session';
+import { clearAvatarCache } from '../src/screens/account/profileState';
 import { RootNavigator } from '../src/navigation/RootNavigator';
 
 jest.mock('../src/auth/registrationMode', () => ({
@@ -126,6 +127,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  clearAvatarCache();
 });
 
 test('登录后进入首页，昵称未设置时用账号兜底且占位不显示假数据', async () => {

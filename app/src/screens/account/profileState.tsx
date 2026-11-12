@@ -68,6 +68,12 @@ export function isIdempotencyConflict(error: unknown) {
   );
 }
 
+const avatarCache = new Map<string, { url: string; data: string }>();
+
+export function clearAvatarCache() {
+  avatarCache.clear();
+}
+
 // 头像以禁止缓存的认证请求读入内存；无头像时用原型的默认头像。
 export function HomeAvatar({
   profile,
@@ -83,17 +89,29 @@ export function HomeAvatar({
   onRetry?: () => void;
 }) {
   const { manager } = useSession();
-  const [failed, setFailed] = useState(false);
-  const [uri, setUri] = useState<string>();
-  const [attempt, setAttempt] = useState(0);
   const path = profile.avatarUrl;
   const valid = path && /^\/users\/me\/avatar(?:\/[a-f0-9]{32})?$/.test(path);
+  const cached = path ? avatarCache.get(profile.userId) : undefined;
+  const [failed, setFailed] = useState(false);
+  const [uri, setUri] = useState<string | undefined>(
+    cached && cached.url === path ? cached.data : undefined,
+  );
+  const [attempt, setAttempt] = useState(0);
+  const [loading, setLoading] = useState(!!valid);
   useEffect(() => {
     setFailed(false);
-    setUri(undefined);
+    setLoading(!!valid);
     if (!valid) {
+      setUri(undefined);
       return;
     }
+    const hit = avatarCache.get(profile.userId);
+    if (hit && hit.url === path) {
+      setUri(hit.data);
+      setLoading(false);
+      return;
+    }
+    setUri(undefined);
     let live = true;
     const controller = new AbortController();
     const scope = manager.scope();
@@ -109,12 +127,15 @@ export function HomeAvatar({
           reader.readAsDataURL(blob);
         });
         if (live && scope.current()) {
+          avatarCache.set(profile.userId, { url: path!, data });
           setUri(data);
+          setLoading(false);
         }
       })
       .catch(() => {
         if (live) {
           setFailed(true);
+          setLoading(false);
         }
       });
     return () => {
@@ -122,7 +143,7 @@ export function HomeAvatar({
       controller.abort();
       scope.signal.removeEventListener('abort', abort);
     };
-  }, [manager, path, valid, revision, attempt]);
+  }, [manager, path, valid, revision, attempt, profile.userId]);
   const style = [ui.avatar, { width: size, height: size, borderRadius: radius.round, borderWidth: 0 }];
   return (
     <View>
@@ -134,6 +155,20 @@ export function HomeAvatar({
           source={{ uri: previewUri || uri }}
           style={style}
           onError={() => setFailed(true)}
+        />
+      ) : failed ? (
+        <Image
+          accessibilityIgnoresInvertColors
+          accessibilityLabel="默认头像"
+          accessibilityHint="当前账户的默认头像"
+          source={lin}
+          style={style}
+        />
+      ) : loading ? (
+        <View
+          accessibilityLabel="头像加载中"
+          accessibilityHint="正在读取已保存的头像"
+          style={style}
         />
       ) : (
         <Image
