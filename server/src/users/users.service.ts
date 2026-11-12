@@ -59,24 +59,29 @@ export class UsersService {
       await this.sessions.authorizeWrite(tx, identity);
       const user = await tx.user.findUniqueOrThrow({ where: { id: identity.userId }, select: { account: true } });
       const profile = await tx.userProfile.findUnique({ where: { userId: identity.userId } });
-      return { userId: identity.userId, account: user.account, school: profile?.school ?? null,
+      return { userId: identity.userId, account: user.account, nickname: profile?.nickname ?? null, school: profile?.school ?? null,
         grade: profile?.grade ?? null, version: profile?.version ?? 0,
         avatarUrl: profile?.avatarId ? `/users/me/avatar/${profile.avatarId}` : null };
     });
   }
 
   async patch(identity: Identity, key: string, input: ProfilePatchDto) {
-    if (input.school === undefined && input.grade === undefined) throw profileInvalid();
+    const { version, school, grade, nickname } = input;
+    if (school === undefined && grade === undefined && nickname === undefined) throw profileInvalid();
     return this.transaction(async (tx) => {
       const profile = await this.profile(tx, identity);
-      const { row } = await this.claim(tx, identity, key, 'profile', [input.version,
-        input.school === undefined ? { omitted: true } : input.school,
-        input.grade === undefined ? { omitted: true } : input.grade]);
+      const semantic: unknown[] = [version,
+        school === undefined ? { omitted: true } : school, grade === undefined ? { omitted: true } : grade];
+      // Keep the original fingerprint for requests from clients that omit nickname.
+      if (nickname !== undefined) semantic.push(nickname);
+      const { row } = await this.claim(tx, identity, key, 'profile', semantic);
       if (row.state === 'succeeded') return receipt(row);
-      if (profile.version !== input.version || profile.version >= 2147483646) throw profileConflict();
+      if (profile.version !== version || profile.version >= 2147483646) throw profileConflict();
       await tx.userProfile.update({ where: { userId: identity.userId }, data: {
-        ...(input.school === undefined ? {} : { school: input.school }),
-        ...(input.grade === undefined ? {} : { grade: input.grade }), version: { increment: 1 },
+        ...(nickname === undefined ? {} : { nickname }),
+        ...(school === undefined ? {} : { school }),
+        ...(grade === undefined ? {} : { grade }),
+        version: { increment: 1 },
       } });
       const completed = await tx.profileRequest.update({ where: { id: row.id }, data: { state: 'succeeded', version: profile.version + 1 } });
       return receipt(completed);
