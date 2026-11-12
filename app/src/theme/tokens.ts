@@ -1,4 +1,4 @@
-// 来源：Demo v0.1（文档仓库 9521df7），quest.css。
+// 来源：Demo v0.3（文档仓库 2913fff）quest.css。界面照搬原型，色值只在此定义。
 export const colors = {
   background: '#252452',
   backgroundDeep: '#1C1B42',
@@ -14,20 +14,48 @@ export const colors = {
   primaryLow: '#B9840F',
   onPrimary: '#2B1F3D',
   paper: '#F4EFE1',
+  paperSecondary: '#E8E1CD',
   paperInk: '#2C2A52',
+  paperMuted: '#8A8573',
   success: '#6BD48D',
+  successFill: '#3FB36B',
+  successHigh: '#8FF0AB',
+  successEdge: '#3C9F63',
   warning: '#FFDC7D',
   danger: '#FF9A92',
+  dangerText: '#FF8F86',
   dangerFill: '#DC544C',
+  dangerLow: '#9C3029',
+  info: '#4B8FF0',
+  infoHigh: '#79BBFF',
+  infoLow: '#2F5FC4',
+  flameFill: '#FF9A3C',
+  flameEdge: '#FFCF6B',
   shadow: '#0A0828',
+  scrim: 'rgba(8, 7, 25, 0.6)',
+  barTrack: '#17163A',
+  barEdge: '#12112F',
+  tabBar: '#23214F',
+  tabBarDeep: '#1A1940',
+  bubble: '#FFFFFF',
+  bubbleEdge: '#D9D4FF',
+  bubbleInk: '#23214A',
+  focus: '#FFDC7D',
   transparent: 'transparent',
 } as const;
 
 export const typography = {
   title: 24,
+  headline: 20,
   heading: 18,
   body: 16,
+  form: 15,
   caption: 14,
+  label: 12.5,
+  small: 12,
+  chip: 11.5,
+  stat: 26,
+  big: 34,
 } as const;
 
 export const spacing = {
@@ -42,5 +70,6 @@ export const radius = {
   sm: 8,
   md: 12,
   lg: 16,
+  sheet: 24,
   round: 100,
 } as const;

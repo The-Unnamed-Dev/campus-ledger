@@ -98,9 +98,9 @@ test('密码可切换显示，未填写表单不发登录请求', async () => {
 test('注册页可切换联系方式并返回登录', async () => {
   const view = await render(<App />);
   await waitFor(() =>
-    expect(view.getByRole('button', { name: '创建新账号' })).toBeTruthy(),
+    expect(view.getByRole('button', { name: '注册新账号' })).toBeTruthy(),
   );
-  await fireEvent.press(view.getByRole('button', { name: '创建新账号' }));
+  await fireEvent.press(view.getByRole('button', { name: '注册新账号' }));
   await waitFor(() => expect(view.getByLabelText('确认密码')).toBeTruthy());
   await fireEvent.press(
     view.getByRole('button', { name: '验证方式：邮箱（切换为手机）' }),
@@ -111,17 +111,22 @@ test('注册页可切换联系方式并返回登录', async () => {
     expect(view.getByRole('button', { name: '登录' })).toBeTruthy(),
   );
 });
-test('找回密码入口可达，表单非法时提供字段反馈', async () => {
+test('找回密码按新版 PRD 展示验证码界面且占位不发请求', async () => {
+  const requests = jest.spyOn(globalThis, 'fetch');
   const view = await render(<App />);
   await waitFor(() =>
     expect(view.getByRole('button', { name: '忘记密码？' })).toBeTruthy(),
   );
   await fireEvent.press(view.getByRole('button', { name: '忘记密码？' }));
   await waitFor(() =>
-    expect(view.getByRole('button', { name: '申请重置链接' })).toBeTruthy(),
+    expect(view.getByRole('button', { name: '重置密码' })).toBeTruthy(),
   );
-  await fireEvent.press(view.getByRole('button', { name: '申请重置链接' }));
-  await waitFor(() => expect(view.getAllByRole('alert').length).toBe(2));
+  expect(view.getByLabelText('验证码')).toBeTruthy();
+  expect(view.getByLabelText('新密码')).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '重置密码' }));
+  await waitFor(() => expect(view.getByText('找回密码暂未接入')).toBeTruthy());
+  expect(requests).not.toHaveBeenCalled();
+  requests.mockRestore();
 });
 test('密钥失效显示恢复与本机退出入口，不显示业务页面', async () => {
   (Keychain.getGenericPassword as jest.Mock).mockRejectedValueOnce(
@@ -170,9 +175,9 @@ test.each(['issue', 'confirm'])(
     try {
       const view = await render(<App />);
       await waitFor(() =>
-        expect(view.getByRole('button', { name: '创建新账号' })).toBeTruthy(),
+        expect(view.getByRole('button', { name: '注册新账号' })).toBeTruthy(),
       );
-      await fireEvent.press(view.getByRole('button', { name: '创建新账号' }));
+      await fireEvent.press(view.getByRole('button', { name: '注册新账号' }));
       await waitFor(() => expect(view.getByLabelText('确认密码')).toBeTruthy());
       await fireEvent.changeText(view.getByLabelText('账号'), 'student');
       await fireEvent.changeText(view.getByLabelText('密码'), 'password123');

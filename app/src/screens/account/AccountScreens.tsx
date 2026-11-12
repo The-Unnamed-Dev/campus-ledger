@@ -26,6 +26,7 @@ import {
 interface Profile {
   userId: string;
   account: string;
+  nickname?: string | null;
   school: string | null;
   grade: string | null;
   version: number;
@@ -165,7 +166,7 @@ export function AccountScreen({ navigation }: Props<'Account'>) {
           <>
             <Avatar profile={profile} revision={revision} />
             <Text accessibilityRole="header" style={ui.heading}>
-              {profile.account}
+              {profile.nickname?.trim() || profile.account}
             </Text>
             <Text style={ui.caption}>学校：{profile.school || '待完善'}</Text>
             <Text style={ui.caption}>年级：{profile.grade || '待完善'}</Text>
