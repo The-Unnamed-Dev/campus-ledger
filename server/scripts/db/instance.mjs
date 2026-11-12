@@ -47,7 +47,7 @@ function parseExternalUrl(raw) {
   return { hostname, port, username, password };
 }
 
-export async function startInstance() {
+export async function startInstance({ controlSocketTimeoutMs = 30000 } = {}) {
   const owner = token();
   // 三种来源互斥，优先级从「不碰本机 Docker」开始：外部实例 > 原生 mysqld > 本机 docker。
   const externalUrl = process.env.MIGRATION_MYSQL_URL;
@@ -67,7 +67,7 @@ export async function startInstance() {
   const password = `probe!@'${token()}`;
   const driver = async (pwd = adminPassword) => {
     const db = await mariadb.createConnection({ host: dbHost, port,
-      user: adminUser, password: pwd, connectTimeout: 1000, socketTimeout: 30000, allowPublicKeyRetrieval: true });
+      user: adminUser, password: pwd, connectTimeout: 1000, socketTimeout: controlSocketTimeoutMs, allowPublicKeyRetrieval: true });
     db.on('error', () => {}); // Queries still reject; idle shutdown errors must not become uncaught exceptions.
     return db;
   };

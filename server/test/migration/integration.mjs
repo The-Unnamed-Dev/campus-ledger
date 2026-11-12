@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, cp, mkdir, writeFile, rm, rmdir, readFile, symlink } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, cp, mkdir, writeFile, rm, rmdir, readFile, readdir, symlink } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve, join, dirname } from 'node:path';
 import net from 'node:net';
@@ -7,25 +8,7 @@ import { lookup } from 'node:dns/promises';
 import mariadb from 'mariadb';
 import { startInstance } from '../../scripts/db/instance.mjs';
 import { migrate, command, sanitize, lockKey, modelCovered } from '../../scripts/db/command.mjs';
-import { registrationChecks } from './registration.mjs';
-import { directRegistrationChecks } from './direct-registration.mjs';
-import { accountFailureChecks } from './account-failures.mjs';
-import { sessionChecks } from './session.mjs';
-import { passwordSecurityChecks } from './password-security.mjs';
-import { profileChecks } from './profile.mjs';
-import { profileRotationChecks } from './profile-rotation.mjs';
-import { profileMigrationChecks } from './profile-migration.mjs';
-import { categoryChecks, categoryMigrationChecks, categoryMutationMigrationChecks } from './categories.mjs';
-import { ledgerChecks, ledgerMigrationChecks } from './ledger.mjs';
-import { ledgerQueryChecks } from './ledger-query.mjs';
-import { ledgerMutationsChecks } from './ledger-mutations.mjs';
-import { budgetMigrationChecks } from './budget-migration.mjs';
-import { budgetChecks } from './budgets.mjs';
-import { budgetPoolChecks } from './budget-pool.mjs';
-import { importPreviewChecks } from './import-preview.mjs';
-import { importPreviewMigrationChecks } from './import-preview-migration.mjs';
-import { importReviewChecks } from './import-review.mjs';
-import { importReviewMigrationChecks } from './import-review-migration.mjs';
+import { httpStages, migrationStages, selectSuites } from './suites.mjs';
 
 /**
  * 取「同一实例的另一个可达地址」，用于验证别名不能绕过影子库身份校验。
@@ -49,21 +32,7 @@ function encodedPathAlias(raw) {
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const base = resolve(root, 'test/migration');
-let instance, scratch;
-const passed = [];
-let active = '初始化';
-async function check(name, fn) {
-  active = name;
-  const start = Date.now();
-  await fn();
-  passed.push(name);
-  console.log(`PASS ${name} (${Date.now() - start}ms)`);
-}
-try {
-  // Never accept a database endpoint from the caller, even when DATABASE_URL is set.
-  instance = await startInstance();
-  console.log(`MySQL ${instance.version}, utf8mb4/InnoDB；本任务拥有的全新实例`);
-  scratch = await mkdtemp(join(base, '.work-'));
+async function migrationChecks({ instance, check }, scratch) {
   await cp(join(base, 'fixtures'), scratch, { recursive: true });
   const db = await instance.createDatabase();
   const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
@@ -189,7 +158,7 @@ try {
     assert.equal((await instance.query(unmanaged, 'SELECT value FROM unmanaged_probe'))[0].value, '不可自动覆盖的人工数据');
     assert.equal((await instance.query(unmanaged, "SHOW TABLES LIKE 'users'")).length, 0);
   });
-  await check('首批业务迁移与模型一致，带数据重复 deploy 保留历史', async () => {
+  await check('当前完整迁移链与模型一致，带数据重复 deploy 保留历史', async () => {
     const empty = await instance.createDatabase();
     const shadow = await instance.createDatabase();
     const businessEnv = { ...env, DATABASE_URL: instance.url(empty), SHADOW_DATABASE_URL: instance.url(shadow) };
@@ -203,9 +172,15 @@ try {
     assert.ok(expected.length > 0); assert.match(schema, /model User\s*\{/);
     for (const table of expected) assert.ok(tables.some((row) => Object.values(row)[0] === table));
     assert.equal((await modelCovered({ root, env: businessEnv, timeout: 60000 })).code, 0);
-    const before = JSON.stringify(await instance.query(empty, 'SELECT migration_name, checksum, finished_at FROM _prisma_migrations'));
+    const history = () => instance.query(empty,
+      'SELECT migration_name, checksum, finished_at, rolled_back_at FROM _prisma_migrations ORDER BY migration_name');
+    const migrations = (await readdir(resolve(root, 'prisma/migrations'), { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+    const before = await history();
+    assert.deepEqual(before.map((row) => row.migration_name), migrations);
+    assert.ok(before.every((row) => row.finished_at !== null && row.rolled_back_at === null));
     assert.equal((await migrate({ root, env: businessEnv })).code, 0);
-    assert.equal(JSON.stringify(await instance.query(empty, 'SELECT migration_name, checksum, finished_at FROM _prisma_migrations')), before);
+    assert.deepEqual(await history(), before);
     assert.equal((await instance.query(empty, 'SELECT value FROM existing_probe WHERE id=1'))[0].value, '已有人工中文数据');
     for (const table of expected) {
       const metadata = await instance.query(empty, 'SELECT TABLE_COLLATION AS collation FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?', [empty, table]);
@@ -323,48 +298,88 @@ try {
       console.log('PASS 真实 CLI 数据错误隐藏人工私密值；运行时 INSERT/UPDATE/DELETE 历史被拒绝，失败历史仍阻止部署');
     } finally { await runtime.end(); }
   });
-  await accountFailureChecks({ root, base, instance, check });
-  await categoryMigrationChecks({ root, base, instance, check });
-  await profileMigrationChecks({ root, base, instance, check });
-  await ledgerMigrationChecks({ root, base, instance, check });
-  await budgetMigrationChecks({ root, base, instance, check });
-  await importPreviewMigrationChecks({ root, base, instance, check });
-  await importReviewMigrationChecks({ root, base, instance, check });
-  await check('独立数据库检查入口编译真实注册服务，不依赖其他 CI job 产物', async () => {
-    const generate = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'), 'generate', '--config', 'prisma.config.ts'],
-      { cwd: root, env, timeout: 60000, secrets: [env.DATABASE_URL, instance.password, instance.user] });
-    assert.equal(generate.code, 0, 'Prisma 生成失败');
-    const build = await command(process.execPath, [resolve(root, 'node_modules/@nestjs/cli/bin/nest.js'), 'build'],
-      { cwd: root, env, timeout: 60000, secrets: [env.DATABASE_URL, instance.password, instance.user] });
-    assert.equal(build.code, 0, '服务编译失败');
-  });
-  await registrationChecks({ root, instance, check });
-  await directRegistrationChecks({ root, instance, check });
-  await sessionChecks({ root, instance, check });
-  await passwordSecurityChecks({ root, instance, check });
-  await profileChecks({ root, instance, check });
-  await profileRotationChecks({ root, instance, check });
-  await categoryChecks({ root, instance, check });
-  await categoryMutationMigrationChecks({ root, base, instance, check });
-  await ledgerChecks({ root, instance, check });
-  await ledgerQueryChecks({ root, instance, check });
-  await ledgerMutationsChecks({ root, instance, check });
-  await budgetChecks({ root, instance, check });
-  await budgetPoolChecks({ root, instance, check });
-  await importPreviewChecks({ root, instance, check });
-  await importReviewChecks({ root, instance, check });
-  console.log(`RESULT ${passed.length}/${passed.length} 迁移、注册、会话、分类、资料头像、记账与预算集成检查通过`);
-} catch (error) {
-  console.error(`FAIL ${active}；测试未通过（不输出原始驱动异常或凭据）`);
-  console.error(sanitize(error.message, [instance?.password, instance?.user]));
-  const frame = error.stack?.split('\n').find((line) => line.includes('integration.mjs:'));
-  if (frame) console.error(frame.trim());
-  process.exitCode = 1;
-} finally {
-  await instance?.dispose();
-  if (scratch) {
-    if (dirname(resolve(scratch)) !== base || !resolve(scratch).startsWith(join(base, '.work-'))) {
-      console.error('拒绝删除未知目录'); process.exitCode = 1;
-    } else { await rm(scratch, { recursive: true, force: true, maxRetries: 5 }); }
+}
+
+async function compileService() {
+  const options = { cwd: root, env: { ...process.env, NODE_ENV: 'test' }, timeout: 60000 };
+  const generate = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'), 'generate', '--config', 'prisma.config.ts'], options);
+  assert.equal(generate.code, 0, 'Prisma 生成失败');
+  const build = await command(process.execPath, [resolve(root, 'node_modules/@nestjs/cli/bin/nest.js'), 'build'], options);
+  assert.equal(build.code, 0, '服务编译失败');
+}
+
+async function removeScratch(scratch) {
+  if (dirname(resolve(scratch)) !== base || !resolve(scratch).startsWith(join(base, '.work-'))) {
+    throw new Error('拒绝删除未知目录');
   }
+  await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
+}
+
+async function runIntegration(selected) {
+  let instance, scratch;
+  let active = '初始化';
+  let passed = 0;
+  async function check(name, fn) {
+    active = name;
+    const start = Date.now();
+    await fn();
+    passed += 1;
+    console.log(`PASS ${name} (${Date.now() - start}ms)`);
+  }
+
+  try {
+    const started = Date.now();
+    // startInstance 只使用隔离测试实例，忽略应用的 DATABASE_URL。
+    // 管理连接在有独立超时的 Prisma 子进程运行时可能空闲，仍须在其退出后核对状态及清理。
+    instance = await startInstance({ controlSocketTimeoutMs: 180000 });
+    console.log(`[metric] mysql_ready_ms=${Date.now() - started}`);
+    console.log(`MySQL ${instance.version}, utf8mb4/InnoDB；使用隔离测试实例`);
+    const context = { root, base, instance, check };
+    if (selected.has('migration')) {
+      scratch = await mkdtemp(join(base, '.work-'));
+      await migrationChecks(context, scratch);
+    }
+
+    async function runStages(stages) {
+      for (const [, name, run] of stages) {
+        active = name;
+        await run(context);
+      }
+    }
+    await runStages(migrationStages.filter(([group]) => selected.has(group)));
+    const http = httpStages.filter(([group]) => selected.has(group));
+    if (http.length) {
+      await check('独立数据库检查入口编译真实服务，不依赖其他 CI job 产物', compileService);
+      await runStages(http);
+    }
+    assert.ok(passed > 0, '未执行任何集成检查');
+  } catch (error) {
+    console.error(`FAIL ${active}；测试未通过（不输出原始驱动异常或凭据）`);
+    console.error(sanitize(error.message, [instance?.password, instance?.user]));
+    const frame = error.stack?.split('\n').find((line) => line.includes('integration.mjs:'));
+    if (frame) console.error(frame.trim());
+    throw new Error('数据库集成检查失败', { cause: error });
+  } finally {
+    const started = Date.now();
+    try {
+      await instance?.dispose();
+    } finally {
+      if (scratch) await removeScratch(scratch);
+    }
+    console.log(`[metric] mysql_cleanup_ms=${Date.now() - started}`);
+  }
+  console.log(`RESULT ${passed}/${passed} 数据库集成检查通过`);
+}
+
+try {
+  const selected = selectSuites(process.argv.slice(2));
+  console.log(`数据库测试组：${[...selected].join(', ')}`);
+  if ([...selected].some((group) => group !== 'lifecycle')) await runIntegration(selected);
+  if (selected.has('lifecycle')) {
+    const result = spawnSync(process.execPath, ['--experimental-strip-types', '--test', join(base, 'external-lifecycle.test.mjs')], { stdio: 'inherit' });
+    if (result.status !== 0) throw new Error('外部实例生命周期检查失败');
+  }
+} catch (error) {
+  console.error(`FAIL ${error.message}`);
+  process.exitCode = 1;
 }

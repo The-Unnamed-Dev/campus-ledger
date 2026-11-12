@@ -1,4 +1,4 @@
-# 仓库级 CI。三个 job 各自只调用一条根 preflight 命令，
+# 仓库级 CI。每个 job 调用一条根 preflight 命令，
 # 检查逻辑全部留在 server/app 自己的 package.json 里，避免 CI 与本地形成两套定义。
 #
 # 平台前置：只需一个可用的 GitLab Runner（Docker executor），不依赖项目镜像仓库或 Docker socket。
@@ -6,13 +6,12 @@
 #   1. app:verify 复用通过整树校验的预装 JDK/SDK，或按锁文件校验原始归档并解包。
 #      默认 Node 镜像可冷安装，不依赖项目镜像仓库。预装镜像可用时，将
 #      ANDROID_BUILDER_IMAGE 配成 image@sha256:...。Gradle 发行包按 wrapper 的 SHA-256 校验。
-#   2. db:migration-verify 使用 GitLab services 提供 MySQL 8.4.11（别名 mysql），
+#   2. DB job 使用 GitLab services 提供 MySQL 8.4.11（别名 mysql），
 #      由 Runner 接入同一网络。不需要挂 /var/run/docker.sock，也不在 job 内再启动容器：
 #      容器内 `docker run -p 127.0.0.1` 的端口绑在宿主机回环上，job 容器从 127.0.0.1
 #      连不到，这条路必然失败。
 #
-# 这里没有 allow_failure、没有 `|| true`、没有跳过开关：任何一项检查失败，
-# 对应 job 与整条流水线都必须失败。
+# 适用检查失败时，对应 job 与整条流水线都必须失败。
 
 workflow:
   rules:
@@ -21,6 +20,7 @@ workflow:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_PIPELINE_SOURCE == 'web'
     - if: $CI_PIPELINE_SOURCE == 'schedule'
+    - if: '$CI_PIPELINE_SOURCE == "api" && $DB_PREFLIGHT_FULL == "1"'
 
 stages:
   - verify
@@ -124,7 +124,7 @@ app:verify:
 
 # ---------------------------------------------------------------- db
 
-db:migration-verify:
+.db:mysql:
   stage: verify
   image: $NODE_IMAGE
   timeout: 30 minutes
@@ -155,7 +155,7 @@ db:migration-verify:
     # 否则这些情况会以 "Access denied" / "ECONNREFUSED" 的形式出现在迁移测试里，误导排查方向。
     - |
       if [ -z "$MIGRATION_MYSQL_URL" ]; then
-        echo "MIGRATION_MYSQL_URL 为空：检查 db:migration-verify 的 variables"; exit 1
+        echo "MIGRATION_MYSQL_URL 为空：检查 DB job 的 variables"; exit 1
       fi
       case "$MIGRATION_MYSQL_URL" in
         *'${'*) echo "MIGRATION_MYSQL_URL 未被展开（含字面 \${）：平台没有按预期替换 CI_PIPELINE_ID/CI_JOB_ID"; exit 1 ;;
@@ -176,6 +176,9 @@ db:migration-verify:
         echo "service 别名 mysql 无法解析：Runner 没有把 services 接入 job 网络，或镜像 ${MYSQL_SERVICE_IMAGE:-未设置} 启动失败"; exit 1
       fi
       echo "service 别名 mysql 可解析"
+    - echo "[metric] db_prepare_start=$(date +%s)"
+    - npm --prefix server ci --cache "$CI_PROJECT_DIR/.npm-cache" --registry "$npm_config_registry"
+    - echo "[metric] db_prepare_end=$(date +%s)"
   cache:
     key:
       files:
@@ -183,6 +186,42 @@ db:migration-verify:
       prefix: npm-server-db
     paths:
       - .npm-cache/
+
+db:migration-verify:
+  extends: .db:mysql
+  rules:
+    # 全量包含基础迁移和清理检查。同一流水线只启动一个 DB job。
+    - if: &db_full_request '$CI_COMMIT_BRANCH && $DB_PREFLIGHT_FULL == "1" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "schedule")'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        # GitLab changes 只支持正向 glob。末尾的备选项匹配不以 .md 结尾的文件，
+        # 因此 server/AGENTS.md 和测试夹具的 README 也能走纯文档路径。
+        - '{server,ci,scripts,deploy}/**/{*[^dD],*[^mM][dD],*[^.][mM][dD],[dD],[mM][dD]}'
+        - .gitlab-ci.yml
+        - .gitlab/**/*.yml
+        - .gitlab/**/*.yaml
+        - .gitattributes
+        - .npmrc
+        - .nvmrc
+        - .node-version
+        - package*.json
+        - npm-shrinkwrap.json
+        - pnpm-lock.yaml
+        - pnpm-workspace.yaml
+        - yarn.lock
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "schedule"'
   script:
-    - npm --prefix server ci --cache "$CI_PROJECT_DIR/.npm-cache" --registry "$npm_config_registry"
+    - echo "[metric] db_preflight_start=$(date +%s)"
+    - npm run preflight:db:light
+    - echo "[metric] db_preflight_end=$(date +%s)"
+
+db:migration-full:
+  extends: .db:mysql
+  rules:
+    - if: *db_full_request
+  script:
+    - echo "[metric] db_preflight_start=$(date +%s)"
     - npm run preflight:db
+    - echo "[metric] db_preflight_end=$(date +%s)"
