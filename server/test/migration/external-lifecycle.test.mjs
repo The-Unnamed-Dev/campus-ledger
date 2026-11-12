@@ -102,7 +102,8 @@ after(async () => {
     const inspect = await command('docker', ['inspect', '--format', '{{index .Config.Labels "campus-ledger.test"}}', borrowed.container]);
     assert.equal(inspect.code, 0, '无法核对测试容器归属');
     assert.ok(inspect.output.includes(ownerTag.split('=')[1]), '容器归属标签不匹配，拒绝删除');
-    await command('docker', ['rm', '-f', '-v', borrowed.container]);
+    const removal = await command('docker', ['rm', '-f', '-v', borrowed.container]);
+    assert.equal(removal.code, 0, '外部实例回归所用容器清理失败');
   }
   if (saved.url === undefined) delete process.env.MIGRATION_MYSQL_URL;
   else process.env.MIGRATION_MYSQL_URL = saved.url;

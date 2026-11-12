@@ -132,7 +132,7 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实
 
 测试投递由 local/test 同进程驱动接收，默认禁用且 prod 拒绝测试模式；公开 API 与日志不提供取码。`preflight:db` 除原有迁移/恢复检查外，还执行真实 MySQL 的注册、并发、限流、投递/事务中断与数据保留验证。
 
-## 本地 preflight 与 CI（issue #17）
+## 本地 preflight 与 CI
 
 推送前跑仓库根的统一入口，它与 CI 调用同一组命令（`npm --prefix ...` 转发到各子项目已有脚本，不复制检查逻辑）：
 
@@ -140,10 +140,23 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实
 |---|---|---|
 | `npm run preflight:server` | server：`lint` + 全部单元测试（含迁移命令单测）+ `build`（内含 `tsc --noEmit`） | `server:verify` |
 | `npm run preflight:app` | 工具链回归测试 + app `lint` + Jest + `tsc --noEmit` + `test:config-build` + `test:api-http` + Android debug/release build（release 带 JS bundle） | `app:verify` |
-| `npm run preflight:db` | server：`test:migration`（对一台独占的 MySQL 8.4.11 跑真实迁移与恢复；实例来源见「前置」）+ `test:migration:lifecycle`（外部实例资源回收的正式回归，见下） | `db:migration-verify` |
-| `npm run preflight` | 以上三项全跑 | 全部 |
+| `npm run preflight:db:light` | 在隔离 MySQL 上验证完整迁移链、模型一致性、重复部署、代表性部分 DDL 失败恢复和外部实例清理 | `db:migration-verify` |
+| `npm run preflight:db:groups -- <组名> [更多组名]` | 在隔离 MySQL 上执行指定组 | 作者按影响面本地执行 |
+| `npm run preflight:db` | 全量迁移、业务回归和外部实例清理。需要旧版服务构建的兼容演练按业务 runbook 补齐 | `db:migration-full`（按需） |
+| `npm run preflight` | 后端、前端和全量 DB 检查 | 本地完整验证 |
 
-按 `AGENTS.md` 第 6 节选择范围：只改后端代码跑 `preflight:server`；只改前端跑 `preflight:app`；改构建脚本、依赖清单或 CI 配置则全跑。
+按 [AGENTS.md §6](AGENTS.md#6-推送前自检preflight) 选择范围。后端代码执行 `preflight:server`，前端代码执行 `preflight:app`，共享构建、依赖或 CI 变更执行两者。DB 影响按以下组别覆盖，发布候选使用全量入口：
+
+| 组名 | 检查范围 |
+|---|---|
+| `migration` | 基础迁移、完整迁移链和模型一致性、重复部署、代表性恢复 |
+| `accounts` | 注册、会话、密码、个人资料与相关迁移恢复 |
+| `ledger` | 分类、账目录入和编辑删除、账单查询、周期统计与相关迁移恢复 |
+| `budget` | 预算迁移、设置和进度、快照一致性和连接池故障 |
+| `import` | 导入预览、确认和相关迁移恢复 |
+| `lifecycle` | 外部实例资源清理 |
+
+例如，预算 SQL 变化执行 `npm run preflight:db:groups -- budget`。同时影响预算和导入可传 `budget import`。预算 schema 变化传 `migration budget`，并按 [预算 runbook](docs/runbooks/周月预算验证与恢复.md) 提供旧服务兼容证据。空选和未知组返回非零退出码。业务组选跑会自行生成 Prisma Client 和编译服务。
 
 ### 前置
 
@@ -151,7 +164,7 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实
 |---|---|
 | `preflight:server` | Node 22.23.4（根 `.nvmrc`）、`server` 依赖已按 lockfile 安装 |
 | `preflight:app` | 同上；工具链回归测试使用 Bash（也可在 Linux 容器中运行）；另需 `JAVA_HOME` 指向 JDK 17、`ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）指向含 platform 35、platform 37（目录名 `platforms/android-37.0`）、build-tools 37.0.0 与 36.0.0、NDK 27.1.12297006、CMake 3.22.1 及已接受许可文件的 SDK；Linux CI 按 `ci/android-toolchain.lock` 校验工具链归档或预装目录 |
-| `preflight:db` | 三选一：Docker 引擎（自动起一次性 MySQL 8.4.11，tag 与摘要锁定在 `server/scripts/db/mysql-image.json`）；`MIGRATION_MYSQL_URL` 指向一台已存在且同版本的 MySQL（CI 用 GitLab services 走这条）；`MIGRATION_MYSQLD` 指向原生 mysqld（见 `docs/runbooks/数据库迁移.md`） |
+| DB preflight | 三选一：Docker 引擎（自动起一次性 MySQL 8.4.11，tag 与摘要锁定在 `server/scripts/db/mysql-image.json`）；`MIGRATION_MYSQL_URL` 指向一台独占的同版本 MySQL（CI 用 GitLab services）；`MIGRATION_MYSQLD` 指向原生 mysqld（见 [数据库迁移手册](docs/runbooks/数据库迁移.md)）。本地运行生命周期组还需 Docker 或独占外部实例 |
 
 Android 那步走 `scripts/android-build.mjs`：先检查 `JAVA_HOME`、`ANDROID_HOME`、六个必要组件的关键文件和已接受许可，缺什么直接列出；Linux CI 在调用构建入口之前按锁文件校验工具链归档或预装目录。随后调用 `gradlew assembleDebug assembleRelease --no-daemon`（Windows 用 `gradlew.bat`，正确引用含空格的路径和参数），最后用 JDK 自带的 `jar tf` 检查 release APK 内确有 `assets/index.android.bundle`。`app/android/gradle.properties` 禁止 AGP 隐式补装 SDK，工具链不全、或 release 产物没带 bundle，都会**失败**，不会静默跳过。
 
@@ -171,7 +184,7 @@ platform 37 的包名要注意：Google 仓库里只有 `platforms;android-37.0`
 
 ### CI 侧的平台前置
 
-`.gitlab-ci.yml` 里三个 job 都没有 `allow_failure`、`|| true` 或跳过开关。
+纯前端或纯文档 MR 没有共享构建或 DB 影响时不启动 MySQL。服务端、DB 测试、共享构建或 CI 配置变更的 MR，以及普通 `main` 流水线，运行轻量 DB job。在 GitLab 的 **Run pipeline** 页面选择 `main` 并设置 `DB_PREFLIGHT_FULL=1`，可以运行全量 DB job。适用的迁移、环境或清理检查失败时，作业与流水线均失败。
 
 Android 工具链默认使用纯 Node 镜像。工具链缓存只包含 `.android-toolchain-cache/` 下的原始 ZIP 和 tar.gz，JDK/SDK 解压目录、生成的环境脚本和 Gradle wrapper 解压目录留在作业工作区。Gradle 发行 ZIP 与 JDK/SDK 归档使用同一组缓存，键由 `ci/android-toolchain.lock`、wrapper 配置、分支 slug 和 MR 编号构成。每次使用前都按预期摘要校验，缓存缺失或损坏时重新下载对应归档；失败时保留错误诊断。完整命中时只校验、解包，无须再次下载工具链。
 
@@ -179,9 +192,9 @@ Android 工具链默认使用纯 Node 镜像。工具链缓存只包含 `.androi
 
 维护工具链版本时，在锁文件中更新下载地址和归档摘要。用默认 Node 镜像从已验证的归档解包，再对 JDK 和 SDK 目录分别运行 `tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu -cf - -C "$dir" . | sha256sum` 更新整树摘要。锁文件变更会切换 CI 缓存键。需要对同一提交验证冷跑时可清理该作业的 Runner 缓存或使用没有该键的 Runner 执行槽位。本地冷跑前可清理工作区的 `.android-toolchain-cache/`。如果上游撤下某修订版，请用相同 SHA-256 的归档恢复缓存，或随 MR 更新固定修订版及摘要；作业超时保持 90 分钟。
 
-`db:migration-verify` 的 MySQL 也用不可变摘要：`.gitlab-ci.yml` 的 `MYSQL_SERVICE_IMAGE` 默认值与 `server/scripts/db/mysql-image.json` 是同一个 `image@sha256` 引用，job 的 `before_script` 会比对两者；换成内网 registry 时必须保留同一摘要，否则直接失败——只写 tag 时 `@@version` 只能证明版本号相同，证明不了镜像内容一致。
+两个 DB job 共用同一 MySQL 服务配置。`.gitlab-ci.yml` 的 `MYSQL_SERVICE_IMAGE` 默认值与 `server/scripts/db/mysql-image.json` 是同一个 `image@sha256` 引用，job 的 `before_script` 会比对两者。换成内网 registry 时必须保留同一摘要。
 
-`db:migration-verify` **不需要** Docker socket。MySQL 由 GitLab services 提供（别名 `mysql`），Runner 负责把它接入同一网络。若 Runner 访问不了 Docker Hub，把 CI/CD Variable `MYSQL_SERVICE_IMAGE` 改成保留同一摘要的内网镜像引用（如 `registry.example.com/library/mysql:8.4.11@sha256:<锁定摘要>`），不需要改代码。
+DB job 的 MySQL 由 GitLab services 提供（别名 `mysql`），Runner 负责把它接入同一网络。若 Runner 访问不了 Docker Hub，把 CI/CD Variable `MYSQL_SERVICE_IMAGE` 改成保留同一摘要的内网镜像引用（如 `registry.example.com/library/mysql:8.4.11@sha256:<锁定摘要>`）。
 
 该 job 的 `before_script` 先分辨失败层级：变量未展开、service 别名解析不到，都会直接报出原因，不会退化成迁移测试里的 `Access denied` 或 `ECONNREFUSED`。也不要在 job 内用 `docker run -p 127.0.0.1` 起实例——端口绑在宿主机回环上，job 容器从 `127.0.0.1` 连不到（已实测）。
 

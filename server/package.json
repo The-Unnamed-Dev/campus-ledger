@@ -29,9 +29,11 @@
     "db:migrate:status": "node --experimental-strip-types scripts/db/migrate.mjs status",
     "db:migrate:review": "node --experimental-strip-types scripts/db/migrate.mjs review",
     "db:local": "node --experimental-strip-types scripts/db/local.mjs",
-    "test:migration:unit": "node --experimental-strip-types --test test/migration/command.test.mjs test/dev-account.test.mjs",
+    "test:migration:unit": "node --experimental-strip-types --test test/migration/command.test.mjs test/migration/suites.test.mjs test/dev-account.test.mjs",
     "test:migration:lifecycle": "node --experimental-strip-types --test test/migration/external-lifecycle.test.mjs",
     "test:migration": "node --experimental-strip-types test/migration/integration.mjs",
+    "test:migration:light": "node --experimental-strip-types test/migration/integration.mjs --light",
+    "test:migration:groups": "node --experimental-strip-types test/migration/integration.mjs --groups",
     "verify:statement-timeouts": "node scripts/verify-statement-timeouts.mjs"
   },
   "dependencies": {

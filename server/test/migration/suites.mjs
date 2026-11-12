@@ -1,0 +1,40 @@
+const integrationGroups = ['migration', 'accounts', 'ledger', 'budget', 'import'];
+const groups = [...integrationGroups, 'lifecycle'];
+
+export function selectSuites(args) {
+  if (args.length === 0) return new Set(integrationGroups);
+  if (args.length === 1 && args[0] === '--light') return new Set(['migration', 'lifecycle']);
+  if (args[0] !== '--groups' || args.length < 2 || args.slice(1).some((group) => !groups.includes(group))) {
+    throw new Error(`请选择有效的数据库测试组（--groups <组名> [...]）：${groups.join(', ')}`);
+  }
+  return new Set(args.slice(1));
+}
+
+// 加载所选套件，并保持全量入口原有的迁移、编译、业务检查顺序。
+export const migrationStages = [
+  ['accounts', '注册迁移恢复', async (ctx) => (await import('./account-failures.mjs')).accountFailureChecks(ctx)],
+  ['ledger', '分类迁移恢复', async (ctx) => (await import('./categories.mjs')).categoryMigrationChecks(ctx)],
+  ['accounts', '资料迁移恢复', async (ctx) => (await import('./profile-migration.mjs')).profileMigrationChecks(ctx)],
+  ['ledger', '账目迁移恢复', async (ctx) => (await import('./ledger.mjs')).ledgerMigrationChecks(ctx)],
+  ['budget', '预算迁移恢复', async (ctx) => (await import('./budget-migration.mjs')).budgetMigrationChecks(ctx)],
+  ['import', '导入预览迁移恢复', async (ctx) => (await import('./import-preview-migration.mjs')).importPreviewMigrationChecks(ctx)],
+  ['import', '导入确认迁移恢复', async (ctx) => (await import('./import-review-migration.mjs')).importReviewMigrationChecks(ctx)],
+];
+
+export const httpStages = [
+  ['accounts', '注册', async (ctx) => (await import('./registration.mjs')).registrationChecks(ctx)],
+  ['accounts', '直接注册', async (ctx) => (await import('./direct-registration.mjs')).directRegistrationChecks(ctx)],
+  ['accounts', '会话', async (ctx) => (await import('./session.mjs')).sessionChecks(ctx)],
+  ['accounts', '密码安全', async (ctx) => (await import('./password-security.mjs')).passwordSecurityChecks(ctx)],
+  ['accounts', '个人资料', async (ctx) => (await import('./profile.mjs')).profileChecks(ctx)],
+  ['accounts', '资料密钥轮换', async (ctx) => (await import('./profile-rotation.mjs')).profileRotationChecks(ctx)],
+  ['ledger', '分类', async (ctx) => (await import('./categories.mjs')).categoryChecks(ctx)],
+  ['ledger', '分类写入迁移恢复', async (ctx) => (await import('./categories.mjs')).categoryMutationMigrationChecks(ctx)],
+  ['ledger', '账目写入', async (ctx) => (await import('./ledger.mjs')).ledgerChecks(ctx)],
+  ['ledger', '账单查询与周期统计', async (ctx) => (await import('./ledger-query.mjs')).ledgerQueryChecks(ctx)],
+  ['ledger', '账单编辑与删除', async (ctx) => (await import('./ledger-mutations.mjs')).ledgerMutationsChecks(ctx)],
+  ['budget', '预算', async (ctx) => (await import('./budgets.mjs')).budgetChecks(ctx)],
+  ['budget', '预算连接池', async (ctx) => (await import('./budget-pool.mjs')).budgetPoolChecks(ctx)],
+  ['import', '导入预览', async (ctx) => (await import('./import-preview.mjs')).importPreviewChecks(ctx)],
+  ['import', '导入确认', async (ctx) => (await import('./import-review.mjs')).importReviewChecks(ctx)],
+];
