@@ -89,10 +89,12 @@ export class ImportPreviewService {
   }
 
   private state(batch: { id: string; state: string; version: number; createdAt: Date; expiresAt: Date; summary: unknown }) {
-    // Confirmation stays unavailable until the confirmation API ships; review defaults never authorize writes.
+    // Availability is gated until every deletion instance supports import cleanup.
     return { id: batch.id, state: batch.state === 'preview_ready' && batch.expiresAt <= new Date() ? 'expired' : batch.state,
       version: batch.version, createdAt: batch.createdAt.toISOString(), expiresAt: batch.expiresAt.toISOString(),
-      duplicateDetection: reviewable(batch.summary) ? 'complete' : 'unavailable', confirmationAvailable: false };
+      duplicateDetection: reviewable(batch.summary) ? 'complete' : 'unavailable',
+      confirmationAvailable: process.env.IMPORT_CONFIRM_ENABLED === 'true' && batch.state === 'preview_ready'
+        && batch.expiresAt > new Date() && reviewable(batch.summary) };
   }
 
   /** Source digests, in-file/history duplicates and initial review counts for freshly parsed rows. */

@@ -19,6 +19,7 @@ export const migrationStages = [
   ['budget', '预算迁移恢复', async (ctx) => (await import('./budget-migration.mjs')).budgetMigrationChecks(ctx)],
   ['import', '导入预览迁移恢复', async (ctx) => (await import('./import-preview-migration.mjs')).importPreviewMigrationChecks(ctx)],
   ['import', '导入确认迁移恢复', async (ctx) => (await import('./import-review-migration.mjs')).importReviewMigrationChecks(ctx)],
+  ['import', '导入回执迁移恢复', async (ctx) => (await import('./import-confirm-migration.mjs')).importConfirmMigrationChecks(ctx)],
 ];
 
 export const httpStages = [
