@@ -2,6 +2,7 @@ import { Controller, Get, Param, Req } from '@nestjs/common';
 import { AuthProblem } from '../auth/auth-error.js';
 import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import { LedgerQueryService } from './ledger-query.service.js';
+import { parseCategoryShareQuery } from './category-share.js';
 import { ledgerEntryId, parseLedgerQuery } from './query-entry.dto.js';
 import { LedgerProblem } from './ledger-problem.js';
 import { parseStatisticsQuery } from './ledger-statistics.js';
@@ -51,5 +52,12 @@ export class LedgerStatisticsController {
     if (!request.identity) throw new AuthProblem('AUTHENTICATION_FAILED');
     rejectBody(request);
     return this.ledger.statistics(request.identity, parseStatisticsQuery(request.originalUrl));
+  }
+
+  @Get('categories')
+  categories(@Req() request: QueryRequest) {
+    if (!request.identity) throw new AuthProblem('AUTHENTICATION_FAILED');
+    rejectBody(request);
+    return this.ledger.categoryShare(request.identity, parseCategoryShareQuery(request.originalUrl));
   }
 }

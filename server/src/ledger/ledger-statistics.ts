@@ -30,9 +30,19 @@ export function parseStatisticsQuery(url: string, now = new Date()): StatisticsP
   if (period !== 'month' && period !== 'year') throw invalid();
   const granularity = period === 'month' ? 'day' : 'month';
   if (fields.has('granularity') && fields.get('granularity') !== granularity) throw invalid();
+  return resolveStatisticsPeriod(period, fields.get('year'), fields.get('month'), now);
+}
 
-  let year = fields.get('year');
-  let month = fields.get('month');
+/**
+ * Shared period resolution for the statistics entries (#74) and the category
+ * breakdown (#75): both must agree on the current period, the accepted year
+ * range and the inclusive last day, otherwise the two responses describe
+ * different windows under the same query string.
+ */
+export function resolveStatisticsPeriod(period: 'month' | 'year', yearValue: string | undefined,
+  monthValue: string | undefined, now = new Date()): StatisticsPeriod {
+  let year = yearValue;
+  let month = monthValue;
   if (period === 'year' && month !== undefined) throw invalid();
   if (year === undefined && month === undefined) {
     const today = businessDateAt(now);

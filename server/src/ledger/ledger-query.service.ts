@@ -4,6 +4,7 @@ import { SessionService, type Identity } from '../auth/session.service.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { LedgerEntryResult } from './ledger-store.js';
+import { presentCategoryShare, type CategoryShareQuery, type CategoryShareRow } from './category-share.js';
 import { presentStatistics, type StatisticsPeriod, type StatisticsRow } from './ledger-statistics.js';
 import { formatLedgerTotals, ledgerSumColumns, type LedgerMinorSums } from './ledger-totals.js';
 import { formatMinorAmount } from './money.js';
@@ -48,11 +49,16 @@ export class LedgerQueryService {
   constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService,
     @Inject(AUTH_CONFIG) private readonly config: AuthConfig) {}
 
-  private async read<T>(identity: Identity, work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  private async read<T>(identity: Identity, work: (tx: Prisma.TransactionClient) => Promise<T>,
+    mode: 'read' | 'write' = 'write'): Promise<T> {
     try {
       return await this.prisma.$transaction(async (tx) => {
-        // Recheck current user/session before the first consistent read, with the existing lock order.
-        await this.sessions.authorizeWrite(tx, identity);
+        // Recheck the current user/session before the first consistent read.
+        // Aggregates that can wait on the database use read-only authorization so a
+        // slow query never holds the account lock needed by auth, logout or writes
+        // (Spec 07 §6.2, Spec 08 §6.4). Everything else keeps the existing lock order.
+        if (mode === 'read') await this.sessions.authorizeRead(tx, identity);
+        else await this.sessions.authorizeWrite(tx, identity);
         return work(tx);
       }, { isolationLevel: 'RepeatableRead', maxWait: 1500, timeout: 5000 });
     } catch (error) {
@@ -85,6 +91,27 @@ export class LedgerQueryService {
         GROUP BY bucket`);
       return presentStatistics(period, rows);
     });
+  }
+
+  categoryShare(identity: Identity, query: CategoryShareQuery) {
+    return this.read(identity, async (tx) => {
+      // Group by category id, never by name. The join repeats user and direction so a
+      // category row can only match the owner's own category of the same direction.
+      const rows = await tx.$queryRaw<CategoryShareRow[]>(Prisma.sql`
+        SELECT /*+ MAX_EXECUTION_TIME(4000) */
+          CAST(e.category_id AS CHAR) AS categoryId, c.name AS name,
+          CAST(SUM(e.amount_minor) AS CHAR) AS amountMinor
+        FROM ledger_entries e
+        LEFT JOIN categories c
+          ON c.id = e.category_id AND c.user_id = e.user_id AND c.direction = e.direction
+        WHERE e.user_id = ${identity.userId}
+          AND e.direction = ${query.direction}
+          AND e.occurred_on >= ${query.start}
+          AND e.occurred_on <= ${query.endInclusive}
+        GROUP BY e.category_id, c.name
+        ORDER BY SUM(e.amount_minor) DESC, e.category_id ASC`);
+      return presentCategoryShare(query, rows);
+    }, 'read');
   }
 
   list(identity: Identity, query: LedgerQuery): Promise<LedgerPage> {
