@@ -10,7 +10,7 @@ try {
   if (process.argv.slice(2).some((arg) => arg !== '--check')) throw new Error('不支持的参数');
   instance = await startInstance();
   const db = await instance.createDatabase(), shadow = await instance.createDatabase();
-  const env = { NODE_ENV: 'development', DATABASE_URL: await instance.runtimeUrl(db),
+  const env = { NODE_ENV: 'development', DATABASE_URL: await instance.runtimeUrl(db, { databaseWide: true }),
     MIGRATION_DATABASE_URL: instance.url(db), SHADOW_DATABASE_URL: instance.url(shadow) };
   await writeFile(state, JSON.stringify(env, null, 2), { mode: 0o600, flag: 'wx' });
   wrote = true;

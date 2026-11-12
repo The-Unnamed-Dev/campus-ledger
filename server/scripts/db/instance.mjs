@@ -190,17 +190,24 @@ export async function startInstance({ controlSocketTimeoutMs = 30000 } = {}) {
     }
     const url = (db, suppliedPassword = password) => `mysql://${encodeURIComponent(user)}:${encodeURIComponent(suppliedPassword)}@${formatHost(dbHost)}:${port}/${db}`;
     return { version: meta.version, uuid: meta.uuid, port, user, password, createDatabase, url,
-      async runtimeUrl(db) {
+      async runtimeUrl(db, { databaseWide = false } = {}) {
         await assertOwner();
         if (!databases.has(db)) throw new Error('非本任务库');
         const runtimeUser = `r_${token().slice(0, 12)}`, runtimePassword = token();
         await connection.query(`CREATE USER ?@'%' IDENTIFIED BY ?`, [runtimeUser, runtimePassword]);
         createdUsers.add(runtimeUser);
-        const tables = await connection.query("SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE'", [db]);
-        for (const table of tables) {
-          if (table.name.toLowerCase() === '_prisma_migrations') continue;
-          const identifier = table.name.replaceAll('`', '``');
-          await connection.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON \`${db}\`.\`${identifier}\` TO ?@'%'`, [runtimeUser]);
+        if (databaseWide) {
+          // 本地联调在迁移之前调用本方法：此刻库里没有表可逐表授权，而该库由本任务独占，
+          // 因此按库授予同等 DML 权限，迁移新建的表自动覆盖。
+          // 测试路径保持逐表授权，否则库级权限会让按表 REVOKE 的故障注入失效。
+          await connection.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON \`${db}\`.* TO ?@'%'`, [runtimeUser]);
+        } else {
+          const tables = await connection.query("SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE'", [db]);
+          for (const table of tables) {
+            if (table.name.toLowerCase() === '_prisma_migrations') continue;
+            const identifier = table.name.replaceAll('`', '``');
+            await connection.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON \`${db}\`.\`${identifier}\` TO ?@'%'`, [runtimeUser]);
+          }
         }
         return `mysql://${runtimeUser}:${runtimePassword}@${formatHost(dbHost)}:${port}/${db}`;
       },
