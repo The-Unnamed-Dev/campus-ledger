@@ -328,16 +328,18 @@ export function TabBar() {
 export function LogoutConfirm({
   onCancel,
   onConfirm,
+  disabled = false,
 }: {
   onCancel: () => void;
   onConfirm: () => void;
+  disabled?: boolean;
 }) {
   return (
     <View style={styles.logoutBox}>
       <Text style={styles.logoutText}>确定退出登录吗？退出后需要重新登录。</Text>
       <View style={styles.rowButtons}>
-        <Button title="取消" secondary onPress={onCancel} />
-        <Button title="退出登录" danger onPress={onConfirm} />
+        <Button title="取消" secondary onPress={onCancel} disabled={disabled} />
+        <Button title="退出登录" danger onPress={onConfirm} disabled={disabled} />
       </View>
     </View>
   );

@@ -365,6 +365,7 @@ test('选图清理失败仍释放锁，保存资料不静默失效', async () =>
   await waitFor(() =>
     expect(NativeModules.PrivateImages.clearPicker).toHaveBeenCalled(),
   );
+  expect(launchImageLibrary).toHaveBeenCalled();
   await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
   await waitFor(() => expect(patchCalls(http)).toHaveLength(1));
 });
@@ -419,6 +420,7 @@ test('头像上传成功后发出 PUT 并关闭弹层', async () => {
     await waitFor(() => expect(view.getByLabelText('我的头像')).toBeTruthy());
     await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
     await waitFor(() => expect(view.getByText('个人资料已保存')).toBeTruthy());
+    expect(view.queryByText('账号：student')).toBeNull();
     const puts = (http.mock.calls as unknown as [string, RequestInit][]).filter(
       ([, init]) => init.method === 'PUT',
     );
@@ -426,6 +428,48 @@ test('头像上传成功后发出 PUT 并关闭弹层', async () => {
     expect((puts[0][1].headers as Headers).get('X-Profile-Version')).toBe('4');
   } finally {
     http.mockImplementation(defaultImpl);
+    globalThis.fetch = originalFetch;
+    globals.FileReader = originalReader;
+  }
+});
+
+test('重新选图会撤销旧头像的重试入口', async () => {
+  const { view } = await setup();
+  const originalReader = globalThis.FileReader;
+  const originalFetch = globalThis.fetch;
+  const globals = globalThis as unknown as { FileReader: unknown };
+  globals.FileReader = class {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    result = 'data:image/jpeg;base64,AAAA';
+    readAsDataURL() {
+      this.onload?.();
+    }
+  };
+  globalThis.fetch = jest.fn(async () => ({
+    blob: async () => ({ size: 24 }),
+  })) as unknown as typeof fetch;
+  (launchImageLibrary as jest.Mock).mockReset();
+  (launchImageLibrary as jest.Mock).mockResolvedValue({ didCancel: true });
+  (launchImageLibrary as jest.Mock).mockResolvedValueOnce({
+    assets: [{ uri: 'file:///a.jpg', type: 'image/jpeg', fileSize: 24 }],
+  });
+  try {
+    await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+    await waitFor(() => expect(view.getByLabelText('昵称')).toBeTruthy());
+    await fireEvent.changeText(view.getByLabelText('昵称'), '小林');
+    await fireEvent.press(view.getByRole('button', { name: '上传头像' }));
+    await waitFor(() => expect(view.getByLabelText('我的头像')).toBeTruthy());
+    await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+    await waitFor(() =>
+      expect(view.getByText(/头像保存结果未知/)).toBeTruthy(),
+    );
+    expect(view.getByLabelText('重试上传头像')).toBeTruthy();
+    await fireEvent.press(view.getByRole('button', { name: '上传头像' }));
+    await waitFor(() =>
+      expect(view.queryByLabelText('重试上传头像')).toBeNull(),
+    );
+  } finally {
     globalThis.fetch = originalFetch;
     globals.FileReader = originalReader;
   }

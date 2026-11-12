@@ -111,6 +111,7 @@ export function ProfileSheet({
     }
     choosingRef.current = true;
     setChoosing(true);
+    setRetryVersion(undefined);
     setError('');
     try {
       await clearPickerImages().catch(() => undefined);
@@ -257,13 +258,13 @@ export function ProfileSheet({
           if (!live.current || !scope.current()) {
             return;
           }
-          setRetryVersion(version);
           await load().catch(() => undefined);
-          setError(
-            isUnknownResult(cause)
-              ? '资料已保存，头像保存结果未知，请保持原图重试上传头像'
-              : '资料已保存，头像未保存，请重试上传头像',
-          );
+          if (isUnknownResult(cause)) {
+            setRetryVersion(version);
+            setError('资料已保存，头像保存结果未知，请保持原图重试上传头像');
+          } else {
+            setError('资料已保存，头像未保存，请更换图片后重新保存');
+          }
           return;
         }
         if (!live.current || !scope.current()) {
@@ -310,7 +311,7 @@ export function ProfileSheet({
   };
 
   const retryUpload = async () => {
-    if (!selected || retryVersion === undefined || busy) {
+    if (!selected || retryVersion === undefined || busy || choosingRef.current) {
       return;
     }
     setBusy(true);
@@ -344,6 +345,8 @@ export function ProfileSheet({
         } else {
           setError('资料版本已改变，重新读取失败，请关闭弹层后重试');
         }
+      } else if (isIdempotencyConflict(cause)) {
+        setError('原操作结果尚未确认，请保持原图与原请求身份重试');
       } else if (isUnknownResult(cause)) {
         setError('头像保存结果尚未确认，请保持原图与原请求身份重试');
       } else {
@@ -440,6 +443,9 @@ export function ProfileSheet({
       {conflict ? (
         <View style={styles.conflict}>
           <Text style={styles.muted}>
+            点击更新资料将以服务端内容替换当前编辑。
+          </Text>
+          <Text style={styles.muted}>
             服务端当前：{conflict.nickname || EMPTY} · {conflict.school || EMPTY} ·{' '}
             {conflict.grade || EMPTY}
           </Text>
@@ -457,16 +463,27 @@ export function ProfileSheet({
         </View>
       ) : null}
       {retryVersion !== undefined ? (
-        <Button title="重试上传头像" onPress={retryUpload} busy={busy} />
+        <Button
+          title="重试上传头像"
+          onPress={retryUpload}
+          busy={busy}
+          disabled={choosing}
+        />
       ) : null}
       <View style={styles.rowButtons}>
         <Button title="取消" secondary onPress={onClose} disabled={busy} />
-        <Button title="保存资料" onPress={save} busy={busy} />
+        <Button
+          title="保存资料"
+          onPress={save}
+          busy={busy}
+          disabled={conflict !== null}
+        />
       </View>
       {confirmLogout ? (
         <LogoutConfirm
           onCancel={() => setConfirmLogout(false)}
           onConfirm={onLogout}
+          disabled={busy}
         />
       ) : (
         <Button
