@@ -114,7 +114,7 @@ export function RegisterScreen(props: Props<'Register'>) {
   );
 }
 
-function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
+export function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
   const { manager } = useSession();
   const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');

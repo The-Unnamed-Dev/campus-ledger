@@ -1,0 +1,338 @@
+import { ComponentRef, RefObject, useEffect, useRef, useState } from 'react';
+import { Text, View, StyleSheet , Pressable } from 'react-native';
+import { launchImageLibrary } from 'react-native-image-picker';
+import { Button, Feedback, Field } from '../../components/AccountUI';
+import { Sheet } from '../../components/Sheet';
+import { EMPTY, LogoutConfirm } from '../../components/HomeParts';
+import { useSession } from '../../auth/context';
+import { FormOperation, requestId } from '../../auth/operations';
+import {
+  clearPickerImages,
+  clearPrivateImages,
+} from '../../auth/privateImages';
+import { errorMessage } from '../auth/useAction';
+import {
+  HomeAvatar,
+  HomeProfile,
+  isProfileConflict,
+} from '../account/profileState';
+import { colors, typography } from '../../theme/tokens';
+
+const MAX_IMAGE = 2097152;
+
+type Selected = { blob: Blob; mime: string; id: string };
+
+export function ProfileSheet({
+  visible,
+  onClose,
+  onSaved,
+  onLogout,
+  profile,
+  revision,
+  load,
+  returnFocus,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  onSaved: (message: string) => void;
+  onLogout: () => void;
+  profile: HomeProfile;
+  revision: number;
+  load: () => Promise<HomeProfile | undefined>;
+  returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
+}) {
+  const { manager } = useSession();
+  const [nickname, setNickname] = useState(profile.nickname ?? '');
+  const [school, setSchool] = useState(profile.school ?? '');
+  const [grade, setGrade] = useState(profile.grade ?? '');
+  const [phone, setPhone] = useState('');
+  const [code, setCode] = useState('');
+  const [selected, setSelected] = useState<Selected>();
+  const [preview, setPreview] = useState<string>();
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
+  const [retryVersion, setRetryVersion] = useState<number>();
+  const live = useRef(true);
+  const saveKey = useRef(new FormOperation()).current;
+  const uploadKey = useRef(new FormOperation()).current;
+
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+      clearPrivateImages().catch(() => manager.blockForImageCleanup());
+    };
+  }, [manager]);
+
+  const readAsDataUrl = (blob: Blob) =>
+    new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+
+  const chooseAvatar = async () => {
+    if (busy) {
+      return;
+    }
+    setError('');
+    await clearPickerImages();
+    try {
+      const result = await launchImageLibrary({
+        mediaType: 'photo',
+        selectionLimit: 1,
+        maxWidth: 1024,
+        maxHeight: 1024,
+        quality: 0.8,
+      });
+      if (result.didCancel || !live.current) {
+        return;
+      }
+      const asset = result.assets?.[0];
+      if (
+        result.errorCode ||
+        !asset?.uri ||
+        !['image/png', 'image/jpeg'].includes(asset.type ?? '') ||
+        !/^(?:file|content):\/\//.test(asset.uri)
+      ) {
+        throw new Error('无法读取图片，请选择 PNG 或 JPEG 图片');
+      }
+      if (
+        asset.fileSize !== undefined &&
+        (!Number.isFinite(asset.fileSize) ||
+          asset.fileSize <= 0 ||
+          asset.fileSize > MAX_IMAGE)
+      ) {
+        throw new Error('图片须小于 2 MiB，请选择较小的图片');
+      }
+      const response = await fetch(asset.uri);
+      const blob = await response.blob();
+      if (!blob.size || blob.size > MAX_IMAGE) {
+        throw new Error('图片须小于 2 MiB，请选择较小的图片');
+      }
+      if (!live.current) {
+        return;
+      }
+      setSelected({ blob, mime: asset.type!, id: requestId() });
+      setPreview(await readAsDataUrl(blob));
+      setRetryVersion(undefined);
+      setError('');
+    } catch (cause) {
+      if (live.current) {
+        setError(cause instanceof Error ? cause.message : '图片无法读取，请更换图片');
+      }
+    } finally {
+      await clearPickerImages();
+    }
+  };
+
+  const uploadAvatar = async (version: number, item: Selected) => {
+    const scope = manager.scope();
+    await scope.client.putImage('/users/me/avatar', item.blob, {
+      signal: scope.signal,
+      headers: {
+        'Content-Type': item.mime,
+        'Idempotency-Key': uploadKey.for({
+          version,
+          id: item.id,
+          mime: item.mime,
+        }),
+        'X-Profile-Version': String(version),
+      },
+    });
+  };
+
+  const save = async () => {
+    if (busy) {
+      return;
+    }
+    const nick = nickname.trim();
+    if (!nick) {
+      setError('请填写昵称');
+      return;
+    }
+    if (
+      Array.from(nick).length > 20 ||
+      /[\p{Cc}\p{Cs}]/u.test(nick) ||
+      Array.from(school).length > 100 ||
+      Array.from(grade).length > 32 ||
+      /[\p{Cc}\p{Cs}]/u.test(school + grade)
+    ) {
+      setError('昵称需为 1～20 个有效字符，学校最多 100 个，年级最多 32 个');
+      return;
+    }
+    setError('');
+    setNotice('');
+    setBusy(true);
+    const scope = manager.scope();
+    try {
+      const body = {
+        version: profile.version,
+        nickname: nick,
+        school: school.trim() || null,
+        grade: grade.trim() || null,
+      };
+      const saved = await scope.client.patch<{ saved: boolean; version: number }>(
+        '/users/me',
+        body,
+        {
+          signal: scope.signal,
+          headers: { 'Idempotency-Key': saveKey.for(body) },
+        },
+      );
+      if (!scope.current()) {
+        return;
+      }
+      const version =
+        typeof saved?.version === 'number' ? saved.version : profile.version + 1;
+      if (selected) {
+        try {
+          await uploadAvatar(version, selected);
+        } catch {
+          setRetryVersion(version);
+          await load().catch(() => undefined);
+          setError('资料已保存，头像未保存，请重试上传头像');
+          return;
+        }
+      }
+      await load();
+      onSaved('个人资料已保存');
+    } catch (cause) {
+      if (isProfileConflict(cause)) {
+        await load().catch(() => undefined);
+        setError('资料版本已改变，请重新读取后再保存');
+      } else {
+        setError(errorMessage(cause));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const retryUpload = async () => {
+    if (!selected || retryVersion === undefined || busy) {
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await uploadAvatar(retryVersion, selected);
+      await load();
+      onSaved('头像已保存');
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Sheet
+      visible={visible}
+      title="个人信息"
+      onClose={onClose}
+      returnFocus={returnFocus}
+    >
+      <Text style={styles.account}>账号：{profile.account}</Text>
+      <View style={styles.avatarRow}>
+        <HomeAvatar
+          profile={profile}
+          revision={revision}
+          previewUri={preview}
+          size={72}
+        />
+        <Button title="上传头像" secondary onPress={chooseAvatar} />
+      </View>
+      <Field
+        label="昵称"
+        value={nickname}
+        onChangeText={setNickname}
+        maxLength={20}
+        autoComplete="nickname"
+        editable={!busy}
+        placeholder="填写昵称"
+      />
+      <Field
+        label="学校"
+        value={school}
+        onChangeText={setSchool}
+        maxLength={100}
+        editable={!busy}
+        placeholder="填写学校"
+      />
+      <Field
+        label="年级"
+        value={grade}
+        onChangeText={setGrade}
+        maxLength={32}
+        editable={!busy}
+        placeholder="填写年级"
+      />
+      <View style={styles.section}>
+        <Text accessibilityRole="header" style={styles.sectionTitle}>
+          绑定手机
+        </Text>
+        <Text style={styles.muted}>绑定状态 {EMPTY}</Text>
+        <Field
+          label="手机号"
+          value={phone}
+          onChangeText={setPhone}
+          keyboardType="phone-pad"
+          maxLength={11}
+          placeholder="请输入手机号"
+        />
+        <Field
+          label="验证码"
+          value={code}
+          onChangeText={setCode}
+          keyboardType="number-pad"
+          maxLength={6}
+          placeholder="6 位验证码"
+        />
+        <Button
+          title="获取验证码"
+          secondary
+          onPress={() => setNotice('手机号绑定暂未接入')}
+        />
+        <Button
+          title="验证并绑定"
+          secondary
+          onPress={() => setNotice('手机号绑定暂未接入')}
+        />
+      </View>
+      <Feedback text={error} error />
+      <Feedback text={notice} />
+      {retryVersion !== undefined ? (
+        <Button title="重试上传头像" onPress={retryUpload} busy={busy} />
+      ) : null}
+      <View style={styles.rowButtons}>
+        <Button title="取消" secondary onPress={onClose} />
+        <Button title="保存资料" onPress={save} busy={busy} />
+      </View>
+      {confirmLogout ? (
+        <LogoutConfirm
+          onCancel={() => setConfirmLogout(false)}
+          onConfirm={onLogout}
+        />
+      ) : (
+        <Button
+          title="退出登录"
+          danger
+          onPress={() => setConfirmLogout(true)}
+        />
+      )}
+    </Sheet>
+  );
+}
+
+const styles = StyleSheet.create({
+  account: { color: colors.muted, fontSize: typography.small + 1 },
+  avatarRow: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+  section: { gap: 8, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 8 },
+  sectionTitle: { color: colors.text, fontSize: typography.body, fontWeight: '700' },
+  muted: { color: colors.muted, fontSize: typography.small + 1 },
+  rowButtons: { flexDirection: 'row', gap: 8 },
+});

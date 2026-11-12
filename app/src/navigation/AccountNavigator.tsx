@@ -8,19 +8,21 @@ import {
   ForgotScreen,
   LoginScreen,
   RegisterScreen,
-  ResetScreen,
-} from '../screens/auth/AuthScreens';
+} from '../screens/auth/PrdAuthScreens';
+import { ResetScreen } from '../screens/auth/AuthScreens';
 import {
   AccountScreen,
   ChangePasswordScreen,
   ProfileScreen,
 } from '../screens/account/AccountScreens';
+import { HomeScreen } from '../screens/home/HomeScreen';
 import { colors } from '../theme/tokens';
 
 export type RootStackParamList = {
-  Login: undefined;
+  Login: { account?: string; notice?: string } | undefined;
   Register: undefined;
   Forgot: undefined;
+  Home: undefined;
   Account: undefined;
   Profile: undefined;
   ChangePassword: { account: string };
@@ -110,16 +112,18 @@ export function RootNavigator() {
     <Stack.Navigator
       key={state.status === 'authenticated' ? state.userId : 'guest'}
       screenOptions={{
-        headerStyle: { backgroundColor: colors.backgroundDeep },
-        headerTintColor: colors.text,
-        headerTitle: '',
+        headerShown: false,
         contentStyle: { backgroundColor: colors.background },
         statusBarStyle: 'light',
-        headerBackButtonDisplayMode: 'minimal',
       }}
     >
       {state.status === 'authenticated' ? (
         <>
+          <Stack.Screen
+            name="Home"
+            component={HomeScreen}
+            options={{ title: '首页' }}
+          />
           <Stack.Screen
             name="Account"
             component={AccountScreen}
@@ -133,7 +137,12 @@ export function RootNavigator() {
           <Stack.Screen
             name="ChangePassword"
             component={ChangePasswordScreen}
-            options={{ title: '修改密码' }}
+            options={{
+              title: '修改密码',
+              headerShown: true,
+              headerStyle: { backgroundColor: colors.backgroundDeep },
+              headerTintColor: colors.text,
+            }}
           />
         </>
       ) : (

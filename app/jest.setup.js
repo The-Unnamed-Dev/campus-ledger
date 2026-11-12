@@ -88,3 +88,19 @@ require('react-native').NativeModules.PrivateImages = {
 jest
   .spyOn(require('react-native').Linking, 'getInitialURL')
   .mockResolvedValue(null);
+
+jest.mock('react-native-svg', () => {
+  const React = require('react');
+  const { View } = require('react-native');
+  const passthrough = props => React.createElement(View, props);
+  return {
+    __esModule: true,
+    default: passthrough,
+    Svg: passthrough,
+    Path: passthrough,
+    Circle: passthrough,
+    Rect: passthrough,
+    G: passthrough,
+    Defs: passthrough,
+  };
+});

@@ -56,7 +56,9 @@ async function setup(failed = false, avatarStatus?: number) {
   const view = await render(
     <SafeAreaProvider>
       <SessionProvider manager={manager}>
-        <NavigationContainer>
+        <NavigationContainer
+          initialState={{ index: 0, routes: [{ name: 'Account' }] }}
+        >
           <RootNavigator />
         </NavigationContainer>
       </SessionProvider>

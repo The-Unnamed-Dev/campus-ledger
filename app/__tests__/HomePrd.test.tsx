@@ -1,0 +1,250 @@
+import React from 'react';
+import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { NavigationContainer } from '@react-navigation/native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SessionProvider } from '../src/auth/context';
+import { SessionManager } from '../src/auth/session';
+import { RootNavigator } from '../src/navigation/RootNavigator';
+
+jest.mock('../src/auth/registrationMode', () => ({
+  directRegistrationEnabled: jest.fn(() => true),
+}));
+
+function reply(status: number, data: unknown) {
+  return {
+    status,
+    ok: status < 300,
+    json: async () => ({ data }),
+    text: async () =>
+      JSON.stringify({ error: { code: data, message: 'safe' } }),
+  };
+}
+
+type Profile = {
+  userId: string;
+  account: string;
+  nickname: string | null;
+  school: string | null;
+  grade: string | null;
+  version: number;
+  avatarUrl: string | null;
+};
+
+async function setup(guest = false) {
+  let vault = {
+    active: guest
+      ? undefined
+      : {
+          token: 'a'.repeat(43),
+          expiresAt: new Date(Date.now() + 86400000).toISOString(),
+        },
+    revocations: [],
+    changes: [],
+  };
+  let current: Profile = {
+    userId: 'person',
+    account: 'student',
+    nickname: null,
+    school: '同济大学',
+    grade: '大二',
+    version: 3,
+    avatarUrl: null,
+  };
+  const http = jest.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/auth/me')) {
+      return reply(200, { userId: 'person' });
+    }
+    if (url.endsWith('/auth/dev-registration')) {
+      return reply(201, { registered: true });
+    }
+    if (url.endsWith('/auth/login')) {
+      return reply(200, {
+        token: 'b'.repeat(43),
+        expiresAt: new Date(Date.now() + 86400000).toISOString(),
+      });
+    }
+    if (url.endsWith('/auth/logout')) {
+      return reply(200, {});
+    }
+    if (url.endsWith('/users/me')) {
+      if (init?.method === 'PATCH') {
+        const body = JSON.parse(init.body as string);
+        current = {
+          ...current,
+          nickname: body.nickname,
+          school: body.school,
+          grade: body.grade,
+          version: body.version + 1,
+        };
+        return reply(200, { saved: true, version: current.version });
+      }
+      return reply(200, current);
+    }
+    return reply(200, {});
+  });
+  const manager = new SessionManager(
+    'https://api.example.com',
+    {
+      read: async () => vault,
+      write: async value => {
+        vault = value as typeof vault;
+      },
+    },
+    http as unknown as typeof fetch,
+  );
+  const view = await render(
+    <SafeAreaProvider>
+      <SessionProvider manager={manager}>
+        <NavigationContainer>
+          <RootNavigator />
+        </NavigationContainer>
+      </SessionProvider>
+    </SafeAreaProvider>,
+  );
+  await waitFor(() =>
+    expect(
+      view.getByRole('button', {
+        name: guest ? '登录' : '编辑个人资料',
+      }),
+    ).toBeTruthy(),
+  );
+  return { view, http, manager, profile: () => current };
+}
+
+const patchCalls = (http: jest.Mock) =>
+  (http.mock.calls as unknown as [string, RequestInit][]).filter(
+    ([, init]) => init.method === 'PATCH',
+  );
+
+beforeAll(() => {
+  (globalThis as typeof globalThis & { RN$Bridgeless: boolean }).RN$Bridgeless =
+    true;
+});
+
+beforeEach(() => {
+  jest.clearAllMocks();
+});
+
+test('登录后进入首页，昵称未设置时用账号兜底且占位不显示假数据', async () => {
+  const { view } = await setup();
+  expect(view.getByText('student')).toBeTruthy();
+  expect(view.getByText('同济大学 · 大二')).toBeTruthy();
+  expect(view.getByRole('button', { name: '设置' })).toBeTruthy();
+  expect(view.getAllByText('—').length).toBeGreaterThan(0);
+  expect(view.queryByText(/¥/)).toBeNull();
+  const bills = view.getByRole('button', { name: '账单' });
+  expect(bills.props.accessibilityState.disabled).toBe(true);
+  expect(view.getByRole('button', { name: '记一笔' }).props.accessibilityState.disabled).toBe(true);
+  expect(view.queryByRole('button', { name: '编辑个人资料' })).toBeTruthy();
+});
+
+test('点头像打开个人信息弹层，取消丢弃未提交草稿', async () => {
+  const { view, http } = await setup();
+  await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+  await waitFor(() => expect(view.getByText('个人信息')).toBeTruthy());
+  expect(view.getByText('账号：student')).toBeTruthy();
+  expect(view.getByLabelText('昵称').props.value).toBe('');
+  expect(view.getByRole('button', { name: '验证并绑定' })).toBeTruthy();
+  await fireEvent.changeText(view.getByLabelText('昵称'), '草稿');
+  await fireEvent.press(view.getByRole('button', { name: '取消' }));
+  await waitFor(() => expect(view.queryByText('账号：student')).toBeNull());
+  await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+  await waitFor(() => expect(view.getByLabelText('昵称').props.value).toBe(''));
+  expect(patchCalls(http)).toHaveLength(0);
+});
+
+test('保存资料真实提交昵称并即时刷新首页', async () => {
+  const { view, http } = await setup();
+  await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+  await waitFor(() => expect(view.getByLabelText('昵称')).toBeTruthy());
+  await fireEvent.changeText(view.getByLabelText('昵称'), '青禾同学');
+  await fireEvent.changeText(view.getByLabelText('学校'), '同济');
+  await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(view.getByText('青禾同学')).toBeTruthy());
+  const [request] = patchCalls(http);
+  expect(JSON.parse(request[1].body as string)).toEqual({
+    version: 3,
+    nickname: '青禾同学',
+    school: '同济',
+    grade: '大二',
+  });
+  expect((request[1].headers as Headers).get('Idempotency-Key')).toMatch(
+    /^[a-f0-9]{48}$/,
+  );
+});
+
+test('空昵称提示填写且不发请求', async () => {
+  const { view, http } = await setup();
+  await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+  await waitFor(() => expect(view.getByLabelText('昵称')).toBeTruthy());
+  await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(view.getByText('请填写昵称')).toBeTruthy());
+  expect(patchCalls(http)).toHaveLength(0);
+});
+
+test('手机绑定占位不发请求，也不阻塞资料保存', async () => {
+  const { view, http } = await setup();
+  await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+  await waitFor(() => expect(view.getByRole('button', { name: '获取验证码' })).toBeTruthy());
+  const before = http.mock.calls.length;
+  await fireEvent.press(view.getByRole('button', { name: '获取验证码' }));
+  await fireEvent.press(view.getByRole('button', { name: '验证并绑定' }));
+  expect(view.getByText('手机号绑定暂未接入')).toBeTruthy();
+  expect(http.mock.calls).toHaveLength(before);
+  await fireEvent.changeText(view.getByLabelText('昵称'), '小林');
+  await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(patchCalls(http)).toHaveLength(1));
+});
+
+test('设置弹层退出需二次确认，取消保留页面，确认回到登录页', async () => {
+  const { view } = await setup();
+  await fireEvent.press(view.getByRole('button', { name: '设置' }));
+  await waitFor(() => expect(view.getByText('设置')).toBeTruthy());
+  await fireEvent.press(view.getByRole('button', { name: '退出登录' }));
+  await waitFor(() =>
+    expect(view.getByText('确定退出登录吗？退出后需要重新登录。')).toBeTruthy(),
+  );
+  await fireEvent.press(view.getByRole('button', { name: '取消' }));
+  await waitFor(() => expect(view.getByRole('button', { name: '修改密码' })).toBeTruthy());
+  await fireEvent.press(view.getByRole('button', { name: '退出登录' }));
+  await waitFor(() =>
+    expect(view.getByText('确定退出登录吗？退出后需要重新登录。')).toBeTruthy(),
+  );
+  await fireEvent.press(view.getByRole('button', { name: '退出登录' }));
+  await waitFor(() => expect(view.getByRole('button', { name: '登录' })).toBeTruthy());
+});
+
+test('预算设置弹层为占位，点击保存不请求也不假装成功', async () => {
+  const { view, http } = await setup();
+  await fireEvent.press(view.getByRole('button', { name: '设置预算' }));
+  await waitFor(() => expect(view.getByLabelText('预算金额（元）')).toBeTruthy());
+  const before = http.mock.calls.length;
+  await fireEvent.changeText(view.getByLabelText('预算金额（元）'), '200');
+  await fireEvent.press(view.getByRole('button', { name: '保存' }));
+  expect(view.getByText('预算设置暂未接入')).toBeTruthy();
+  expect(http.mock.calls).toHaveLength(before);
+});
+
+test('注册页联系方式与验证码留空仍能真实建号并回到登录页带入账号', async () => {
+  const { view, http } = await setup(true);
+  await fireEvent.press(view.getByRole('button', { name: '注册新账号' }));
+  await waitFor(() => expect(view.getByRole('button', { name: '验证并注册' })).toBeTruthy());
+  expect(view.getByLabelText('手机号')).toBeTruthy();
+  expect(view.getByLabelText('验证码')).toBeTruthy();
+  await fireEvent.changeText(view.getByLabelText('账号'), 'Student_7');
+  await fireEvent.changeText(view.getByLabelText('密码'), 'Z7!kP2');
+  await fireEvent.changeText(view.getByLabelText('确认密码'), 'Z7!kP2');
+  await fireEvent.press(view.getByRole('button', { name: '验证并注册' }));
+  await waitFor(() =>
+    expect(view.getByRole('button', { name: '登录' })).toBeTruthy(),
+  );
+  const request = (http.mock.calls as unknown as [string, RequestInit][]).find(
+    ([url]) => url.endsWith('/auth/dev-registration'),
+  );
+  expect(request).toBeTruthy();
+  expect(JSON.parse(request![1].body as string)).toEqual({
+    account: 'student_7',
+    password: 'Z7!kP2',
+  });
+  expect(view.getByLabelText('账号').props.value).toBe('student_7');
+});

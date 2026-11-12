@@ -66,12 +66,14 @@ export function Button({
   busy = false,
   disabled = false,
   secondary = false,
+  danger = false,
 }: {
   title: string;
   onPress: () => void;
   busy?: boolean;
   disabled?: boolean;
   secondary?: boolean;
+  danger?: boolean;
 }) {
   return (
     <Pressable
@@ -84,24 +86,37 @@ export function Button({
       style={({ pressed }) => [
         ui.buttonOuter,
         secondary && ui.secondaryOuter,
+        danger && ui.dangerOuter,
         (disabled || busy) && ui.disabled,
         pressed && ui.pressed,
       ]}
     >
       <LinearGradient
         colors={
-          secondary
-            ? [colors.surfaceHigh, colors.surface]
-            : [colors.primaryHigh, colors.primary]
+          danger
+            ? [colors.danger, colors.dangerFill]
+            : secondary
+              ? [colors.surfaceHigh, colors.surface]
+              : [colors.primaryHigh, colors.primary]
         }
-        style={[ui.button, secondary && ui.secondary]}
+        style={[
+          ui.button,
+          secondary && ui.secondary,
+          danger && ui.danger,
+        ]}
       >
         {busy ? (
           <ActivityIndicator
-            color={secondary ? colors.text : colors.onPrimary}
+            color={danger ? colors.bubble : secondary ? colors.text : colors.onPrimary}
           />
         ) : null}
-        <Text style={[ui.buttonText, secondary && ui.secondaryText]}>
+        <Text
+          style={[
+            ui.buttonText,
+            secondary && ui.secondaryText,
+            danger && ui.dangerText,
+          ]}
+        >
           {title}
         </Text>
       </LinearGradient>
@@ -247,6 +262,9 @@ export const ui = StyleSheet.create({
   secondary: { borderColor: colors.borderHigh },
   secondaryOuter: { borderColor: colors.borderHigh },
   secondaryText: { color: colors.text },
+  danger: { borderColor: colors.dangerLow },
+  dangerOuter: { borderColor: colors.dangerLow },
+  dangerText: { color: colors.bubble },
   pressed: { transform: [{ translateY: 2 }] },
   disabled: { opacity: 0.5 },
   field: { gap: spacing.sm },
