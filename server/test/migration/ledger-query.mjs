@@ -7,6 +7,7 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { migrate } from '../../scripts/db/command.mjs';
 import { statisticsChecks } from './statistics.mjs';
+import { categoryShareChecks } from './category-share.mjs';
 
 const id = () => randomBytes(16).toString('hex');
 const key = () => randomBytes(24).toString('base64url');
@@ -205,6 +206,7 @@ export async function ledgerQueryChecks({ root, instance, check, record = () => 
     });
     await statisticsChecks({ app, prisma, instance, database, tokens, users, entries, check,
       socketTimeoutMs: app.get(APP_CONFIG).db.socketTimeoutMs });
+    await categoryShareChecks({ app, prisma, instance, database, users, password, check });
     await check('账单查询：真实会话撤销后无法查询原账单', async () => {
       await request(app.getHttpServer()).post('/auth/logout').set('Authorization', `Bearer ${tokens[0]}`).expect(200);
       await http(`?${range}`).expect(401); await http(`/${entries[0].id}`).expect(401);
