@@ -24,15 +24,22 @@ const MAX_IMAGE = 2097152;
 
 type Selected = { blob: Blob; mime: string; id: string };
 
-function isUnknownResult(cause: unknown) {
+function isExplicitRejection(cause: unknown) {
   return (
     cause instanceof ApiError &&
-    (cause.status === 503 ||
-      ['NETWORK_ERROR', 'TIMEOUT', 'SERVICE_UNAVAILABLE'].includes(cause.code))
+    cause.code !== 'ABORTED' &&
+    (cause.status === 400 || cause.code === 'AUTHENTICATION_FAILED')
   );
 }
 
+function isUnknownResult(cause: unknown) {
+  return cause instanceof ApiError && !isExplicitRejection(cause);
+}
+
 function saveFailure(cause: unknown) {
+  if (cause instanceof ApiError && cause.code === 'AUTHENTICATION_FAILED') {
+    return '登录状态已失效，请重新登录';
+  }
   return isUnknownResult(cause)
     ? '保存结果尚未确认，请保持表单内容与原请求身份重试'
     : errorMessage(cause);
@@ -74,6 +81,7 @@ export function ProfileSheet({
   const [conflict, setConflict] = useState<HomeProfile | null>(null);
   const live = useRef(true);
   const chosen = useRef(false);
+  const choosingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const saveKey = useRef(new FormOperation()).current;
   const uploadKey = useRef(new FormOperation()).current;
@@ -98,13 +106,14 @@ export function ProfileSheet({
     });
 
   const chooseAvatar = async () => {
-    if (busy || choosing) {
+    if (busy || choosingRef.current) {
       return;
     }
+    choosingRef.current = true;
     setChoosing(true);
     setError('');
-    await clearPickerImages();
     try {
+      await clearPickerImages().catch(() => undefined);
       const result = await launchImageLibrary({
         mediaType: 'photo',
         selectionLimit: 1,
@@ -151,10 +160,11 @@ export function ProfileSheet({
         setError(cause instanceof Error ? cause.message : '图片无法读取，请更换图片');
       }
     } finally {
+      choosingRef.current = false;
       if (live.current) {
         setChoosing(false);
       }
-      await clearPickerImages();
+      await clearPickerImages().catch(() => undefined);
     }
   };
 
@@ -181,12 +191,12 @@ export function ProfileSheet({
       },
     );
     if (result?.saved !== true) {
-      throw new Error('头像保存结果尚未确认，请重试上传头像');
+      throw new ApiError('UNKNOWN_RESULT', '头像保存结果尚未确认', 200);
     }
   };
 
   const save = async () => {
-    if (busy || choosing) {
+    if (busy || choosingRef.current) {
       return;
     }
     const nick = nickname.trim();
@@ -210,12 +220,14 @@ export function ProfileSheet({
     setNotice('');
     setConflict(null);
     setBusy(true);
-    const scope = manager.scope();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    const onSessionAbort = () => controller.abort();
-    scope.signal.addEventListener('abort', onSessionAbort);
+    let scope: ReturnType<typeof manager.scope> | undefined;
+    let onSessionAbort: (() => void) | undefined;
     try {
+      scope = manager.scope();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      onSessionAbort = () => controller.abort();
+      scope.signal.addEventListener('abort', onSessionAbort);
       const body = {
         version: profile.version,
         nickname: nick,
@@ -249,7 +261,7 @@ export function ProfileSheet({
           await load().catch(() => undefined);
           setError(
             isUnknownResult(cause)
-              ? '资料已保存，头像保存结果未知，请重试上传头像'
+              ? '资料已保存，头像保存结果未知，请保持原图重试上传头像'
               : '资料已保存，头像未保存，请重试上传头像',
           );
           return;
@@ -272,16 +284,24 @@ export function ProfileSheet({
         if (!live.current) {
           return;
         }
-        setConflict(latest ?? null);
+        if (!latest) {
+          setError('资料版本已改变，重新读取失败，请关闭弹层后重试');
+          return;
+        }
+        setConflict(latest);
         saveKey.clear();
         setError('资料版本已改变，请确认服务端最新内容后再保存');
       } else if (isIdempotencyConflict(cause)) {
         setError('原操作结果尚未确认，请保持表单内容与原请求身份重试');
+      } else if (!scope?.current() || isUnknownResult(cause)) {
+        setError('保存结果尚未确认，请保持表单内容与原请求身份重试');
       } else {
         setError(saveFailure(cause));
       }
     } finally {
-      scope.signal.removeEventListener('abort', onSessionAbort);
+      if (scope && onSessionAbort) {
+        scope.signal.removeEventListener('abort', onSessionAbort);
+      }
       abortRef.current = null;
       if (live.current) {
         setBusy(false);
@@ -295,12 +315,14 @@ export function ProfileSheet({
     }
     setBusy(true);
     setError('');
-    const scope = manager.scope();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    const onSessionAbort = () => controller.abort();
-    scope.signal.addEventListener('abort', onSessionAbort);
+    let scope: ReturnType<typeof manager.scope> | undefined;
+    let onSessionAbort: (() => void) | undefined;
     try {
+      scope = manager.scope();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      onSessionAbort = () => controller.abort();
+      scope.signal.addEventListener('abort', onSessionAbort);
       await uploadAvatar(retryVersion, selected, controller.signal);
       if (!live.current || !scope.current()) {
         return;
@@ -311,11 +333,26 @@ export function ProfileSheet({
       }
       onSaved('头像已保存');
     } catch (cause) {
-      if (live.current) {
+      if (!live.current) {
+        return;
+      }
+      if (isProfileVersionConflict(cause)) {
+        const latest = await load().catch(() => undefined);
+        if (live.current && latest) {
+          setRetryVersion(latest.version);
+          setError('资料版本已改变，请确认服务端最新内容后重试上传头像');
+        } else {
+          setError('资料版本已改变，重新读取失败，请关闭弹层后重试');
+        }
+      } else if (isUnknownResult(cause)) {
+        setError('头像保存结果尚未确认，请保持原图与原请求身份重试');
+      } else {
         setError(saveFailure(cause));
       }
     } finally {
-      scope.signal.removeEventListener('abort', onSessionAbort);
+      if (scope && onSessionAbort) {
+        scope.signal.removeEventListener('abort', onSessionAbort);
+      }
       abortRef.current = null;
       if (live.current) {
         setBusy(false);
@@ -410,6 +447,9 @@ export function ProfileSheet({
             title="更新资料"
             secondary
             onPress={() => {
+              setNickname(conflict.nickname ?? '');
+              setSchool(conflict.school ?? '');
+              setGrade(conflict.grade ?? '');
               setConflict(null);
               setError('');
             }}
@@ -432,6 +472,7 @@ export function ProfileSheet({
         <Button
           title="退出登录"
           danger
+          disabled={busy}
           onPress={() => setConfirmLogout(true)}
         />
       )}

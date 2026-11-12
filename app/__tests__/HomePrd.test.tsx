@@ -3,6 +3,8 @@ import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { launchImageLibrary } from 'react-native-image-picker';
+import { NativeModules, Text } from 'react-native';
+import { Sheet } from '../src/components/Sheet';
 import { SessionProvider } from '../src/auth/context';
 import { SessionManager } from '../src/auth/session';
 import { RootNavigator } from '../src/navigation/RootNavigator';
@@ -261,6 +263,8 @@ test('资料版本冲突保留草稿，确认服务端内容后用新请求身�
   expect(view.getByLabelText('昵称').props.value).toBe('我的草稿');
   expect(view.getByRole('button', { name: '更新资料' })).toBeTruthy();
   await fireEvent.press(view.getByRole('button', { name: '更新资料' }));
+  expect(view.getByLabelText('昵称').props.value).toBe('');
+  await fireEvent.changeText(view.getByLabelText('昵称'), '我的草稿');
   await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
   await waitFor(() => expect(view.getByText('我的草稿')).toBeTruthy());
   const requests = patchCalls(http);
@@ -326,11 +330,102 @@ test('资料已保存但头像失败时分别反馈并保留重试入口', async
     await waitFor(() => expect(view.getByLabelText('我的头像')).toBeTruthy());
     await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
     await waitFor(() =>
-      expect(view.getByText(/资料已保存，头像未保存/)).toBeTruthy(),
+      expect(view.getByText(/资料已保存，头像保存结果未知/)).toBeTruthy(),
     );
     expect(view.getByRole('button', { name: '重试上传头像' })).toBeTruthy();
     expect(view.queryByText('个人资料已保存')).toBeNull();
   } finally {
+    globalThis.fetch = originalFetch;
+    globals.FileReader = originalReader;
+  }
+});
+
+test('弹层在保存中禁止遮罩关闭', async () => {
+  const onClose = jest.fn();
+  const view = await render(
+    <Sheet visible title="测试" onClose={onClose} closable={false}>
+      <Text>弹层内容</Text>
+    </Sheet>,
+  );
+  const backdrop = view.getByLabelText('关闭弹层');
+  expect(backdrop.props.accessibilityState.disabled).toBe(true);
+  await fireEvent.press(backdrop);
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+test('选图清理失败仍释放锁，保存资料不静默失效', async () => {
+  const { view, http } = await setup();
+  (NativeModules.PrivateImages.clearPicker as jest.Mock).mockRejectedValueOnce(
+    new Error('cleanup failed'),
+  );
+  await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+  await waitFor(() => expect(view.getByLabelText('昵称')).toBeTruthy());
+  await fireEvent.changeText(view.getByLabelText('昵称'), '小林');
+  await fireEvent.press(view.getByRole('button', { name: '上传头像' }));
+  await waitFor(() =>
+    expect(NativeModules.PrivateImages.clearPicker).toHaveBeenCalled(),
+  );
+  await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(patchCalls(http)).toHaveLength(1));
+});
+
+test('版本冲突后重新读取失败时保留原请求身份', async () => {
+  const { view, http } = await setup();
+  await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+  await waitFor(() => expect(view.getByLabelText('昵称')).toBeTruthy());
+  await fireEvent.changeText(view.getByLabelText('昵称'), '青禾同学');
+  http.mockImplementationOnce(async () => reply(409, 'HTTP_ERROR'));
+  http.mockImplementationOnce(async () => reply(503, 'SERVICE_UNAVAILABLE'));
+  await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(view.getByText(/重新读取失败/)).toBeTruthy());
+  await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(patchCalls(http)).toHaveLength(2));
+  const requests = patchCalls(http);
+  expect((requests[0][1].headers as Headers).get('Idempotency-Key')).toBe(
+    (requests[1][1].headers as Headers).get('Idempotency-Key'),
+  );
+});
+
+test('头像上传成功后发出 PUT 并关闭弹层', async () => {
+  const { view, http } = await setup();
+  const defaultImpl = http.getMockImplementation()!;
+  const originalReader = globalThis.FileReader;
+  const originalFetch = globalThis.fetch;
+  const globals = globalThis as unknown as { FileReader: unknown };
+  globals.FileReader = class {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    result = 'data:image/jpeg;base64,AAAA';
+    readAsDataURL() {
+      this.onload?.();
+    }
+  };
+  (launchImageLibrary as jest.Mock).mockResolvedValueOnce({
+    assets: [{ uri: 'file:///picked.jpg', type: 'image/jpeg', fileSize: 24 }],
+  });
+  globalThis.fetch = jest.fn(async () => ({
+    blob: async () => ({ size: 24 }),
+  })) as unknown as typeof fetch;
+  http.mockImplementation(async (url: string, init?: RequestInit) =>
+    init?.method === 'PUT'
+      ? reply(200, { saved: true, version: 4 })
+      : defaultImpl(url, init),
+  );
+  try {
+    await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+    await waitFor(() => expect(view.getByLabelText('昵称')).toBeTruthy());
+    await fireEvent.changeText(view.getByLabelText('昵称'), '小林');
+    await fireEvent.press(view.getByRole('button', { name: '上传头像' }));
+    await waitFor(() => expect(view.getByLabelText('我的头像')).toBeTruthy());
+    await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+    await waitFor(() => expect(view.getByText('个人资料已保存')).toBeTruthy());
+    const puts = (http.mock.calls as unknown as [string, RequestInit][]).filter(
+      ([, init]) => init.method === 'PUT',
+    );
+    expect(puts).toHaveLength(1);
+    expect((puts[0][1].headers as Headers).get('X-Profile-Version')).toBe('4');
+  } finally {
+    http.mockImplementation(defaultImpl);
     globalThis.fetch = originalFetch;
     globals.FileReader = originalReader;
   }
