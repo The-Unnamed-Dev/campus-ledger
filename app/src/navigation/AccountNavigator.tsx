@@ -17,6 +17,7 @@ import {
 } from '../screens/account/AccountScreens';
 import { HomeScreen } from '../screens/home/HomeScreen';
 import { ImportScreen } from '../screens/imports/ImportScreen';
+import { LedgerScreen } from '../screens/ledger/LedgerScreen';
 import { colors } from '../theme/tokens';
 
 export type RootStackParamList = {
@@ -25,6 +26,7 @@ export type RootStackParamList = {
   Forgot: undefined;
   Home: undefined;
   ImportBills: undefined;
+  Ledger: undefined;
   Account: undefined;
   Profile: undefined;
   ChangePassword: { account: string };
@@ -130,6 +132,11 @@ export function RootNavigator() {
             name="ImportBills"
             component={ImportScreen}
             options={{ title: '导入账单' }}
+          />
+          <Stack.Screen
+            name="Ledger"
+            component={LedgerScreen}
+            options={{ title: '账单' }}
           />
           <Stack.Screen
             name="Account"

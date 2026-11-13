@@ -47,6 +47,10 @@ export const colors = {
   transparent: 'transparent',
 } as const;
 
+// 字体回退开关：当前使用 Android 系统字体。以后要恢复 PRD 的 Fredoka，
+// 把下面改成 'Fredoka' 即可（字体资源已放在 android/app/src/main/assets/fonts）。
+export const font: string | undefined = undefined;
+
 export const typography = {
   title: 24,
   headline: 20,
