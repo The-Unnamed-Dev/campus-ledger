@@ -47,7 +47,7 @@ export async function registrationChecks({ root, instance, check }) {
   }
   async function reset(options) {
     await app?.close(); app = undefined; now = Date.now(); logs.length = 0;
-    for (const table of ['auth_requests', 'auth_challenges', 'users', 'auth_rate_events', 'auth_rate_buckets', 'auth_key_versions']) {
+    for (const table of ['auth_requests', 'auth_challenges', 'categories', 'users', 'auth_rate_events', 'auth_rate_buckets', 'auth_key_versions']) {
       await instance.query(database, `DELETE FROM ${table}`);
     }
     await open(options);
@@ -82,6 +82,7 @@ export async function registrationChecks({ root, instance, check }) {
       assert.equal(response.headers['cache-control'], 'no-store');
       const user = await prisma.user.findFirstOrThrow({ include: { contacts: true } });
       assert.equal(user.account, 'student_7'); assert.equal(user.role, 'user'); assert.equal(user.enabled, true);
+      assert.equal(await prisma.category.count({ where: { userId: user.id, isPreset: true } }), 10);
       assert.equal(user.contacts[0].contact, 'student+tag@example.com');
       assert.ok(user.passwordHash.startsWith('scrypt$1$131072$8$1$'));
       const challenge = await prisma.authChallenge.findUniqueOrThrow({ where: { id: input.challengeId } });

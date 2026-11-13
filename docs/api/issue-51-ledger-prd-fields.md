@@ -19,6 +19,8 @@
 
 无新增端点、无新增操作域。旧客户端忽略新增响应字段即可继续工作。
 
+错误码兼容：收入账目提交非空场景及修改或删除预置分类时，旧实现可能错误返回 `HTTP_ERROR`。修复后分别返回下文约定的 `INVALID_SCENE` 和 `CATEGORY_PRESET`；HTTP 状态、拒绝写入和幂等行为不变。前端联调时可在混合版本期间兼容旧版 `HTTP_ERROR`，并在升级后按具体错误码提示。
+
 ## 请求与响应
 
 `GET /ledger/entries?from=2026-11-01&to=2026-12-01&direction=expense&limit=2` 成功响应（`data` 包装、`Cache-Control: no-store`）：

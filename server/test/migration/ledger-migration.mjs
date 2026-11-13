@@ -63,7 +63,13 @@ export async function ledgerMigrationChecks({ root, base, instance, check }) {
           await mkdir(join(scratch, 'migrations', name));
           const file = join(scratch, 'migrations', name, 'migration.sql');
           await writeFile(file, statements.slice(0, boundary).join(';\n') + ';\nINVALID_LEDGER_DDL;\n' + statements.slice(boundary).join(';\n') + ';\n');
-          assert.notEqual((await run(db)).code, 0);
+          const interrupted = await run(db);
+          assert.notEqual(interrupted.code, 0, '故障注入迁移不应成功');
+          // A timeout or lock failure before Prisma starts is not the injected SQL error.
+          const expectedFailure = `迁移=${name}；Prisma=P3018；数据库错误码=1064`;
+          const diagnostic = interrupted.output.startsWith('迁移失败；') ? interrupted.output : '未取得 Prisma SQL 诊断';
+          assert.ok(interrupted.output.includes(expectedFailure),
+            `故障注入未到达预期 SQL 错误；退出码=${interrupted.code}；超时=${interrupted.timedOut}；${diagnostic}`);
           const failed = await instance.query(db, 'SELECT finished_at,rolled_back_at FROM _prisma_migrations WHERE migration_name=?', [name]);
           assert.equal(failed.length, 1); assert.equal(failed[0].finished_at, null); assert.equal(failed[0].rolled_back_at, null);
           assert.equal(await snapshotLedgerHistory(instance, db), before);
