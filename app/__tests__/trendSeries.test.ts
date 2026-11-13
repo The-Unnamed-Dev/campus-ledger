@@ -1,5 +1,6 @@
 import {
-  cumulativeCents, isEmptyPeriod, lastDayIndex, paceCents, paceDiffCents, parseCents,
+  axisTicks, cumulativeCents, dailyCents, isEmptyPeriod, labelMode, lastDayIndex, niceTicks,
+  paceCents, paceDiffCents, parseCents, topLabelIndices,
 } from '../src/screens/ledger/trendSeries';
 
 const point = (bucket: string, income: string, expense: string) => ({
@@ -86,5 +87,64 @@ describe('空周期判定', () => {
 
   it('金额不合契约时不判为空，交给错误提示', () => {
     expect(isEmptyPeriod({ income: 'x', expense: '0.00' })).toBe(false);
+  });
+});
+
+describe('每日序列', () => {
+  it('按方向取每日金额，不做累计', () => {
+    const points = [point('2026-11-01', '10.00', '5.00'), point('2026-11-02', '0.00', '2.50')];
+    expect(dailyCents(points, 'expense', 1)).toEqual([500, 250]);
+    expect(dailyCents(points, 'income', 1)).toEqual([1000, 0]);
+    expect(dailyCents(points, 'expense', 0)).toEqual([500]);
+  });
+
+  it('任一节点不合契约时整组不可用', () => {
+    const points = [point('2026-11-01', '0.00', '5.00'), point('2026-11-02', '0.00', 'bad')];
+    expect(dailyCents(points, 'expense', 1)).toBeNull();
+  });
+
+  it('没有可画节点时返回空数组', () => {
+    expect(dailyCents([], 'expense', -1)).toEqual([]);
+  });
+});
+
+describe('坐标轴刻度', () => {
+  it('X 轴固定五档且不随天数变化而变密', () => {
+    expect(axisTicks(31)).toEqual([1, 9, 16, 24, 31]);
+    expect(axisTicks(30)).toEqual([1, 8, 16, 23, 30]);
+    expect(axisTicks(28)).toEqual([1, 8, 15, 21, 28]);
+  });
+
+  it('极短月份不重复点位', () => {
+    expect(axisTicks(2)).toEqual([1, 2]);
+    expect(axisTicks(1)).toEqual([1]);
+  });
+
+  it('金额轴取 1/2/5 档并向上覆盖最大值', () => {
+    expect(niceTicks(80)).toEqual([0, 20, 40, 60, 80]);
+    expect(niceTicks(61.56)).toEqual([0, 20, 40, 60, 80]);
+    expect(niceTicks(482.76)).toEqual([0, 200, 400, 600]);
+    expect(niceTicks(0)).toEqual([0, 1]);
+  });
+});
+
+describe('柱顶标注策略', () => {
+  it('柱子稀疏时全标', () => {
+    expect(labelMode(3, 266)).toBe('all');
+    expect(labelMode(12, 266)).toBe('all');
+  });
+
+  it('柱子密集时只标最高的几根', () => {
+    expect(labelMode(20, 266)).toBe('top');
+    expect(labelMode(30, 266)).toBe('top');
+  });
+
+  it('没有柱子时不触发降级', () => {
+    expect(labelMode(0, 266)).toBe('all');
+  });
+
+  it('取数值最大的下标，忽略零与空值', () => {
+    expect(topLabelIndices([0, 500, null, 300, 900], 3)).toEqual([4, 1, 3]);
+    expect(topLabelIndices([0, 0], 3)).toEqual([]);
   });
 });

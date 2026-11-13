@@ -154,14 +154,27 @@ describe('账单明细', () => {
     });
   });
 
-  it('趋势页展示本月累计图例', async () => {
+  it('趋势默认展示每日视图、柱顶金额与未设置预算的提示', async () => {
     const screen = await view();
     await screen.findByText('共 1 笔');
     await fireEvent.press(await screen.findByLabelText('账单视图：趋势'));
     await screen.findByText('本月已花');
-    expect(screen.getAllByText('¥18.00').length).toBeGreaterThan(0);
-    expect(screen.getByText('● 本月累计')).toBeTruthy();
-    expect(screen.getByLabelText(/支出累计 ¥18\.00/)).toBeTruthy();
+    expect(screen.getByText('■ 每日支出')).toBeTruthy();
+    // 当月未设置预算：不画日均线，也不给节奏结论。
+    expect(screen.queryByText('■ 日均预算')).toBeNull();
+    expect(screen.getByText('本月预算未设置')).toBeTruthy();
+    expect(screen.getByLabelText(/支出每日金额/)).toBeTruthy();
+  });
+
+  it('切到累计视图只保留累计图例与终点数值', async () => {
+    const screen = await view();
+    await screen.findByText('共 1 笔');
+    await fireEvent.press(await screen.findByLabelText('账单视图：趋势'));
+    await screen.findByText('本月已花');
+    await fireEvent.press(screen.getByLabelText('趋势视图：累计'));
+    expect(screen.getByText('● 累计支出')).toBeTruthy();
+    expect(screen.getByLabelText(/累计 ¥18\.00/)).toBeTruthy();
+    expect(screen.queryByText('■ 每日支出')).toBeNull();
   });
 });
 

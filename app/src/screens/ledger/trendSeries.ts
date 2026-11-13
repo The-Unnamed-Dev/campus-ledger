@@ -91,3 +91,84 @@ export function isEmptyPeriod(totals: { income: string; expense: string }): bool
   const expense = parseCents(totals.expense);
   return income === 0 && expense === 0;
 }
+
+/** 每日金额（分），与累计同源；任一节点不合契约返回 null。 */
+export function dailyCents(
+  points: TrendPoint[],
+  direction: Direction,
+  lastIndex: number,
+): (number | null)[] | null {
+  if (lastIndex < 0) {
+    return [];
+  }
+  const series: number[] = [];
+  const limit = Math.min(lastIndex, points.length - 1);
+  for (let index = 0; index <= limit; index += 1) {
+    const point = points[index];
+    const cents = parseCents(direction === 'expense' ? point.expense : point.income);
+    if (cents === null) {
+      return null;
+    }
+    series.push(cents);
+  }
+  return series;
+}
+
+/**
+ * X 轴固定五档日期（1 起到月末均分），不随记录密度变化，
+ * 因此数据再密也不会挤在一起。
+ */
+export function axisTicks(dayCount: number): number[] {
+  if (dayCount <= 1) {
+    return [1];
+  }
+  const count = 5;
+  const ticks = new Set<number>();
+  for (let index = 0; index < count; index += 1) {
+    ticks.add(Math.round(1 + ((dayCount - 1) * index) / (count - 1)));
+  }
+  return [...ticks].sort((a, b) => a - b);
+}
+
+/** 金额轴刻度（元）：取 1/2/5 系列步长，向上覆盖最大值。 */
+export function niceTicks(maxYuan: number, count = 4): number[] {
+  if (!Number.isFinite(maxYuan) || maxYuan <= 0) {
+    return [0, 1];
+  }
+  const rawStep = maxYuan / count;
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  const normalized = rawStep / magnitude;
+  const step = (normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10) * magnitude;
+  const top = Math.ceil(maxYuan / step) * step;
+  const ticks: number[] = [];
+  for (let value = 0; value <= top + step * 0.001; value += step) {
+    ticks.push(Number(value.toFixed(2)));
+  }
+  return ticks;
+}
+
+/**
+ * 柱顶数值是否全标。按有值柱数与绘图宽度的平均间距判断：
+ * 间距不足 22dp 时只标最高的几根，避免数字重叠。
+ */
+export function labelMode(
+  nonZeroCount: number,
+  plotWidthDp: number,
+  minGapDp = 22,
+): 'all' | 'top' {
+  if (nonZeroCount <= 1) {
+    return 'all';
+  }
+  return plotWidthDp / nonZeroCount >= minGapDp ? 'all' : 'top';
+}
+
+/** 数值最大的若干根柱子的下标（忽略 0 与空值）。 */
+export function topLabelIndices(values: (number | null)[], count = 3): number[] {
+  return values
+    .map((value, index) => ({ value, index }))
+    .filter((item): item is { value: number; index: number } => item.value !== null && item.value > 0)
+    .sort((a, b) => b.value - a.value)
+    .slice(0, count)
+    .map(item => item.index);
+}
+

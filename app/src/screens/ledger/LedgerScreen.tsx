@@ -4,7 +4,8 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useFocusEffect } from '@react-navigation/native';
 import LinearGradient from 'react-native-linear-gradient';
 import Svg, {
-  Circle, Defs, Line, LinearGradient as SvgGradient, Path, Polyline, Stop,
+  Circle, Defs, G, Line, LinearGradient as SvgGradient, Path, Polyline, Rect, Stop,
+  Text as SvgText,
 } from 'react-native-svg';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ApiError } from '../../api/client';
@@ -23,7 +24,8 @@ import {
   type Direction, type RangeKey,
 } from './ledgerFormat';
 import {
-  cumulativeCents, isEmptyPeriod, lastDayIndex, paceCents, paceDiffCents, parseCents,
+  axisTicks, cumulativeCents, dailyCents, isEmptyPeriod, labelMode, lastDayIndex,
+  niceTicks, paceDiffCents, parseCents, topLabelIndices,
 } from './trendSeries';
 import {
   createEntry, deleteEntry, getCalendar, getCategoryShare, getEntry, getOverview,
@@ -174,6 +176,8 @@ export function LedgerScreen({ navigation }: Props) {
   const [calendarError, setCalendarError] = useState('');
   const [trendLoading, setTrendLoading] = useState(false);
   const [trendDirection, setTrendDirection] = useState<Direction>('expense');
+  const [trendView, setTrendView] = useState<'daily' | 'cumulative'>('daily');
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [addError, setAddError] = useState('');
   const [deleteError, setDeleteError] = useState('');
   const sequence = useRef(0);
@@ -422,9 +426,11 @@ export function LedgerScreen({ navigation }: Props) {
   const cumulative = overview
     ? cumulativeCents(overview.trend, trendDirection, lastIndex)
     : [];
-  // 节点金额不合契约时整条曲线标记为不可用，不画成零支出。
-  const seriesBroken = cumulative === null;
+  const daily = overview ? dailyCents(overview.trend, trendDirection, lastIndex) : [];
+  // 节点金额不合契约时整组数据标记为不可用，不画成零支出。
+  const seriesBroken = cumulative === null || daily === null;
   const series = cumulative ?? [];
+  const days = daily ?? [];
   const runCents = series.length ? series[series.length - 1] : 0;
   const throughIndex = Math.max(0, series.length - 1);
   const elapsedDays = series.length;
@@ -432,22 +438,59 @@ export function LedgerScreen({ navigation }: Props) {
     ? monthBudget.state.view.budget?.amount : undefined;
   const budgetCents = monthAmount === undefined ? null : parseCents(monthAmount);
   const pacing = trendDirection === 'expense' && budgetCents !== null && budgetCents > 0;
-  const maxY = Math.max(pacing ? (budgetCents as number) : 0, runCents) * 1.08 || 1;
-  const W = 320, H = 156, L = 6, R = 6, T = 10, B = 22;
-  const chartX = (i: number) => L + (i * (W - L - R)) / Math.max(1, dayCount - 1);
-  const chartY = (value: number) => T + (1 - value / maxY) * (H - T - B);
-  const chartPts = series.map((value, i) => `${chartX(i).toFixed(1)},${chartY(value).toFixed(1)}`);
-  const chartArea = chartPts.length
-    ? `M${chartPts[0]} L${chartPts.join(' L')} L${chartX(throughIndex).toFixed(1)},${H - B} L${chartX(0).toFixed(1)},${H - B} Z`
+  const dailyAverageCents = pacing
+    ? Math.round((budgetCents as number) / Math.max(1, dayCount)) : null;
+
+  // 两张图各自定标：每日按「单日最大值 vs 日均预算」，累计按实际累计值。
+  // 累计图若与月预算同轴，量级差会把曲线压成一条直线。
+  const maxDailyCents = days.reduce<number>((max, value) => Math.max(max, value ?? 0), 0);
+  const dailyTopYuan = Math.max(maxDailyCents / 100, (dailyAverageCents ?? 0) / 100, 1) * 1.2;
+  const cumulativeTopYuan = Math.max(runCents / 100, 1) * 1.2;
+  const yTicks = niceTicks(trendView === 'daily' ? dailyTopYuan : cumulativeTopYuan);
+  const yTopCents = (yTicks[yTicks.length - 1] ?? 1) * 100;
+
+  const W = 300, H = 150, L = 26, R = 8, T = 10, B = 29;
+  const plotW = W - L - R;
+  const plotH = H - T - B;
+  const chartX = (index: number) => L + (index * plotW) / Math.max(1, dayCount - 1);
+  const chartY = (cents: number) => T + (1 - cents / Math.max(1, yTopCents)) * plotH;
+  const xTicks = axisTicks(dayCount);
+  const nonZeroBars = days.filter(value => (value ?? 0) > 0).length;
+  const barLabels = labelMode(nonZeroBars, plotW) === 'all'
+    ? days.map((value, index) => ((value ?? 0) > 0 ? index : -1)).filter(index => index >= 0)
+    : topLabelIndices(days, 3);
+  const barWidth = Math.max(3, Math.min(7, plotW / Math.max(1, dayCount) - 1.6));
+  const cumPts = series
+    .map((value, index) => `${chartX(index).toFixed(1)},${chartY(value).toFixed(1)}`)
+    .join(' ');
+  const cumArea = series.length
+    ? [
+      `M${chartX(0).toFixed(1)},${(H - B).toFixed(1)}`,
+      ...series.map((value, index) => `L${chartX(index).toFixed(1)},${chartY(value).toFixed(1)}`),
+      `L${chartX(series.length - 1).toFixed(1)},${(H - B).toFixed(1)}`,
+      'Z',
+    ].join(' ')
     : '';
+
   const paceDiff = pacing && series.length
     ? paceDiffCents(runCents, budgetCents, elapsedDays, dayCount) : null;
   const emptyPeriod = overview !== null && !seriesBroken && isEmptyPeriod(overview.totals);
   const amountLabel = isCurrentMonth
     ? (trendDirection === 'expense' ? '本月已花' : '本月收入')
     : `${Number(calendarMonth.slice(5, 7))} 月${trendDirection === 'expense' ? '已花' : '收入'}`;
-  const axisLabels = [1, 6, 11, 16, 21, 26, dayCount]
-    .filter((value, index, list) => value >= 1 && value <= dayCount && list.indexOf(value) === index);
+  const spentCents = overview
+    ? parseCents(trendDirection === 'expense' ? overview.totals.expense : overview.totals.income)
+    : null;
+  const usagePercent = budgetCents !== null && budgetCents > 0 && spentCents !== null
+    ? (spentCents / budgetCents) * 100 : null;
+  const budgetPrefix = isCurrentMonth ? '本月预算' : '该月预算';
+  const budgetLine = pacing
+    ? `${budgetPrefix} ${formatYuan(monthAmount as string)}${usagePercent === null ? '' : ` · 已用 ${usagePercent.toFixed(1)}%`}`
+    : (trendDirection === 'expense' ? `${budgetPrefix}未设置` : '收入不计入预算');
+  const selectedIndex = selectedDay === null ? -1
+    : (overview?.trend.findIndex(point => point.bucket === selectedDay) ?? -1);
+  const selectedCents = selectedIndex >= 0 ? days[selectedIndex] ?? 0 : null;
+  const yuan = (cents: number) => (cents / 100).toFixed(2);
   const groups = groupByDate(items);
   // PRD 月历周一起始：按当月 1 号的星期补前置空格。
   const calLead = (() => {
@@ -727,10 +770,31 @@ export function LedgerScreen({ navigation }: Props) {
                     {paceDiff !== null ? (
                       <Text style={[styles.trendPaceChip, paceDiff < 0 && styles.trendPaceChipGood]}>
                         {paceDiff >= 0
-                          ? `比预算节奏多花 ${formatYuan((paceDiff / 100).toFixed(2))}`
-                          : `比预算节奏少花 ${formatYuan((Math.abs(paceDiff) / 100).toFixed(2))}`}
+                          ? `比预算节奏多花 ${formatYuan(yuan(paceDiff))}`
+                          : `比预算节奏少花 ${formatYuan(yuan(Math.abs(paceDiff)))}`}
                       </Text>
                     ) : null}
+                  </View>
+                  <Text style={styles.trendBudget}>{budgetLine}</Text>
+                  <View style={styles.trendViews}>
+                    {(['daily', 'cumulative'] as const).map(view => {
+                      const active = trendView === view;
+                      return (
+                        <Pressable
+                          key={view}
+                          accessibilityRole="button"
+                          accessibilityLabel={`趋势视图：${view === 'daily' ? '每日' : '累计'}`}
+                          accessibilityHint="切换趋势视图"
+                          accessibilityState={{ selected: active }}
+                          onPress={() => setTrendView(view)}
+                          style={[styles.trendViewButton, active && styles.trendViewButtonActive]}
+                        >
+                          <Text style={[styles.trendViewText, active && styles.trendViewTextActive]}>
+                            {view === 'daily' ? '每日' : '累计'}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
                   </View>
                   {trendLoading && !overview ? <Feedback text="正在读取统计…" /> : null}
                   {seriesBroken ? <Feedback text="统计数据格式异常，暂时无法绘制趋势" error /> : null}
@@ -741,45 +805,124 @@ export function LedgerScreen({ navigation }: Props) {
                     <>
                       <View style={styles.chartBox}>
                         <Svg
-                          width="100%" height="100%" viewBox="0 0 320 156" preserveAspectRatio="none"
+                          width="100%" height="100%" viewBox="0 0 300 150"
                           accessible
-                          accessibilityLabel={`${monthTitle(`${calendarMonth}-01`)}${trendDirection === 'expense' ? '支出' : '收入'}累计 ${formatYuan((runCents / 100).toFixed(2))}${pacing ? `，预算节奏 ${formatYuan(((budgetCents as number) / 100).toFixed(2))}` : ''}`}
+                          accessibilityHint="查看趋势图"
+                          accessibilityLabel={`${monthTitle(`${calendarMonth}-01`)}${trendDirection === 'expense' ? '支出' : '收入'}${trendView === 'daily' ? '每日金额' : `累计 ${formatYuan(yuan(runCents))}`}${trendView === 'daily' && dailyAverageCents !== null ? `，日均预算 ${formatYuan(yuan(dailyAverageCents))}` : ''}`}
                         >
                           <Defs>
                             <SvgGradient id="gArea" x1="0" y1="0" x2="0" y2="1">
-                              <Stop offset="0" stopColor="#f5c34e" stopOpacity="0.35" />
+                              <Stop offset="0" stopColor="#f5c34e" stopOpacity="0.28" />
                               <Stop offset="1" stopColor="#f5c34e" stopOpacity="0" />
                             </SvgGradient>
                           </Defs>
-                          {[0.25, 0.5, 0.75].map(g => (
-                            <Line key={g} x1={L} x2={W - R} y1={T + g * (H - T - B)} y2={T + g * (H - T - B)}
-                              stroke="rgba(255,255,255,0.07)" strokeWidth={1} />
+                          {yTicks.map(tick => (
+                            <G key={`y-${tick}`}>
+                              <SvgText
+                                x={L - 5} y={chartY(tick * 100) + 3.5}
+                                fill="rgba(255,255,255,0.38)" fontSize={9} textAnchor="end"
+                              >
+                                {tick}
+                              </SvgText>
+                              <Line
+                                x1={L} x2={W - R} y1={chartY(tick * 100)} y2={chartY(tick * 100)}
+                                stroke="rgba(255,255,255,0.07)" strokeWidth={1}
+                              />
+                            </G>
                           ))}
-                          {pacing ? (
-                            <Line x1={chartX(0)} y1={chartY(paceCents(budgetCents as number, 1, dayCount))}
-                              x2={chartX(dayCount - 1)} y2={chartY(budgetCents as number)}
-                              stroke={colors.textSecondary} strokeWidth={1.6} strokeDasharray="5 5" opacity={0.7} />
-                          ) : null}
-                          {chartArea ? <Path d={chartArea} fill="url(#gArea)" /> : null}
-                          {chartPts.length ? (
-                            <Polyline points={chartPts.join(' ')} fill="none" stroke={colors.primary}
-                              strokeWidth={2.6} strokeLinejoin="round" strokeLinecap="round" />
-                          ) : null}
-                          <Circle cx={chartX(throughIndex)} cy={chartY(runCents)} r={7}
-                            fill={colors.primary} opacity={0.25} />
-                          <Circle cx={chartX(throughIndex)} cy={chartY(runCents)} r={4}
-                            fill={colors.primaryHigh} stroke="#2c2a62" strokeWidth={2} />
+                          {trendView === 'daily' ? (
+                            <>
+                              {dailyAverageCents !== null ? (
+                                <G>
+                                  <Line
+                                    x1={L} x2={W - R}
+                                    y1={chartY(dailyAverageCents)} y2={chartY(dailyAverageCents)}
+                                    stroke={colors.textSecondary} strokeWidth={1.4}
+                                    strokeDasharray="5 4" opacity={0.75}
+                                  />
+                                  <SvgText
+                                    x={W - R} y={chartY(dailyAverageCents) - 4}
+                                    fill="rgba(255,255,255,0.45)" fontSize={9} textAnchor="end"
+                                  >
+                                    {`日均 ${formatYuan(yuan(dailyAverageCents))}`}
+                                  </SvgText>
+                                </G>
+                              ) : null}
+                              {days.map((value, index) => {
+                                const cents = value ?? 0;
+                                if (cents <= 0) {
+                                  return null;
+                                }
+                                const top = chartY(cents);
+                                return (
+                                  <Rect
+                                    key={`bar-${index}`}
+                                    x={chartX(index) - barWidth / 2}
+                                    y={top}
+                                    width={barWidth}
+                                    height={Math.max(1, H - B - top)}
+                                    rx={1.5}
+                                    fill={barLabels.includes(index) ? colors.primary : 'rgba(245,195,78,0.42)'}
+                                    onPress={() => setSelectedDay(overview.trend[index].bucket)}
+                                  />
+                                );
+                              })}
+                              {barLabels.map(index => (
+                                <SvgText
+                                  key={`bar-label-${index}`}
+                                  x={chartX(index)} y={chartY(days[index] ?? 0) - 4}
+                                  fill={colors.primaryHigh} fontSize={9} textAnchor="middle"
+                                >
+                                  {yuan(days[index] ?? 0).replace(/\.00$/, '')}
+                                </SvgText>
+                              ))}
+                            </>
+                          ) : (
+                            <>
+                              {cumArea ? <Path d={cumArea} fill="url(#gArea)" /> : null}
+                              {cumPts ? (
+                                <Polyline
+                                  points={cumPts} fill="none" stroke={colors.primary}
+                                  strokeWidth={2.4} strokeLinejoin="round" strokeLinecap="round"
+                                />
+                              ) : null}
+                              <Circle cx={chartX(throughIndex)} cy={chartY(runCents)} r={4.5}
+                                fill={colors.primaryHigh} stroke="#2c2a62" strokeWidth={2} />
+                              <SvgText
+                                x={chartX(throughIndex) - 6} y={chartY(runCents) - 6}
+                                fill={colors.primaryHigh} fontSize={9} textAnchor="end"
+                              >
+                                {yuan(runCents)}
+                              </SvgText>
+                            </>
+                          )}
+                          {xTicks.map(day => (
+                            <SvgText
+                              key={`x-${day}`} x={chartX(day - 1)} y={H - 8}
+                              fill="rgba(255,255,255,0.42)" fontSize={9} textAnchor="middle"
+                            >
+                              {day}
+                            </SvgText>
+                          ))}
                         </Svg>
                       </View>
-                      <View style={styles.chartAxis}>
-                        {axisLabels.map(label => <Text key={label} style={styles.axisLabel}>{label}</Text>)}
-                      </View>
                       <View style={styles.legend}>
-                        <Text style={styles.legendItem}>● {isCurrentMonth ? '本月' : '当月'}累计</Text>
-                        {pacing ? (
-                          <Text style={styles.legendItemMuted}>● 预算节奏（月预算按天均分）</Text>
-                        ) : null}
+                        {trendView === 'daily' ? (
+                          <>
+                            <Text style={styles.legendItem}>■ 每日支出</Text>
+                            {dailyAverageCents !== null ? (
+                              <Text style={styles.legendItemMuted}>■ 日均预算</Text>
+                            ) : null}
+                          </>
+                        ) : (
+                          <Text style={styles.legendItem}>● 累计支出</Text>
+                        )}
                       </View>
+                      {selectedCents !== null && selectedDay ? (
+                        <Text style={styles.trendPick}>
+                          {`${dateTitle(selectedDay)} · ${formatYuan(yuan(selectedCents))}`}
+                        </Text>
+                      ) : null}
                     </>
                   ) : null}
                 </View>
@@ -964,9 +1107,14 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   trendPaceChipGood: { color: colors.success, backgroundColor: 'rgba(107,212,141,0.16)' },
-  chartBox: { width: '100%', aspectRatio: 320 / 156, marginTop: 8 },
-  chartAxis: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
-  axisLabel: { color: colors.muted, fontSize: 10 },
+  trendBudget: { color: colors.muted, fontSize: 12 },
+  trendViews: { flexDirection: 'row', gap: 6, marginTop: 6, marginBottom: 2 },
+  trendViewButton: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6 },
+  trendViewButtonActive: { backgroundColor: 'rgba(245,195,78,0.18)' },
+  trendViewText: { color: colors.muted, fontSize: 12 },
+  trendViewTextActive: { color: colors.primary, fontWeight: '700' },
+  trendPick: { color: colors.muted, fontSize: 12, marginTop: 2 },
+  chartBox: { width: '100%', aspectRatio: 2, marginTop: 8 },
   legend: { flexDirection: 'row', gap: 16, marginTop: 6 },
   legendItem: { color: colors.muted, fontSize: 12 },
   legendItemMuted: { color: colors.muted, fontSize: 12 },
