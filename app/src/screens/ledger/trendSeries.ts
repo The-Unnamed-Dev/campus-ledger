@@ -209,3 +209,19 @@ export function dayLabelIndices(
   return kept;
 }
 
+
+/**
+ * 图表随系统字号缩放的几何参数。
+ * 字号上限 1.4：再大时 30 天的节点就挤不下，改由文字省略而不是继续加宽。
+ */
+export function chartMetrics(fontScale: number) {
+  const scale = Math.min(Math.max(fontScale, 1), 1.4);
+  return {
+    scale,
+    labelSize: 9 * scale,
+    width: 300,
+    height: 150 + (scale - 1) * 36,
+    left: 26 + (scale - 1) * 18,
+    bottom: 29 + (scale - 1) * 18,
+  };
+}

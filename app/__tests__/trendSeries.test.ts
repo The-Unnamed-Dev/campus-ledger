@@ -1,5 +1,5 @@
 import {
-  axisTicks, cumulativeCents, dailyCents, dayLabelIndices, isEmptyPeriod, labelMode,
+  axisTicks, chartMetrics, cumulativeCents, dailyCents, dayLabelIndices, isEmptyPeriod, labelMode,
   lastDayIndex, lastMonthIndex, niceTicks, paceCents, paceDiffCents, parseCents,
   topLabelIndices,
 } from '../src/screens/ledger/trendSeries';
@@ -184,5 +184,29 @@ describe('年视图截止月', () => {
 
   it('空节点返回 -1', () => {
     expect(lastMonthIndex('2026', 0, '2026-11-14')).toBe(-1);
+  });
+});
+
+describe('图表随字号缩放', () => {
+  it('标准字号保持原始几何', () => {
+    expect(chartMetrics(1)).toEqual({
+      scale: 1, labelSize: 9, width: 300, height: 150, left: 26, bottom: 29,
+    });
+  });
+
+  it('字号放大时文字与边距同步增大', () => {
+    const metrics = chartMetrics(1.2);
+    expect(metrics.scale).toBe(1.2);
+    expect(metrics.labelSize).toBeCloseTo(10.8);
+    expect(metrics.height).toBeGreaterThan(150);
+    expect(metrics.left).toBeGreaterThan(26);
+  });
+
+  it('上限 1.4，避免继续放大导致节点挤不下', () => {
+    expect(chartMetrics(2).scale).toBe(1.4);
+  });
+
+  it('小于 1 的字号按 1 处理，不缩到看不清', () => {
+    expect(chartMetrics(0.8).scale).toBe(1);
   });
 });

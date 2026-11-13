@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Animated, Easing, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useFocusEffect } from '@react-navigation/native';
 import LinearGradient from 'react-native-linear-gradient';
@@ -24,8 +24,9 @@ import {
   type Direction, type RangeKey,
 } from './ledgerFormat';
 import {
-  axisTicks, cumulativeCents, dailyCents, dayLabelIndices, isEmptyPeriod, labelMode,
-  lastDayIndex, lastMonthIndex, niceTicks, paceDiffCents, parseCents, topLabelIndices,
+  axisTicks, chartMetrics, cumulativeCents, dailyCents, dayLabelIndices, isEmptyPeriod,
+  labelMode, lastDayIndex, lastMonthIndex, niceTicks, paceDiffCents, parseCents,
+  topLabelIndices,
 } from './trendSeries';
 import {
   createEntry, deleteEntry, getCalendar, getCategoryShare, getEntry, getOverview,
@@ -463,11 +464,23 @@ export function LedgerScreen({ navigation }: Props) {
   const yTicks = niceTicks(trendView === 'daily' ? dailyTopYuan : cumulativeTopYuan);
   const yTopCents = (yTicks[yTicks.length - 1] ?? 1) * 100;
 
-  const W = 300, H = 150, L = 26, R = 8, T = 10, B = 29;
+  // 系统字号放大时同步放大 SVG 文字，并按比例留出左边距与底部边距，
+  // 否则轴标签会压到图形上。
+  const metrics = chartMetrics(PixelRatio.getFontScale());
+  const labelSize = metrics.labelSize;
+  const W = metrics.width;
+  const H = metrics.height;
+  const L = metrics.left;
+  const R = 8;
+  const T = 10;
+  const B = metrics.bottom;
   const plotW = W - L - R;
   const plotH = H - T - B;
   const chartX = (index: number) => L + (index * plotW) / Math.max(1, dayCount - 1);
   const chartY = (cents: number) => T + (1 - cents / Math.max(1, yTopCents)) * plotH;
+  // 每根柱子一个不小于 18 宽的触摸/焦点热区，方便点选与读屏逐节点浏览。
+  const slotWidth = plotW / Math.max(1, dayCount);
+  const hitWidth = Math.max(slotWidth, 18);
   const xTicks = axisTicks(dayCount);
   const nonZeroBars = days.filter(value => (value ?? 0) > 0).length;
   const barLabels = labelMode(nonZeroBars, plotW) === 'all'
@@ -475,7 +488,7 @@ export function LedgerScreen({ navigation }: Props) {
     : topLabelIndices(days, 3);
   // 柱子稀疏时逐根标日期；与横轴刻度同日的交给柱子，避免重复。
   const barDayLabels = labelMode(nonZeroBars, plotW) === 'all'
-    ? dayLabelIndices(barLabels, dayCount, plotW) : [];
+    ? dayLabelIndices(barLabels, dayCount, plotW, 18 * metrics.scale) : [];
   const barDays = barDayLabels.map(index => index + 1);
   const axisDays = xTicks.filter(day => !barDays.includes(day));
   const barWidth = Math.max(3, Math.min(7, plotW / Math.max(1, dayCount) - 1.6));
@@ -518,6 +531,10 @@ export function LedgerScreen({ navigation }: Props) {
   const rangeNote = overview
     ? `${overview.start} 至 ${overview.endInclusive} · 每个节点为当${nodeUnit}${directionName}`
     : '';
+  // 节点的人类可读标题：月视图到「11 月 13 日」，年视图到「2026 年 11 月」。
+  const nodeTitle = (index: number) => (isYear
+    ? `${calendarYear} 年 ${index + 1} 月`
+    : dateTitle(overview?.trend[index]?.bucket ?? ''));
   const shiftPeriod = (delta: number) => {
     // 换年时保留月份，切回月视图仍停在原来那一月。
     setCalendarMonth(isYear
@@ -877,9 +894,9 @@ export function LedgerScreen({ navigation }: Props) {
                   ) : null}
                   {overview && !seriesBroken && series.length > 0 ? (
                     <>
-                      <View style={styles.chartBox}>
+                      <View style={[styles.chartBox, { aspectRatio: W / H }]}>
                         <Svg
-                          width="100%" height="100%" viewBox="0 0 300 150"
+                          width="100%" height="100%" viewBox={`0 0 ${W} ${H}`}
                           accessible
                           accessibilityHint="查看趋势图"
                           accessibilityLabel={`${periodTitle}${directionName}${trendView === 'daily' ? `${isYear ? '每月' : '每日'}金额` : `累计 ${formatYuan(yuan(runCents))}`}${rangeNote ? `，${rangeNote}` : ''}${trendView === 'daily' && dailyAverageCents !== null ? `，日均预算 ${formatYuan(yuan(dailyAverageCents))}` : ''}`}
@@ -894,7 +911,7 @@ export function LedgerScreen({ navigation }: Props) {
                             <G key={`y-${tick}`}>
                               <SvgText
                                 x={L - 5} y={chartY(tick * 100) + 3.5}
-                                fill={colors.chartAxis} fontSize={9} textAnchor="end"
+                                fill={colors.chartAxis} fontSize={labelSize} textAnchor="end"
                               >
                                 {tick}
                               </SvgText>
@@ -915,8 +932,8 @@ export function LedgerScreen({ navigation }: Props) {
                                     strokeDasharray="5 4" opacity={0.75}
                                   />
                                   <SvgText
-                                    x={W - R} y={chartY(dailyAverageCents) - 4}
-                                    fill={colors.chartAxis} fontSize={9} textAnchor="end"
+                                    x={W - R} y={chartY(dailyAverageCents) - labelSize * 0.4}
+                                    fill={colors.chartAxis} fontSize={labelSize} textAnchor="end"
                                   >
                                     {`日均 ${formatYuan(yuan(dailyAverageCents))}`}
                                   </SvgText>
@@ -944,8 +961,8 @@ export function LedgerScreen({ navigation }: Props) {
                               {barLabels.map(index => (
                                 <SvgText
                                   key={`bar-label-${index}`}
-                                  x={chartX(index)} y={chartY(days[index] ?? 0) - 4}
-                                  fill={colors.primaryHigh} fontSize={9} textAnchor="middle"
+                                  x={chartX(index)} y={chartY(days[index] ?? 0) - labelSize * 0.5}
+                                  fill={colors.primaryHigh} fontSize={labelSize} textAnchor="middle"
                                 >
                                   {yuan(days[index] ?? 0).replace(/\.00$/, '')}
                                 </SvgText>
@@ -964,7 +981,7 @@ export function LedgerScreen({ navigation }: Props) {
                                 fill={colors.primaryHigh} stroke={colors.chartDotEdge} strokeWidth={2} />
                               <SvgText
                                 x={chartX(throughIndex) - 6} y={chartY(runCents) - 6}
-                                fill={colors.primaryHigh} fontSize={9} textAnchor="end"
+                                fill={colors.primaryHigh} fontSize={labelSize} textAnchor="end"
                               >
                                 {yuan(runCents)}
                               </SvgText>
@@ -973,7 +990,7 @@ export function LedgerScreen({ navigation }: Props) {
                           {axisDays.map(day => (
                             <SvgText
                               key={`x-${day}`} x={chartX(day - 1)} y={H - 8}
-                              fill={colors.chartAxis} fontSize={9} textAnchor="middle"
+                              fill={colors.chartAxis} fontSize={labelSize} textAnchor="middle"
                             >
                               {day}
                             </SvgText>
@@ -981,12 +998,48 @@ export function LedgerScreen({ navigation }: Props) {
                           {trendView === 'daily' ? barDays.map(day => (
                             <SvgText
                               key={`bar-day-${day}`} x={chartX(day - 1)} y={H - 8}
-                              fill={colors.primaryHigh} fontSize={9} textAnchor="middle"
+                              fill={colors.primaryHigh} fontSize={labelSize} textAnchor="middle"
                             >
                               {day}
                             </SvgText>
                           )) : null}
+                          {/* 每根柱子一个透明热区：手指点得中，读屏也能逐个聚焦。 */}
+                          {trendView === 'daily' ? days.map((value, index) => {
+                            const cents = value ?? 0;
+                            if (cents <= 0) {
+                              return null;
+                            }
+                            return (
+                              // SVG 元素不支持 accessibilityHint，改把操作写进 label。
+                              // eslint-disable-next-line react-native-a11y/has-accessibility-hint
+                              <Rect
+                                key={`hit-${index}`}
+                                x={chartX(index) - hitWidth / 2}
+                                y={T}
+                                width={hitWidth}
+                                height={plotH}
+                                fill="transparent"
+                                onPress={() => setSelectedDay(overview.trend[index].bucket)}
+                                accessible
+                                accessibilityLabel={`${nodeTitle(index)}，${directionName} ${formatYuan(yuan(cents))}，点按查看详情`}
+                              />
+                            );
+                          }) : null}
                         </Svg>
+                      </View>
+                      {/* 图形之外逐节点可读的数值，读屏不依赖图形也能拿到。 */}
+                      <View style={styles.srSummary}>
+                        {days.map((value, index) => {
+                          const cents = value ?? 0;
+                          if (cents <= 0) {
+                            return null;
+                          }
+                          return (
+                            <Text key={`sr-${index}`} style={styles.srText}>
+                              {`${nodeTitle(index)}，${directionName} ${formatYuan(yuan(cents))}`}
+                            </Text>
+                          );
+                        })}
                       </View>
                       <View style={styles.legend}>
                         {trendView === 'daily' ? (
@@ -1005,7 +1058,7 @@ export function LedgerScreen({ navigation }: Props) {
                       {rangeNote ? <Text style={styles.rangeNote}>{rangeNote}</Text> : null}
                       {selectedCents !== null && selectedDay ? (
                         <Text style={styles.trendPick}>
-                          {`${dateTitle(selectedDay)} · ${formatYuan(yuan(selectedCents))}`}
+                          {`${nodeTitle(selectedIndex)} · ${formatYuan(yuan(selectedCents))}`}
                         </Text>
                       ) : null}
                     </>
@@ -1210,6 +1263,11 @@ const styles = StyleSheet.create({
   totalCellValue: { color: colors.text, fontSize: 17, fontWeight: '700', marginTop: 2 },
   totalCellNegative: { color: colors.dangerText },
   rangeNote: { color: colors.muted, fontSize: 10.5, marginTop: 4 },
+  // 视觉隐藏但保留在无障碍树里，读屏可逐节点朗读数值。
+  srSummary: {
+    position: 'absolute', left: -10000, top: 0, width: 1, height: 1, overflow: 'hidden',
+  },
+  srText: { color: colors.muted, fontSize: 12 },
   trendViews: { flexDirection: 'row', gap: 6, marginTop: 6, marginBottom: 2 },
   trendViewButton: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6 },
   trendViewButtonActive: { backgroundColor: colors.primaryTint },
