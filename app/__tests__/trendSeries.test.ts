@@ -1,6 +1,6 @@
 import {
-  axisTicks, cumulativeCents, dailyCents, isEmptyPeriod, labelMode, lastDayIndex, niceTicks,
-  paceCents, paceDiffCents, parseCents, topLabelIndices,
+  axisTicks, cumulativeCents, dailyCents, dayLabelIndices, isEmptyPeriod, labelMode,
+  lastDayIndex, niceTicks, paceCents, paceDiffCents, parseCents, topLabelIndices,
 } from '../src/screens/ledger/trendSeries';
 
 const point = (bucket: string, income: string, expense: string) => ({
@@ -146,5 +146,25 @@ describe('柱顶标注策略', () => {
   it('取数值最大的下标，忽略零与空值', () => {
     expect(topLabelIndices([0, 500, null, 300, 900], 3)).toEqual([4, 1, 3]);
     expect(topLabelIndices([0, 0], 3)).toEqual([]);
+  });
+});
+
+describe('柱子日期标注', () => {
+  it('间隔足够时全部保留', () => {
+    // 30 天、266 宽，相邻一天约 9.2px；1/11/13 号间隔分别为 92px、18px。
+    expect(dayLabelIndices([0, 10, 12], 30, 266)).toEqual([0, 10, 12]);
+  });
+
+  it('相邻两天都记账时只留前一个，避免文字重叠', () => {
+    expect(dayLabelIndices([4, 5], 30, 266)).toEqual([4]);
+  });
+
+  it('间距刚好达到阈值时保留', () => {
+    // 31 天、300 宽时一天 10px，间隔 2 天正好 20px ≥ 18。
+    expect(dayLabelIndices([0, 2], 31, 300)).toEqual([0, 2]);
+  });
+
+  it('没有柱子时返回空数组', () => {
+    expect(dayLabelIndices([], 30, 266)).toEqual([]);
   });
 });

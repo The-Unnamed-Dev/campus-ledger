@@ -172,7 +172,7 @@ describe('账单明细', () => {
     await fireEvent.press(await screen.findByLabelText('账单视图：趋势'));
     await screen.findByText('本月已花');
     await fireEvent.press(screen.getByLabelText('趋势视图：累计'));
-    expect(screen.getByText('● 累计支出')).toBeTruthy();
+    expect(screen.getByText(/● 累计支出/)).toBeTruthy();
     expect(screen.getByLabelText(/累计 ¥18\.00/)).toBeTruthy();
     expect(screen.queryByText('■ 每日支出')).toBeNull();
   });

@@ -19,13 +19,13 @@ import { Chip, Segmented, TabBar, Toast } from '../../components/HomeParts';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { colors, font, radius, spacing, typography } from '../../theme/tokens';
 import {
-  SCENE_LABELS, dateTitle, dayTotals, groupByDate, localDate, monthStart, monthTitle,
-  rangeOf, shiftMonth, shortDateTitle, signedAmount,
+  SCENE_LABELS, compactYuan, dateTitle, dayTotals, groupByDate, localDate, monthStart,
+  monthTitle, rangeOf, shiftMonth, shortDateTitle, signedAmount,
   type Direction, type RangeKey,
 } from './ledgerFormat';
 import {
-  axisTicks, cumulativeCents, dailyCents, isEmptyPeriod, labelMode, lastDayIndex,
-  niceTicks, paceDiffCents, parseCents, topLabelIndices,
+  axisTicks, cumulativeCents, dailyCents, dayLabelIndices, isEmptyPeriod, labelMode,
+  lastDayIndex, niceTicks, paceDiffCents, parseCents, topLabelIndices,
 } from './trendSeries';
 import {
   createEntry, deleteEntry, getCalendar, getCategoryShare, getEntry, getOverview,
@@ -459,6 +459,11 @@ export function LedgerScreen({ navigation }: Props) {
   const barLabels = labelMode(nonZeroBars, plotW) === 'all'
     ? days.map((value, index) => ((value ?? 0) > 0 ? index : -1)).filter(index => index >= 0)
     : topLabelIndices(days, 3);
+  // 柱子稀疏时逐根标日期；与横轴刻度同日的交给柱子，避免重复。
+  const barDayLabels = labelMode(nonZeroBars, plotW) === 'all'
+    ? dayLabelIndices(barLabels, dayCount, plotW) : [];
+  const barDays = barDayLabels.map(index => index + 1);
+  const axisDays = xTicks.filter(day => !barDays.includes(day));
   const barWidth = Math.max(3, Math.min(7, plotW / Math.max(1, dayCount) - 1.6));
   const cumPts = series
     .map((value, index) => `${chartX(index).toFixed(1)},${chartY(value).toFixed(1)}`)
@@ -483,7 +488,12 @@ export function LedgerScreen({ navigation }: Props) {
     : null;
   const usagePercent = budgetCents !== null && budgetCents > 0 && spentCents !== null
     ? (spentCents / budgetCents) * 100 : null;
-  const budgetPrefix = isCurrentMonth ? '本月预算' : '该月预算';
+  const budgetPrefix = isCurrentMonth
+    ? '本月预算' : `${Number(calendarMonth.slice(5, 7))} 月预算`;
+  const directionName = trendDirection === 'expense' ? '支出' : '收入';
+  // 当月累计只画到今天，图例里点名截止日，免得右侧空白被当成没画完。
+  const cumLegend = `● 累计${directionName}`
+    + (lastIndex >= 0 && lastIndex < dayCount - 1 ? ` · 截至 ${lastIndex + 1} 日` : '');
   const budgetLine = pacing
     ? `${budgetPrefix} ${formatYuan(monthAmount as string)}${usagePercent === null ? '' : ` · 已用 ${usagePercent.toFixed(1)}%`}`
     : (trendDirection === 'expense' ? `${budgetPrefix}未设置` : '收入不计入预算');
@@ -896,7 +906,7 @@ export function LedgerScreen({ navigation }: Props) {
                               </SvgText>
                             </>
                           )}
-                          {xTicks.map(day => (
+                          {axisDays.map(day => (
                             <SvgText
                               key={`x-${day}`} x={chartX(day - 1)} y={H - 8}
                               fill="rgba(255,255,255,0.42)" fontSize={9} textAnchor="middle"
@@ -904,18 +914,26 @@ export function LedgerScreen({ navigation }: Props) {
                               {day}
                             </SvgText>
                           ))}
+                          {trendView === 'daily' ? barDays.map(day => (
+                            <SvgText
+                              key={`bar-day-${day}`} x={chartX(day - 1)} y={H - 8}
+                              fill={colors.primaryHigh} fontSize={9} textAnchor="middle"
+                            >
+                              {day}
+                            </SvgText>
+                          )) : null}
                         </Svg>
                       </View>
                       <View style={styles.legend}>
                         {trendView === 'daily' ? (
                           <>
-                            <Text style={styles.legendItem}>■ 每日支出</Text>
+                            <Text style={styles.legendItem}>{`■ 每日${directionName}`}</Text>
                             {dailyAverageCents !== null ? (
                               <Text style={styles.legendItemMuted}>■ 日均预算</Text>
                             ) : null}
                           </>
                         ) : (
-                          <Text style={styles.legendItem}>● 累计支出</Text>
+                          <Text style={styles.legendItem}>{cumLegend}</Text>
                         )}
                       </View>
                       {selectedCents !== null && selectedDay ? (
@@ -964,12 +982,15 @@ export function LedgerScreen({ navigation }: Props) {
                     ))}
                     {calendar.days.map(day => {
                       const dayDate = Number(day.date.slice(8));
-                      const empty = !day.inRange || (day.expense === '0.00' && day.income === '0.00');
+                      // 0 元与缺省都不在格子里占位，避免出现「-0」。
+                      const expenseText = Number(day.expense ?? 0) === 0 ? '' : compactYuan(day.expense);
+                      const incomeText = Number(day.income ?? 0) === 0 ? '' : compactYuan(day.income);
+                      const empty = !day.inRange || (expenseText === '' && incomeText === '');
                       return (
                         <Pressable
                           key={day.date}
                           accessibilityRole="button"
-                          accessibilityLabel={`${dateTitle(day.date)}，${day.inRange ? `${day.expense} 元支出，${day.income} 元收入` : '筛选外'}`}
+                          accessibilityLabel={`${dateTitle(day.date)}，${day.inRange ? `${day.expense ?? '0.00'} 元支出，${day.income ?? '0.00'} 元收入` : '筛选外'}`}
                           accessibilityHint="在明细中查看这一天"
                           onPress={() => {
                             setCustom({ from: day.date, to: day.date });
@@ -979,11 +1000,11 @@ export function LedgerScreen({ navigation }: Props) {
                           style={[styles.calendarCell, day.date === localDate() && styles.calendarCellToday]}
                         >
                           <Text style={[styles.calendarDayText, empty && styles.calendarDayMuted]}>{dayDate}</Text>
-                          {day.expense !== '0.00' ? (
-                            <Text style={styles.calExpense}>-{Number(day.expense).toFixed(0)}</Text>
+                          {expenseText ? (
+                            <Text style={styles.calExpense}>-{expenseText}</Text>
                           ) : null}
-                          {day.income !== '0.00' ? (
-                            <Text style={styles.calIncome}>+{Number(day.income).toFixed(0)}</Text>
+                          {incomeText ? (
+                            <Text style={styles.calIncome}>+{incomeText}</Text>
                           ) : null}
                         </Pressable>
                       );

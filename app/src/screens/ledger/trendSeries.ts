@@ -172,3 +172,25 @@ export function topLabelIndices(values: (number | null)[], count = 3): number[] 
     .map(item => item.index);
 }
 
+/**
+ * 挑出能容下日期标注的柱子下标：按横轴顺序贪心保留，
+ * 与上一个已选柱子像素间距不足 minGapPx 的跳过。
+ * 用于「12 号、13 号连记两笔」这类相邻日期，避免日期文字叠在一起。
+ */
+export function dayLabelIndices(
+  indices: number[],
+  dayCount: number,
+  plotWidth: number,
+  minGapPx = 18,
+): number[] {
+  const step = plotWidth / Math.max(1, dayCount - 1);
+  const kept: number[] = [];
+  for (const index of [...indices].sort((a, b) => a - b)) {
+    const previous = kept[kept.length - 1];
+    if (previous === undefined || (index - previous) * step >= minGapPx) {
+      kept.push(index);
+    }
+  }
+  return kept;
+}
+
