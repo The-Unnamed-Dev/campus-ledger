@@ -1,0 +1,138 @@
+import React from 'react';
+import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SessionProvider } from '../src/auth/context';
+import type { SessionManager } from '../src/auth/session';
+import { LedgerScreen } from '../src/screens/ledger/LedgerScreen';
+import { businessToday, periodStart } from '../src/budgets/budget';
+import type { LedgerEntry } from '../src/screens/ledger/ledgerApi';
+
+// 账单页只用 useFocusEffect，不需要真实导航器；用 useEffect 模拟焦点回调。
+jest.mock('@react-navigation/native', () => ({
+  ...jest.requireActual('@react-navigation/native'),
+  useFocusEffect: (effect: () => void) => {
+    const runtime = jest.requireActual('react') as typeof import('react');
+    runtime.useEffect(effect, [effect]);
+  },
+}));
+
+const entry: LedgerEntry = {
+  id: 'e'.repeat(32), amount: '18.00', direction: 'expense', categoryId: null,
+  scene: 'takeout', source: 'manual', occurredOn: '2026-11-13',
+  merchant: '三食堂', note: null, version: 1,
+  createdAt: '2026-11-13T00:00:00.000Z', updatedAt: '2026-11-13T00:00:00.000Z',
+};
+
+function makeManager(entries: LedgerEntry[] = [entry]) {
+  const start = periodStart('month', businessToday());
+  const client = {
+    get: jest.fn(async (path: string) => {
+      if (path.startsWith('/ledger/entries')) {
+        return {
+          items: entries,
+          nextCursor: null,
+          totalCount: entries.length,
+          totals: entries.length
+            ? { income: '0.00', expense: '18.00', balance: '-18.00' }
+            : { income: '0.00', expense: '0.00', balance: '0.00' },
+        };
+      }
+      if (path.startsWith('/categories')) return [];
+      if (path.startsWith('/budgets')) {
+        return {
+          period: 'month', start, end: '2099-12-31', budget: null,
+          progress: { spent: '18.00', remaining: null, ratioBps: null, overBudget: false },
+        };
+      }
+      if (path.startsWith('/statistics/overview')) {
+        return {
+          period: 'month', year: 2026, month: 11, start: '2026-11-01', endInclusive: '2026-11-30',
+          granularity: 'day',
+          totals: { income: '0.00', expense: '18.00', balance: '-18.00' },
+          trend: [{ bucket: '2026-11-13', income: '0.00', expense: '18.00', balance: '-18.00' }],
+        };
+      }
+      if (path.startsWith('/statistics/categories')) {
+        return {
+          period: 'month', year: 2026, month: 11, start: '2026-11-01', endInclusive: '2026-11-30',
+          direction: 'expense', total: '18.00', categories: [],
+        };
+      }
+      if (path.startsWith('/ledger/calendar')) {
+        return {
+          month: '2026-11', filters: { from: null, to: null, direction: null },
+          totals: { income: '0.00', expense: '18.00', balance: '-18.00' }, days: [],
+        };
+      }
+      return {};
+    }),
+    post: jest.fn(), patch: jest.fn(), delete: jest.fn(),
+  };
+  const snapshot = { status: 'authenticated' as const, userId: 'u', pending: 0 };
+  return {
+    scope: () => ({ client, signal: new AbortController().signal, current: () => true, token: 't' }),
+    restore: jest.fn(async () => undefined),
+    subscribe: jest.fn(() => () => undefined),
+    snapshot: () => snapshot,
+  } as unknown as SessionManager;
+}
+
+function view(entries?: LedgerEntry[]) {
+  return render(
+    <SafeAreaProvider>
+      <SessionProvider manager={makeManager(entries)}>
+        <LedgerScreen
+          navigation={{ navigate: jest.fn() } as never}
+          route={{ key: 'Ledger', name: 'Ledger', params: undefined } as never}
+        />
+      </SessionProvider>
+    </SafeAreaProvider>,
+  );
+}
+
+describe('账单明细', () => {
+  it('展示接口返回的精确合计与分类/来源/场景标签', async () => {
+    const screen = await view();
+    await screen.findByText('共 1 笔');
+    expect(screen.getAllByText('支出 ¥18.00').length).toBeGreaterThan(0);
+    expect(screen.getByText('三食堂')).toBeTruthy();
+    expect(screen.getByText('未分类 · 外卖')).toBeTruthy();
+    expect(screen.getByText('手工记账')).toBeTruthy();
+  });
+
+  it('空结果显示空态和清除筛选', async () => {
+    const screen = await view([]);
+    await screen.findByText('没有符合条件的账单');
+    expect(screen.getByLabelText('清除筛选')).toBeTruthy();
+    expect(screen.getByText('共 0 笔')).toBeTruthy();
+  });
+
+  it('筛选变化后重置列表并重新请求第一页', async () => {
+    const manager = makeManager();
+    const screen = await render(
+      <SafeAreaProvider>
+        <SessionProvider manager={manager}>
+          <LedgerScreen
+            navigation={{ navigate: jest.fn() } as never}
+            route={{ key: 'Ledger', name: 'Ledger', params: undefined } as never}
+          />
+        </SessionProvider>
+      </SafeAreaProvider>,
+    );
+    await screen.findByText('共 1 笔');
+    const before = (manager.scope().client.get as jest.Mock).mock.calls.length;
+    await fireEvent.press(await screen.findByLabelText('时间段：今天'));
+    await waitFor(() => {
+      expect((manager.scope().client.get as jest.Mock).mock.calls.length).toBeGreaterThan(before);
+    });
+  });
+
+  it('趋势页展示本月累计图例', async () => {
+    const screen = await view();
+    await screen.findByText('共 1 笔');
+    await fireEvent.press(await screen.findByLabelText('账单视图：趋势'));
+    await screen.findByText('本月已花');
+    expect(screen.getAllByText('¥18.00').length).toBeGreaterThan(0);
+    expect(screen.getByText('● 本月累计')).toBeTruthy();
+  });
+});

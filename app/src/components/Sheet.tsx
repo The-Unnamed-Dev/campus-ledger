@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { colors, radius, spacing, typography } from '../theme/tokens';
+import { colors, font, radius, spacing, typography } from '../theme/tokens';
 
 // 底部弹层：Android 返回键、遮罩关闭、视图模态与关闭后焦点返回。
 export function Sheet({
@@ -101,15 +101,16 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     backgroundColor: colors.borderHigh,
     alignSelf: 'center',
-    marginTop: spacing.sm,
-    marginBottom: spacing.md,
+    marginTop: 10,
+    marginBottom: 12,
   },
   title: {
     color: colors.text,
     fontSize: typography.heading,
     fontWeight: '700',
-    paddingHorizontal: spacing.md + spacing.xs,
+    fontFamily: font,
+    paddingHorizontal: 18,
     marginBottom: spacing.sm,
   },
-  body: { paddingHorizontal: spacing.md + spacing.xs, paddingBottom: spacing.md, gap: spacing.md },
+  body: { paddingHorizontal: 18, paddingBottom: 24, gap: spacing.md },
 });

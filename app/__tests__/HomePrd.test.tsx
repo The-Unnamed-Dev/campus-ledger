@@ -171,8 +171,8 @@ test('登录后进入首页，昵称未设置时用账号兜底且占位不显�
   await waitFor(() => expect(view.getByText(/本月已支出 ¥0\.00/)).toBeTruthy());
   expect(view.getByText('未设置')).toBeTruthy();
   const bills = view.getByRole('button', { name: '账单' });
-  expect(bills.props.accessibilityState.disabled).toBe(true);
-  expect(view.getByRole('button', { name: '记一笔' }).props.accessibilityState.disabled).toBe(true);
+  expect(bills.props.accessibilityState.disabled).toBe(false);
+  expect(view.getByRole('button', { name: '记一笔' }).props.accessibilityState.disabled).toBe(false);
   expect(view.queryByRole('button', { name: '编辑个人资料' })).toBeTruthy();
 });
 

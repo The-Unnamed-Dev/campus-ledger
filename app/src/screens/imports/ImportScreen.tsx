@@ -306,7 +306,12 @@ export function ImportScreen({ navigation }: Props) {
             <Button title="取消" onPress={flow.cancel} secondary />
           ) : null}
         </ScrollView>
-        <TabBar active="import" onHome={navigation.goBack} />
+        <TabBar
+          active="import"
+          onHome={navigation.goBack}
+          onLedger={() => navigation.navigate('Ledger')}
+          onAdd={() => navigation.navigate('Ledger')}
+        />
       </SafeAreaView>
     </LinearGradient>
   );

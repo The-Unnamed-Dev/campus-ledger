@@ -1,0 +1,1026 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Animated, Easing, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useFocusEffect } from '@react-navigation/native';
+import LinearGradient from 'react-native-linear-gradient';
+import Svg, {
+  Circle, Defs, Line, LinearGradient as SvgGradient, Path, Polyline, Stop,
+} from 'react-native-svg';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { ApiError } from '../../api/client';
+import { useSession } from '../../auth/context';
+import { FormOperation } from '../../auth/operations';
+import { formatYuan } from '../../budgets/budget';
+import { useBudget } from '../../budgets/useBudget';
+import { Button, Feedback } from '../../components/AccountUI';
+import { Icon } from '../../components/Icon';
+import { Chip, Segmented, TabBar, Toast } from '../../components/HomeParts';
+import type { RootStackParamList } from '../../navigation/RootNavigator';
+import { colors, font, radius, spacing, typography } from '../../theme/tokens';
+import {
+  SCENE_LABELS, dateTitle, dayTotals, groupByDate, localDate, monthStart, monthTitle,
+  rangeOf, shiftMonth, shortDateTitle, signedAmount,
+  type Direction, type RangeKey,
+} from './ledgerFormat';
+import {
+  createEntry, deleteEntry, getCalendar, getCategoryShare, getEntry, getOverview,
+  listCategories, listEntries, updateEntry,
+  type CalendarResult, type Category, type CategoryShare, type LedgerEntry, type Overview,
+} from './ledgerApi';
+import {
+  AddEntrySheet, CategoryBadge, CategoryPickerSheet, DatePickerSheet,
+  DeleteConfirmSheet, EntryDetailSheet, categoryColor,
+  type AddPayload, type DetailPayload,
+} from './LedgerSheets';
+
+type Props = NativeStackScreenProps<RootStackParamList, 'Ledger'>;
+type Tab = 'detail' | 'category' | 'trend';
+type DirectionFilter = 'all' | Direction;
+
+const PICKER_ORDER = ['餐饮', '生活', '出行', '学习', '娱乐', '其他', '生活费', '兼职', '退款'];
+
+function errorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    switch (error.code) {
+      case 'INVALID_AMOUNT': return '金额格式或范围无效';
+      case 'INVALID_SCENE': return '收入账目不支持餐饮场景';
+      case 'INVALID_BUSINESS_DATE': return '日期无效';
+      case 'NOT_FOUND': return '账目不存在或已删除';
+      case 'LEDGER_VERSION_CONFLICT': return '账目已更新，请重新打开后再保存';
+      case 'IDEMPOTENCY_CONFLICT': return '原操作与当前内容不一致，请重新提交';
+      case 'REQUEST_IN_PROGRESS': return '原操作仍在处理中，请稍后重试';
+      case 'IDEMPOTENCY_RESULT_UNAVAILABLE': return '原操作结果无法确认，请到账单核对';
+      case 'SERVICE_UNAVAILABLE':
+      case 'NETWORK_ERROR':
+      case 'TIMEOUT': return '服务暂时不可用，请稍后重试';
+      default: return '操作失败，请稍后重试';
+    }
+  }
+  return '操作失败，请稍后重试';
+}
+
+// PRD .cbar：柱条按分类着色，740ms cubic-bezier(.2,.8,.2,1) 从 0 生长。
+function ShareRow({ item, category, percent, onPress }: {
+  item: CategoryShare['categories'][number];
+  category?: Category;
+  percent: number;
+  onPress: () => void;
+}) {
+  const progress = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    progress.setValue(0);
+    Animated.timing(progress, {
+      toValue: Math.max(2, percent),
+      duration: 700,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start();
+  }, [percent, progress]);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${item.name ?? '未分类'} ${formatYuan(item.amount)}，占比 ${percent}%`}
+      accessibilityHint="在明细中查看该分类"
+      onPress={onPress}
+      style={styles.shareRow}
+    >
+      <CategoryBadge category={category} />
+      <View style={styles.entryMain}>
+        <View style={styles.shareHead}>
+          <Text style={styles.entryTitle}>{item.name ?? '未分类'}</Text>
+          <Text style={styles.entryTags}>{formatYuan(item.amount)} · {percent}%</Text>
+        </View>
+        <View style={styles.shareTrack}>
+          <Animated.View
+            style={[styles.shareFill, {
+              backgroundColor: categoryColor(category),
+              width: progress.interpolate({ inputRange: [0, 100], outputRange: ['0%', '100%'] }),
+            }]}
+          />
+        </View>
+      </View>
+    </Pressable>
+  );
+}
+
+function EntryRow({ item, category, last, onPress }: {
+  item: LedgerEntry;
+  category?: Category;
+  last: boolean;
+  onPress: () => void;
+}) {
+  const title = item.merchant?.trim() || item.note?.trim() || category?.name || '未填写对象';
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${title}，${item.direction === 'expense' ? '支出' : '收入'} ${formatYuan(item.amount)}`}
+      accessibilityHint="打开账目详情"
+      onPress={onPress}
+      style={[styles.rec, !last && styles.recDivider]}
+    >
+      <CategoryBadge category={category} size={38} />
+      <View style={styles.recMain}>
+        <Text style={styles.recTitle} numberOfLines={1}>{title}</Text>
+        <View style={styles.recSub}>
+          <Text style={styles.recSubText}>
+            {category?.name ?? '未分类'}{item.scene ? ` · ${SCENE_LABELS[item.scene]}` : ''}
+          </Text>
+          <Chip text={item.source === 'wechat' ? '导入' : '手工记账'}
+            tone={item.source === 'wechat' ? 'gold' : 'green'} />
+          {item.note ? <Text style={styles.recSubText}>{item.note}</Text> : null}
+        </View>
+      </View>
+      <Text style={[styles.recAmount, item.direction === 'income' && styles.incomeText]}>
+        {signedAmount(item.direction, item.amount)}
+      </Text>
+    </Pressable>
+  );
+}
+
+export function LedgerScreen({ navigation }: Props) {
+  const { manager, state } = useSession();
+  const [tab, setTab] = useState<Tab>('detail');
+  const [range, setRange] = useState<RangeKey>('month');
+  const [custom, setCustom] = useState<{ from?: string; to?: string }>({});
+  const [direction, setDirection] = useState<DirectionFilter>('all');
+  const [categoryId, setCategoryId] = useState<string | null | undefined>(undefined);
+  const [dateTarget, setDateTarget] = useState<'from' | 'to' | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [items, setItems] = useState<LedgerEntry[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [totalCount, setTotalCount] = useState(0);
+  const [totals, setTotals] = useState({ income: '0.00', expense: '0.00', balance: '0.00' });
+  const [loading, setLoading] = useState(true);
+  const [moreLoading, setMoreLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [selected, setSelected] = useState<LedgerEntry | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [detailError, setDetailError] = useState('');
+  const [toast, setToast] = useState('');
+  const [shareDirection] = useState<Direction>('expense');
+  const [share, setShare] = useState<CategoryShare | null>(null);
+  const [shareError, setShareError] = useState('');
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [calendar, setCalendar] = useState<CalendarResult | null>(null);
+  const [calendarMonth, setCalendarMonth] = useState(monthStart().slice(0, 7));
+  const [trendError, setTrendError] = useState('');
+  const [trendDirection, setTrendDirection] = useState<Direction>('expense');
+  const [addError, setAddError] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const sequence = useRef(0);
+  const detailSeq = useRef(0);
+  const shareSeq = useRef(0);
+  const trendSeq = useRef(0);
+  const addForm = useRef(new FormOperation());
+  const detailForm = useRef(new FormOperation());
+  const deleteForm = useRef(new FormOperation());
+  const monthBudget = useBudget('month');
+
+  const showToast = (text: string) => {
+    setToast(text);
+    setTimeout(() => setToast(''), 3000);
+  };
+
+  const loadCategories = useCallback(async () => {
+    let scope: ReturnType<typeof manager.scope>;
+    try { scope = manager.scope(); } catch { return; }
+    try {
+      setCategories(await listCategories(scope.client, scope.signal));
+    } catch {
+      setCategories([]);
+    }
+  }, [manager]);
+
+  const load = useCallback(async (mode: 'reset' | 'more', cursor?: string) => {
+    let scope: ReturnType<typeof manager.scope>;
+    try { scope = manager.scope(); } catch { return; }
+    const id = mode === 'reset' ? ++sequence.current : sequence.current;
+    const window = rangeOf(range, custom);
+    if (mode === 'reset') {
+      setLoading(true);
+      setMoreLoading(false);
+      setNextCursor(null);
+      setError('');
+    } else {
+      setMoreLoading(true);
+    }
+    try {
+      const page = await listEntries(scope.client, {
+        from: window.from,
+        to: window.toExclusive,
+        direction: direction === 'all' ? undefined : direction,
+        categoryId,
+        limit: 20,
+        cursor,
+      }, scope.signal);
+      if (id !== sequence.current || !scope.current()) return;
+      setItems(current => mode === 'reset' ? page.items : [...current, ...page.items]);
+      setNextCursor(page.nextCursor);
+      setTotalCount(page.totalCount);
+      setTotals(page.totals);
+      setError('');
+    } catch (caught) {
+      if (id !== sequence.current || !scope.current()) return;
+      setError(errorText(caught));
+    } finally {
+      if (id === sequence.current) {
+        setLoading(false);
+        setMoreLoading(false);
+      } else {
+        setMoreLoading(false);
+      }
+    }
+  }, [manager, range, custom, direction, categoryId]);
+
+  const loadShare = useCallback(async () => {
+    let scope: ReturnType<typeof manager.scope>;
+    try { scope = manager.scope(); } catch { return; }
+    const id = ++shareSeq.current;
+    setShareError('');
+    try {
+      const next = await getCategoryShare(scope.client, {
+        period: 'month', start: monthStart(), direction: shareDirection,
+      }, scope.signal);
+      if (id !== shareSeq.current || !scope.current()) return;
+      setShare(next);
+    } catch (caught) {
+      if (id !== shareSeq.current || !scope.current()) return;
+      setShare(null);
+      setShareError(errorText(caught));
+    }
+  }, [manager, shareDirection]);
+
+  const loadTrend = useCallback(async () => {
+    let scope: ReturnType<typeof manager.scope>;
+    try { scope = manager.scope(); } catch { return; }
+    const id = ++trendSeq.current;
+    setTrendError('');
+    try {
+      const month = `${calendarMonth}-01`;
+      const [nextOverview, nextCalendar] = await Promise.all([
+        getOverview(scope.client, { period: 'month', start: month }, scope.signal),
+        getCalendar(scope.client, { month: calendarMonth }, scope.signal),
+      ]);
+      if (id !== trendSeq.current || !scope.current()) return;
+      setOverview(nextOverview);
+      setCalendar(nextCalendar);
+    } catch (caught) {
+      if (id === trendSeq.current && scope.current()) setTrendError(errorText(caught));
+    }
+  }, [manager, calendarMonth]);
+
+  useEffect(() => {
+    setItems([]);
+    setNextCursor(null);
+    setTotalCount(0);
+    setTotals({ income: '0.00', expense: '0.00', balance: '0.00' });
+    setSelected(null);
+    setDetailOpen(false);
+    setCategories([]);
+    setShare(null);
+    setOverview(null);
+    setCalendar(null);
+    if (state.userId) loadCategories().catch(() => undefined);
+  }, [state.userId, loadCategories]);
+
+  useFocusEffect(useCallback(() => {
+    if (state.userId) load('reset').catch(() => undefined);
+  }, [state.userId, load]));
+
+  useEffect(() => {
+    if (tab === 'category' && state.userId) loadShare().catch(() => undefined);
+  }, [tab, state.userId, loadShare]);
+
+  useEffect(() => {
+    if (tab === 'trend' && state.userId) loadTrend().catch(() => undefined);
+  }, [tab, state.userId, loadTrend]);
+
+  const resetFilters = () => {
+    setRange('month');
+    setCustom({});
+    setDirection('all');
+    setCategoryId(undefined);
+  };
+
+  const openDetail = async (item: LedgerEntry) => {
+    let scope: ReturnType<typeof manager.scope>;
+    try { scope = manager.scope(); } catch { return; }
+    const id = ++detailSeq.current;
+    setDetailError('');
+    try {
+      const entry = await getEntry(scope.client, item.id, scope.signal);
+      if (id !== detailSeq.current || !scope.current()) return;
+      setSelected(entry);
+      setDetailOpen(true);
+    } catch (caught) {
+      if (id === detailSeq.current) showToast(errorText(caught));
+    }
+  };
+
+  const saveDetail = async (payload: DetailPayload) => {
+    if (!selected) return;
+    let scope: ReturnType<typeof manager.scope>;
+    try { scope = manager.scope(); } catch { return; }
+    setBusy(true);
+    setDetailError('');
+    const key = detailForm.current.for(payload);
+    try {
+      const updated = await updateEntry(scope.client, selected.id, payload, key, scope.signal);
+      detailForm.current.clear();
+      setSelected(updated);
+      setDetailOpen(false);
+      showToast('账目已更新，收支、预算和统计已同步');
+      monthBudget.reload();
+      await load('reset');
+    } catch (caught) {
+      setDetailError(errorText(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!selected) return;
+    let scope: ReturnType<typeof manager.scope>;
+    try { scope = manager.scope(); } catch { return; }
+    setBusy(true);
+    setDeleteError('');
+    const key = deleteForm.current.for({ id: selected.id, version: selected.version });
+    try {
+      await deleteEntry(scope.client, selected.id, selected.version, key, scope.signal);
+      deleteForm.current.clear();
+      setDeleteOpen(false);
+      setDetailOpen(false);
+      setSelected(null);
+      showToast('账目已删除');
+      monthBudget.reload();
+      await load('reset');
+    } catch (caught) {
+      setDeleteError(errorText(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveAdd = async (payload: AddPayload) => {
+    let scope: ReturnType<typeof manager.scope>;
+    try { scope = manager.scope(); } catch { return; }
+    setBusy(true);
+    setAddError('');
+    const key = addForm.current.for(payload);
+    try {
+      await createEntry(scope.client, payload, key, scope.signal);
+      addForm.current.clear();
+      setAddOpen(false);
+      showToast('已记一笔');
+      monthBudget.reload();
+      await load('reset');
+    } catch (caught) {
+      setAddError(errorText(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const categoryOf = (id: string | null) => id === null ? undefined
+    : categories.find(category => category.id === id);
+  const cumulative = overview
+    ? (() => {
+      let sum = 0;
+      return overview.trend.map(point => {
+        sum += Number((trendDirection === 'expense' ? point.expense : point.income).replace('.', ''));
+        return sum;
+      });
+    })()
+    : [];
+  const monthAmount = monthBudget.state.status === 'ready'
+    ? monthBudget.state.view.budget?.amount : undefined;
+  // 照搬 quest.js billsTrend：累计只画到今天，预算按整月均分成斜线。
+  const dayCount = overview?.trend.length ?? 30;
+  const todayIdx = Math.max(0, Math.min(dayCount - 1, Number(localDate().slice(8)) - 1));
+  const cumToToday = cumulative.slice(0, todayIdx + 1);
+  const runCents = cumToToday[cumToToday.length - 1] ?? 0;
+  const budgetCents = monthAmount ? Math.round(Number(monthAmount) * 100) : null;
+  const pacing = trendDirection === 'expense' && budgetCents !== null && budgetCents > 0;
+  const maxY = Math.max(pacing ? (budgetCents as number) : 0, runCents) * 1.08 || 1;
+  const W = 320, H = 156, L = 6, R = 6, T = 10, B = 22;
+  const chartX = (i: number) => L + (i * (W - L - R)) / Math.max(1, dayCount - 1);
+  const chartY = (value: number) => T + (1 - value / maxY) * (H - T - B);
+  const chartPts = cumToToday.map((value, i) => `${chartX(i).toFixed(1)},${chartY(value).toFixed(1)}`);
+  const chartArea = chartPts.length
+    ? `M${chartPts[0]} L${chartPts.join(' L')} L${chartX(todayIdx).toFixed(1)},${H - B} L${chartX(0).toFixed(1)},${H - B} Z`
+    : '';
+  const paceToday = pacing ? Math.round((budgetCents as number) * (todayIdx + 1) / dayCount) : 0;
+  const paceDiff = pacing ? Math.round(runCents - paceToday) : null;
+  const axisLabels = [1, 6, 11, 16, 21, 26, dayCount]
+    .filter((value, index, list) => value >= 1 && value <= dayCount && list.indexOf(value) === index);
+  const groups = groupByDate(items);
+  // PRD 月历周一起始：按当月 1 号的星期补前置空格。
+  const calLead = (() => {
+    const first = new Date(Date.UTC(
+      Number(calendarMonth.slice(0, 4)), Number(calendarMonth.slice(5, 7)) - 1, 1)).getUTCDay();
+    return (first + 6) % 7;
+  })();
+  const activeCategory = categoryId === undefined ? '全部分类'
+    : categoryId === null ? '未分类' : categoryOf(categoryId)?.name ?? '全部分类';
+  const pickerList = (() => {
+    const seen = new Set<string>();
+    return categories
+      .filter(category => direction === 'all' || category.direction === direction)
+      .filter(category => {
+        if (seen.has(category.name)) return false;
+        seen.add(category.name);
+        return true;
+      })
+      .sort((a, b) => {
+        const ai = PICKER_ORDER.indexOf(a.name);
+        const bi = PICKER_ORDER.indexOf(b.name);
+        return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
+      });
+  })();
+
+  return (
+    <LinearGradient colors={[colors.surface, colors.background, colors.backgroundDeep]} style={styles.flex}>
+      <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
+        <ScrollView contentContainerStyle={styles.content}>
+          <Text accessibilityRole="header" style={styles.title}>账单</Text>
+          <Segmented
+            label="账单视图"
+            options={[
+              { value: 'detail', label: '明细' },
+              { value: 'category', label: '分类' },
+              { value: 'trend', label: '趋势' },
+            ]}
+            value={tab}
+            onChange={setTab}
+          />
+
+          {tab === 'detail' ? (
+            <>
+              <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.panel}>
+                <View style={styles.filters}>
+                  <Segmented
+                    small
+                    label="时间段"
+                    options={[
+                      { value: 'month', label: '本月' },
+                      { value: 'week', label: '近 7 天' },
+                      { value: 'today', label: '今天' },
+                      { value: 'custom', label: '自定义' },
+                    ]}
+                    value={range}
+                    onChange={setRange}
+                  />
+                  {range === 'custom' ? (
+                    <View style={styles.dateRow}>
+                      <View style={styles.dfield}>
+                        <Text style={styles.dfieldLabel}>起始日期</Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`起始日期 ${custom.from ?? '未选择'}`}
+                          accessibilityHint="打开起始日期选择器"
+                          onPress={() => setDateTarget('from')}
+                          style={styles.dateField}
+                        >
+                          <Text style={[styles.dateFieldText, !custom.from && styles.dateFieldPh]}>
+                            {custom.from ?? '选择日期'}
+                          </Text>
+                          <Text style={styles.dateFieldIcon}>▦</Text>
+                        </Pressable>
+                      </View>
+                      <View style={styles.dfield}>
+                        <Text style={styles.dfieldLabel}>结束日期</Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`结束日期 ${custom.to ?? '未选择'}`}
+                          accessibilityHint="打开结束日期选择器"
+                          onPress={() => setDateTarget('to')}
+                          style={styles.dateField}
+                        >
+                          <Text style={[styles.dateFieldText, !custom.to && styles.dateFieldPh]}>
+                            {custom.to ?? '选择日期'}
+                          </Text>
+                          <Text style={styles.dateFieldIcon}>▦</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ) : null}
+                  <Segmented
+                    small
+                    label="收支类型"
+                    options={[
+                      { value: 'all', label: '全部' },
+                      { value: 'expense', label: '支出' },
+                      { value: 'income', label: '收入' },
+                    ]}
+                    value={direction}
+                    onChange={value => { setDirection(value); setCategoryId(undefined); }}
+                  />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`分类 ${activeCategory}`}
+                    accessibilityHint="打开分类选择器"
+                    onPress={() => setPickerOpen(true)}
+                    style={styles.sel}
+                  >
+                    <Text style={styles.selText}>{activeCategory}</Text>
+                    <View style={styles.selArrow}>
+                      <Icon name="right" size={18} color={colors.textSecondary} />
+                    </View>
+                  </Pressable>
+                </View>
+              </LinearGradient>
+
+              <View style={styles.sum}>
+                <Text style={styles.sumText}>
+                  共 <Text style={styles.sumB}>{totalCount}</Text> 笔
+                </Text>
+                <Text style={styles.sumText}>
+                  支出 <Text style={styles.sumB}>{formatYuan(totals.expense)}</Text>
+                </Text>
+                <Text style={styles.sumText}>
+                  收入 <Text style={styles.sumB}>{formatYuan(totals.income)}</Text>
+                </Text>
+              </View>
+
+              {loading ? <Feedback text="正在读取账单…" /> : null}
+              {error ? (
+                <>
+                  <Feedback text={error} error />
+                  <Button title="重试" secondary onPress={() => load('reset')} />
+                </>
+              ) : null}
+              {!loading && !error && items.length === 0 ? (
+                <View style={styles.empty}>
+                  <Text style={styles.emptyTitle}>没有符合条件的账单</Text>
+                  <Button title="清除筛选" secondary onPress={resetFilters} />
+                </View>
+              ) : null}
+              {groups.map(group => {
+                const day = dayTotals(group.items);
+                return (
+                  <View key={group.date}>
+                    <View style={styles.dayHead}>
+                      <Text style={styles.dayHeadText}>{shortDateTitle(group.date)}</Text>
+                      <Text style={styles.dayHeadText}>
+                        {day.expense !== '0.00' ? `支出 ${formatYuan(day.expense)}` : ''}
+                      </Text>
+                    </View>
+                    <LinearGradient
+                      colors={[colors.surfaceHigh, colors.surface]}
+                      style={[styles.panel, styles.listPanel]}
+                    >
+                      {group.items.map((item, index) => (
+                        <EntryRow
+                          key={item.id}
+                          item={item}
+                          category={categoryOf(item.categoryId)}
+                          last={index === group.items.length - 1}
+                          onPress={() => openDetail(item)}
+                        />
+                      ))}
+                    </LinearGradient>
+                  </View>
+                );
+              })}
+              {!loading && nextCursor ? (
+                <Button title={moreLoading ? '正在加载…' : '加载更多'} secondary
+                  onPress={() => load('more', nextCursor)} busy={moreLoading} />
+              ) : null}
+            </>
+          ) : null}
+
+          {tab === 'category' ? (
+            <>
+              {shareError ? (
+                <>
+                  <Feedback text={shareError} error />
+                  <Button title="重试" secondary onPress={loadShare} />
+                </>
+              ) : null}
+              {!share && !shareError ? <Feedback text="正在读取分类统计…" /> : null}
+              {share ? (
+                <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.catsPanel}>
+                  <View style={styles.catsHead}>
+                    <Text style={styles.catsHeadText}>本月支出</Text>
+                    <Text style={styles.catsHeadText}>共 {share.categories.length} 类</Text>
+                  </View>
+                  <Text style={styles.catsBig}>{formatYuan(share.total)}</Text>
+                  {share.categories.length === 0 ? (
+                    <Feedback text="本月还没有支出记录" />
+                  ) : share.categories.map(item => {
+                    const percent = Math.floor(item.shareBps / 100);
+                    const category = item.categoryId ? categoryOf(item.categoryId) : undefined;
+                    return (
+                      <ShareRow
+                        key={item.categoryId ?? 'none'}
+                        item={item}
+                        category={category}
+                        percent={percent}
+                        onPress={() => {
+                          setCategoryId(item.categoryId);
+                          setDirection(share.direction);
+                          setRange('month');
+                          setCustom({});
+                          setTab('detail');
+                        }}
+                      />
+                    );
+                  })}
+                </LinearGradient>
+              ) : null}
+            </>
+          ) : null}
+
+          {tab === 'trend' ? (
+            <>
+              {trendError ? (
+                <>
+                  <Feedback text={trendError} error />
+                  <Button title="重试" secondary onPress={loadTrend} />
+                </>
+              ) : null}
+              <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.trendPanel}>
+                <View style={styles.trendTabs}>
+                  {(['expense', 'income'] as Direction[]).map(value => {
+                    const active = trendDirection === value;
+                    return (
+                      <Pressable
+                        key={value}
+                        accessibilityRole="button"
+                        accessibilityLabel={value === 'expense' ? '支出' : '收入'}
+                        accessibilityHint="切换趋势方向"
+                        accessibilityState={{ selected: active }}
+                        onPress={() => setTrendDirection(value)}
+                        style={[styles.trendTab, active && styles.trendTabActive]}
+                      >
+                        <Text style={[styles.trendTabText, active && styles.trendTabTextActive]}>
+                          {value === 'expense' ? '支出' : '收入'}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <View style={styles.trendBody}>
+                  <Text style={styles.trendLbl}>{trendDirection === 'expense' ? '本月已花' : '本月收入'}</Text>
+                  <View style={styles.trendAmountRow}>
+                    <Text style={styles.trendBig}>
+                      {overview ? formatYuan(trendDirection === 'expense' ? overview.totals.expense : overview.totals.income) : '—'}
+                    </Text>
+                    {paceDiff !== null ? (
+                      <Text style={[styles.trendPaceChip, paceDiff < 0 && styles.trendPaceChipGood]}>
+                        {paceDiff >= 0
+                          ? `比预算节奏多花 ${formatYuan((paceDiff / 100).toFixed(2))}`
+                          : `比预算节奏少花 ${formatYuan((Math.abs(paceDiff) / 100).toFixed(2))}`}
+                      </Text>
+                    ) : null}
+                  </View>
+                  {overview && overview.trend.length > 0 ? (
+                    <>
+                      <View style={styles.chartBox}>
+                        <Svg width="100%" height="100%" viewBox="0 0 320 156" preserveAspectRatio="none">
+                          <Defs>
+                            <SvgGradient id="gArea" x1="0" y1="0" x2="0" y2="1">
+                              <Stop offset="0" stopColor="#f5c34e" stopOpacity="0.35" />
+                              <Stop offset="1" stopColor="#f5c34e" stopOpacity="0" />
+                            </SvgGradient>
+                          </Defs>
+                          {[0.25, 0.5, 0.75].map(g => (
+                            <Line key={g} x1={L} x2={W - R} y1={T + g * (H - T - B)} y2={T + g * (H - T - B)}
+                              stroke="rgba(255,255,255,0.07)" strokeWidth={1} />
+                          ))}
+                          {pacing ? (
+                            <Line x1={chartX(0)} y1={chartY((budgetCents as number) / dayCount)}
+                              x2={chartX(dayCount - 1)} y2={chartY(budgetCents as number)}
+                              stroke={colors.textSecondary} strokeWidth={1.6} strokeDasharray="5 5" opacity={0.7} />
+                          ) : null}
+                          {chartArea ? <Path d={chartArea} fill="url(#gArea)" /> : null}
+                          {chartPts.length ? (
+                            <Polyline points={chartPts.join(' ')} fill="none" stroke={colors.primary}
+                              strokeWidth={2.6} strokeLinejoin="round" strokeLinecap="round" />
+                          ) : null}
+                          <Circle cx={chartX(todayIdx)} cy={chartY(runCents)} r={7}
+                            fill={colors.primary} opacity={0.25} />
+                          <Circle cx={chartX(todayIdx)} cy={chartY(runCents)} r={4}
+                            fill={colors.primaryHigh} stroke="#2c2a62" strokeWidth={2} />
+                        </Svg>
+                      </View>
+                      <View style={styles.chartAxis}>
+                        {axisLabels.map(label => <Text key={label} style={styles.axisLabel}>{label}</Text>)}
+                      </View>
+                      <View style={styles.legend}>
+                        <Text style={styles.legendItem}>● 本月累计</Text>
+                        {pacing ? (
+                          <Text style={styles.legendItemMuted}>● 预算节奏（月预算按天均分）</Text>
+                        ) : null}
+                      </View>
+                    </>
+                  ) : null}
+                </View>
+              </LinearGradient>
+              {calendar ? (
+                <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.calPanel}>
+                  <View style={styles.calHead}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="上个月"
+                      accessibilityHint="查看上个月"
+                      onPress={() => setCalendarMonth(shiftMonth(calendarMonth, -1))}
+                      style={styles.calArrow}
+                    >
+                      <Text style={styles.calArrowText}>‹</Text>
+                    </Pressable>
+                    <Text style={styles.calHeadText}>{monthTitle(`${calendarMonth}-01`)}</Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="下个月"
+                      accessibilityHint="查看下个月"
+                      onPress={() => setCalendarMonth(shiftMonth(calendarMonth, 1))}
+                      style={styles.calArrow}
+                    >
+                      <Text style={styles.calArrowText}>›</Text>
+                    </Pressable>
+                  </View>
+                  <View style={styles.calendarRow}>
+                    {['一', '二', '三', '四', '五', '六', '日'].map(day => (
+                      <Text key={day} style={styles.calendarWeek}>{day}</Text>
+                    ))}
+                  </View>
+                  <View style={styles.calendarGrid}>
+                    {Array.from({ length: calLead }).map((_, index) => (
+                      <View key={`lead-${index}`} style={styles.calendarCellBlank} />
+                    ))}
+                    {calendar.days.map(day => {
+                      const dayDate = Number(day.date.slice(8));
+                      const empty = !day.inRange || (day.expense === '0.00' && day.income === '0.00');
+                      return (
+                        <Pressable
+                          key={day.date}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${dateTitle(day.date)}，${day.inRange ? `${day.expense} 元支出，${day.income} 元收入` : '筛选外'}`}
+                          accessibilityHint="在明细中查看这一天"
+                          onPress={() => {
+                            setCustom({ from: day.date, to: day.date });
+                            setRange('custom');
+                            setTab('detail');
+                          }}
+                          style={[styles.calendarCell, day.date === localDate() && styles.calendarCellToday]}
+                        >
+                          <Text style={[styles.calendarDayText, empty && styles.calendarDayMuted]}>{dayDate}</Text>
+                          {day.expense !== '0.00' ? (
+                            <Text style={styles.calExpense}>-{Number(day.expense).toFixed(0)}</Text>
+                          ) : null}
+                          {day.income !== '0.00' ? (
+                            <Text style={styles.calIncome}>+{Number(day.income).toFixed(0)}</Text>
+                          ) : null}
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </LinearGradient>
+              ) : null}
+            </>
+          ) : null}
+        </ScrollView>
+        <TabBar
+          active="ledger"
+          onHome={() => navigation.navigate('Home')}
+          onLedger={() => undefined}
+          onAdd={() => setAddOpen(true)}
+          onImport={() => navigation.navigate('ImportBills')}
+        />
+      </SafeAreaView>
+
+      <CategoryPickerSheet
+        visible={pickerOpen}
+        categories={pickerList}
+        value={categoryId}
+        onPick={setCategoryId}
+        onClose={() => setPickerOpen(false)}
+      />
+      <DatePickerSheet
+        visible={dateTarget !== null}
+        title={dateTarget === 'from' ? '选择起始日期' : '选择结束日期'}
+        value={dateTarget === 'from' ? custom.from : custom.to}
+        min={dateTarget === 'to' ? custom.from : undefined}
+        max={dateTarget === 'from' ? custom.to : undefined}
+        allowClear
+        allowToday={false}
+        onPick={date => setCustom(current => {
+          if (dateTarget === 'from') {
+            return date && current.to && date > current.to
+              ? { from: date, to: date } : { ...current, from: date ?? undefined };
+          }
+          return date && current.from && date < current.from
+            ? { from: date, to: date } : { ...current, to: date ?? undefined };
+        })}
+        onClose={() => setDateTarget(null)}
+      />
+      {selected ? (
+        <EntryDetailSheet
+          visible={detailOpen}
+          entry={selected}
+          categories={categories}
+          busy={busy}
+          error={detailError}
+          onClose={() => { setDetailOpen(false); setDetailError(''); }}
+          onSave={saveDetail}
+          onDelete={() => { setDetailOpen(false); setDeleteOpen(true); setDeleteError(''); }}
+        />
+      ) : null}
+      {selected ? (
+        <DeleteConfirmSheet
+          visible={deleteOpen}
+          entry={selected}
+          busy={busy}
+          error={deleteError}
+          onCancel={() => { setDeleteOpen(false); setDeleteError(''); setDetailOpen(true); }}
+          onConfirm={confirmDelete}
+        />
+      ) : null}
+      <AddEntrySheet
+        visible={addOpen}
+        categories={categories}
+        busy={busy}
+        error={addError}
+        onClose={() => { setAddOpen(false); setAddError(''); }}
+        onSave={saveAdd}
+      />
+      <Toast text={toast} />
+    </LinearGradient>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  content: { padding: spacing.md, gap: 8, flexGrow: 1 },
+  title: { color: colors.text, fontSize: 24, fontWeight: '700', fontFamily: font, marginTop: 2, marginBottom: 4 },
+  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  panel: { borderRadius: 16, borderWidth: 1, borderColor: colors.border, marginTop: 4 },
+  trendPanel: { borderRadius: 16, borderWidth: 1, borderColor: colors.border, marginTop: 4, overflow: 'hidden' },
+  trendTabs: {
+    flexDirection: 'row',
+    backgroundColor: 'rgba(0,0,0,0.15)',
+    borderBottomWidth: 1,
+    borderColor: colors.border,
+  },
+  trendTab: {
+    flex: 1,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderBottomWidth: 3,
+    borderColor: colors.transparent,
+  },
+  trendTabActive: { backgroundColor: 'rgba(255,255,255,0.05)', borderColor: colors.primary },
+  trendTabText: { color: colors.textSecondary, fontSize: 14.5, fontWeight: '600' },
+  trendTabTextActive: { color: colors.text, fontWeight: '700' },
+  trendBody: { padding: 14, gap: 4 },
+  trendLbl: { color: colors.muted, fontSize: 13 },
+  trendAmountRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
+  trendBig: { color: colors.text, fontSize: 32, fontWeight: '700' },
+  trendPaceChip: {
+    color: '#ff9a92',
+    backgroundColor: 'rgba(220,84,76,0.2)',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    fontSize: 12,
+  },
+  trendPaceChipGood: { color: colors.success, backgroundColor: 'rgba(107,212,141,0.16)' },
+  chartBox: { width: '100%', aspectRatio: 320 / 156, marginTop: 8 },
+  chartAxis: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
+  axisLabel: { color: colors.muted, fontSize: 10 },
+  legend: { flexDirection: 'row', gap: 16, marginTop: 6 },
+  legendItem: { color: colors.muted, fontSize: 12 },
+  legendItemMuted: { color: colors.muted, fontSize: 12 },
+  calPanel: { borderRadius: 16, borderWidth: 1, borderColor: colors.border, marginTop: 4, padding: 12 },
+  calendarCellBlank: { width: '14.2857%' },
+  calHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 8 },
+  calArrow: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+  calArrowText: { color: colors.muted, fontSize: 18, fontWeight: '700' },
+  calHeadText: { color: colors.text, fontSize: 15, fontWeight: '700' },
+  filters: { padding: 10, gap: 8 },
+  dateRow: { flexDirection: 'row', gap: 8 },
+  dfield: { flex: 1, gap: 3 },
+  dfieldLabel: { color: colors.muted, fontSize: 12, fontFamily: font },
+  dateField: {
+    minHeight: 40,
+    borderRadius: 10,
+    backgroundColor: colors.backgroundDeep,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  dateFieldText: { color: colors.text, fontSize: 14, fontFamily: font },
+  dateFieldPh: { color: colors.muted, fontFamily: font },
+  dateFieldIcon: { color: colors.textSecondary, fontSize: 16, fontFamily: font },
+  sel: {
+    minHeight: 40,
+    borderRadius: 10,
+    backgroundColor: colors.backgroundDeep,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingLeft: 12,
+    paddingRight: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  selText: { color: colors.text, fontSize: 15, fontFamily: font },
+  selArrow: { transform: [{ rotate: '90deg' }] },
+  sum: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 6,
+    flexWrap: 'wrap',
+    paddingTop: 4,
+    paddingHorizontal: 4,
+  },
+  sumText: { color: colors.textSecondary, fontSize: 13, fontFamily: font },
+  sumB: { color: colors.text, fontSize: 15, fontWeight: '700', fontFamily: font },
+  dayHead: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 8,
+    marginHorizontal: 4,
+    marginBottom: 0,
+  },
+  dayHeadText: { color: colors.muted, fontSize: 12.5, fontFamily: font },
+  listPanel: { paddingHorizontal: 12 },
+  rec: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 11 },
+  recDivider: { borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.07)' },
+  recMain: { flex: 1, minWidth: 0 },
+  recTitle: { color: colors.text, fontSize: 15, fontWeight: '600', fontFamily: font },
+  recSub: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginTop: 3 },
+  recSubText: { color: colors.muted, fontSize: 12, fontFamily: font },
+  recAmount: { color: colors.text, fontSize: 17, fontWeight: '600', fontFamily: font },
+  summary: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.md, paddingVertical: spacing.sm, borderTopWidth: 1, borderBottomWidth: 1, borderColor: colors.border },
+  summaryCount: { color: colors.text, fontSize: typography.form, fontWeight: '700' },
+  summaryExpense: { color: colors.dangerText, fontSize: typography.caption },
+  summaryIncome: { color: colors.success, fontSize: typography.caption },
+  empty: { alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xl },
+  emptyTitle: { color: colors.text, fontSize: typography.body, fontWeight: '700' },
+  emptyHint: { color: colors.muted, fontSize: typography.small, textAlign: 'center' },
+  groupHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: spacing.sm },
+  groupDate: { color: colors.textSecondary, fontSize: typography.small, fontWeight: '700' },
+  groupTotal: { color: colors.muted, fontSize: typography.chip },
+  entryRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.border },
+  entryMain: { flex: 1, minWidth: 0 },
+  catsPanel: { borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 14, marginTop: 4 },
+  catsHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
+  catsHeadText: { color: colors.muted, fontSize: typography.small, fontFamily: font },
+  catsBig: { color: colors.text, fontSize: 30, fontWeight: '700', fontFamily: font, marginTop: 2 },
+  entryTitle: { color: colors.text, fontSize: typography.caption, fontWeight: '600', fontFamily: font },
+  entryTags: { color: colors.textSecondary, fontSize: typography.caption, marginTop: 2, fontFamily: font },
+  entryAmount: { color: colors.text, fontSize: typography.caption + 0.5, fontWeight: '700' },
+  incomeText: { color: colors.success },
+  shareRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 14 },
+  shareHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  shareTrack: { height: 10, borderRadius: 6, backgroundColor: colors.barTrack, marginTop: 6, overflow: 'hidden' },
+  shareFill: { height: 10, borderRadius: 6, backgroundColor: colors.primary },
+  monthArrow: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md, backgroundColor: colors.surface },
+  monthArrowText: { color: colors.primary, fontSize: typography.heading, fontWeight: '700' },
+  monthTitle: { color: colors.text, fontSize: typography.body, fontWeight: '700' },
+  trendBox: { height: 96, flexDirection: 'row', alignItems: 'flex-end', gap: 3, paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.border },
+  trendBarWrap: { flex: 1, justifyContent: 'flex-end' },
+  trendBar: { backgroundColor: colors.primary, borderRadius: 2 },
+  trendLegend: { position: 'absolute', right: 0, top: 0 },
+  legendText: { color: colors.muted, fontSize: typography.chip },
+  paceLine: {
+    position: 'absolute', left: 0, right: 0, borderTopWidth: 1,
+    borderStyle: 'dashed', borderColor: colors.muted,
+  },
+  calendarRow: { flexDirection: 'row' },
+  calendarWeek: { flex: 1, textAlign: 'center', color: colors.muted, fontSize: typography.chip },
+  calendarGrid: { flexDirection: 'row', flexWrap: 'wrap' },
+  calendarCell: {
+    width: '14.2857%',
+    minHeight: 56,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: 'rgba(0,0,0,0.2)',
+    borderWidth: 1,
+    borderColor: colors.transparent,
+  },
+  calendarCellToday: { borderColor: colors.primary, backgroundColor: 'rgba(245,195,78,0.12)' },
+  calExpense: { color: '#ff8f86', fontSize: 10.5, lineHeight: 12 },
+  calIncome: { color: colors.success, fontSize: 10.5, lineHeight: 12 },
+  calendarDayText: { color: colors.text, fontSize: typography.chip },
+  calendarDayMuted: { color: colors.muted },
+  calendarAmount: { color: colors.primary, fontSize: 9 },
+  pace: { padding: spacing.sm, borderRadius: radius.md, backgroundColor: colors.surface, gap: 2 },
+  paceText: { color: colors.warning, fontSize: typography.caption, fontWeight: '700' },
+  hint: { color: colors.muted, fontSize: typography.small },
+});

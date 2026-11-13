@@ -102,5 +102,11 @@ jest.mock('react-native-svg', () => {
     Rect: passthrough,
     G: passthrough,
     Defs: passthrough,
+    Line: passthrough,
+    Polygon: passthrough,
+    Polyline: passthrough,
+    LinearGradient: passthrough,
+    Stop: passthrough,
+    Animated: { createAnimatedComponent: (Comp) => Comp },
   };
 });
