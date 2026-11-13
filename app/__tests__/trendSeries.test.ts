@@ -1,6 +1,7 @@
 import {
   axisTicks, cumulativeCents, dailyCents, dayLabelIndices, isEmptyPeriod, labelMode,
-  lastDayIndex, niceTicks, paceCents, paceDiffCents, parseCents, topLabelIndices,
+  lastDayIndex, lastMonthIndex, niceTicks, paceCents, paceDiffCents, parseCents,
+  topLabelIndices,
 } from '../src/screens/ledger/trendSeries';
 
 const point = (bucket: string, income: string, expense: string) => ({
@@ -149,8 +150,7 @@ describe('柱顶标注策略', () => {
   });
 });
 
-describe('柱子日期标注', () => {
-  it('间隔足够时全部保留', () => {
+describe('柱子日期标注', () => {  it('间隔足够时全部保留', () => {
     // 30 天、266 宽，相邻一天约 9.2px；1/11/13 号间隔分别为 92px、18px。
     expect(dayLabelIndices([0, 10, 12], 30, 266)).toEqual([0, 10, 12]);
   });
@@ -166,5 +166,23 @@ describe('柱子日期标注', () => {
 
   it('没有柱子时返回空数组', () => {
     expect(dayLabelIndices([], 30, 266)).toEqual([]);
+  });
+});
+
+describe('年视图截止月', () => {
+  it('当年画到当前月', () => {
+    expect(lastMonthIndex('2026', 12, '2026-11-14')).toBe(10);
+  });
+
+  it('历史年画满 12 个月', () => {
+    expect(lastMonthIndex('2025', 12, '2026-11-14')).toBe(11);
+  });
+
+  it('未来年不画', () => {
+    expect(lastMonthIndex('2027', 12, '2026-11-14')).toBe(-1);
+  });
+
+  it('空节点返回 -1', () => {
+    expect(lastMonthIndex('2026', 0, '2026-11-14')).toBe(-1);
   });
 });

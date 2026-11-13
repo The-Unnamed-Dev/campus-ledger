@@ -158,7 +158,7 @@ describe('账单明细', () => {
     const screen = await view();
     await screen.findByText('共 1 笔');
     await fireEvent.press(await screen.findByLabelText('账单视图：趋势'));
-    await screen.findByText('本月已花');
+    await screen.findByText('结余');
     expect(screen.getByText('■ 每日支出')).toBeTruthy();
     // 当月未设置预算：不画日均线，也不给节奏结论。
     expect(screen.queryByText('■ 日均预算')).toBeNull();
@@ -170,7 +170,7 @@ describe('账单明细', () => {
     const screen = await view();
     await screen.findByText('共 1 笔');
     await fireEvent.press(await screen.findByLabelText('账单视图：趋势'));
-    await screen.findByText('本月已花');
+    await screen.findByText('结余');
     await fireEvent.press(screen.getByLabelText('趋势视图：累计'));
     expect(screen.getByText(/● 累计支出/)).toBeTruthy();
     expect(screen.getByLabelText(/累计 ¥18\.00/)).toBeTruthy();
@@ -195,11 +195,11 @@ describe('账单趋势', () => {
     const screen = await renderWith(manager);
     await screen.findByText('共 1 笔');
     await fireEvent.press(await screen.findByLabelText('账单视图：趋势'));
-    await screen.findByText('本月已花');
+    await screen.findByText('结余');
 
     const previous = shiftMonth(`${monthStart().slice(0, 7)}-01`, -1).slice(0, 7);
     await fireEvent.press(screen.getByLabelText('趋势上个月'));
-    await screen.findByText(`${Number(previous.slice(5, 7))} 月已花`);
+    expect(screen.getAllByText(monthTitle(`${previous}-01`)).length).toBeGreaterThan(0);
     await screen.findByText(`${monthTitle(`${previous}-01`)}还没有记账`);
 
     const paths = (manager.scope().client.get as jest.Mock).mock.calls
@@ -213,7 +213,7 @@ describe('账单趋势', () => {
     const screen = await view();
     await screen.findByText('共 1 笔');
     await fireEvent.press(await screen.findByLabelText('账单视图：趋势'));
-    await screen.findByText('本月已花');
+    await screen.findByText('结余');
     expect(screen.getByLabelText('趋势下个月').props.accessibilityState.disabled).toBe(true);
   });
 
@@ -221,8 +221,27 @@ describe('账单趋势', () => {
     const screen = await view(undefined, { failCalendar: true });
     await screen.findByText('共 1 笔');
     await fireEvent.press(await screen.findByLabelText('账单视图：趋势'));
-    await screen.findByText('本月已花');
+    await screen.findByText('结余');
     expect(screen.getAllByText('¥18.00').length).toBeGreaterThan(0);
     expect(screen.getByText('服务暂时不可用，请稍后重试')).toBeTruthy();
+  });
+
+  it('切到年视图按整年请求统计，并隐藏按月日历与预算节奏', async () => {
+    const manager = makeManager();
+    const screen = await renderWith(manager);
+    await screen.findByText('共 1 笔');
+    await fireEvent.press(await screen.findByLabelText('账单视图：趋势'));
+    await screen.findByText('结余');
+
+    await fireEvent.press(screen.getByLabelText('趋势周期：按年'));
+    await screen.findByText(/预算节奏仅按月视图计算/);
+
+    const paths = (manager.scope().client.get as jest.Mock).mock.calls
+      .map((call: unknown[]) => String(call[0]));
+    expect(paths.some(path => path.includes('/statistics/overview')
+      && path.includes('period=year'))).toBe(true);
+
+    const monthLabel = monthTitle(`${monthStart().slice(0, 7)}-01`);
+    expect(screen.queryAllByText(monthLabel).length).toBe(0);
   });
 });

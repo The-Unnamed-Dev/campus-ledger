@@ -38,6 +38,21 @@ export function lastDayIndex(month: string, dayCount: number, today: string): nu
 }
 
 /**
+ * 该年趋势可画到的最后一个月下标（0 起）。节点是月份。
+ * 当年画到当前月，历史年画到 12 月；未来年返回 -1。
+ */
+export function lastMonthIndex(year: string, monthCount: number, today: string): number {
+  if (monthCount <= 0) {
+    return -1;
+  }
+  const currentYear = today.slice(0, 4);
+  if (year === currentYear) {
+    return Math.min(monthCount - 1, Number(today.slice(5, 7)) - 1);
+  }
+  return year < currentYear ? monthCount - 1 : -1;
+}
+
+/**
  * 按方向累计到 lastIndex（含）。任一节点金额不符合契约时返回 null，
  * 避免把解析失败画成一条零曲线。
  */

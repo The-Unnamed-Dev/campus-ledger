@@ -25,7 +25,7 @@ import {
 } from './ledgerFormat';
 import {
   axisTicks, cumulativeCents, dailyCents, dayLabelIndices, isEmptyPeriod, labelMode,
-  lastDayIndex, niceTicks, paceDiffCents, parseCents, topLabelIndices,
+  lastDayIndex, lastMonthIndex, niceTicks, paceDiffCents, parseCents, topLabelIndices,
 } from './trendSeries';
 import {
   createEntry, deleteEntry, getCalendar, getCategoryShare, getEntry, getOverview,
@@ -172,6 +172,7 @@ export function LedgerScreen({ navigation }: Props) {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [calendar, setCalendar] = useState<CalendarResult | null>(null);
   const [calendarMonth, setCalendarMonth] = useState(monthStart().slice(0, 7));
+  const [trendPeriod, setTrendPeriod] = useState<'month' | 'year'>('month');
   const [trendError, setTrendError] = useState('');
   const [calendarError, setCalendarError] = useState('');
   const [trendLoading, setTrendLoading] = useState(false);
@@ -270,14 +271,18 @@ export function LedgerScreen({ navigation }: Props) {
     setTrendError('');
     setCalendarError('');
     setTrendLoading(true);
-    // 换月后旧数据不属于当前条件，先清空；迟到响应由序号和会话校验丢弃。
+    // 换周期后旧数据不属于当前条件，先清空；迟到响应由序号和会话校验丢弃。
     setOverview(null);
     setCalendar(null);
     try {
-      const month = `${calendarMonth}-01`;
+      // 年视图按整年聚合，节点是月份，没有日历可看。
+      const start = trendPeriod === 'month'
+        ? `${calendarMonth}-01` : `${calendarMonth.slice(0, 4)}-01-01`;
       const [overviewResult, calendarResult] = await Promise.allSettled([
-        getOverview(scope.client, { period: 'month', start: month }, scope.signal),
-        getCalendar(scope.client, { month: calendarMonth }, scope.signal),
+        getOverview(scope.client, { period: trendPeriod, start }, scope.signal),
+        trendPeriod === 'month'
+          ? getCalendar(scope.client, { month: calendarMonth }, scope.signal)
+          : Promise.resolve(null),
       ]);
       if (id !== trendSeq.current || !scope.current()) return;
       // 概览与日历互不牵连：日历读取失败不应让趋势图跟着变成错误。
@@ -294,7 +299,7 @@ export function LedgerScreen({ navigation }: Props) {
     } finally {
       if (id === trendSeq.current) setTrendLoading(false);
     }
-  }, [manager, calendarMonth]);
+  }, [manager, calendarMonth, trendPeriod]);
 
   useEffect(() => {
     setItems([]);
@@ -418,11 +423,19 @@ export function LedgerScreen({ navigation }: Props) {
     : categories.find(category => category.id === id);
   const today = localDate();
   const currentMonth = today.slice(0, 7);
+  const isYear = trendPeriod === 'year';
+  const calendarYear = calendarMonth.slice(0, 4);
   const isCurrentMonth = calendarMonth === currentMonth;
-  const canGoNext = calendarMonth < currentMonth;
-  const dayCount = overview?.trend.length ?? 30;
-  // 当月画到今天，历史月画到月末；未来月没有节点可画。
-  const lastIndex = overview ? lastDayIndex(calendarMonth, dayCount, today) : -1;
+  const isCurrentYear = calendarYear === today.slice(0, 4);
+  const canGoNext = isYear ? !isCurrentYear : calendarMonth < currentMonth;
+  // 月视图节点是天，年视图节点是月。
+  const dayCount = overview?.trend.length ?? (isYear ? 12 : 30);
+  // 当月画到今天、历史月画到月末；当年画到当前月、历史年画到 12 月。
+  const lastIndex = overview
+    ? (isYear
+      ? lastMonthIndex(calendarYear, dayCount, today)
+      : lastDayIndex(calendarMonth, dayCount, today))
+    : -1;
   const cumulative = overview
     ? cumulativeCents(overview.trend, trendDirection, lastIndex)
     : [];
@@ -434,10 +447,11 @@ export function LedgerScreen({ navigation }: Props) {
   const runCents = series.length ? series[series.length - 1] : 0;
   const throughIndex = Math.max(0, series.length - 1);
   const elapsedDays = series.length;
-  const monthAmount = monthBudget.state.status === 'ready'
+  // 年视图没有「年预算」口径，不参与节奏比较。
+  const monthAmount = !isYear && monthBudget.state.status === 'ready'
     ? monthBudget.state.view.budget?.amount : undefined;
   const budgetCents = monthAmount === undefined ? null : parseCents(monthAmount);
-  const pacing = trendDirection === 'expense' && budgetCents !== null && budgetCents > 0;
+  const pacing = !isYear && trendDirection === 'expense' && budgetCents !== null && budgetCents > 0;
   const dailyAverageCents = pacing
     ? Math.round((budgetCents as number) / Math.max(1, dayCount)) : null;
 
@@ -480,23 +494,41 @@ export function LedgerScreen({ navigation }: Props) {
   const paceDiff = pacing && series.length
     ? paceDiffCents(runCents, budgetCents, elapsedDays, dayCount) : null;
   const emptyPeriod = overview !== null && !seriesBroken && isEmptyPeriod(overview.totals);
-  const amountLabel = isCurrentMonth
-    ? (trendDirection === 'expense' ? '本月已花' : '本月收入')
-    : `${Number(calendarMonth.slice(5, 7))} 月${trendDirection === 'expense' ? '已花' : '收入'}`;
-  const spentCents = overview
-    ? parseCents(trendDirection === 'expense' ? overview.totals.expense : overview.totals.income)
-    : null;
+  // 顶部三栏与趋势图取同一次响应，避免收入、支出、结余各自成数。
+  const totalsIncome = overview ? parseCents(overview.totals.income) : null;
+  const totalsExpense = overview ? parseCents(overview.totals.expense) : null;
+  const totalsBalance = overview ? parseCents(overview.totals.balance) : null;
+  const spentCents = trendDirection === 'expense' ? totalsExpense : totalsIncome;
   const usagePercent = budgetCents !== null && budgetCents > 0 && spentCents !== null
     ? (spentCents / budgetCents) * 100 : null;
   const budgetPrefix = isCurrentMonth
     ? '本月预算' : `${Number(calendarMonth.slice(5, 7))} 月预算`;
   const directionName = trendDirection === 'expense' ? '支出' : '收入';
-  // 当月累计只画到今天，图例里点名截止日，免得右侧空白被当成没画完。
+  const nodeUnit = isYear ? '月' : '日';
+  // 当月累计只画到今天、当年累计只画到当前月，图例里点名截止节点。
   const cumLegend = `● 累计${directionName}`
-    + (lastIndex >= 0 && lastIndex < dayCount - 1 ? ` · 截至 ${lastIndex + 1} 日` : '');
-  const budgetLine = pacing
-    ? `${budgetPrefix} ${formatYuan(monthAmount as string)}${usagePercent === null ? '' : ` · 已用 ${usagePercent.toFixed(1)}%`}`
-    : (trendDirection === 'expense' ? `${budgetPrefix}未设置` : '收入不计入预算');
+    + (lastIndex >= 0 && lastIndex < dayCount - 1 ? ` · 截至 ${lastIndex + 1} ${nodeUnit}` : '');
+  const budgetLine = isYear
+    ? `${calendarYear} 年共 ${dayCount} 个月节点，预算节奏仅按月视图计算`
+    : (pacing
+      ? `${budgetPrefix} ${formatYuan(monthAmount as string)}${usagePercent === null ? '' : ` · 已用 ${usagePercent.toFixed(1)}%`}`
+      : (trendDirection === 'expense' ? `${budgetPrefix}未设置` : '收入不计入预算'));
+  const periodTitle = isYear ? `${calendarYear} 年` : monthTitle(`${calendarMonth}-01`);
+  // 验收要求注明时间范围与「每节点金额」的含义。
+  const rangeNote = overview
+    ? `${overview.start} 至 ${overview.endInclusive} · 每个节点为当${nodeUnit}${directionName}`
+    : '';
+  const shiftPeriod = (delta: number) => {
+    // 换年时保留月份，切回月视图仍停在原来那一月。
+    setCalendarMonth(isYear
+      ? `${Number(calendarYear) + delta}-${calendarMonth.slice(5, 7)}`
+      : shiftMonth(calendarMonth, delta));
+  };
+  const totalsCells: { label: string; cents: number | null }[] = [
+    { label: '支出', cents: totalsExpense },
+    { label: '收入', cents: totalsIncome },
+    { label: '结余', cents: totalsBalance },
+  ];
   const selectedIndex = selectedDay === null ? -1
     : (overview?.trend.findIndex(point => point.bucket === selectedDay) ?? -1);
   const selectedCents = selectedIndex >= 0 ? days[selectedIndex] ?? 0 : null;
@@ -752,55 +784,87 @@ export function LedgerScreen({ navigation }: Props) {
                   <View style={styles.trendMonthNav}>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel="趋势上个月"
-                      accessibilityHint="查看上个月"
-                      onPress={() => setCalendarMonth(shiftMonth(calendarMonth, -1))}
+                      accessibilityLabel={isYear ? '趋势上一年' : '趋势上个月'}
+                      accessibilityHint={isYear ? '查看上一年' : '查看上个月'}
+                      onPress={() => shiftPeriod(-1)}
                       style={styles.trendArrow}
                     >
                       <Text style={styles.trendArrowText}>‹</Text>
                     </Pressable>
-                    <Text style={styles.trendMonthText}>{monthTitle(`${calendarMonth}-01`)}</Text>
+                    <Text style={styles.trendMonthText}>{periodTitle}</Text>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel="趋势下个月"
-                      accessibilityHint={canGoNext ? '查看下个月' : '已是本月'}
+                      accessibilityLabel={isYear ? '趋势下一年' : '趋势下个月'}
+                      accessibilityHint={canGoNext ? (isYear ? '查看下一年' : '查看下个月') : '已是最新周期'}
                       accessibilityState={{ disabled: !canGoNext }}
                       disabled={!canGoNext}
-                      onPress={() => setCalendarMonth(shiftMonth(calendarMonth, 1))}
+                      onPress={() => shiftPeriod(1)}
                       style={styles.trendArrow}
                     >
                       <Text style={[styles.trendArrowText, !canGoNext && styles.trendArrowDisabled]}>›</Text>
                     </Pressable>
                   </View>
-                  <Text style={styles.trendLbl}>{amountLabel}</Text>
-                  <View style={styles.trendAmountRow}>
-                    <Text style={styles.trendBig}>
-                      {overview ? formatYuan(trendDirection === 'expense' ? overview.totals.expense : overview.totals.income) : '—'}
-                    </Text>
-                    {paceDiff !== null ? (
-                      <Text style={[styles.trendPaceChip, paceDiff < 0 && styles.trendPaceChipGood]}>
-                        {paceDiff >= 0
-                          ? `比预算节奏多花 ${formatYuan(yuan(paceDiff))}`
-                          : `比预算节奏少花 ${formatYuan(yuan(Math.abs(paceDiff)))}`}
-                      </Text>
-                    ) : null}
+                  <View style={styles.trendPeriods}>
+                    {(['month', 'year'] as const).map(value => {
+                      const active = trendPeriod === value;
+                      return (
+                        <Pressable
+                          key={value}
+                          accessibilityRole="button"
+                          accessibilityLabel={`趋势周期：${value === 'month' ? '按月' : '按年'}`}
+                          accessibilityHint="切换统计周期"
+                          accessibilityState={{ selected: active }}
+                          onPress={() => setTrendPeriod(value)}
+                          style={[styles.trendPeriodButton, active && styles.trendPeriodButtonActive]}
+                        >
+                          <Text style={[styles.trendPeriodText, active && styles.trendPeriodTextActive]}>
+                            {value === 'month' ? '月' : '年'}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
                   </View>
+                  <View style={styles.totalsRow}>
+                    {totalsCells.map(cell => (
+                      <View key={cell.label} style={styles.totalCell}>
+                        <Text style={styles.totalCellLabel}>{cell.label}</Text>
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.totalCellValue,
+                            cell.cents !== null && cell.cents < 0 && styles.totalCellNegative,
+                          ]}
+                        >
+                          {cell.cents === null ? '—' : formatYuan(yuan(cell.cents))}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                  {paceDiff !== null ? (
+                    <Text style={[styles.trendPaceChip, paceDiff < 0 && styles.trendPaceChipGood]}>
+                      {paceDiff >= 0
+                        ? `比预算节奏多花 ${formatYuan(yuan(paceDiff))}`
+                        : `比预算节奏少花 ${formatYuan(yuan(Math.abs(paceDiff)))}`}
+                    </Text>
+                  ) : null}
                   <Text style={styles.trendBudget}>{budgetLine}</Text>
                   <View style={styles.trendViews}>
                     {(['daily', 'cumulative'] as const).map(view => {
                       const active = trendView === view;
+                      const viewName = view === 'daily'
+                        ? (isYear ? '每月' : '每日') : '累计';
                       return (
                         <Pressable
                           key={view}
                           accessibilityRole="button"
-                          accessibilityLabel={`趋势视图：${view === 'daily' ? '每日' : '累计'}`}
+                          accessibilityLabel={`趋势视图：${viewName}`}
                           accessibilityHint="切换趋势视图"
                           accessibilityState={{ selected: active }}
                           onPress={() => setTrendView(view)}
                           style={[styles.trendViewButton, active && styles.trendViewButtonActive]}
                         >
                           <Text style={[styles.trendViewText, active && styles.trendViewTextActive]}>
-                            {view === 'daily' ? '每日' : '累计'}
+                            {viewName}
                           </Text>
                         </Pressable>
                       );
@@ -809,7 +873,7 @@ export function LedgerScreen({ navigation }: Props) {
                   {trendLoading && !overview ? <Feedback text="正在读取统计…" /> : null}
                   {seriesBroken ? <Feedback text="统计数据格式异常，暂时无法绘制趋势" error /> : null}
                   {!trendLoading && !seriesBroken && emptyPeriod ? (
-                    <Feedback text={`${monthTitle(`${calendarMonth}-01`)}还没有记账`} />
+                    <Feedback text={`${periodTitle}还没有记账`} />
                   ) : null}
                   {overview && !seriesBroken && series.length > 0 ? (
                     <>
@@ -818,25 +882,25 @@ export function LedgerScreen({ navigation }: Props) {
                           width="100%" height="100%" viewBox="0 0 300 150"
                           accessible
                           accessibilityHint="查看趋势图"
-                          accessibilityLabel={`${monthTitle(`${calendarMonth}-01`)}${trendDirection === 'expense' ? '支出' : '收入'}${trendView === 'daily' ? '每日金额' : `累计 ${formatYuan(yuan(runCents))}`}${trendView === 'daily' && dailyAverageCents !== null ? `，日均预算 ${formatYuan(yuan(dailyAverageCents))}` : ''}`}
+                          accessibilityLabel={`${periodTitle}${directionName}${trendView === 'daily' ? `${isYear ? '每月' : '每日'}金额` : `累计 ${formatYuan(yuan(runCents))}`}${rangeNote ? `，${rangeNote}` : ''}${trendView === 'daily' && dailyAverageCents !== null ? `，日均预算 ${formatYuan(yuan(dailyAverageCents))}` : ''}`}
                         >
                           <Defs>
                             <SvgGradient id="gArea" x1="0" y1="0" x2="0" y2="1">
-                              <Stop offset="0" stopColor="#f5c34e" stopOpacity="0.28" />
-                              <Stop offset="1" stopColor="#f5c34e" stopOpacity="0" />
+                              <Stop offset="0" stopColor={colors.primary} stopOpacity="0.28" />
+                              <Stop offset="1" stopColor={colors.primary} stopOpacity="0" />
                             </SvgGradient>
                           </Defs>
                           {yTicks.map(tick => (
                             <G key={`y-${tick}`}>
                               <SvgText
                                 x={L - 5} y={chartY(tick * 100) + 3.5}
-                                fill="rgba(255,255,255,0.38)" fontSize={9} textAnchor="end"
+                                fill={colors.chartAxis} fontSize={9} textAnchor="end"
                               >
                                 {tick}
                               </SvgText>
                               <Line
                                 x1={L} x2={W - R} y1={chartY(tick * 100)} y2={chartY(tick * 100)}
-                                stroke="rgba(255,255,255,0.07)" strokeWidth={1}
+                                stroke={colors.chartGrid} strokeWidth={1}
                               />
                             </G>
                           ))}
@@ -852,7 +916,7 @@ export function LedgerScreen({ navigation }: Props) {
                                   />
                                   <SvgText
                                     x={W - R} y={chartY(dailyAverageCents) - 4}
-                                    fill="rgba(255,255,255,0.45)" fontSize={9} textAnchor="end"
+                                    fill={colors.chartAxis} fontSize={9} textAnchor="end"
                                   >
                                     {`日均 ${formatYuan(yuan(dailyAverageCents))}`}
                                   </SvgText>
@@ -872,7 +936,7 @@ export function LedgerScreen({ navigation }: Props) {
                                     width={barWidth}
                                     height={Math.max(1, H - B - top)}
                                     rx={1.5}
-                                    fill={barLabels.includes(index) ? colors.primary : 'rgba(245,195,78,0.42)'}
+                                    fill={barLabels.includes(index) ? colors.primary : colors.chartBarMuted}
                                     onPress={() => setSelectedDay(overview.trend[index].bucket)}
                                   />
                                 );
@@ -897,7 +961,7 @@ export function LedgerScreen({ navigation }: Props) {
                                 />
                               ) : null}
                               <Circle cx={chartX(throughIndex)} cy={chartY(runCents)} r={4.5}
-                                fill={colors.primaryHigh} stroke="#2c2a62" strokeWidth={2} />
+                                fill={colors.primaryHigh} stroke={colors.chartDotEdge} strokeWidth={2} />
                               <SvgText
                                 x={chartX(throughIndex) - 6} y={chartY(runCents) - 6}
                                 fill={colors.primaryHigh} fontSize={9} textAnchor="end"
@@ -909,7 +973,7 @@ export function LedgerScreen({ navigation }: Props) {
                           {axisDays.map(day => (
                             <SvgText
                               key={`x-${day}`} x={chartX(day - 1)} y={H - 8}
-                              fill="rgba(255,255,255,0.42)" fontSize={9} textAnchor="middle"
+                              fill={colors.chartAxis} fontSize={9} textAnchor="middle"
                             >
                               {day}
                             </SvgText>
@@ -927,7 +991,9 @@ export function LedgerScreen({ navigation }: Props) {
                       <View style={styles.legend}>
                         {trendView === 'daily' ? (
                           <>
-                            <Text style={styles.legendItem}>{`■ 每日${directionName}`}</Text>
+                            <Text style={styles.legendItem}>
+                              {`■ ${isYear ? '每月' : '每日'}${directionName}`}
+                            </Text>
                             {dailyAverageCents !== null ? (
                               <Text style={styles.legendItemMuted}>■ 日均预算</Text>
                             ) : null}
@@ -936,6 +1002,7 @@ export function LedgerScreen({ navigation }: Props) {
                           <Text style={styles.legendItem}>{cumLegend}</Text>
                         )}
                       </View>
+                      {rangeNote ? <Text style={styles.rangeNote}>{rangeNote}</Text> : null}
                       {selectedCents !== null && selectedDay ? (
                         <Text style={styles.trendPick}>
                           {`${dateTitle(selectedDay)} · ${formatYuan(yuan(selectedCents))}`}
@@ -945,8 +1012,8 @@ export function LedgerScreen({ navigation }: Props) {
                   ) : null}
                 </View>
               </LinearGradient>
-              {calendarError ? <Feedback text={calendarError} error /> : null}
-              {calendar ? (
+              {!isYear && calendarError ? <Feedback text={calendarError} error /> : null}
+              {!isYear && calendar ? (
                 <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.calPanel}>
                   <View style={styles.calHead}>
                     <Pressable
@@ -1116,9 +1183,6 @@ const styles = StyleSheet.create({
   trendArrow: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   trendArrowText: { color: colors.muted, fontSize: 18, fontWeight: '700' },
   trendArrowDisabled: { opacity: 0.3 },
-  trendLbl: { color: colors.muted, fontSize: 13 },
-  trendAmountRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
-  trendBig: { color: colors.text, fontSize: 32, fontWeight: '700' },
   trendPaceChip: {
     color: '#ff9a92',
     backgroundColor: 'rgba(220,84,76,0.2)',
@@ -1129,9 +1193,26 @@ const styles = StyleSheet.create({
   },
   trendPaceChipGood: { color: colors.success, backgroundColor: 'rgba(107,212,141,0.16)' },
   trendBudget: { color: colors.muted, fontSize: 12 },
+  trendPeriods: { flexDirection: 'row', gap: 6, marginTop: 8 },
+  trendPeriodButton: {
+    paddingHorizontal: 14,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  trendPeriodButtonActive: { backgroundColor: colors.primaryTint, borderColor: colors.primary },
+  trendPeriodText: { color: colors.muted, fontSize: 12 },
+  trendPeriodTextActive: { color: colors.primary, fontWeight: '700' },
+  totalsRow: { flexDirection: 'row', marginTop: 10, marginBottom: 2 },
+  totalCell: { flex: 1 },
+  totalCellLabel: { color: colors.muted, fontSize: 11 },
+  totalCellValue: { color: colors.text, fontSize: 17, fontWeight: '700', marginTop: 2 },
+  totalCellNegative: { color: colors.dangerText },
+  rangeNote: { color: colors.muted, fontSize: 10.5, marginTop: 4 },
   trendViews: { flexDirection: 'row', gap: 6, marginTop: 6, marginBottom: 2 },
   trendViewButton: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6 },
-  trendViewButtonActive: { backgroundColor: 'rgba(245,195,78,0.18)' },
+  trendViewButtonActive: { backgroundColor: colors.primaryTint },
   trendViewText: { color: colors.muted, fontSize: 12 },
   trendViewTextActive: { color: colors.primary, fontWeight: '700' },
   trendPick: { color: colors.muted, fontSize: 12, marginTop: 2 },
