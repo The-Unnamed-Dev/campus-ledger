@@ -539,14 +539,31 @@ export async function passwordSecurityChecks({ root, instance, check }) {
       const u = await user(), previous = await issue(u);
       const payload = { account: u.account, contactType: 'email', contact: u.contact }, requestKey = key();
       now += 61000;
-      await instance.query(database, 'CREATE TRIGGER reset_slow_existing BEFORE UPDATE ON auth_challenges FOR EACH ROW DO SLEEP(3)');
+      // A slow activation can either finish or time out depending on scheduling.
+      // Inject a failure after the delay so this case deterministically checks rollback.
+      const slowUpdateLock = `cl_test_${id()}`;
+      await instance.query(database, `CREATE TRIGGER reset_slow_existing BEFORE UPDATE ON auth_challenges FOR EACH ROW
+        BEGIN
+          IF GET_LOCK('${slowUpdateLock}', 0) <> 1 THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'synthetic test lock unavailable';
+          END IF;
+          DO SLEEP(3);
+          DO RELEASE_LOCK('${slowUpdateLock}');
+          SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'synthetic slow activation failure';
+        END`);
       const original = inbox.deliver.bind(inbox); let deliveryStarted;
       const deliveryReady = new Promise((resolve) => { deliveryStarted = resolve; });
       inbox.deliver = async (...args) => { await original(...args); deliveryStarted(); };
       try {
         assert.equal((await postRaw('password-reset-requests', payload, requestKey)).status, 202);
         await deliveryReady;
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        let slowUpdateStarted = false;
+        for (let attempt = 0; attempt < 200; attempt++) {
+          const rows = await instance.query(database, 'SELECT IS_USED_LOCK(?) AS holder', [slowUpdateLock]);
+          if (rows[0].holder !== null) { slowUpdateStarted = true; break; }
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        assert.ok(slowUpdateStarted, '未观察到激活事务进入慢更新');
         const start = performance.now();
         const replay = await postRaw('password-reset-requests', payload, requestKey);
         const elapsed = performance.now() - start;

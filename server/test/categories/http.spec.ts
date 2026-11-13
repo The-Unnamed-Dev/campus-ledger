@@ -125,6 +125,18 @@ describe('本人分类 HTTP 契约', () => {
     expect(categories.delete).toHaveBeenCalledWith(identity, item.id, 'k'.repeat(32));
   });
 
+  it('预置分类编辑和删除均保留约定的冲突错误码', async () => {
+    const payload = { code: 'CATEGORY_PRESET', message: '预置分类不能删除或修改' };
+    categories.update.mockRejectedValueOnce(new ConflictException(payload));
+    const edited = await mutation('patch').send({ name: '改名' });
+    expect(edited.status).toBe(409);
+    expect(edited.body.error).toEqual(payload);
+    categories.delete.mockRejectedValueOnce(new ConflictException(payload));
+    const deleted = await mutation('delete');
+    expect(deleted.status).toBe(409);
+    expect(deleted.body.error).toEqual(payload);
+  });
+
   it.each([
     {}, [], [{ name: '分类' }], { name: null }, { name: 2 }, { name: ' ' }, { name: '字'.repeat(33) },
     { name: '\ud800' }, { name: 'x\n' }, { icon: null }, { icon: ['food'] }, { icon: 'unknown' },

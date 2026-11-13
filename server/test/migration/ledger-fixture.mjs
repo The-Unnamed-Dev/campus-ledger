@@ -6,16 +6,26 @@ import { join } from 'node:path';
 export const ledgerId = () => randomBytes(16).toString('hex');
 export const ledgerKey = () => randomBytes(24).toString('base64url');
 
+// These are the account/category/profile migrations whose rows this fixture
+// snapshots. Later, unrelated migrations belong to their own upgrade suites.
+const ledgerBaseline = [
+  '20261102013710_account_foundation',
+  '20261103075455_category_foundation',
+  '20261103173500_user_profiles',
+  '20261104030000_category_mutations',
+  '20261112120000_profile_nickname',
+];
+
 export async function oldLedgerMigrations(root, scratch) {
   const source = join(root, 'prisma/migrations');
   await cp(join(root, 'test/migration/fixtures/prisma.config.ts'), join(scratch, 'prisma.config.ts'));
   await cp(join(root, 'prisma/schema.prisma'), join(scratch, 'schema.prisma'));
   await mkdir(join(scratch, 'migrations'));
   const names = (await readdir(source, { withFileTypes: true })).filter((row) => row.isDirectory()).map((row) => row.name).sort();
-  // #51 迁移依赖 ledger_entries，属于账目迁移之后的阶段，不能进入「账目迁移前」基线。
-  const beforeLedger = (name) => !name.includes('_ledger_') && !name.endsWith('_issue51_prd_fields');
-  for (const name of names.filter(beforeLedger))
+  for (const name of ledgerBaseline) {
+    assert.ok(names.includes(name), `记账迁移夹具缺少基线迁移 ${name}`);
     await cp(join(source, name), join(scratch, 'migrations', name), { recursive: true });
+  }
   await cp(join(source, 'migration_lock.toml'), join(scratch, 'migrations/migration_lock.toml'));
   return names.filter((name) => name.includes('_ledger_'));
 }

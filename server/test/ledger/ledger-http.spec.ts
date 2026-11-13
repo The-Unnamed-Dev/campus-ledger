@@ -72,6 +72,12 @@ describe('添加记录 HTTP 契约', () => {
       expect.objectContaining({ scene: 'takeout' }));
   });
 
+  it('收入账目带场景返回约定错误码，且不调用记账服务', async () => {
+    const response = await post({ ...valid, direction: 'income', scene: 'takeout' }).expect(400);
+    expect(response.body.error.code).toBe('INVALID_SCENE');
+    expect(ledger.create).not.toHaveBeenCalled();
+  });
+
   it('只提交金额和方向即可进入快速模式', async () => {
     const quick = { amount: '12.3', direction: 'expense' };
     const response = await post(quick).expect(201);

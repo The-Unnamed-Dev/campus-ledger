@@ -60,7 +60,7 @@ export async function issue51MigrationChecks({ root, base, instance, check }) {
         await seedLegacy(instance, database, userId, categoryId, entryId);
         const snapshot = () => instance.query(database,
           'SELECT id, amount_minor, direction, occurred_on, merchant, note FROM ledger_entries ORDER BY id');
-        const before = JSON.stringify(await snapshot());
+        const before = await snapshot();
         await mkdir(join(scratch, 'migrations', name));
         const file = join(scratch, 'migrations', name, 'migration.sql');
         const parts = boundary === 0 ? null
@@ -73,7 +73,7 @@ export async function issue51MigrationChecks({ root, base, instance, check }) {
             "SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND ((TABLE_NAME='ledger_entries' AND COLUMN_NAME IN ('scene','source')) OR (TABLE_NAME='categories' AND COLUMN_NAME='is_preset'))",
             [database]);
           assert.equal(added.length, boundary === 1 ? 2 : 3, '失败边界应留下对应数量的新增列');
-          assert.equal(JSON.stringify(await snapshot()), before, '失败迁移不得改写旧账目');
+          assert.deepEqual(await snapshot(), before, '失败迁移不得改写旧账目');
           const failed = (await instance.query(database,
             'SELECT finished_at, rolled_back_at FROM _prisma_migrations WHERE migration_name=?', [name]))[0];
           assert.equal(failed.finished_at, null);
@@ -95,7 +95,7 @@ export async function issue51MigrationChecks({ root, base, instance, check }) {
         assert.equal(old.source, 'manual');
         const oldCategory = (await instance.query(database, 'SELECT is_preset FROM categories WHERE id=?', [categoryId]))[0];
         assert.equal(Number(oldCategory.is_preset), 0);
-        assert.equal(JSON.stringify(await snapshot()), before, '升级不得改写既有账务数据');
+        assert.deepEqual(await snapshot(), before, '升级不得改写既有账务数据');
 
         // 旧版本服务不感知新列：显式列名写入由数据库默认值补齐。
         const legacyId = id();
