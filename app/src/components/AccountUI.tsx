@@ -1,4 +1,4 @@
-import { PropsWithChildren, useState } from 'react';
+import { ComponentProps, PropsWithChildren, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -70,6 +70,7 @@ export function Button({
   secondary = false,
   danger = false,
   grow = false,
+  ref,
 }: {
   title: string;
   onPress: () => void;
@@ -78,9 +79,11 @@ export function Button({
   secondary?: boolean;
   danger?: boolean;
   grow?: boolean;
+  ref?: ComponentProps<typeof Pressable>['ref'];
 }) {
   return (
     <Pressable
+      ref={ref}
       onPress={onPress}
       disabled={disabled || busy}
       accessibilityRole="button"

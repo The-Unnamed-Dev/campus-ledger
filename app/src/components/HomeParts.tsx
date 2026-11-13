@@ -5,6 +5,16 @@ import campus from '../assets/campus.jpg';
 import xiaohe from '../assets/xiaohe.jpg';
 import { Button } from './AccountUI';
 import { Icon, IconName } from './Icon';
+import {
+  budgetLevel,
+  formatYuan,
+  isZeroAmount,
+  LEVEL_TEXT,
+  periodRangeText,
+  remainingPercent,
+  usedPercentText,
+} from '../budgets/budget';
+import type { BudgetState } from '../budgets/useBudget';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 
 export type Period = 'month' | 'week';
@@ -12,21 +22,6 @@ export const EMPTY = '—';
 
 export function periodName(period: Period) {
   return period === 'month' ? '本月' : '本周';
-}
-
-export function periodRange(period: Period) {
-  const now = new Date();
-  const two = (value: number) => String(value).padStart(2, '0');
-  const text = (date: Date) => `${two(date.getMonth() + 1)}/${two(date.getDate())}`;
-  if (period === 'month') {
-    return `${text(new Date(now.getFullYear(), now.getMonth(), 1))} - ${text(
-      new Date(now.getFullYear(), now.getMonth() + 1, 0),
-    )}`;
-  }
-  const offset = (now.getDay() + 6) % 7;
-  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
-  const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
-  return `${text(monday)} - ${text(sunday)}`;
 }
 
 export function Brand({ subtitle }: { subtitle: string }) {
@@ -159,21 +154,108 @@ export function Hud({
   );
 }
 
+// 首页预算卡（PRD §8）：未设置、已设置四种状态、0 元预算、读取中与失败。
+// 金额与比例全部取自服务端（Spec 07），读取失败或进度不可用时不显示为 0。
 export function BudgetCard({
   period,
+  state,
   onAdjust,
+  onRetry,
+  adjustRef,
 }: {
   period: Period;
+  state: BudgetState;
   onAdjust: () => void;
+  onRetry: () => void;
+  adjustRef?: ComponentProps<typeof Pressable>['ref'];
 }) {
   const name = periodName(period);
+  if (state.status === 'loading') {
+    return (
+      <HomeCard>
+        <Text style={styles.cardLabel}>{name}预算</Text>
+        <Text style={styles.range} accessibilityLiveRegion="polite">正在读取预算…</Text>
+      </HomeCard>
+    );
+  }
+  if (state.status === 'error') {
+    return (
+      <HomeCard>
+        <Text style={styles.cardLabel}>{name}预算</Text>
+        <Text style={styles.budgetError} accessibilityLiveRegion="polite">{state.message}</Text>
+        <Button title="重试" secondary onPress={onRetry} />
+      </HomeCard>
+    );
+  }
+  const { view } = state;
+  const range = periodRangeText(view.start, view.end);
+  const progress = view.progress;
+  const spentText = progress ? formatYuan(progress.spent) : '进度不可用';
+  if (!view.budget) {
+    return (
+      <HomeCard>
+        <View style={styles.budgetTop}>
+          <Text style={styles.cardLabel}>{name}预算</Text>
+          <Text style={styles.budgetUnset}>未设置</Text>
+        </View>
+        <Text style={styles.range}>{range} · {name}已支出 {spentText}</Text>
+        <Button title="设置预算" onPress={onAdjust} ref={adjustRef} />
+      </HomeCard>
+    );
+  }
+  const level = budgetLevel(view);
+  const levelText = level === 'unset' ? '' : LEVEL_TEXT[level];
+  const warn = level === 'tight' || level === 'over' || level === 'full';
+  const zero = isZeroAmount(view.budget.amount);
+  const percent = progress ? usedPercentText(progress.ratioBps) : null;
+  const remaining = progress?.remaining ?? null;
+  const left = remainingPercent(progress?.ratioBps ?? null);
   return (
     <HomeCard>
-      <Text style={styles.cardLabel}>{name}预算剩余</Text>
-      <Text style={styles.budgetUnset}>{name}预算 未设置</Text>
-      <Text style={styles.range}>{periodRange(period)}</Text>
-      <Text style={styles.cardLabel}>{name}已支出 {EMPTY}</Text>
-      <Button title="设置预算" onPress={onAdjust} />
+      <View style={styles.budgetTop}>
+        <Text style={styles.cardLabel}>{name}预算剩余</Text>
+        <Text style={styles.budgetValue}>
+          <Text style={[styles.budgetLeft, remaining !== null && remaining.startsWith('-') && styles.budgetOver]}>
+            {remaining === null ? '进度不可用' : formatYuan(remaining)}
+          </Text>
+          {` / ${formatYuan(view.budget.amount)}`}
+        </Text>
+      </View>
+      {progress && !zero ? (
+        <View
+          style={styles.budgetBar}
+          accessible
+          accessibilityRole="progressbar"
+          accessibilityLabel={`${name}预算剩余比例`}
+          accessibilityHint={`剩余 ${Math.round(left)}%，${levelText}`}
+          accessibilityValue={{ min: 0, max: 100, now: Math.round(left) }}
+        >
+          <View
+            style={[styles.budgetFill, warn && styles.budgetFillWarn, { width: `${left}%` }]}
+          />
+        </View>
+      ) : null}
+      <View style={styles.budgetCaption}>
+        <Text style={styles.range}>
+          已用 {spentText}{percent ? ` · ${percent}` : ''}
+        </Text>
+        {progress ? (
+          <Text style={[styles.budgetStatus, warn && styles.budgetStatusWarn]}>{levelText}</Text>
+        ) : null}
+      </View>
+      <View style={styles.budgetCaption}>
+        <Text style={styles.range}>{range}</Text>
+        <Pressable
+          ref={adjustRef}
+          accessibilityRole="button"
+          accessibilityLabel="调整预算"
+          accessibilityHint={`修改${name}预算金额`}
+          onPress={onAdjust}
+          style={styles.budgetLink}
+        >
+          <Text style={styles.budgetLinkText}>调整预算</Text>
+        </Pressable>
+      </View>
     </HomeCard>
   );
 }
@@ -486,6 +568,26 @@ const styles = StyleSheet.create({
   streakUnit: { color: colors.textSecondary, fontSize: typography.chip },
   cardLabel: { color: colors.textSecondary, fontSize: typography.small + 1 },
   budgetUnset: { color: colors.primary, fontSize: typography.body, fontWeight: '700' },
+  budgetTop: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: spacing.sm, flexWrap: 'wrap' },
+  budgetValue: { color: colors.textSecondary, fontSize: typography.form },
+  budgetLeft: { color: colors.text, fontSize: typography.stat, fontWeight: '700' },
+  budgetOver: { color: colors.dangerText },
+  budgetError: { color: colors.dangerText, fontSize: typography.caption },
+  budgetBar: {
+    height: 14,
+    borderRadius: radius.sm - 2,
+    backgroundColor: colors.barTrack,
+    borderWidth: 2,
+    borderColor: colors.barEdge,
+    overflow: 'hidden',
+  },
+  budgetFill: { height: '100%', backgroundColor: colors.successFill },
+  budgetFillWarn: { backgroundColor: colors.dangerFill },
+  budgetCaption: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm, flexWrap: 'wrap' },
+  budgetStatus: { color: colors.success, fontSize: typography.small + 0.5, fontWeight: '700' },
+  budgetStatusWarn: { color: colors.dangerText },
+  budgetLink: { minHeight: 44, justifyContent: 'center' },
+  budgetLinkText: { color: colors.primary, fontSize: typography.caption, textDecorationLine: 'underline' },
   range: { color: colors.muted, fontSize: typography.small },
   dayStrip: {
     flexDirection: 'row',

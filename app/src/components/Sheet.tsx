@@ -4,7 +4,6 @@ import {
   findNodeHandle,
   KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -50,7 +49,8 @@ export function Sheet({
       statusBarTranslucent
       onRequestClose={closable ? onClose : () => {}}
     >
-      <View style={styles.scrim}>
+      {/* edge-to-edge 下 adjustResize 不再缩小窗口，Android 也需按键盘高度整体上移弹层 */}
+      <KeyboardAvoidingView behavior="padding" style={styles.scrim}>
         <Pressable
           style={styles.backdrop}
           accessibilityRole="button"
@@ -68,21 +68,17 @@ export function Sheet({
             <Text accessibilityRole="header" style={styles.title}>
               {title}
             </Text>
-            <KeyboardAvoidingView
-              behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.body}
               style={styles.flex}
             >
-              <ScrollView
-                keyboardShouldPersistTaps="handled"
-                contentContainerStyle={styles.body}
-              >
-                {children}
-              </ScrollView>
-            </KeyboardAvoidingView>
+              {children}
+            </ScrollView>
             <SafeAreaView edges={['bottom']} />
           </View>
         </LinearGradient>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
