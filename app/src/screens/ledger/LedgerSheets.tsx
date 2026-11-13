@@ -114,7 +114,7 @@ function appendAmount(current: string, key: string): string {
   return current === '0' ? key : `${current}${key}`;
 }
 
-export function NumberPad({ onKey }: { onKey: (key: string) => void }) {
+export function NumberPad({ onKey, disabled = false }: { onKey: (key: string) => void; disabled?: boolean }) {
   return (
     <View style={styles.pad}>
       {PAD_KEYS.map(key => (
@@ -123,6 +123,8 @@ export function NumberPad({ onKey }: { onKey: (key: string) => void }) {
           accessibilityRole="button"
           accessibilityLabel={key === '⌫' ? '删除' : key}
           accessibilityHint="输入金额"
+          accessibilityState={{ disabled }}
+          disabled={disabled}
           onPress={() => onKey(key)}
           style={styles.padKey}
         >
@@ -476,51 +478,59 @@ export function DeleteConfirmSheet({
   );
 }
 
-export interface AddPayload {
-  amount: string;
-  direction: Direction;
-  categoryId: string | null;
-  merchant: string | null;
-  note: string | null;
-  occurredOn: string;
-  scene: Scene | null;
-}
+import type { AddPayload } from './addEntry';
+
+export type { AddPayload };
 
 export function AddEntrySheet({
-  visible, categories, busy = false, error = '', onClose, onSave,
+  visible, categories, categoryStatus = 'ready', onRetryCategories, busy = false, error = '',
+  pending, onClose, onSave, onRetry, onAbandon,
 }: {
   visible: boolean;
   categories: Category[];
+  categoryStatus?: 'loading' | 'ready' | 'error';
+  onRetryCategories?: () => void;
   busy?: boolean;
   error?: string;
+  /** 结果未确认或冲突的原操作：表单锁定为原值，只能重试原操作或放弃。 */
+  pending?: { kind: 'pending' | 'conflict'; message: string; payload: AddPayload };
   onClose: () => void;
   onSave: (payload: AddPayload) => void;
+  onRetry?: () => void;
+  onAbandon?: () => void;
 }) {
   const [direction, setDirection] = useState<Direction>('expense');
   const [amount, setAmount] = useState('');
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [merchant, setMerchant] = useState('');
   const [note, setNote] = useState('');
-  const [occurredOn, setOccurredOn] = useState(localDate());
   const [scene, setScene] = useState<Scene | null>(null);
   const [message, setMessage] = useState('');
+  const locked = Boolean(pending);
+  const lockedPayload = pending?.payload;
 
   useEffect(() => {
     if (!visible) return;
-    setDirection('expense');
-    setAmount('');
-    setCategoryId(null);
-    setMerchant('');
-    setNote('');
-    setOccurredOn(localDate());
-    setScene(null);
+    setDirection(lockedPayload?.direction ?? 'expense');
+    setAmount(lockedPayload?.amount ?? '');
+    setCategoryId(lockedPayload?.categoryId ?? null);
+    setMerchant(lockedPayload?.merchant ?? '');
+    setNote(lockedPayload?.note ?? '');
+    setScene(lockedPayload?.scene ?? null);
     setMessage('');
-  }, [visible]);
+  }, [visible, lockedPayload]);
 
   const options = sortCategories((Array.isArray(categories) ? categories : [])
     .filter(category => category.direction === direction));
   const diningId = options.find(category => category.name === '餐饮')?.id;
+  const sceneVisible = direction === 'expense' && categoryId !== null && diningId === categoryId;
+  const pickCategory = (id: string) => {
+    if (locked) return;
+    // 再点一次已选分类即取消，回到未分类。
+    setCategoryId(current => (current === id ? null : id));
+  };
   const submit = () => {
+    if (locked) return;
     const checked = validateAmount(amount);
     if (!checked.amount) {
       setMessage(checked.error ?? '金额无效');
@@ -533,10 +543,10 @@ export function AddEntrySheet({
       categoryId,
       merchant: merchant.trim() || null,
       note: note.trim() || null,
-      occurredOn,
-      scene: direction === 'expense' ? scene : null,
+      scene: sceneVisible ? scene : null,
     });
   };
+  const feedback = message || error || pending?.message || '';
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -573,8 +583,8 @@ export function AddEntrySheet({
                     accessibilityRole="button"
                     accessibilityLabel={value === 'expense' ? '支出' : '收入'}
                     accessibilityHint="切换收支类型"
-                    accessibilityState={{ selected }}
-                    onPress={() => { setDirection(value); setCategoryId(null); }}
+                    accessibilityState={{ selected, disabled: locked }}
+                    onPress={() => { if (locked) return; setDirection(value); setCategoryId(null); }}
                     style={[styles.recTypeTab,
                       selected && (value === 'expense' ? styles.recTypeExpense : styles.recTypeIncome)]}
                   >
@@ -590,6 +600,26 @@ export function AddEntrySheet({
                 <Text style={styles.walletLabel}>本月账本</Text>
                 <Text style={styles.walletAmount}>{formatYuan(amount || '0.00')}</Text>
               </LinearGradient>
+              {/* 锁定（待确认原操作）时不提示分类状态，避免与“不要重新记一笔”冲突。 */}
+              {!locked && categoryStatus === 'loading' && options.length === 0 ? (
+                <Text style={styles.hint}>分类加载中…</Text>
+              ) : null}
+              {!locked && categoryStatus === 'error' ? (
+                <View style={styles.catStatus}>
+                  <Feedback
+                    text={options.length > 0
+                      ? '分类刷新失败，显示的可能不是最新分类'
+                      : '分类读取失败，可以先不选分类直接保存'}
+                    error
+                  />
+                  {onRetryCategories ? (
+                    <Button title="重新读取分类" secondary onPress={onRetryCategories} />
+                  ) : null}
+                </View>
+              ) : null}
+              {!locked && categoryStatus === 'ready' && options.length === 0 ? (
+                <Text style={styles.hint}>暂无{direction === 'expense' ? '支出' : '收入'}分类，可以不选分类直接保存</Text>
+              ) : null}
               <View style={styles.catGrid}>
                 {options.map(category => {
                   const selected = categoryId === category.id;
@@ -598,9 +628,9 @@ export function AddEntrySheet({
                       key={category.id}
                       accessibilityRole="button"
                       accessibilityLabel={category.name}
-                      accessibilityHint="选择该分类"
-                      accessibilityState={{ selected }}
-                      onPress={() => setCategoryId(category.id)}
+                      accessibilityHint={selected ? '再点一次取消选择' : '选择该分类'}
+                      accessibilityState={{ selected, disabled: locked }}
+                      onPress={() => pickCategory(category.id)}
                       style={[styles.catCell, selected && styles.catCellSelected]}
                     >
                       <CategoryBadge category={category} size={34} />
@@ -612,7 +642,7 @@ export function AddEntrySheet({
                   accessibilityRole="button"
                   accessibilityLabel="自定义"
                   accessibilityHint="自定义分类尚未接入"
-                  onPress={() => setMessage('自定义分类暂未接入')}
+                  onPress={() => { if (!locked) setMessage('自定义分类暂未接入'); }}
                   style={styles.catCell}
                 >
                   <View style={styles.customIcon}><Text style={styles.customPlus}>＋</Text></View>
@@ -620,14 +650,14 @@ export function AddEntrySheet({
                 </Pressable>
               </View>
             </View>
-            {direction === 'expense' && diningId === categoryId ? (
+            {sceneVisible ? (
               <View style={styles.tagRow}>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="无场景"
                   accessibilityHint="清除餐饮场景"
-                  accessibilityState={{ selected: scene === null }}
-                  onPress={() => setScene(null)}
+                  accessibilityState={{ selected: scene === null, disabled: locked }}
+                  onPress={() => { if (!locked) setScene(null); }}
                   style={[styles.chip, scene === null && styles.chipSelected]}
                 >
                   <Text style={[styles.chipText, scene === null && styles.chipTextSelected]}>无</Text>
@@ -640,8 +670,8 @@ export function AddEntrySheet({
                       accessibilityRole="button"
                       accessibilityLabel={SCENE_LABELS[key]}
                       accessibilityHint="选择该餐饮场景"
-                      accessibilityState={{ selected }}
-                      onPress={() => setScene(key)}
+                      accessibilityState={{ selected, disabled: locked }}
+                      onPress={() => { if (!locked) setScene(key); }}
                       style={[styles.chip, selected && styles.chipSelected]}
                     >
                       <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{SCENE_LABELS[key]}</Text>
@@ -652,18 +682,32 @@ export function AddEntrySheet({
             ) : null}
             <View style={styles.twoCols}>
               <View style={styles.flexField}>
-                <Field label="商户" value={merchant} onChangeText={setMerchant} maxLength={200} placeholder="商户（可选）" />
+                <Field label="商户" value={merchant} onChangeText={setMerchant} editable={!locked} maxLength={200} placeholder="商户（可选）" />
               </View>
               <View style={styles.flexField}>
-                <Field label="备注" value={note} onChangeText={setNote} maxLength={200} placeholder="备注（可选）" />
+                <Field label="备注" value={note} onChangeText={setNote} editable={!locked} maxLength={200} placeholder="备注（可选）" />
               </View>
             </View>
-            <NumberPad onKey={key => setAmount(current => appendAmount(current, key))} />
-            <Feedback text={message || error} error={Boolean(message || error)} />
-            <View style={styles.rowButtons}>
-              <Button title="取消" secondary grow onPress={onClose} disabled={busy} />
-              <Button title="保存" grow onPress={submit} busy={busy} />
-            </View>
+            <NumberPad
+              disabled={locked}
+              onKey={key => { if (!locked) setAmount(current => appendAmount(current, key)); }}
+            />
+            <Feedback text={feedback} error={Boolean(feedback)} />
+            {pending?.kind === 'pending' ? (
+              <View style={styles.rowButtons}>
+                <Button title="放弃，到账单核对" secondary grow onPress={() => onAbandon?.()} disabled={busy} />
+                <Button title="重试原操作" grow onPress={() => onRetry?.()} busy={busy} />
+              </View>
+            ) : pending?.kind === 'conflict' ? (
+              <View style={styles.rowButtons}>
+                <Button title="知道了，到账单核对" grow onPress={() => onAbandon?.()} />
+              </View>
+            ) : (
+              <View style={styles.rowButtons}>
+                <Button title="取消" secondary grow onPress={onClose} disabled={busy} />
+                <Button title="保存" grow onPress={submit} busy={busy} />
+              </View>
+            )}
           </ScrollView>
         </SafeAreaView>
       </LinearGradient>
@@ -674,6 +718,7 @@ export function AddEntrySheet({
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   recorder: { flex: 1 },
+  catStatus: { gap: 6 },
   recorderContent: { paddingHorizontal: 16, paddingBottom: 32, gap: 12 },
   recTopTabs: { flexDirection: 'row', gap: spacing.sm, justifyContent: 'center', marginTop: spacing.sm },
   recTopTab: {

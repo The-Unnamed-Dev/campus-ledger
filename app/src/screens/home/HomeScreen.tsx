@@ -5,7 +5,6 @@ import { useFocusEffect } from '@react-navigation/native';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSession } from '../../auth/context';
-import { FormOperation } from '../../auth/operations';
 import { Button, Feedback } from '../../components/AccountUI';
 import {
   AskBar,
@@ -30,9 +29,10 @@ import {
 } from '../account/profileState';
 import type { BudgetView } from '../../budgets/budget';
 import { useBudget } from '../../budgets/useBudget';
-import { createEntry, listCategories, listEntries, type Category } from '../ledger/ledgerApi';
+import { listEntries } from '../ledger/ledgerApi';
 import { addDays, localDate, monthEndExclusive, monthStart, weekStart } from '../ledger/ledgerFormat';
-import { AddEntrySheet, type AddPayload } from '../ledger/LedgerSheets';
+import { AddEntrySheet } from '../ledger/LedgerSheets';
+import { useAddEntry } from '../ledger/useAddEntry';
 import { BudgetSheet } from './BudgetSheet';
 import { ProfileSheet } from './ProfileSheet';
 import { SettingsSheet } from './SettingsSheet';
@@ -49,11 +49,6 @@ export function HomeScreen({ navigation }: Props) {
   const budget = useBudget(period);
   const [totals, setTotals] = useState<{ income: string; expense: string; balance: string }>();
   const [todayItems, setTodayItems] = useState<{ id: string; amount: string; direction: 'income' | 'expense' }[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [addOpen, setAddOpen] = useState(false);
-  const [addBusy, setAddBusy] = useState(false);
-  const [addError, setAddError] = useState('');
-  const addForm = useRef(new FormOperation());
 
   const loadSummary = useCallback(async () => {
     let scope: ReturnType<typeof manager.scope>;
@@ -82,24 +77,9 @@ export function HomeScreen({ navigation }: Props) {
     }
   }, [manager, period]);
 
-  const loadCategoryOptions = useCallback(async () => {
-    let scope: ReturnType<typeof manager.scope>;
-    try {
-      scope = manager.scope();
-    } catch {
-      return;
-    }
-    try {
-      setCategories(await listCategories(scope.client, scope.signal));
-    } catch {
-      setCategories([]);
-    }
-  }, [manager]);
-
   useFocusEffect(useCallback(() => {
     loadSummary().catch(() => undefined);
-    loadCategoryOptions().catch(() => undefined);
-  }, [loadSummary, loadCategoryOptions]));
+  }, [loadSummary]));
   // 弹层打开期间若重新读取失败，继续使用最近一次成功读取的周期数据，避免弹层消失、输入丢失；
   // 版本若已过期，再次保存会得到冲突提示，不会覆盖他人修改。
   const lastBudget = useRef<BudgetView | undefined>(undefined);
@@ -130,29 +110,11 @@ export function HomeScreen({ navigation }: Props) {
     }
     toastTimer.current = setTimeout(() => setToast(''), 3000);
   };
-  const saveAdd = async (payload: AddPayload) => {
-    let scope: ReturnType<typeof manager.scope>;
-    try {
-      scope = manager.scope();
-    } catch {
-      return;
-    }
-    setAddBusy(true);
-    setAddError('');
-    const key = addForm.current.for(payload);
-    try {
-      await createEntry(scope.client, payload, key, scope.signal);
-      addForm.current.clear();
-      setAddOpen(false);
-      showToast('已记一笔');
-      budget.reload();
-      await loadSummary();
-    } catch {
-      setAddError('保存失败，请稍后重试');
-    } finally {
-      setAddBusy(false);
-    }
-  };
+  const recorder = useAddEntry(() => {
+    showToast('已记一笔');
+    budget.reload();
+    loadSummary().catch(() => undefined);
+  });
   const open = (kind: SheetKind) => {
     opener.current = kind === 'settings' ? settingsRef : kind === 'budget' ? budgetRef : avatarRef;
     setSheet(kind);
@@ -224,7 +186,7 @@ export function HomeScreen({ navigation }: Props) {
         <TabBar
           onImport={() => navigation.navigate('ImportBills')}
           onLedger={() => navigation.navigate('Ledger')}
-          onAdd={() => setAddOpen(true)}
+          onAdd={recorder.show}
         />
       </SafeAreaView>
 
@@ -275,12 +237,17 @@ export function HomeScreen({ navigation }: Props) {
         />
       ) : null}
       <AddEntrySheet
-        visible={addOpen}
-        categories={categories}
-        busy={addBusy}
-        error={addError}
-        onClose={() => { setAddOpen(false); setAddError(''); }}
-        onSave={saveAdd}
+        visible={recorder.open}
+        categories={recorder.categories}
+        categoryStatus={recorder.categoryStatus}
+        onRetryCategories={recorder.reloadCategories}
+        busy={recorder.busy}
+        error={recorder.error}
+        pending={recorder.pending}
+        onClose={recorder.close}
+        onSave={recorder.save}
+        onRetry={recorder.retry}
+        onAbandon={recorder.abandon}
       />
       <Toast text={toast} />
     </LinearGradient>
