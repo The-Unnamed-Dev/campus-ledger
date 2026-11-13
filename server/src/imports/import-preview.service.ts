@@ -15,6 +15,9 @@ import {
 const TTL = 24 * 60 * 60 * 1000;
 const EVIDENCE_LOOKUP_CHUNK = 500;
 
+export type PreviewPage = { offset: number; limit: number }
+  | { number: number; limit: number; filter: 'all' | 'review' };
+
 export interface RowUpdate {
   readonly version: number;
   readonly source: { readonly sheet: string; readonly row: number };
@@ -151,7 +154,7 @@ export class ImportPreviewService {
     } finally { this.pending.delete(pendingKey); }
   }
 
-  async get(identity: Identity, id: string, version: number, offset: number, limit: number) {
+  async get(identity: Identity, id: string, version: number, selection: PreviewPage) {
     return this.tx(identity, 'preview_read', async (tx) => {
       // Prevent cancellation or expiry cleanup from changing the batch between its header and row queries.
       await tx.$queryRaw`SELECT id FROM import_batches WHERE id = ${id} AND user_id = ${identity.userId} FOR UPDATE`;
@@ -160,16 +163,35 @@ export class ImportPreviewService {
       const state = this.state(batch);
       if (state.state !== 'preview_ready') return { ...state, rows: [] };
       if (version !== batch.version) throw conflict('IMPORT_VERSION_CONFLICT', '预览版本已变更，请重新读取');
-      const rows = await tx.importRow.findMany({ where: { batchId: id, userId: identity.userId, ordinal: { gte: offset } },
-        orderBy: { ordinal: 'asc' }, take: limit + 1 });
+      const { limit } = selection;
+      const owner = { batchId: id, userId: identity.userId };
+      let where: Prisma.ImportRowWhereInput;
+      let pagination: { page: number; limit: number; totalRows: number; reviewRows: number } | undefined;
+      if ('number' in selection) {
+        const review: Prisma.ImportRowWhereInput = { ...owner, OR: [
+          { duplicate: { not: null } },
+          { data: { path: '$.kind', equals: 'invalid' } },
+          { data: { path: '$.kind', equals: 'needs_confirmation' } },
+        ] };
+        const reviewRows = await tx.importRow.count({ where: review });
+        const totalRows = selection.filter === 'review' ? reviewRows : await tx.importRow.count({ where: owner });
+        const page = Math.min(selection.number, Math.max(1, Math.ceil(totalRows / limit)));
+        pagination = { page, limit, totalRows, reviewRows };
+        where = selection.filter === 'review' ? review : owner;
+      } else {
+        where = { ...owner, ordinal: { gte: selection.offset } };
+      }
+      const rows = await tx.importRow.findMany({ where, orderBy: { ordinal: 'asc' }, take: limit + 1,
+        ...(pagination ? { skip: (pagination.page - 1) * limit } : {}) });
       const page = rows.slice(0, limit), nextOffset = rows.length > limit ? rows[limit]!.ordinal : null;
-      if (!reviewable(batch.summary)) return { ...state, summary: batch.summary, rows: page.map((row) => ({ ...(row.data as object), ordinal: row.ordinal })), nextOffset };
+      const result = { ...state, summary: batch.summary, nextOffset, ...(pagination ? { pagination } : {}) };
+      if (!reviewable(batch.summary)) return { ...result, rows: page.map((row) => ({ ...(row.data as object), ordinal: row.ordinal })) };
       // Categories live outside the batch and may be deleted after review; eligibility reflects the current ones.
       const states = page.map(stateOf);
       const ids = [...new Set(states.map((item) => effectiveValues(item).categoryId).filter((value): value is string => value !== null))];
       const categories = new Map(ids.length ? (await tx.category.findMany({ where: { userId: identity.userId, id: { in: ids } },
         select: { id: true, direction: true } })).map((category) => [category.id, category.direction]) : []);
-      return { ...state, summary: batch.summary, nextOffset, rows: page.map((row, index) => {
+      return { ...result, rows: page.map((row, index) => {
         const { categoryId, direction } = effectiveValues(states[index]!);
         return reviewView(row.ordinal, states[index]!, { categoryAvailable: categoryId === null || (direction !== null && categories.get(categoryId) === direction) });
       }) };

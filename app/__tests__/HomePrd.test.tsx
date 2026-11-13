@@ -523,3 +523,13 @@ test('取消选图保留头像结果未知状态与原键重试入口', async ()
     globals.FileReader = originalReader;
   }
 });
+
+it('opens the same import entry from the home tab bar and the home task', async () => {
+  const { view } = await setup();
+  await fireEvent.press(view.getByRole('button', { name: '导入' }));
+  expect(view.getByRole('header', { name: '导入账单' })).toBeTruthy();
+  expect(view.getByRole('button', { name: '选择微信账单' })).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '首页' }));
+  await fireEvent.press(view.getByRole('button', { name: '导入微信账单' }));
+  expect(view.getByRole('header', { name: '导入账单' })).toBeTruthy();
+});

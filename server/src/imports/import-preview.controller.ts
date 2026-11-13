@@ -5,7 +5,7 @@ import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import { ledgerIdempotencyKey } from '../ledger/create-entry.dto.js';
 import { ImportConfirmService } from './import-confirm.service.js';
 import { ImportParseError } from './import-types.js';
-import { ImportPreviewService, type RowUpdate } from './import-preview.service.js';
+import { ImportPreviewService, type PreviewPage, type RowUpdate } from './import-preview.service.js';
 import { parseCorrections } from './import-review.js';
 
 const invalid = () => new BadRequestException({ code: 'INVALID_REQUEST', message: '导入请求无效' });
@@ -85,9 +85,18 @@ export class ImportPreviewController {
   @Get(':id')
   get(@Req() request: AuthenticatedRequest & { headers: AuthenticatedRequest['headers'] & { 'content-length'?: string; 'transfer-encoding'?: string } }, @Param('id') id: string, @Query() query: Record<string, unknown>) {
     if (request.headers['transfer-encoding'] || (request.headers['content-length'] !== undefined && request.headers['content-length'] !== '0')) throw invalid();
-    if (Object.keys(query).some((k) => !['version', 'offset', 'limit'].includes(k))) throw invalid();
-    return this.imports.get(who(request), batchId(id), integer(query.version, 1, 2147483647),
-      integer(query.offset ?? '0', 0, 10000), integer(query.limit ?? '100', 1, 100));
+    if (Object.keys(query).some((k) => !['version', 'offset', 'limit', 'page', 'filter'].includes(k))) throw invalid();
+    const limit = integer(query.limit ?? '100', 1, 100);
+    let selection: PreviewPage;
+    if (query.page === undefined) {
+      if (query.filter !== undefined) throw invalid();
+      selection = { offset: integer(query.offset ?? '0', 0, 10000), limit };
+    } else {
+      const filter = query.filter ?? 'all';
+      if (query.offset !== undefined || (filter !== 'all' && filter !== 'review')) throw invalid();
+      selection = { number: integer(query.page, 1, Math.ceil(10000 / limit)), limit, filter };
+    }
+    return this.imports.get(who(request), batchId(id), integer(query.version, 1, 2147483647), selection);
   }
 
   @Patch(':id/rows/:ordinal')

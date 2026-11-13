@@ -110,7 +110,7 @@ export function HomeScreen({ navigation }: Props) {
           <Scene onSettings={() => open('settings')} settingsRef={settingsRef} />
           <AskBar />
           <StatsRow period={period} />
-          <QuestList />
+          <QuestList onImport={() => navigation.navigate('ImportBills')} />
           {loadFailed ? (
             <>
               <Feedback text="个人资料暂时不可用" error />
@@ -123,7 +123,7 @@ export function HomeScreen({ navigation }: Props) {
           ) : null}
           <Feedback text={action.message || state.notice} error={action.failed} />
         </ScrollView>
-        <TabBar />
+        <TabBar onImport={() => navigation.navigate('ImportBills')} />
       </SafeAreaView>
 
       {sheet === 'profile' && profile ? (

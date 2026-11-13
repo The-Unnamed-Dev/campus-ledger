@@ -115,6 +115,36 @@ export async function importReviewChecks({ root, instance, check }) {
       await prisma.importSourceEvidence.delete({ where: { id: evidenceId } });
       await prisma.importBatch.delete({ where: { id: batchId } });
     });
+
+    await check('导入预览：全批次待核对分页覆盖首屏以外的异常，重叠只计一次', async () => {
+      const normal = Array.from({ length: 21 }, (_, index) => row(index + 100));
+      const records = [...normal, row(100, { 1: '零钱提现', 4: '/' }), row(130, { 7: '支付失败' })];
+      const { id } = (await upload(file(records)).expect(201)).body.data;
+      const get = (query, token = tokens[0], version = 1) => request(app.getHttpServer())
+        .get(`/imports/${id}?version=${version}&${query}`).set('Authorization', `Bearer ${token}`);
+      const first = (await get('page=1&limit=20').expect(200)).body.data;
+      assert.deepEqual(first.pagination, { page: 1, limit: 20, totalRows: 23, reviewRows: 2 });
+      assert.deepEqual(first.rows.map(({ ordinal }) => ordinal), Array.from({ length: 20 }, (_, index) => index));
+      const second = (await get('page=2&limit=20').expect(200)).body.data;
+      assert.deepEqual(second.rows.map(({ ordinal }) => ordinal), [20, 21, 22]);
+      assert.equal(second.rows[1].kind, 'needs_confirmation');
+      assert.equal(second.rows[1].review.duplicate.reason, 'in_file');
+      const filtered = (await get('page=1&limit=20&filter=review').expect(200)).body.data;
+      assert.deepEqual(filtered.pagination, { page: 1, limit: 20, totalRows: 2, reviewRows: 2 });
+      assert.deepEqual(filtered.rows.map(({ ordinal }) => ordinal), [21, 22]);
+      const legacy = (await get('offset=20&limit=1').expect(200)).body.data;
+      assert.equal(legacy.pagination, undefined);
+      assert.equal(legacy.nextOffset, 21);
+      const empty = (await upload(file(normal)).expect(201)).body.data.id;
+      const emptyPage = (await request(app.getHttpServer()).get(`/imports/${empty}?version=1&page=1&limit=20&filter=review`)
+        .set('Authorization', `Bearer ${tokens[0]}`).expect(200)).body.data;
+      assert.deepEqual(emptyPage.pagination, { page: 1, limit: 20, totalRows: 0, reviewRows: 0 });
+      assert.deepEqual(emptyPage.rows, []);
+      await get('page=1&limit=20&filter=review', tokens[1]).expect(404);
+      await get('page=1&limit=20&filter=review', tokens[0], 2).expect(409);
+      assert.deepEqual(await counts(), { entries: 0, evidences: 0 });
+    });
+
     let batch;
     await check('导入审阅：上传判重区分正常、异常、中性、退款与文件内重复，默认决策不写账', async () => {
       const created = (await upload().expect(201)).body.data; batch = created.id;
