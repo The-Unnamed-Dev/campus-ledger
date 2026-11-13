@@ -10,6 +10,7 @@ export type LedgerProblemCode =
   | typeof ErrorCode.LEDGER_RESULT_UNKNOWN
   | typeof ErrorCode.INVALID_IDEMPOTENCY_KEY
   | typeof ErrorCode.INVALID_REQUEST
+  | typeof ErrorCode.INVALID_SCENE
   | typeof ErrorCode.INVALID_AMOUNT
   | typeof ErrorCode.INVALID_BUSINESS_DATE
   | typeof ErrorCode.INVALID_DIRECTION
@@ -24,6 +25,7 @@ const PROBLEMS: Record<LedgerProblemCode, { status: number; message: string }> =
   LEDGER_TEMPORARILY_UNAVAILABLE: { status: 503, message: '记账暂时不可用，请稍后使用原幂等键重试' },
   LEDGER_RESULT_UNKNOWN: { status: 503, message: '记账结果未确认，请使用原身份、原幂等键和原载荷重试' },
   INVALID_REQUEST: { status: 400, message: '请求参数无效' },
+  INVALID_SCENE: { status: 400, message: '收入账目不支持餐饮场景' },
   INVALID_AMOUNT: { status: 400, message: '金额格式或范围无效' },
   INVALID_BUSINESS_DATE: { status: 400, message: '业务日期无效' },
   INVALID_DIRECTION: { status: 400, message: '收支方向无效' },

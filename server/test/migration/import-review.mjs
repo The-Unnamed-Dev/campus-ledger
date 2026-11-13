@@ -408,13 +408,19 @@ export async function importReviewChecks({ root, instance, check }) {
       const audit = await prisma.ledgerAudit.findFirstOrThrow({ where: { entryId, operation: 'create' } });
       assert.equal(audit.source, 'wechat');
       const detail = (await request(app.getHttpServer()).get(`/ledger/entries/${entryId}`).set('Authorization', `Bearer ${tokens[0]}`).expect(200)).body.data;
+      // #51：真实导入确认写入的账目来源为 wechat，且没有餐饮场景。
+      assert.equal(detail.source, 'wechat');
+      assert.equal(detail.scene, null);
       const nextDay = new Date(Date.parse(`${detail.occurredOn}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
       const listed = (await request(app.getHttpServer()).get(`/ledger/entries?from=${detail.occurredOn}&to=${nextDay}`)
         .set('Authorization', `Bearer ${tokens[0]}`).expect(200)).body.data;
       assert.ok(listed.items.some((entry) => entry.id === entryId));
       await request(app.getHttpServer()).patch(`/ledger/entries/${entryId}`).set('Authorization', `Bearer ${tokens[0]}`)
         .set('Idempotency-Key', ledgerKey()).send({ version: 1, note: '已修改' }).expect(200);
-      assert.equal((await request(app.getHttpServer()).get(`/ledger/entries/${entryId}`).set('Authorization', `Bearer ${tokens[0]}`).expect(200)).body.data.note, '已修改');
+      const editedDetail = (await request(app.getHttpServer()).get(`/ledger/entries/${entryId}`)
+        .set('Authorization', `Bearer ${tokens[0]}`).expect(200)).body.data;
+      assert.equal(editedDetail.note, '已修改');
+      assert.equal(editedDetail.source, 'wechat');
       assert.deepEqual((await confirm(id, 3, key).expect(201)).body.data, receipt);
       await request(app.getHttpServer()).delete(`/ledger/entries/${entryId}`).set('Authorization', `Bearer ${tokens[0]}`)
         .set('Idempotency-Key', ledgerKey()).set('X-Ledger-Version', '2').expect(200);

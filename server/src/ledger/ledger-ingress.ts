@@ -9,8 +9,8 @@ interface LedgerHttpRequest {
   rawBody?: Buffer;
 }
 
-const LEDGER_FIELDS = new Set(['amount', 'direction', 'categoryId', 'occurredOn', 'note', 'merchant']);
-const EDIT_FIELDS = new Set(['version', 'amount', 'direction', 'categoryId', 'occurredOn', 'merchant', 'note']);
+const LEDGER_FIELDS = new Set(['amount', 'direction', 'categoryId', 'occurredOn', 'note', 'merchant', 'scene']);
+const EDIT_FIELDS = new Set(['version', 'amount', 'direction', 'categoryId', 'occurredOn', 'merchant', 'note', 'scene']);
 const invalid = () => new LedgerProblem('INVALID_REQUEST');
 const isCreate = (request: LedgerHttpRequest): boolean =>
   request.method === 'POST' && /^\/ledger\/entries\/?(?:\?|$)/i.test(request.url ?? '');

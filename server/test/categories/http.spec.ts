@@ -17,6 +17,7 @@ describe('本人分类 HTTP 契约', () => {
   const token = randomBytes(32).toString('base64url');
   const sessions = { authenticate: jest.fn<SessionService['authenticate']>().mockResolvedValue(identity) };
   const item = { id: 'a'.repeat(32), name: '餐饮', icon: 'food' as const, direction: 'expense' as const,
+    isPreset: false,
     createdAt: '2026-11-03T00:00:00.000Z', updatedAt: '2026-11-03T00:00:00.000Z' };
   const categories = {
     create: jest.fn<CategoriesService['create']>().mockResolvedValue(item),

@@ -219,7 +219,8 @@ export async function categoryChecks({ root, instance, check }) {
       const sharedKey = key();
       const a = await post(tokenA, input(), sharedKey), b = await post(tokenB, input(), sharedKey);
       assert.equal(a.status, 201); assert.equal(b.status, 201); assert.notEqual(a.body.data.id, b.body.data.id);
-      assert.deepEqual(Object.keys(a.body.data).sort(), ['id', 'name', 'icon', 'direction', 'createdAt', 'updatedAt'].sort());
+      assert.deepEqual(Object.keys(a.body.data).sort(), ['id', 'name', 'icon', 'direction', 'isPreset', 'createdAt', 'updatedAt'].sort());
+      assert.equal(a.body.data.isPreset, false);
       assert.deepEqual((await get(tokenA)).body, { data: [a.body.data] });
       assert.deepEqual((await get(tokenB)).body, { data: [b.body.data] });
       assert.equal((await get(tokenB, `?userId=${userA.id}`)).status, 400);

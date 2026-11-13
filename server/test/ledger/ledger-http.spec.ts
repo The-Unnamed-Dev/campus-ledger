@@ -28,6 +28,7 @@ describe('添加记录 HTTP 契约', () => {
   const identity = { userId: 'user-id', sessionId: 'session-id' };
   const entry: LedgerEntryResult = {
     id: 'entry-id', amount: '12.30', direction: 'expense', categoryId: null,
+    scene: null, source: 'manual',
     occurredOn: '2026-11-03', merchant: null, note: '午餐', version: 1,
     createdAt: '2026-11-03T12:00:00.000Z', updatedAt: '2026-11-03T12:00:00.000Z',
   };
@@ -61,6 +62,14 @@ describe('添加记录 HTTP 契约', () => {
     expect(response.headers['cache-control']).toBe('no-store');
     expect(sessions.authenticate).toHaveBeenCalledWith(token);
     expect(ledger.create).toHaveBeenCalledWith(identity, 'k'.repeat(32), expect.objectContaining(valid));
+  });
+
+  it('带合法场景的创建请求通过原始 JSON 白名单并提交给服务', async () => {
+    const withScene = { ...valid, scene: 'takeout' };
+    const response = await post(withScene).expect(201);
+    expect(response.body).toEqual({ data: entry });
+    expect(ledger.create).toHaveBeenCalledWith(identity, 'k'.repeat(32),
+      expect.objectContaining({ scene: 'takeout' }));
   });
 
   it('只提交金额和方向即可进入快速模式', async () => {
@@ -246,6 +255,7 @@ describe('编辑记录 HTTP 契约', () => {
   const identity = { userId: 'user-id', sessionId: 'session-id' };
   const updatedEntry: LedgerEntryResult = {
     id: entryId, amount: '20.00', direction: 'expense', categoryId: null,
+    scene: null, source: 'manual',
     occurredOn: '2026-11-03', merchant: '校内食堂', note: '午餐', version: 2,
     createdAt: '2026-11-03T12:00:00.000Z', updatedAt: '2026-11-03T13:00:00.000Z',
   };
@@ -280,6 +290,13 @@ describe('编辑记录 HTTP 契约', () => {
     const response = await patch({ version: 1, amount: '20.00' }).expect(200);
     expect(response.body).toEqual({ data: updatedEntry });
     expect(ledger.edit).toHaveBeenCalledWith(identity, entryId, 'k'.repeat(32), expect.objectContaining({ clientVersion: 1 }));
+  });
+
+  it('带合法场景的编辑请求通过原始 JSON 白名单并提交给服务', async () => {
+    const response = await patch({ version: 1, scene: 'dine_in' }).expect(200);
+    expect(response.body).toEqual({ data: updatedEntry });
+    expect(ledger.edit).toHaveBeenCalledWith(identity, entryId, 'k'.repeat(32),
+      expect.objectContaining({ scene: 'dine_in' }));
   });
 
   it('缺少 version 时拒绝 400', async () => {

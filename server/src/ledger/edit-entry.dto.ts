@@ -1,13 +1,14 @@
 import { BadRequestException } from '@nestjs/common';
-import { IsOptional, IsString, Matches, ValidateBy, ValidateIf, validateSync } from 'class-validator';
+import { IsIn, IsOptional, IsString, Matches, ValidateBy, ValidateIf, validateSync } from 'class-validator';
 import { plainToInstance, Transform } from 'class-transformer';
 import { toFieldViolations } from '../common/http/validation.js';
 import { LedgerProblem } from './ledger-problem.js';
 import { parseBusinessDate } from './business-date.js';
 import { parseEntryAmount } from './money.js';
-import { normalizeMerchantValue, validLedgerMerchant, validLedgerNote, type LedgerDirection } from './create-entry.dto.js';
+import { normalizeMerchantValue, validLedgerMerchant, validLedgerNote, LEDGER_SCENES,
+  type LedgerDirection, type LedgerScene } from './create-entry.dto.js';
 
-const EDIT_FIELDS = new Set(['version', 'amount', 'direction', 'categoryId', 'occurredOn', 'merchant', 'note']);
+const EDIT_FIELDS = new Set(['version', 'amount', 'direction', 'categoryId', 'occurredOn', 'merchant', 'note', 'scene']);
 
 function validAmount(value: unknown): boolean {
   try { parseEntryAmount(value); return true; } catch { return false; }
@@ -48,6 +49,10 @@ export class EditEntryDto {
   @ValidateIf((_object, value) => value !== undefined)
   @ValidateBy({ name: 'ledgerNote', validator: { validate: validLedgerNote } })
   note?: string | null;
+
+  @ValidateIf((_object, value) => value !== undefined && value !== null)
+  @IsIn(LEDGER_SCENES)
+  scene?: LedgerScene | null;
 }
 
 export interface NormalizedEditEntry {
@@ -59,6 +64,7 @@ export interface NormalizedEditEntry {
   readonly occurredOn: string | undefined;
   readonly merchant: string | null | undefined;
   readonly note: string | null | undefined;
+  readonly scene: LedgerScene | null | undefined;
 }
 
 export function parseEditEntry(value: unknown): EditEntryDto {
@@ -77,6 +83,9 @@ export function parseEditEntry(value: unknown): EditEntryDto {
   // null not accepted for amount/direction/occurredOn
   if (raw['amount'] === null || raw['direction'] === null || raw['occurredOn'] === null) {
     throw new LedgerProblem('INVALID_REQUEST');
+  }
+  if (raw['direction'] === 'income' && raw['scene'] !== undefined && raw['scene'] !== null) {
+    throw new LedgerProblem('INVALID_SCENE');
   }
 
   const dto = Object.assign(new EditEntryDto(), value);
@@ -103,5 +112,6 @@ export function normalizeEditEntry(dto: EditEntryDto, entryId: string): Normaliz
     occurredOn: dto.occurredOn !== undefined ? parseBusinessDate(dto.occurredOn) : undefined,
     merchant: dto.merchant !== undefined ? normalizeMerchantValue(dto.merchant) : undefined,
     note: dto.note !== undefined ? (dto.note ?? null) : undefined,
+    scene: dto.scene === undefined ? undefined : (dto.scene ?? null),
   };
 }

@@ -30,9 +30,9 @@ export class LedgerService {
   ) {}
 
   async create(identity: Identity, key: string, dto: CreateEntryDto): Promise<LedgerEntryResult> {
-    // §7.4.2: gate closed → reject any request that includes the merchant field, even merchant:null,
-    // because legacy instances treat it as an unknown field (mixed-deployment safety).
-    if (!this.capability.mutationsEnabled && dto.merchant !== undefined) {
+    // §7.4.2: gate closed → reject any request that includes fields legacy instances
+    // would treat as unknown (merchant, scene), for mixed-deployment safety.
+    if (!this.capability.mutationsEnabled && (dto.merchant !== undefined || dto.scene !== undefined)) {
       throw new LedgerProblem('LEDGER_TEMPORARILY_UNAVAILABLE');
     }
 
@@ -94,6 +94,7 @@ export class LedgerService {
       occurredOn: entry.occurredOn,
       merchant: entry.merchant,
       note: entry.note,
+      scene: entry.scene,
     });
     const ownerId = identity.userId;
 
@@ -141,6 +142,7 @@ export class LedgerService {
       occurredOn: undefined,
       merchant: undefined,
       note: undefined,
+      scene: undefined,
     };
 
     return this.store.transaction(async (tx) => {

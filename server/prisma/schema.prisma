@@ -245,6 +245,7 @@ model Category {
   name      String          @db.VarChar(32)
   icon      CategoryIcon
   direction LedgerDirection
+  isPreset  Boolean         @default(false) @map("is_preset")
   createdAt DateTime        @default(now()) @map("created_at") @db.DateTime(3)
   updatedAt DateTime        @updatedAt @map("updated_at") @db.DateTime(3)
   user      User            @relation(fields: [userId], references: [id], onDelete: Restrict)
@@ -273,6 +274,8 @@ model LedgerEntry {
   amountMinor  BigInt          @map("amount_minor") @db.BigInt
   direction    LedgerDirection
   categoryId   String?         @map("category_id") @db.Char(32)
+  scene        String?         @db.VarChar(16)
+  source       String          @default("manual") @db.VarChar(16)
   occurredOn   DateTime        @map("occurred_on") @db.Date
   merchant     String?         @db.VarChar(400)
   note         String?         @db.VarChar(2000)
