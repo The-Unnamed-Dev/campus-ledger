@@ -10,6 +10,7 @@ import { formatLedgerTotals, ledgerSumColumns, type LedgerMinorSums } from './le
 import { formatMinorAmount } from './money.js';
 import { decodeLedgerCursor, encodeLedgerCursor } from './query-cursor.js';
 import type { LedgerQuery } from './query-entry.dto.js';
+import { presentCalendar, type CalendarQuery, type CalendarRow } from './ledger-calendar.js';
 
 interface QueryRow {
   id: string; amountMinor: string; direction: 'income' | 'expense'; categoryId: string | null;
@@ -91,6 +92,23 @@ export class LedgerQueryService {
         GROUP BY bucket`);
       return presentStatistics(period, rows);
     });
+  }
+
+  calendar(identity: Identity, query: CalendarQuery) {
+    const clauses = [Prisma.sql`user_id = ${identity.userId}`, Prisma.sql`occurred_on >= ${query.bounds.start}`];
+    clauses.push(query.bounds.endExclusive !== undefined
+      ? Prisma.sql`occurred_on < ${query.bounds.endExclusive}` : Prisma.sql`occurred_on <= ${query.bounds.endInclusive}`);
+    if (query.from !== undefined) clauses.push(Prisma.sql`occurred_on >= ${query.from}`);
+    if (query.to !== undefined) clauses.push(Prisma.sql`occurred_on < ${query.to}`);
+    if (query.direction !== undefined) clauses.push(Prisma.sql`direction = ${query.direction}`);
+    return this.read(identity, async (tx) => {
+      // Even a disjoint range uses the authorized database path: an outage must not look like a successful empty month.
+      const rows = await tx.$queryRaw<CalendarRow[]>(Prisma.sql`
+        SELECT /*+ MAX_EXECUTION_TIME(4000) */ CAST(occurred_on AS CHAR) AS date, ${ledgerSumColumns}
+        FROM ledger_entries WHERE ${Prisma.join(clauses, ' AND ')}
+        GROUP BY occurred_on`);
+      return presentCalendar(query, rows);
+    }, 'read');
   }
 
   categoryShare(identity: Identity, query: CategoryShareQuery) {
