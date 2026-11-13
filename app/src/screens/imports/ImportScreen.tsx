@@ -1,0 +1,423 @@
+import { type ComponentRef, Fragment, useEffect, useRef } from 'react';
+import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import LinearGradient from 'react-native-linear-gradient';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSession } from '../../auth/context';
+import { Button, Feedback, Panel, ui } from '../../components/AccountUI';
+import { Chip, Segmented, TabBar } from '../../components/HomeParts';
+import type { RootStackParamList } from '../../navigation/RootNavigator';
+import { colors, radius, spacing, typography } from '../../theme/tokens';
+import type { ImportRow, PreviewFilter } from './importApi';
+import { useImportPreview } from './useImportPreview';
+
+type Props = NativeStackScreenProps<RootStackParamList, 'ImportBills'>;
+
+const steps = ['选择来源', '预览核对', '完成'];
+const problems: Record<string, string> = {
+  NEUTRAL_CONFIRMATION_REQUIRED: '此记录不计收支，需核对',
+  REFUND_CONFIRMATION_REQUIRED: '退款记录需核对',
+  UNSUPPORTED_STATUS: '原始交易状态需核对',
+  INVALID_AMOUNT: '金额格式无效',
+  INVALID_REFUND_AMOUNT: '退款金额格式无效',
+  INVALID_DATE: '交易日期无效',
+  INVALID_DIRECTION: '收支方向无效',
+  INVALID_TRANSACTION_ID: '交易单号无效',
+  MISSING_TRANSACTION_TYPE: '缺少交易类型',
+  FORMULA_NOT_ALLOWED: '包含公式单元格',
+  INVALID_CELL_TYPE: '单元格格式不受支持',
+  INVALID_MERCHANT: '交易对象格式无效',
+  INVALID_NOTE: '备注格式无效',
+  UNPROVEN_IDENTIFIER_PRECISION: '订单号精度无法核对',
+  INVALID_MERCHANT_ORDER_ID: '商户单号格式无效',
+};
+
+function ImportSteps({ preview }: { preview: boolean }) {
+  const active = preview ? 1 : 0;
+  return (
+    <View
+      accessible
+      accessibilityHint="显示导入进度"
+      accessibilityLabel={`第 ${active + 1} 步，共 3 步，${steps[active]}`}
+    >
+      <View
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+      >
+        <View style={styles.stepTrack}>
+          {steps.map((label, index) => {
+            const complete = index <= active;
+            return (
+              <Fragment key={label}>
+                {index > 0 ? (
+                  <View
+                    style={[styles.railSegment, complete && styles.activeRail]}
+                  />
+                ) : null}
+                <LinearGradient
+                  colors={
+                    complete
+                      ? [colors.primaryHigh, colors.primary]
+                      : [colors.backgroundDeep, colors.backgroundDeep]
+                  }
+                  style={[styles.stepNode, complete && styles.activeNode]}
+                >
+                  <Text
+                    style={[styles.stepNumber, complete && styles.activeNumber]}
+                  >
+                    {index + 1}
+                  </Text>
+                </LinearGradient>
+              </Fragment>
+            );
+          })}
+        </View>
+        <View style={styles.stepLabels}>
+          {steps.map(label => (
+            <Text key={label} style={styles.stepLabel}>
+              {label}
+            </Text>
+          ))}
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function amountText(row: ImportRow) {
+  const minor = row.normalized?.amountMinor;
+  if (minor == null)
+    return row.sourceFields?.amount
+      ? `原始金额 ${row.sourceFields.amount}`
+      : '金额未识别';
+  const padded = minor.padStart(3, '0');
+  return `¥${padded.slice(0, -2)}.${padded.slice(-2)}`;
+}
+
+function PreviewRow({ row }: { row: ImportRow }) {
+  const duplicate = row.review?.duplicate;
+  const needsReview = row.kind !== 'ready';
+  const originalStatus = row.normalized?.status ?? row.sourceFields?.status;
+  const reasons = new Set(
+    row.problems.map(problem => problems[problem.code] ?? '记录需核对'),
+  );
+  if (duplicate) {
+    reasons.add(
+      duplicate.reason === 'in_file'
+        ? '同一文件内已有相同交易单号'
+        : '账本中已有相同交易单号',
+    );
+  }
+  return (
+    <View
+      style={[
+        styles.row,
+        duplicate ? styles.duplicateRow : needsReview && styles.reviewRow,
+      ]}
+    >
+      <View style={styles.rowHeading}>
+        <Text style={styles.merchant}>
+          {row.normalized?.merchant ??
+            row.sourceFields?.merchant ??
+            '交易对象未识别'}
+        </Text>
+        <Text style={styles.amount}>{amountText(row)}</Text>
+      </View>
+      <View style={styles.rowMeta}>
+        <Text style={styles.detail}>
+          {row.normalized?.occurredOn ??
+            row.sourceTime?.slice(0, 10) ??
+            '日期未识别'}{' '}
+          · {row.review?.effective.categoryId ? '已分类' : '未分类'}
+        </Text>
+        {duplicate ? <Chip tone="red" text="疑似重复" /> : null}
+        {needsReview || duplicate ? <Chip tone="gold" text="待确认" /> : null}
+        {!needsReview && !duplicate ? (
+          <Chip tone="green" text="可导入" />
+        ) : null}
+      </View>
+      {originalStatus ? (
+        <Text style={styles.detail}>原始状态：{originalStatus}</Text>
+      ) : null}
+      {[...reasons].map(reason => (
+        <Text key={reason} style={styles.reason}>
+          {reason}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
+export function ImportScreen({ navigation }: Props) {
+  const { manager } = useSession();
+  const flow = useImportPreview(manager);
+  const { state, busy, filter } = flow;
+  const preview = state.preview;
+  const pagination = preview?.pagination;
+  const page = pagination?.page;
+  const totalPages = pagination
+    ? Math.ceil(pagination.totalRows / pagination.limit)
+    : 0;
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  useEffect(() => {
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  }, [page, filter]);
+  const loading = state.stage === 'upload' || state.stage === 'parse';
+
+  return (
+    <LinearGradient
+      colors={[colors.surface, colors.background, colors.backgroundDeep]}
+      style={ui.flex}
+    >
+      <SafeAreaView edges={['top', 'left', 'right']} style={ui.flex}>
+        <ScrollView ref={scroll} contentContainerStyle={ui.page}>
+          <Text accessibilityRole="header" style={ui.title}>
+            导入账单
+          </Text>
+          <ImportSteps preview={!!preview} />
+          <Panel>
+            <Text
+              accessibilityRole="header"
+              accessibilityLiveRegion="polite"
+              style={styles.heading}
+            >
+              {state.stage === 'upload'
+                ? '正在上传并解析账单…'
+                : state.stage === 'parse'
+                ? '正在读取账单预览…'
+                : '微信账单'}
+            </Text>
+            {state.name ? (
+              <Text style={styles.detail}>{state.name}</Text>
+            ) : null}
+            {preview ? (
+              <>
+                <Segmented<PreviewFilter>
+                  label="预览筛选"
+                  options={[
+                    { value: 'all', label: '全部' },
+                    {
+                      value: 'review',
+                      label: `待核对 (${preview.pagination.reviewRows})`,
+                    },
+                  ]}
+                  value={filter}
+                  onChange={flow.setFilter}
+                  disabled={busy}
+                  filledSelection
+                />
+                {preview.duplicateDetection === 'unavailable' ? (
+                  <Feedback text="暂时无法核对疑似重复记录" />
+                ) : null}
+                {preview.rows.length ? (
+                  <View>
+                    {preview.rows.map(row => (
+                      <PreviewRow key={row.ordinal} row={row} />
+                    ))}
+                  </View>
+                ) : (
+                  <Feedback
+                    text={
+                      filter === 'review'
+                        ? '没有待核对记录'
+                        : '该账单没有可预览的记录'
+                    }
+                  />
+                )}
+                <Text
+                  style={styles.pageSummary}
+                  accessibilityLiveRegion="polite"
+                >
+                  共 {preview.pagination.totalRows} 行
+                  {totalPages > 0
+                    ? ` · 第 ${preview.pagination.page} / ${totalPages} 页`
+                    : ''}
+                </Text>
+                {totalPages > 1 ? (
+                  <View style={styles.previewActions}>
+                    <Button
+                      title="上一页"
+                      onPress={() => flow.goToPage(preview.pagination.page - 1)}
+                      secondary
+                      grow
+                      disabled={busy || preview.pagination.page === 1}
+                    />
+                    <Button
+                      title="下一页"
+                      onPress={() => flow.goToPage(preview.pagination.page + 1)}
+                      secondary
+                      grow
+                      disabled={busy || preview.pagination.page === totalPages}
+                    />
+                  </View>
+                ) : null}
+              </>
+            ) : null}
+            {!preview && !loading ? (
+              <>
+                {[
+                  '先预览核对，再确认入账',
+                  '逐条处理疑似重复和特殊状态记录',
+                  '可多次导入，已入账的交易会标为疑似重复',
+                ].map(line => (
+                  <View key={line} style={styles.guidance}>
+                    <View style={styles.bullet} />
+                    <Text style={[styles.detail, styles.guidanceText]}>
+                      {line}
+                    </Text>
+                  </View>
+                ))}
+                <Button
+                  title="选择微信账单"
+                  onPress={flow.choose}
+                  busy={busy}
+                />
+              </>
+            ) : null}
+          </Panel>
+          {state.message ? (
+            <Feedback text={state.message} error={!busy} />
+          ) : null}
+          {state.retry ? (
+            <Button
+              title="重试"
+              onPress={flow.retry}
+              secondary
+              disabled={busy}
+            />
+          ) : null}
+          {preview ? (
+            <View style={styles.previewActions}>
+              <Button
+                title="取消"
+                onPress={flow.cancel}
+                secondary
+                grow
+                disabled={busy}
+              />
+              <Button
+                title="重新选择文件"
+                onPress={flow.choose}
+                grow
+                disabled={busy}
+              />
+            </View>
+          ) : loading ? (
+            <Button title="取消" onPress={flow.cancel} secondary />
+          ) : null}
+        </ScrollView>
+        <TabBar active="import" onHome={navigation.goBack} />
+      </SafeAreaView>
+    </LinearGradient>
+  );
+}
+
+const styles = StyleSheet.create({
+  stepTrack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginHorizontal: spacing.xs,
+    paddingVertical: spacing.xs,
+  },
+  railSegment: {
+    flex: 1,
+    height: 3,
+    marginHorizontal: spacing.sm,
+    backgroundColor: colors.border,
+  },
+  activeRail: { backgroundColor: colors.primary },
+  stepNode: {
+    minWidth: 30,
+    minHeight: 30,
+    padding: spacing.xs,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.sm - 2,
+    borderWidth: 2,
+    borderColor: colors.borderHigh,
+    transform: [{ rotate: '45deg' }],
+  },
+  activeNode: { borderColor: colors.primaryLow },
+  stepNumber: {
+    color: colors.muted,
+    fontSize: typography.label,
+    fontWeight: '700',
+    transform: [{ rotate: '-45deg' }],
+  },
+  activeNumber: { color: colors.onPrimary },
+  stepLabels: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: spacing.xs,
+    marginTop: spacing.sm,
+  },
+  stepLabel: {
+    color: colors.textSecondary,
+    flexShrink: 1,
+    fontSize: typography.small,
+  },
+  guidance: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  bullet: {
+    width: 7,
+    height: 7,
+    backgroundColor: colors.primary,
+    transform: [{ rotate: '45deg' }],
+  },
+  guidanceText: { flexShrink: 1 },
+  previewActions: { flexDirection: 'row', gap: spacing.sm },
+  pageSummary: {
+    color: colors.textSecondary,
+    fontSize: typography.caption,
+    textAlign: 'center',
+  },
+  heading: {
+    color: colors.text,
+    fontSize: typography.heading,
+    fontWeight: '800',
+  },
+  detail: { color: colors.textSecondary, fontSize: typography.caption },
+  row: {
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    paddingVertical: 12,
+    gap: spacing.xs,
+  },
+  duplicateRow: {
+    marginHorizontal: -spacing.md,
+    paddingLeft: spacing.md - spacing.xs,
+    paddingRight: spacing.md,
+    backgroundColor: colors.dangerPanel,
+    borderLeftWidth: spacing.xs,
+    borderLeftColor: colors.dangerFill,
+  },
+  reviewRow: {
+    paddingLeft: spacing.sm,
+    borderLeftWidth: 3,
+    borderLeftColor: colors.primary,
+  },
+  rowHeading: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+    justifyContent: 'space-between',
+  },
+  rowMeta: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  merchant: {
+    color: colors.text,
+    fontSize: typography.body,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  amount: {
+    color: colors.text,
+    fontSize: typography.body,
+    fontVariant: ['tabular-nums'],
+    fontWeight: '700',
+  },
+  reason: { color: colors.warning, fontSize: typography.caption },
+});

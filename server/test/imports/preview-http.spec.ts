@@ -111,6 +111,18 @@ describe('导入 HTTP 边界', () => {
       expect(confirms.confirm).not.toHaveBeenCalled();
     });
   });
+  it('按页码读取预览时使用可信身份，并保留原偏移参数', async () => {
+    const get = (query: string) => request(app.getHttpServer()).get(`/imports/${id}?version=1&${query}`)
+      .set('Authorization', `Bearer ${token}`);
+    await get('offset=20&limit=20').expect(200);
+    expect(imports.get).toHaveBeenLastCalledWith(identity, id, 1, { offset: 20, limit: 20 });
+    await get('page=2&limit=20&filter=review').expect(200);
+    expect(imports.get).toHaveBeenLastCalledWith(identity, id, 1, { number: 2, limit: 20, filter: 'review' });
+    for (const query of ['page=0', 'page=501&limit=20', 'page=1&offset=0', 'page=1&filter=review&filter=all', 'filter=review']) {
+      await get(query).expect(400);
+    }
+    expect(imports.get).toHaveBeenCalledTimes(2);
+  });
   describe('逐行审阅 PATCH', () => {
     const patch = (body: unknown, path = `/imports/${id}/rows/3`) => request(app.getHttpServer()).patch(path)
       .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).set('Content-Type', 'application/json')

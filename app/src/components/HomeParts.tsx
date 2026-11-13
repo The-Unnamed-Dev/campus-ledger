@@ -47,12 +47,14 @@ export function Segmented<T extends string>({
   value,
   onChange,
   disabled = false,
+  filledSelection = false,
 }: {
   label: string;
   options: { value: T; label: string }[];
   value: T;
   onChange: (value: T) => void;
   disabled?: boolean;
+  filledSelection?: boolean;
 }) {
   return (
     <View style={styles.tabs} accessibilityHint="查看对应信息" accessibilityLabel={label}>
@@ -66,9 +68,9 @@ export function Segmented<T extends string>({
             accessibilityState={{ selected, disabled }}
             disabled={disabled}
             onPress={() => onChange(option.value)}
-            style={[styles.tab, selected && styles.tabSelected]}
+            style={[styles.tab, selected && styles.tabSelected, selected && filledSelection && styles.tabFilled]}
           >
-            <Text style={[styles.tabText, selected && styles.tabTextSelected]}>
+            <Text style={[styles.tabText, selected && styles.tabTextSelected, selected && filledSelection && styles.tabFilledText]}>
               {option.label}
             </Text>
           </Pressable>
@@ -83,11 +85,21 @@ export function Chip({
   tone = 'default',
 }: {
   text: string;
-  tone?: 'default' | 'gold';
+  tone?: 'default' | 'gold' | 'green' | 'red';
 }) {
   return (
-    <View style={[styles.chip, tone === 'gold' && styles.chipGold]}>
-      <Text style={[styles.chipText, tone === 'gold' && styles.chipGoldText]}>
+    <View style={[
+      styles.chip,
+      tone === 'gold' && styles.chipGold,
+      tone === 'green' && styles.chipGreen,
+      tone === 'red' && styles.chipRed,
+    ]}>
+      <Text style={[
+        styles.chipText,
+        tone === 'gold' && styles.chipGoldText,
+        tone === 'green' && styles.chipGreenText,
+        tone === 'red' && styles.chipRedText,
+      ]}>
         {text}
       </Text>
     </View>
@@ -257,7 +269,7 @@ const QUESTS: { title: string; reward: string; icon: IconName }[] = [
   { title: '签到', reward: '+20 积分', icon: 'check' },
 ];
 
-export function QuestList() {
+export function QuestList({ onImport }: { onImport: () => void }) {
   return (
     <>
       <View style={styles.sectionHead}>
@@ -277,12 +289,13 @@ export function QuestList() {
               <Text style={styles.questReward}>{quest.reward}</Text>
             </View>
             <Pressable
-              disabled
+              disabled={quest.icon !== 'inbox'}
+              onPress={quest.icon === 'inbox' ? onImport : undefined}
               accessibilityRole="button"
-              accessibilityLabel="前往"
-              accessibilityHint="该任务尚未接入"
-              accessibilityState={{ disabled: true }}
-              style={styles.questActionDisabled}
+              accessibilityLabel={quest.icon === 'inbox' ? quest.title : '前往'}
+              accessibilityHint={quest.icon === 'inbox' ? '打开导入账单' : '该任务尚未接入'}
+              accessibilityState={{ disabled: quest.icon !== 'inbox' }}
+              style={[styles.questAction, quest.icon !== 'inbox' && styles.questActionDisabled]}
             >
               <Text style={styles.questActionText}>前往</Text>
             </Pressable>
@@ -293,23 +306,28 @@ export function QuestList() {
   );
 }
 
-export function TabBar() {
-  const tab = (label: string, icon: IconName, active = false) => (
+export function TabBar({ active = 'home', onHome, onImport }: {
+  active?: 'home' | 'import';
+  onHome?: () => void;
+  onImport?: () => void;
+}) {
+  const tab = (label: string, icon: IconName, selected = false, onPress?: () => void) => (
     <Pressable
       key={label}
-      disabled={!active}
+      disabled={!selected && !onPress}
+      onPress={onPress}
       accessibilityRole="button"
       accessibilityHint="查看对应信息" accessibilityLabel={label}
-      accessibilityState={{ disabled: !active, selected: active }}
+      accessibilityState={{ disabled: !selected && !onPress, selected }}
       style={styles.tabItem}
     >
-      <Icon name={icon} size={24} color={active ? colors.primary : colors.muted} />
-      <Text style={[styles.tabLabel, active && styles.tabLabelActive]}>{label}</Text>
+      <Icon name={icon} size={24} color={selected ? colors.primary : colors.muted} />
+      <Text style={[styles.tabLabel, selected && styles.tabLabelActive]}>{label}</Text>
     </Pressable>
   );
   return (
     <View style={styles.tabbar} accessibilityHint="查看对应信息" accessibilityLabel="主导航">
-      {tab('首页', 'home', true)}
+      {tab('首页', 'home', active === 'home', onHome)}
       {tab('账单', 'chart')}
       <Pressable
         disabled
@@ -325,7 +343,7 @@ export function TabBar() {
         </View>
       </Pressable>
       {tab('小禾', 'sprout')}
-      {tab('导入', 'inbox')}
+      {tab('导入', 'inbox', active === 'import', onImport)}
     </View>
   );
 }
@@ -394,6 +412,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   tabSelected: { backgroundColor: colors.surfaceHigh, borderColor: colors.primary },
+  tabFilled: { backgroundColor: colors.primary, borderColor: colors.primaryLow },
+  tabFilledText: { color: colors.onPrimary },
   tabText: { color: colors.textSecondary, fontSize: typography.small + 1, fontWeight: '600' },
   tabTextSelected: { color: colors.text },
   chip: {
@@ -403,6 +423,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceHigh,
   },
   chipGold: { backgroundColor: colors.surfaceHigh },
+  chipGreen: { backgroundColor: colors.successTint },
+  chipRed: { backgroundColor: colors.dangerTint },
   chipText: { color: colors.textSecondary, fontSize: typography.chip },
   chipGoldText: { color: colors.primary },
   card: {
@@ -565,8 +587,8 @@ const styles = StyleSheet.create({
   questInfo: { flex: 1 },
   questTitle: { color: colors.text, fontSize: typography.caption + 0.5, fontWeight: '700' },
   questReward: { color: colors.primary, fontSize: typography.small },
-  questActionDisabled: {
-    minHeight: 34,
+  questAction: {
+    minHeight: 48,
     paddingHorizontal: spacing.md,
     borderRadius: 10,
     backgroundColor: colors.surface,
@@ -574,8 +596,10 @@ const styles = StyleSheet.create({
     borderColor: colors.borderHigh,
     alignItems: 'center',
     justifyContent: 'center',
-    opacity: 0.45,
   },
+  questActionDisabled: { opacity: 0.45, minHeight: 34 },
+  chipGreenText: { color: colors.success },
+  chipRedText: { color: colors.danger },
   questActionText: { color: colors.text, fontSize: typography.chip + 1, fontWeight: '600' },
   tabbar: {
     flexDirection: 'row',
