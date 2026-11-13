@@ -1,7 +1,7 @@
 import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { SessionService } from '../auth/session.service.js';
-import type { Prisma } from '../generated/prisma/client.js';
+import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { businessDateAt } from './business-date.js';
 import { formatMinorAmount } from './money.js';
@@ -275,6 +275,17 @@ class PrismaLedgerTransaction implements LedgerTransaction {
     if (locked.length === 0) throw new LedgerProblem('NOT_FOUND');
     if (locked[0]!.version !== entry.clientVersion) throw new LedgerProblem('LEDGER_VERSION_CONFLICT');
 
+    // Imported entries retain their source identity after deletion, but any complete batch
+    // receipt or unexpectedly retained staged rows must be removed in the same transaction.
+    const evidence = await this.tx.importSourceEvidence.findUnique({ where: { entryId: entry.entryId },
+      select: { userId: true, batchId: true } });
+    if (evidence && evidence.userId !== ownerId) throw new Error('导入来源归属不一致');
+    if (evidence) {
+      await this.tx.$queryRaw`SELECT id FROM import_batches WHERE id = ${evidence.batchId} AND user_id = ${ownerId} FOR UPDATE`;
+      await this.tx.importRow.deleteMany({ where: { batchId: evidence.batchId, userId: ownerId } });
+      await this.tx.importOperation.updateMany({ where: { batchId: evidence.batchId, userId: ownerId },
+        data: { receipt: Prisma.DbNull, receiptExpiresAt: null } });
+    }
     const tombstoneId = id();
 
     // Create tombstone — original_entry_id preserves stable identity for traceability (§2.13/§8.1.9)

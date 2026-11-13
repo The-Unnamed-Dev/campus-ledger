@@ -34,9 +34,22 @@ export class ImportCleanupService implements OnModuleInit, OnModuleDestroy {
     this.active = task;
     try { return await task; } finally { this.active = undefined; }
   }
+  /** Remove only expiring full receipts; operation and source evidence remain durable. */
+  private async cleanReceipts(now: Date): Promise<boolean> {
+    for (let pass = 0; pass < MAX_BATCHES && !this.stopped; pass++) {
+      const expired = await this.prisma.importOperation.findMany({ where: { receiptExpiresAt: { lte: now } },
+        select: { userId: true, operation: true, keyHash: true }, take: BATCH_SIZE, orderBy: { receiptExpiresAt: 'asc' } });
+      if (!expired.length) return true;
+      await this.prisma.importOperation.updateMany({ where: { receiptExpiresAt: { lte: now }, OR: expired },
+        data: { receipt: Prisma.DbNull, receiptExpiresAt: null } });
+      if (expired.length < BATCH_SIZE) return true;
+    }
+    return false;
+  }
   private async clean(): Promise<{ cleared: number; complete: boolean }> {
     let cleared = 0;
     const now = new Date();
+    if (!await this.cleanReceipts(now)) return { cleared, complete: false };
     for (let pass = 0; pass < MAX_BATCHES && !this.stopped; pass++) {
       const candidates = await this.prisma.importBatch.findMany({ where: { cleanedAt: null, OR: [
         { state: 'preview_ready', expiresAt: { lte: now } }, { state: 'cancelled' },

@@ -74,7 +74,13 @@ export async function importPreviewMigrationChecks({ root, base, instance, check
           const history = await instance.query(db, 'SELECT * FROM _prisma_migrations ORDER BY id');
           assert.equal((await run()).code, 0);
           assert.deepEqual(await instance.query(db, 'SELECT * FROM _prisma_migrations ORDER BY id'), history);
-          assert.equal(await snapshotLedgerHistory(instance, db), previous);
+          // The later nickname migration adds a nullable column; preserve and compare every prior value.
+          const upgraded = JSON.parse(await snapshotLedgerHistory(instance, db));
+          for (const profile of upgraded.user_profiles) {
+            assert.equal(profile.nickname, null);
+            delete profile.nickname;
+          }
+          assert.deepEqual(upgraded, JSON.parse(previous));
           assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_entries'), ledger);
           const shadow = await instance.createDatabase();
           const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) }, timeout: 60000 });

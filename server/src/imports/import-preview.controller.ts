@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { AuthProblem } from '../auth/auth-error.js';
 import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import { ledgerIdempotencyKey } from '../ledger/create-entry.dto.js';
+import { ImportConfirmService } from './import-confirm.service.js';
 import { ImportParseError } from './import-types.js';
 import { ImportPreviewService, type RowUpdate } from './import-preview.service.js';
 import { parseCorrections } from './import-review.js';
@@ -43,7 +44,7 @@ function requireSingleHeader(request: IncomingMessage, name: string): void {
 @Controller('imports')
 export class ImportPreviewController {
   private active = 0;
-  constructor(private readonly imports: ImportPreviewService) {}
+  constructor(private readonly imports: ImportPreviewService, private readonly confirms: ImportConfirmService) {}
 
   @Post()
   async upload(@Req() request: IncomingMessage & AuthenticatedRequest & { originalUrl: string },
@@ -97,6 +98,16 @@ export class ImportPreviewController {
     return this.imports.updateRow(who(request), batchId(id), integer(ordinal, 0, 9999), ledgerIdempotencyKey(key), parseRowUpdate(body));
   }
 
+  @Post(':id/confirm')
+  confirm(@Req() request: IncomingMessage & AuthenticatedRequest & { originalUrl: string }, @Param('id') id: string,
+    @Headers('idempotency-key') key: unknown, @Body() body: unknown) {
+    if (request.originalUrl.includes('?')) throw invalid();
+    requireSingleHeader(request, 'content-type'); requireSingleHeader(request, 'idempotency-key');
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1 || !('version' in body)) throw invalid();
+    const version = (body as { version: unknown }).version;
+    if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version >= 2147483647) throw invalid();
+    return this.confirms.confirm(who(request), batchId(id), version, ledgerIdempotencyKey(key));
+  }
   @Post(':id/cancel')
   cancel(@Req() request: IncomingMessage & AuthenticatedRequest & { originalUrl: string }, @Param('id') id: string, @Headers('idempotency-key') key: unknown, @Body() body: unknown) {
     if (request.originalUrl.includes('?')) throw invalid();

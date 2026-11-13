@@ -21,6 +21,7 @@ const isDelete = (request: LedgerHttpRequest): boolean =>
 const isBudget = (request: LedgerHttpRequest): boolean => /^\/budgets\/?(?:\?|$)/i.test(request.url ?? '');
 const isBudgetWrite = (request: LedgerHttpRequest): boolean => request.method === 'PUT' && isBudget(request);
 const isImportCancel = (request: LedgerHttpRequest): boolean => request.method === 'POST' && /^\/imports\/[^/?]+\/cancel\/?(?:\?|$)/i.test(request.url ?? '');
+const isImportConfirm = (request: LedgerHttpRequest): boolean => request.method === 'POST' && /^\/imports\/[^/?]+\/confirm\/?(?:\?|$)/i.test(request.url ?? '');
 const isImportRowUpdate = (request: LedgerHttpRequest): boolean => request.method === 'PATCH' && /^\/imports\/[^/?]+\/rows\/[^/?]+\/?(?:\?|$)/i.test(request.url ?? '');
 const IMPORT_ROW_FIELDS = new Set(['version', 'source', 'corrections', 'duplicateOverride', 'decision']);
 const isJson = (request: LedgerHttpRequest): boolean =>
@@ -109,7 +110,7 @@ export function installLedgerIngress(app: INestApplication): void {
   adapter.useBodyParser('json', false, {
     verify: (request: LedgerHttpRequest, _response: unknown, buffer: Buffer) => {
       if (isCreate(request) || isEdit(request) || isDelete(request) || isBudgetWrite(request) || isImportCancel(request)
-        || isImportRowUpdate(request)) request.rawBody = buffer;
+        || isImportRowUpdate(request) || isImportConfirm(request)) request.rawBody = buffer;
     },
   });
   app.use((error: unknown, request: LedgerHttpRequest, _response: unknown, next: (error?: unknown) => void) => {
@@ -134,7 +135,7 @@ export function installLedgerIngress(app: INestApplication): void {
         if (!isJson(request)) throw invalid();
         validateRawLedgerBody(request.rawBody, EDIT_FIELDS);
         next();
-      } else if (isImportCancel(request)) {
+      } else if (isImportCancel(request) || isImportConfirm(request)) {
         if (!isJson(request)) throw invalid();
         validateRawLedgerBody(request.rawBody, new Set(['version']));
         next();
