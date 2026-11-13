@@ -45,6 +45,7 @@ async function setup(guest = false) {
     revocations: [],
     changes: [],
   };
+  const budgets: Record<string, { amount: string; version: number }> = {};
   let current: Profile = {
     userId: 'person',
     account: 'student',
@@ -69,6 +70,36 @@ async function setup(guest = false) {
     }
     if (url.endsWith('/auth/logout')) {
       return reply(200, {});
+    }
+    if (url.includes('/budgets')) {
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(init.body as string);
+        budgets[`${body.period}:${body.start}`] = {
+          amount: Number(body.amount).toFixed(2),
+          version: body.expectedVersion + 1,
+        };
+        return reply(200, {
+          period: body.period,
+          start: body.start,
+          end: body.start,
+          budget: budgets[`${body.period}:${body.start}`],
+        });
+      }
+      const query = new URL(url).searchParams;
+      const key = `${query.get('period')}:${query.get('start')}`;
+      const budget = budgets[key] ?? null;
+      return reply(200, {
+        period: query.get('period'),
+        start: query.get('start'),
+        end: query.get('start'),
+        budget,
+        progress: {
+          spent: '0.00',
+          remaining: budget ? budget.amount : null,
+          ratioBps: budget && budget.amount !== '0.00' ? 0 : null,
+          overBudget: false,
+        },
+      });
     }
     if (url.endsWith('/users/me')) {
       if (init?.method === 'PATCH') {
@@ -136,7 +167,9 @@ test('登录后进入首页，昵称未设置时用账号兜底且占位不显�
   expect(view.getByText('同济大学 · 大二')).toBeTruthy();
   expect(view.getByRole('button', { name: '设置' })).toBeTruthy();
   expect(view.getAllByText('—').length).toBeGreaterThan(0);
-  expect(view.queryByText(/¥/)).toBeNull();
+  // 预算卡读取服务端真实值；其余尚未接入的数字仍为占位。
+  await waitFor(() => expect(view.getByText(/本月已支出 ¥0\.00/)).toBeTruthy());
+  expect(view.getByText('未设置')).toBeTruthy();
   const bills = view.getByRole('button', { name: '账单' });
   expect(bills.props.accessibilityState.disabled).toBe(true);
   expect(view.getByRole('button', { name: '记一笔' }).props.accessibilityState.disabled).toBe(true);
@@ -219,15 +252,23 @@ test('设置弹层退出需二次确认，取消保留页面，确认回到登�
   await waitFor(() => expect(view.getByRole('button', { name: '登录' })).toBeTruthy());
 });
 
-test('预算设置弹层为占位，点击保存不请求也不假装成功', async () => {
+test('预算设置弹层真实保存并回显（详细场景见 HomeBudget.test.tsx）', async () => {
   const { view, http } = await setup();
+  await waitFor(() => expect(view.getByRole('button', { name: '设置预算' })).toBeTruthy());
   await fireEvent.press(view.getByRole('button', { name: '设置预算' }));
   await waitFor(() => expect(view.getByLabelText('预算金额（元）')).toBeTruthy());
-  const before = http.mock.calls.length;
   await fireEvent.changeText(view.getByLabelText('预算金额（元）'), '200');
   await fireEvent.press(view.getByRole('button', { name: '保存' }));
-  expect(view.getByText('预算设置暂未接入')).toBeTruthy();
-  expect(http.mock.calls).toHaveLength(before);
+  await waitFor(() => expect(view.getByText('本月预算已设为 ¥200.00')).toBeTruthy());
+  const puts = (http.mock.calls as unknown as [string, RequestInit][]).filter(
+    ([, init]) => init?.method === 'PUT',
+  );
+  expect(puts).toHaveLength(1);
+  expect(JSON.parse(puts[0][1].body as string)).toMatchObject({
+    period: 'month',
+    amount: '200',
+    expectedVersion: 0,
+  });
 });
 
 test('注册页联系方式与验证码留空仍能真实建号并回到登录页带入账号', async () => {

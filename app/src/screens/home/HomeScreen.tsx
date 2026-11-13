@@ -26,6 +26,8 @@ import {
   HomeAvatar,
   useHomeProfile,
 } from '../account/profileState';
+import type { BudgetView } from '../../budgets/budget';
+import { useBudget } from '../../budgets/useBudget';
 import { BudgetSheet } from './BudgetSheet';
 import { ProfileSheet } from './ProfileSheet';
 import { SettingsSheet } from './SettingsSheet';
@@ -39,8 +41,17 @@ export function HomeScreen({ navigation }: Props) {
   const [period, setPeriod] = useState<Period>('month');
   const [sheet, setSheet] = useState<SheetKind | null>(null);
   const [toast, setToast] = useState('');
+  const budget = useBudget(period);
+  // 弹层打开期间若重新读取失败，继续使用最近一次成功读取的周期数据，避免弹层消失、输入丢失；
+  // 版本若已过期，再次保存会得到冲突提示，不会覆盖他人修改。
+  const lastBudget = useRef<BudgetView | undefined>(undefined);
+  if (budget.state.status === 'ready') {
+    lastBudget.current = budget.state.view;
+  }
+  const sheetBudget = lastBudget.current?.period === period ? lastBudget.current : undefined;
   const avatarRef = useRef<ComponentRef<typeof Pressable>>(null);
   const settingsRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const budgetRef = useRef<ComponentRef<typeof Pressable>>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const opener = useRef<RefObject<ComponentRef<typeof Pressable> | null>>(avatarRef);
 
@@ -62,7 +73,7 @@ export function HomeScreen({ navigation }: Props) {
     toastTimer.current = setTimeout(() => setToast(''), 3000);
   };
   const open = (kind: SheetKind) => {
-    opener.current = kind === 'settings' ? settingsRef : avatarRef;
+    opener.current = kind === 'settings' ? settingsRef : kind === 'budget' ? budgetRef : avatarRef;
     setSheet(kind);
   };
   const close = () => setSheet(null);
@@ -105,7 +116,13 @@ export function HomeScreen({ navigation }: Props) {
             value={period}
             onChange={setPeriod}
           />
-          <BudgetCard period={period} onAdjust={() => open('budget')} />
+          <BudgetCard
+            period={period}
+            state={budget.state}
+            onAdjust={() => open('budget')}
+            onRetry={budget.reload}
+            adjustRef={budgetRef}
+          />
           <DayStrip />
           <Scene onSettings={() => open('settings')} settingsRef={settingsRef} />
           <AskBar />
@@ -158,11 +175,17 @@ export function HomeScreen({ navigation }: Props) {
           returnFocus={opener.current}
         />
       ) : null}
-      {sheet === 'budget' ? (
+      {sheet === 'budget' && sheetBudget ? (
         <BudgetSheet
           visible
+          view={sheetBudget}
           onClose={close}
-          period={period}
+          onSaved={message => {
+            close();
+            showToast(message);
+            budget.reload();
+          }}
+          onReload={budget.reload}
           returnFocus={opener.current}
         />
       ) : null}
