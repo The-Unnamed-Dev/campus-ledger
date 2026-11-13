@@ -3,8 +3,10 @@ import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SessionProvider } from '../src/auth/context';
 import type { SessionManager } from '../src/auth/session';
+import { ApiError } from '../src/api/client';
 import { LedgerScreen } from '../src/screens/ledger/LedgerScreen';
 import { businessToday, periodStart } from '../src/budgets/budget';
+import { localDate, monthStart, monthTitle, shiftMonth } from '../src/screens/ledger/ledgerFormat';
 import type { LedgerEntry } from '../src/screens/ledger/ledgerApi';
 
 // 账单页只用 useFocusEffect，不需要真实导航器；用 useEffect 模拟焦点回调。
@@ -23,8 +25,14 @@ const entry: LedgerEntry = {
   createdAt: '2026-11-13T00:00:00.000Z', updatedAt: '2026-11-13T00:00:00.000Z',
 };
 
-function makeManager(entries: LedgerEntry[] = [entry]) {
-  const start = periodStart('month', businessToday());
+function makeManager(entries: LedgerEntry[] = [entry], options: { failCalendar?: boolean } = {}) {
+  // 用例跟随真实当月，避免在跨月/跨年时变成时间炸弹。
+  const current = monthStart().slice(0, 7);
+  const year = current.slice(0, 4);
+  const todayIndex = Number(localDate().slice(8)) - 1;
+  const daysIn = (month: string) => new Date(
+    Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0),
+  ).getUTCDate();
   const client = {
     get: jest.fn(async (path: string) => {
       if (path.startsWith('/ledger/entries')) {
@@ -39,17 +47,34 @@ function makeManager(entries: LedgerEntry[] = [entry]) {
       }
       if (path.startsWith('/categories')) return [];
       if (path.startsWith('/budgets')) {
+        const start = /start=([0-9-]+)/.exec(path)?.[1] ?? periodStart('month', businessToday());
         return {
-          period: 'month', start, end: '2099-12-31', budget: null,
+          period: 'month', start, end: '2099-12-31',
+          // 当月未设置预算、历史月有预算，用来验证按所选月份读取。
+          budget: start.slice(0, 7) === current ? null : { amount: '3000.00', version: 1 },
           progress: { spent: '18.00', remaining: null, ratioBps: null, overBudget: false },
         };
       }
       if (path.startsWith('/statistics/overview')) {
+        const month = (/month=([0-9]{1,2})/.exec(path)?.[1] ?? current.slice(5, 7)).padStart(2, '0');
+        const prefix = `${year}-${month}`;
+        const days = daysIn(`${prefix}-01`);
+        const onCurrent = prefix === current;
         return {
-          period: 'month', year: 2026, month: 11, start: '2026-11-01', endInclusive: '2026-11-30',
+          period: 'month', year: Number(year), month: Number(month),
+          start: `${prefix}-01`, endInclusive: `${prefix}-${String(days).padStart(2, '0')}`,
           granularity: 'day',
-          totals: { income: '0.00', expense: '18.00', balance: '-18.00' },
-          trend: [{ bucket: '2026-11-13', income: '0.00', expense: '18.00', balance: '-18.00' }],
+          totals: {
+            income: '0.00',
+            expense: onCurrent ? '18.00' : '0.00',
+            balance: onCurrent ? '-18.00' : '0.00',
+          },
+          trend: Array.from({ length: days }, (_, index) => ({
+            bucket: `${prefix}-${String(index + 1).padStart(2, '0')}`,
+            income: '0.00',
+            expense: onCurrent && index === todayIndex ? '18.00' : '0.00',
+            balance: onCurrent && index === todayIndex ? '-18.00' : '0.00',
+          })),
         };
       }
       if (path.startsWith('/statistics/categories')) {
@@ -59,8 +84,10 @@ function makeManager(entries: LedgerEntry[] = [entry]) {
         };
       }
       if (path.startsWith('/ledger/calendar')) {
+        if (options.failCalendar) throw new ApiError('SERVICE_UNAVAILABLE', '日历暂时不可用');
+        const month = /month=([0-9-]+)/.exec(path)?.[1] ?? current;
         return {
-          month: '2026-11', filters: { from: null, to: null, direction: null },
+          month, filters: { from: null, to: null, direction: null },
           totals: { income: '0.00', expense: '18.00', balance: '-18.00' }, days: [],
         };
       }
@@ -77,10 +104,10 @@ function makeManager(entries: LedgerEntry[] = [entry]) {
   } as unknown as SessionManager;
 }
 
-function view(entries?: LedgerEntry[]) {
+function view(entries?: LedgerEntry[], options: { failCalendar?: boolean } = {}) {
   return render(
     <SafeAreaProvider>
-      <SessionProvider manager={makeManager(entries)}>
+      <SessionProvider manager={makeManager(entries, options)}>
         <LedgerScreen
           navigation={{ navigate: jest.fn() } as never}
           route={{ key: 'Ledger', name: 'Ledger', params: undefined } as never}
@@ -134,5 +161,55 @@ describe('账单明细', () => {
     await screen.findByText('本月已花');
     expect(screen.getAllByText('¥18.00').length).toBeGreaterThan(0);
     expect(screen.getByText('● 本月累计')).toBeTruthy();
+    expect(screen.getByLabelText(/支出累计 ¥18\.00/)).toBeTruthy();
+  });
+});
+
+describe('账单趋势', () => {
+  const renderWith = (manager: SessionManager) => render(
+    <SafeAreaProvider>
+      <SessionProvider manager={manager}>
+        <LedgerScreen
+          navigation={{ navigate: jest.fn() } as never}
+          route={{ key: 'Ledger', name: 'Ledger', params: undefined } as never}
+        />
+      </SessionProvider>
+    </SafeAreaProvider>,
+  );
+
+  it('切到上个月后按整月读取该月统计与预算，文案随月份切换', async () => {
+    const manager = makeManager();
+    const screen = await renderWith(manager);
+    await screen.findByText('共 1 笔');
+    await fireEvent.press(await screen.findByLabelText('账单视图：趋势'));
+    await screen.findByText('本月已花');
+
+    const previous = shiftMonth(`${monthStart().slice(0, 7)}-01`, -1).slice(0, 7);
+    await fireEvent.press(screen.getByLabelText('趋势上个月'));
+    await screen.findByText(`${Number(previous.slice(5, 7))} 月已花`);
+    await screen.findByText(`${monthTitle(`${previous}-01`)}还没有记账`);
+
+    const paths = (manager.scope().client.get as jest.Mock).mock.calls
+      .map((call: unknown[]) => String(call[0]));
+    expect(paths.some(path => path.includes('/statistics/overview')
+      && path.includes(`month=${previous.slice(5, 7)}`))).toBe(true);
+    expect(paths.some(path => path.includes('/budgets') && path.includes(`start=${previous}-01`))).toBe(true);
+  });
+
+  it('当前月不允许翻到未来月', async () => {
+    const screen = await view();
+    await screen.findByText('共 1 笔');
+    await fireEvent.press(await screen.findByLabelText('账单视图：趋势'));
+    await screen.findByText('本月已花');
+    expect(screen.getByLabelText('趋势下个月').props.accessibilityState.disabled).toBe(true);
+  });
+
+  it('日历读取失败不影响趋势与汇总', async () => {
+    const screen = await view(undefined, { failCalendar: true });
+    await screen.findByText('共 1 笔');
+    await fireEvent.press(await screen.findByLabelText('账单视图：趋势'));
+    await screen.findByText('本月已花');
+    expect(screen.getAllByText('¥18.00').length).toBeGreaterThan(0);
+    expect(screen.getByText('服务暂时不可用，请稍后重试')).toBeTruthy();
   });
 });

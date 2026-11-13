@@ -1,0 +1,93 @@
+// 账单页趋势的纯逻辑：金额按整数分累计、按所选月份决定画到哪一天、预算节奏与差值。
+// 口径见 PRD §8：趋势固定按月，不随首页周/月切换；月预算未设置时不画节奏线。
+// 金额一律按两位小数的规范元文本解析为整数分，不用浮点元累计。
+
+import type { Direction } from './ledgerFormat';
+
+export interface TrendPoint {
+  bucket: string;
+  income: string;
+  expense: string;
+  balance: string;
+}
+
+const AMOUNT = /^(?:0|[1-9][0-9]{0,12})(?:\.([0-9]{1,2}))?$/;
+
+/** 解析规范金额为整数分；格式不符合契约时返回 null，由调用方决定如何提示，不静默当零。 */
+export function parseCents(amount: string): number | null {
+  if (!AMOUNT.test(amount)) {
+    return null;
+  }
+  const [integer, fraction = ''] = amount.split('.');
+  return Number(integer) * 100 + Number(fraction.padEnd(2, '0'));
+}
+
+/**
+ * 该月趋势可画到的最后一天下标（0 起）。
+ * 当月画到今天，历史月画到月末；未来月没有账目，返回 -1。
+ */
+export function lastDayIndex(month: string, dayCount: number, today: string): number {
+  if (dayCount <= 0) {
+    return -1;
+  }
+  const currentMonth = today.slice(0, 7);
+  if (month === currentMonth) {
+    return Math.min(dayCount - 1, Number(today.slice(8, 10)) - 1);
+  }
+  return month < currentMonth ? dayCount - 1 : -1;
+}
+
+/**
+ * 按方向累计到 lastIndex（含）。任一节点金额不符合契约时返回 null，
+ * 避免把解析失败画成一条零曲线。
+ */
+export function cumulativeCents(
+  points: TrendPoint[],
+  direction: Direction,
+  lastIndex: number,
+): number[] | null {
+  if (lastIndex < 0) {
+    return [];
+  }
+  let sum = 0;
+  const series: number[] = [];
+  const limit = Math.min(lastIndex, points.length - 1);
+  for (let index = 0; index <= limit; index += 1) {
+    const point = points[index];
+    const cents = parseCents(direction === 'expense' ? point.expense : point.income);
+    if (cents === null) {
+      return null;
+    }
+    sum += cents;
+    series.push(sum);
+  }
+  return series;
+}
+
+/** 预算按整月天数均分，第 elapsedDays 天结束时应累计到的分值。 */
+export function paceCents(budgetCents: number, elapsedDays: number, dayCount: number): number {
+  if (dayCount <= 0) {
+    return 0;
+  }
+  return Math.round((budgetCents * Math.min(Math.max(elapsedDays, 0), dayCount)) / dayCount);
+}
+
+/** 实际累计与预算节奏的差值；无预算、已花为 0 或方向为收入时不给出结论。 */
+export function paceDiffCents(
+  runCents: number,
+  budgetCents: number | null,
+  elapsedDays: number,
+  dayCount: number,
+): number | null {
+  if (budgetCents === null || budgetCents <= 0 || elapsedDays <= 0) {
+    return null;
+  }
+  return runCents - paceCents(budgetCents, elapsedDays, dayCount);
+}
+
+/** 整月收入与支出都为 0 时视为空周期；任一金额不合契约返回 false，交给错误提示处理。 */
+export function isEmptyPeriod(totals: { income: string; expense: string }): boolean {
+  const income = parseCents(totals.income);
+  const expense = parseCents(totals.expense);
+  return income === 0 && expense === 0;
+}
