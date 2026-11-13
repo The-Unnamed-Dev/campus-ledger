@@ -9,6 +9,7 @@ import { AuthDatabaseFailure, AuthStore, type AuthTransaction } from './auth-sto
 import { AUTH_DELIVERY, deliverWithinBudget, type AuthDelivery } from './delivery.js';
 import { PasswordHasher } from './password-hasher.js';
 import { normalizeContact, type RegistrationInput, type ConfirmRegistrationDto, type DirectRegistrationInput } from './registration.dto.js';
+import { createPresetCategories } from '../categories/preset-categories.js';
 
 const invalid = (): AuthOutcome => ({ status: 400, problem: 'CHALLENGE_INVALID' });
 
@@ -46,7 +47,9 @@ export class RegistrationService {
     try {
       const result = await this.store.transaction(async (tx) => {
         await this.requests.lock(tx, prepared.owned);
+        const now = this.clock();
         const user = await tx.user.create({ data: { id: authId(), account: input.account, passwordHash } });
+        await createPresetCategories(tx, user.id, now);
         const success: AuthOutcome = { status: 201, data: { registered: true } };
         await this.requests.finish(tx, prepared.owned, success, user.id);
         return success;
@@ -178,6 +181,7 @@ export class RegistrationService {
         }
         const user = await tx.user.create({ data: { id: authId(), account: input.account, passwordHash,
           contacts: { create: { id: authId(), type: input.contactType, contact: input.contact, verifiedAt: now } } } });
+        await createPresetCategories(tx, user.id, now);
         await tx.authChallenge.update({ where: { id: challenge.id }, data: { state: 'consumed', consumedAt: now, userId: user.id } });
         const success: AuthOutcome = { status: 201, data: { registered: true } };
         await this.requests.finish(tx, prepared.owned, success, user.id);

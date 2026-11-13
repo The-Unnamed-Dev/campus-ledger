@@ -9,7 +9,7 @@ describe('分类原子创建与故障语义', () => {
   const input = { name: '餐饮', icon: 'food' as const, direction: 'expense' as const };
   const identity = { userId: 'u', sessionId: 's' };
   const now = new Date('2026-11-03T00:00:00.000Z');
-  const category = { id: 'c', userId: 'u', ...input, createdAt: now, updatedAt: now };
+  const category = { id: 'c', userId: 'u', ...input, isPreset: false, createdAt: now, updatedAt: now };
   const receipt: { fingerprint: string; result: Prisma.JsonValue | null } = { fingerprint: '', result: null };
   const tx = {
     $executeRaw: jest.fn(async (_sql: unknown, _user: unknown, _keyHash: unknown, fingerprint: string) => {
@@ -28,7 +28,7 @@ describe('分类原子创建与故障语义', () => {
 
   it('写入与回执同一事务，输出不暴露归属和内部摘要', async () => {
     const result = await service.create(identity, input, 'k'.repeat(32));
-    expect(result).toEqual({ id: 'c', ...input, createdAt: now.toISOString(), updatedAt: now.toISOString() });
+    expect(result).toEqual({ id: 'c', ...input, isPreset: false, createdAt: now.toISOString(), updatedAt: now.toISOString() });
     expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'ReadCommitted', maxWait: 1500, timeout: 5000 });
     expect(sessions.authorizeWrite).toHaveBeenCalledWith(tx, identity);
     expect(sessions.authorizeWrite.mock.invocationCallOrder[0]).toBeLessThan(tx.$executeRaw.mock.invocationCallOrder[0]!);

@@ -39,6 +39,7 @@ describe('添加记录请求', () => {
       occurredOn: '2026-11-03',
       merchant: null,
       note: '午餐🍜',
+      scene: null,
     });
   });
 
@@ -61,6 +62,7 @@ describe('添加记录请求', () => {
           occurredOn: '2026-11-04',
           merchant: null,
           note: null,
+          scene: null,
         },
       });
   });

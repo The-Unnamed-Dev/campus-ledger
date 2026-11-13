@@ -106,7 +106,7 @@ export class ImportConfirmService {
           latest.set(item.sourceKey, occurrence);
           entries.push({ id: entryId, userId: identity.userId, amountMinor: item.amountMinor, direction: item.direction,
             categoryId: item.categoryId, occurredOn: new Date(`${item.occurredOn}T00:00:00.000Z`), merchant: item.merchant,
-            note: item.note, createdAt: now, updatedAt: now });
+            note: item.note, source: 'wechat', createdAt: now, updatedAt: now });
           audits.push({ id: id(), entryId, userId: identity.userId, operation: 'create', source: 'wechat', createdAt: now });
           evidence.push({ id: evidenceId, userId: identity.userId, sourceType: SOURCE_TYPE, sourceKey: item.sourceKey,
             occurrence, previousOccurrence: occurrence ? occurrence - 1 : null, entryId, batchId, override: item.override, createdAt: now });

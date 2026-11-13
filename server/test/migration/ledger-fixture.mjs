@@ -12,7 +12,9 @@ export async function oldLedgerMigrations(root, scratch) {
   await cp(join(root, 'prisma/schema.prisma'), join(scratch, 'schema.prisma'));
   await mkdir(join(scratch, 'migrations'));
   const names = (await readdir(source, { withFileTypes: true })).filter((row) => row.isDirectory()).map((row) => row.name).sort();
-  for (const name of names.filter((name) => !name.includes('_ledger_')))
+  // #51 迁移依赖 ledger_entries，属于账目迁移之后的阶段，不能进入「账目迁移前」基线。
+  const beforeLedger = (name) => !name.includes('_ledger_') && !name.endsWith('_issue51_prd_fields');
+  for (const name of names.filter(beforeLedger))
     await cp(join(source, name), join(scratch, 'migrations', name), { recursive: true });
   await cp(join(source, 'migration_lock.toml'), join(scratch, 'migrations/migration_lock.toml'));
   return names.filter((name) => name.includes('_ledger_'));

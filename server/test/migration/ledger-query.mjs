@@ -100,13 +100,16 @@ export async function ledgerQueryChecks({ root, instance, check, record = () => 
       const food = await http(`?${range}&direction=expense&categoryId=${categories[0].id}`).expect(200);
       assert.deepEqual(food.body.data.totals, { income: '0.00', expense: '20.00', balance: '-20.00' });
       assert.equal(food.body.data.items.length, 2);
+      assert.equal(food.body.data.totalCount, 2);
       const uncategorized = await http(`?${range}&categoryId=uncategorized`).expect(200);
       assert.deepEqual(uncategorized.body.data.items, [entries[3]]);
+      assert.equal(uncategorized.body.data.totalCount, 1);
       assert.deepEqual(uncategorized.body.data.totals, { income: '0.00', expense: '5.00', balance: '-5.00' });
       for (const [suffix, token] of [[`?${range}&categoryId=${categories[2].id}`, tokens[0]], [`?${range}&categoryId=${id()}`, tokens[0]],
         [`?${range}&direction=income&categoryId=${categories[0].id}`, tokens[0]], ['', tokens[2]]]) {
         const empty = await http(suffix, token).expect(200);
-        assert.deepEqual(empty.body.data, { items: [], nextCursor: null, totals: { income: '0.00', expense: '0.00', balance: '0.00' } });
+        assert.deepEqual(empty.body.data, { items: [], nextCursor: null, totalCount: 0,
+          totals: { income: '0.00', expense: '0.00', balance: '0.00' } });
       }
       record('categoryFilter', food.body); record('uncategorized', uncategorized.body);
     });

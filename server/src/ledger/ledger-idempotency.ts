@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { CreateEntryMode, NormalizedCreateEntry } from './create-entry.dto.js';
+import type { CreateEntryMode, LedgerScene, NormalizedCreateEntry } from './create-entry.dto.js';
 
 export const CREATE_ENTRY_OPERATION = 'create_ledger_entry' as const;
 export const EDIT_ENTRY_OPERATION = 'edit_ledger_entry' as const;
@@ -15,6 +15,12 @@ function sha256(value: string): string {
 
 function framed(value: string): string {
   return `${Buffer.byteLength(value, 'utf8')}:${value}`;
+}
+
+// #51：scene 只在非 null 时追加到指纹末尾，历史回执（无场景）保持可重放。
+function sceneFrames(scene: LedgerScene | null | undefined): string[] {
+  if (scene === null || scene === undefined) return [];
+  return ['scene:value', scene];
 }
 
 /**
@@ -40,6 +46,7 @@ export function fingerprintCreateEntry(entry: NormalizedCreateEntry, mode: Creat
     mode === 'quick' ? 'date:auto' : entry.occurredOn,
     entry.note === null ? 'note:none' : 'note:value',
     entry.note ?? '',
+    ...sceneFrames(entry.scene),
   ];
   return sha256(semantic.map(framed).join(''));
 }
@@ -57,6 +64,7 @@ export function fingerprintCreateEntryV2(entry: NormalizedCreateEntry & { mercha
     entry.merchant ?? '',
     entry.note === null ? 'note:none' : 'note:value',
     entry.note ?? '',
+    ...sceneFrames(entry.scene),
   ];
   return sha256(semantic.map(framed).join(''));
 }
@@ -70,6 +78,7 @@ export interface EditEntryFingerprintInput {
   occurredOn: string | undefined;
   merchant: string | null | undefined;
   note: string | null | undefined;
+  scene: LedgerScene | null | undefined;
 }
 
 export function fingerprintEditEntry(input: EditEntryFingerprintInput): string {
@@ -90,6 +99,7 @@ export function fingerprintEditEntry(input: EditEntryFingerprintInput): string {
     input.note === undefined ? 'note:omitted'
       : input.note === null ? 'note:none' : 'note:value',
     input.note !== undefined && input.note !== null ? input.note : '',
+    ...(input.scene === undefined ? [] : ['scene:submitted', ...sceneFrames(input.scene)]),
   ];
   return sha256(semantic.map(framed).join(''));
 }

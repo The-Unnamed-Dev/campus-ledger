@@ -90,6 +90,7 @@ function fixture() {
     }) },
     authChallenge: { create: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
     authRequest: { update: jest.fn(async () => row) },
+    category: { createMany: jest.fn(async (_args: unknown) => ({ count: 10 })) },
   };
   const tx = db as unknown as AuthTransaction;
   const store = { transaction: async <T>(work: (value: AuthTransaction) => Promise<T>): Promise<T> => {
@@ -111,7 +112,7 @@ function fixture() {
 }
 
 describe('免验证码注册服务', () => {
-  it('同一事务只创建普通用户与成功回执，不接触联系方式或挑战', async () => {
+  it('同一事务创建普通用户、预置分类与成功回执，不接触联系方式或挑战', async () => {
     const f = fixture();
     expect(await f.service.registerDirect(input, key)).toEqual({ registered: true });
     expect(f.requests.claim).toHaveBeenCalledWith(f.tx, key, 'register_direct', [input.account, input.password], now);
@@ -123,12 +124,25 @@ describe('免验证码注册服务', () => {
     expect(JSON.stringify(f.db.user.create.mock.calls[0]![0])).not.toContain('contacts');
     expect(f.db.authChallenge.create).not.toHaveBeenCalled();
     expect(f.db.authChallenge.update).not.toHaveBeenCalled();
+    expect(f.db.category.createMany).toHaveBeenCalledTimes(1);
+    const preset = (f.db.category.createMany.mock.calls[0]![0] as { data: {
+      userId: string; name: string; direction: string; isPreset: boolean }[] }).data;
+    expect(preset).toHaveLength(10);
+    expect(preset.every(category => category.userId === 'e'.repeat(32) && category.isPreset)).toBe(true);
+    expect(preset.filter(category => category.direction === 'income').map(category => category.name)).toContain('退款');
     expect(f.requests.finish).toHaveBeenCalledWith(f.tx, f.owned, { status: 201, data: { registered: true } }, 'e'.repeat(32));
     const create = f.events.find((event) => event.name === 'user.create');
     const finish = f.events.find((event) => event.name === 'finish');
     expect(create?.transaction).toBe(finish?.transaction);
     expect(create?.transaction).toBe(2);
     expect(f.transactionCount).toBe(2);
+  });
+  it('预置分类写入失败时注册不产生成功回执，异常向上冒泡由事务回滚', async () => {
+    const f = fixture();
+    f.db.category.createMany.mockRejectedValueOnce(new Error('injected preset failure'));
+    await expect(f.service.registerDirect(input, key)).rejects.toThrow('injected preset failure');
+    expect(f.requests.finish).not.toHaveBeenCalledWith(f.tx, f.owned,
+      expect.objectContaining({ status: 201 }), expect.anything());
   });
   it('原请求回放不再次派生、扣预算或建用户', async () => {
     const f = fixture();
