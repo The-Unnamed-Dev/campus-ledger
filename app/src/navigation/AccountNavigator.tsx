@@ -18,6 +18,8 @@ import {
 import { HomeScreen } from '../screens/home/HomeScreen';
 import { ImportScreen } from '../screens/imports/ImportScreen';
 import { LedgerScreen } from '../screens/ledger/LedgerScreen';
+import { CalendarScreen } from '../screens/calendar/CalendarScreen';
+import type { CalendarSelection } from '../screens/calendar/calendar';
 import { colors } from '../theme/tokens';
 
 export type RootStackParamList = {
@@ -26,7 +28,8 @@ export type RootStackParamList = {
   Forgot: undefined;
   Home: undefined;
   ImportBills: undefined;
-  Ledger: undefined;
+  Ledger: { openAdd?: boolean } | undefined;
+  Calendar: { selection?: CalendarSelection } | undefined;
   Account: undefined;
   Profile: undefined;
   ChangePassword: { account: string };
@@ -138,6 +141,7 @@ export function RootNavigator() {
             component={LedgerScreen}
             options={{ title: '账单' }}
           />
+          <Stack.Screen name="Calendar" component={CalendarScreen} options={{ title: '账单日历' }} />
           <Stack.Screen
             name="Account"
             component={AccountScreen}

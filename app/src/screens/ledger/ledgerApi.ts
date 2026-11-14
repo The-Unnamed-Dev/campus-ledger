@@ -200,11 +200,13 @@ export function getCategoryShare(
 
 export function getCalendar(
   client: ApiClient,
-  input: { month: string; direction?: Direction },
+  input: { month: string; from?: string; to?: string; direction?: Direction },
   signal?: AbortSignal,
 ) {
   return client.get<CalendarResult>(`/ledger/calendar${query({
     month: input.month,
+    from: input.from,
+    to: input.to,
     direction: input.direction,
   })}`, { signal });
 }

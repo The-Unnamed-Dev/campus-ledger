@@ -145,7 +145,7 @@ function EntryRow({ item, category, last, onPress }: {
   );
 }
 
-export function LedgerScreen({ navigation }: Props) {
+export function LedgerScreen({ navigation, route }: Props) {
   const { manager, state } = useSession();
   const [tab, setTab] = useState<Tab>('detail');
   const [range, setRange] = useState<RangeKey>('month');
@@ -415,6 +415,13 @@ export function LedgerScreen({ navigation }: Props) {
     load('reset').catch(() => undefined);
     loadCategories().catch(() => undefined);
   });
+  const openAdd = recorder.show;
+  useEffect(() => {
+    if (route?.params?.openAdd) {
+      navigation.setParams({ openAdd: undefined });
+      openAdd();
+    }
+  }, [navigation, route?.params?.openAdd, openAdd]);
 
   const categoryOf = (id: string | null) => id === null ? undefined
     : categories.find(category => category.id === id);
@@ -576,6 +583,7 @@ export function LedgerScreen({ navigation }: Props) {
       <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
         <ScrollView contentContainerStyle={styles.content}>
           <Text accessibilityRole="header" style={styles.title}>账单</Text>
+          <Button title="日历筛选" secondary onPress={() => navigation.navigate('Calendar')} />
           <Segmented
             label="账单视图"
             options={[
