@@ -45,6 +45,12 @@ export const colors = {
   bubbleInk: '#23214A',
   focus: '#FFDC7D',
   transparent: 'transparent',
+  // 图表专用：SVG 属性无法走样式表，色值仍集中在此，避免页面内写死。
+  chartGrid: 'rgba(255, 255, 255, 0.07)',
+  chartAxis: 'rgba(255, 255, 255, 0.4)',
+  chartBarMuted: 'rgba(245, 195, 78, 0.42)',
+  chartDotEdge: '#2C2A62',
+  primaryTint: 'rgba(245, 195, 78, 0.18)',
 } as const;
 
 // 字体回退开关：当前使用 Android 系统字体。以后要恢复 PRD 的 Fredoka，

@@ -1,5 +1,5 @@
 import {
-  addDays, calendarCells, dateTitle, dayTotals, groupByDate, localDate,
+  addDays, calendarCells, compactYuan, dateTitle, dayTotals, groupByDate, localDate,
   monthEndExclusive, monthStart, rangeOf, shiftMonth, validateAmount, weekStart,
 } from '../src/screens/ledger/ledgerFormat';
 
@@ -68,5 +68,21 @@ describe('账单日期与金额', () => {
     expect(groups.map(group => group.date)).toEqual(['2026-11-13', '2026-11-12']);
     expect(dayTotals(groups[0].items)).toEqual({ expense: '18.00', income: '20.00' });
     expect(dayTotals(groups[1].items)).toEqual({ expense: '7.70', income: '0.00' });
+  });
+
+  it('日历紧凑金额去掉无意义尾零，不四舍五入', () => {
+    expect(compactYuan('12.50')).toBe('12.5');
+    expect(compactYuan('8.80')).toBe('8.8');
+    expect(compactYuan('170.00')).toBe('170');
+    expect(compactYuan('0.05')).toBe('0.05');
+  });
+
+  it('日历紧凑金额过长时只留整数，避免撑破格子', () => {
+    expect(compactYuan('1234.56')).toBe('1235');
+    expect(compactYuan('1234.56', 8)).toBe('1234.56');
+  });
+
+  it('日历紧凑金额遇到非法输入返回空串', () => {
+    expect(compactYuan('abc')).toBe('');
   });
 });

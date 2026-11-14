@@ -180,3 +180,20 @@ export function dayTotals(items: { direction: Direction; amount: string }[]) {
   const text = (minor: bigint) => `${minor / 100n}.${String(minor % 100n).padStart(2, '0')}`;
   return { expense: text(expense), income: text(income) };
 }
+
+/**
+ * 日历格子里的紧凑金额：去掉无意义的尾零（12.50 → 12.5、170.00 → 170）。
+ * 去掉尾零后仍超过 maxChars 位时只留整数，避免撑破格子。
+ * 精确到分的原值始终保留在无障碍标签里，不靠这个函数传达精度。
+ */
+export function compactYuan(amount: string | null, maxChars = 5): string {
+  if (amount === null) {
+    return '';
+  }
+  const value = Number(amount);
+  if (!Number.isFinite(value)) {
+    return '';
+  }
+  const trimmed = String(value);
+  return trimmed.length <= maxChars ? trimmed : String(Math.round(value));
+}

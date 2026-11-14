@@ -91,7 +91,7 @@ jest
 
 jest.mock('react-native-svg', () => {
   const React = require('react');
-  const { View } = require('react-native');
+  const { View, Text } = require('react-native');
   const passthrough = props => React.createElement(View, props);
   return {
     __esModule: true,
@@ -101,6 +101,7 @@ jest.mock('react-native-svg', () => {
     Circle: passthrough,
     Rect: passthrough,
     G: passthrough,
+    Text,
     Defs: passthrough,
     Line: passthrough,
     Polygon: passthrough,
