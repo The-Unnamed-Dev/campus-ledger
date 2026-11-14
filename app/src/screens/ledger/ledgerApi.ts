@@ -127,6 +127,48 @@ export function listCategories(client: ApiClient, signal?: AbortSignal) {
   return client.get<Category[]>('/categories', { signal });
 }
 
+/** #38 的 CategoryIcon 枚举，PRD §10 新建分类时可选的内置图标。 */
+export type CategoryIcon =
+  | 'food' | 'transport' | 'shopping' | 'study' | 'entertainment' | 'housing'
+  | 'health' | 'salary' | 'scholarship' | 'gift' | 'other';
+
+export interface CreateCategoryBody {
+  name: string;
+  icon: CategoryIcon;
+  direction: Direction;
+}
+
+export function createCategory(
+  client: ApiClient,
+  body: CreateCategoryBody,
+  idempotencyKey: string,
+  signal?: AbortSignal,
+) {
+  return client.post<Category>('/categories', body, {
+    signal,
+    headers: { 'Idempotency-Key': idempotencyKey },
+  });
+}
+
+export function deleteCategory(
+  client: ApiClient,
+  id: string,
+  idempotencyKey: string,
+  signal?: AbortSignal,
+) {
+  return client.delete<{ id: string; deleted: true }>(`/categories/${encodeURIComponent(id)}`, {
+    signal,
+    headers: { 'Idempotency-Key': idempotencyKey },
+  });
+}
+
+/** 该分类下的账目笔数（不限日期），用于 PRD §10“不能删除”提示。 */
+export async function countCategoryEntries(client: ApiClient, categoryId: string, signal?: AbortSignal) {
+  const page = await client.get<LedgerPage>(
+    `/ledger/entries?categoryId=${encodeURIComponent(categoryId)}&limit=1`, { signal });
+  return page.totalCount;
+}
+
 export function getOverview(
   client: ApiClient,
   input: { period: 'month' | 'year'; start: string },

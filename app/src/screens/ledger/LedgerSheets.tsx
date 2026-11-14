@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { ComponentRef, useEffect, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { Button, Feedback, Field } from '../../components/AccountUI';
+import { Toast } from '../../components/HomeParts';
 import { Icon } from '../../components/Icon';
 import { Sheet } from '../../components/Sheet';
 import { colors, font, radius, spacing, typography } from '../../theme/tokens';
@@ -12,7 +13,10 @@ import {
   SCENE_LABELS, WEEK_HEADERS, calendarCells, dateTitle, monthTitle, shiftMonth, shiftYear,
   localDate, validateAmount, sourceDetailText, type Direction, type Scene,
 } from './ledgerFormat';
-import type { Category } from './ledgerApi';
+import type { Category, CategoryIcon } from './ledgerApi';
+import {
+  CATEGORY_NAME_MAX, CUSTOM_ICONS, categoryName, categoryNameError, type CategoryEditorActions,
+} from './customCategory';
 
 // 照搬 PRD Demo quest.js 的 CAT：颜色与 SVG path 一一对应。
 const CATEGORY_ART: Record<string, { color: string; paths: string[] }> = {
@@ -50,9 +54,36 @@ const ICON_TO_NAME: Record<string, string> = {
   entertainment: '娱乐', housing: '其他', health: '其他', salary: '生活费',
   scholarship: '学习', gift: '其他', other: '其他',
 };
+// 照搬 PRD Demo quest.js 的 CUSTOM_IC：自定义分类按所选图标（#38 CategoryIcon）显示（PRD §10）。
+const CUSTOM_ART: Record<string, { color: string; paths: string[] }> = {
+  food: { color: '#c9773f', paths: CATEGORY_ART['餐饮'].paths },
+  transport: { color: '#3f9fc4', paths: CATEGORY_ART['出行'].paths },
+  shopping: { color: '#c46ad6', paths: CATEGORY_ART['生活'].paths },
+  study: { color: '#6f7ff0', paths: CATEGORY_ART['学习'].paths },
+  entertainment: { color: '#e0566b', paths: CATEGORY_ART['娱乐'].paths },
+  housing: { color: '#d99a3a', paths: ['M4 11l8-6.5 8 6.5v8.5a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z'] },
+  health: {
+    color: '#45b36b',
+    paths: ['M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z', 'M12 9.5v5M9.5 12h5'],
+  },
+  salary: { color: '#2f9d5c', paths: CATEGORY_ART['生活费'].paths },
+  scholarship: {
+    color: '#e5a934',
+    paths: ['M3 9.5L12 5l9 4.5-9 4.5z', 'M7 11.5v4c0 1.4 2.2 2.5 5 2.5s5-1.1 5-2.5v-4M21 9.5v5'],
+  },
+  gift: {
+    color: '#d9637f',
+    paths: ['M5.5 9h13a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-8A1.5 1.5 0 0 1 5.5 9z',
+      'M3 9h18M12 9v11M12 9c-1.5-3-5-4-5-1.5S10 9 12 9zM12 9c1.5-3 5-4 5-1.5S14 9 12 9z'],
+  },
+  other: { color: '#7f7cb6', paths: CATEGORY_ART['其他'].paths },
+};
 
-function categoryArt(category?: Pick<Category, 'name' | 'icon'> | null) {
+type ArtCategory = Pick<Category, 'name' | 'icon'> & { isPreset?: boolean };
+
+function categoryArt(category?: ArtCategory | null) {
   if (category) {
+    if (category.isPreset === false && CUSTOM_ART[category.icon]) return CUSTOM_ART[category.icon];
     const byName = CATEGORY_ART[category.name];
     if (byName) return byName;
     const byIcon = CATEGORY_ART[ICON_TO_NAME[category.icon]];
@@ -61,15 +92,23 @@ function categoryArt(category?: Pick<Category, 'name' | 'icon'> | null) {
   return CATEGORY_ART['其他'];
 }
 
-export function categoryColor(category?: Pick<Category, 'name' | 'icon'> | null): string {
+export function categoryColor(category?: ArtCategory | null): string {
   return categoryArt(category).color;
 }
 
 export function CategoryBadge({ category, size = 38 }: {
-  category?: Pick<Category, 'name' | 'icon'> | null;
+  category?: ArtCategory | null;
   size?: number;
 }) {
-  const art = categoryArt(category);
+  return <ArtBadge art={categoryArt(category)} size={size} />;
+}
+
+/** 新建分类时的图标选项（与自定义分类显示一致）。 */
+export function IconBadge({ icon, size = 34 }: { icon: string; size?: number }) {
+  return <ArtBadge art={CUSTOM_ART[icon] ?? CUSTOM_ART.other} size={size} />;
+}
+
+function ArtBadge({ art, size }: { art: { color: string; paths: string[] }; size: number }) {
   return (
     <View
       style={[styles.badge, { width: size, height: size, backgroundColor: art.color }]}
@@ -93,15 +132,22 @@ export function CategoryBadge({ category, size = 38 }: {
   );
 }
 
+const CAT_GAP = 4;
+const CAT_COLUMNS = 5;
+
 const PAD_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'];
 const CATEGORY_ORDER = ['餐饮', '生活', '出行', '学习', '娱乐', '其他', '生活费', '兼职', '退款'];
 
+// 预置分类按 PRD 顺序在前；自定义分类保持服务端的创建顺序排在其后（PRD §10：新分类出现在“自定义”之前）。
+// 不按名称给自定义分类排位，避免与预置同名的自定义分类（如收入方向的“出行”）插到预置分类中间。
+function categoryRank(category: Category): number {
+  if (category.isPreset === false) return 99;
+  const index = CATEGORY_ORDER.indexOf(category.name);
+  return index < 0 ? 98 : index;
+}
+
 function sortCategories(list: Category[]): Category[] {
-  return [...list].sort((a, b) => {
-    const ai = CATEGORY_ORDER.indexOf(a.name);
-    const bi = CATEGORY_ORDER.indexOf(b.name);
-    return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
-  });
+  return [...list].sort((a, b) => categoryRank(a) - categoryRank(b));
 }
 const MIN_MONTH = '2000-01';
 const MAX_MONTH = '2099-12';
@@ -482,9 +528,187 @@ import type { AddPayload } from './addEntry';
 
 export type { AddPayload };
 
+/** PRD §10 新建自定义分类：名称 1～4 个字 + 内置图标，方向跟随记一笔。 */
+export function NewCategorySheet({ visible, direction, categories, actions, onClose, onCreated }: {
+  visible: boolean;
+  direction: Direction;
+  categories: Category[];
+  actions: CategoryEditorActions;
+  /** unconfirmed：期间有过结果未确认的提交，调用方应重新读取分类。 */
+  onClose: (unconfirmed: boolean) => void;
+  onCreated: (category: Category) => void;
+}) {
+  const [name, setName] = useState('');
+  const [icon, setIcon] = useState<CategoryIcon>('other');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+
+  useEffect(() => {
+    if (!visible) return;
+    setName('');
+    setIcon('other');
+    setError('');
+    setBusy(false);
+    setUnconfirmed(false);
+  }, [visible]);
+
+  const add = async () => {
+    if (busy) return;
+    const invalid = categoryNameError(name, direction, categories);
+    if (invalid) {
+      setError(invalid);
+      return;
+    }
+    setBusy(true);
+    setError('');
+    const outcome = await actions.create({ name: categoryName(name), icon, direction });
+    setBusy(false);
+    if (outcome.ok) {
+      onCreated(outcome.category);
+      return;
+    }
+    if (outcome.unknown) setUnconfirmed(true);
+    setError(outcome.message);
+  };
+
+  return (
+    <Sheet
+      visible={visible}
+      title={`新建${direction === 'expense' ? '支出' : '收入'}分类`}
+      onClose={() => onClose(unconfirmed)}
+      closable={!busy}
+    >
+      <Field
+        label="名称"
+        value={name}
+        onChangeText={value => { setName(value); setError(''); }}
+        maxLength={CATEGORY_NAME_MAX}
+        placeholder={`最多 ${CATEGORY_NAME_MAX} 个字，例如：奶茶`}
+        editable={!busy}
+      />
+      <Text style={styles.fieldLabel}>图标</Text>
+      <View style={styles.iconGrid} accessibilityRole="radiogroup" accessibilityLabel="图标" accessibilityHint="为新分类选择一个图标">
+        {CUSTOM_ICONS.map(option => {
+          const selected = icon === option.icon;
+          return (
+            <Pressable
+              key={option.icon}
+              accessibilityRole="radio"
+              accessibilityLabel={`图标：${option.label}`}
+              accessibilityHint="选择该图标"
+              accessibilityState={{ selected, disabled: busy }}
+              onPress={() => { if (!busy) { setIcon(option.icon); setError(''); } }}
+              style={[styles.iconCell, selected && styles.catCellSelected]}
+            >
+              <IconBadge icon={option.icon} size={32} />
+            </Pressable>
+          );
+        })}
+      </View>
+      <Text style={styles.hint}>新分类会出现在记一笔、账目详情、账单筛选和分类统计中；长按自定义分类可删除。</Text>
+      <Feedback text={error} error={Boolean(error)} />
+      <View style={styles.rowButtons}>
+        <Button title="取消" secondary grow onPress={() => onClose(unconfirmed)} disabled={busy} />
+        <Button title="添加" grow onPress={() => { add().catch(() => undefined); }} busy={busy} />
+      </View>
+    </Sheet>
+  );
+}
+
+/**
+ * PRD §10 长按删除自定义分类：先读该分类的账目笔数，
+ * 有账目只提示不能删除（不提供自动迁移），没有账目再确认删除。
+ */
+export function DeleteCategorySheet({ category, actions, onClose, onDeleted }: {
+  category: Category | null;
+  actions: CategoryEditorActions;
+  onClose: (unconfirmed: boolean) => void;
+  onDeleted: (category: Category) => void;
+}) {
+  const [phase, setPhase] = useState<'checking' | 'confirm' | 'blocked'>('checking');
+  const [count, setCount] = useState<number | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+
+  useEffect(() => {
+    if (!category) return;
+    let active = true;
+    setPhase('checking');
+    setCount(null);
+    setError('');
+    setBusy(false);
+    setUnconfirmed(false);
+    actions.count(category.id).then(total => {
+      if (!active) return;
+      // 读不到笔数时仍进入确认；若确有账目，服务端会拒绝删除并在下一步提示。
+      setCount(total);
+      setPhase(total !== null && total > 0 ? 'blocked' : 'confirm');
+    }).catch(() => { if (active) setPhase('confirm'); });
+    return () => { active = false; };
+    // actions 每次渲染都是新对象，只在换分类时重新读取。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [category]);
+
+  const remove = async () => {
+    if (!category || busy) return;
+    setBusy(true);
+    setError('');
+    const outcome = await actions.remove(category);
+    setBusy(false);
+    if (outcome.ok) {
+      onDeleted(category);
+      return;
+    }
+    if (outcome.inUse) {
+      setCount(outcome.inUse.count);
+      setPhase('blocked');
+      return;
+    }
+    if (outcome.unknown) setUnconfirmed(true);
+    setError(outcome.message);
+  };
+
+  const name = category?.name ?? '';
+  const close = () => onClose(unconfirmed);
+  if (phase === 'blocked') {
+    return (
+      <Sheet visible={Boolean(category)} title={`不能删除“${name}”`} onClose={close}>
+        <Text style={styles.sheetText}>
+          {count !== null ? `该分类下还有 ${count} 笔账目。` : '该分类下还有账目。'}
+          可先在账目详情中把这些账目改到其他分类，再删除。
+        </Text>
+        <View style={styles.rowButtons}>
+          <Button title="知道了" grow onPress={close} />
+        </View>
+      </Sheet>
+    );
+  }
+  return (
+    <Sheet visible={Boolean(category)} title={`删除分类“${name}”？`} onClose={close} closable={!busy}>
+      <Text style={styles.sheetText}>
+        {phase === 'checking' ? '正在确认该分类下有没有账目…' : '删除后，记一笔、账目详情和账单筛选中不再显示该分类。'}
+      </Text>
+      <Feedback text={error} error={Boolean(error)} />
+      <View style={styles.rowButtons}>
+        <Button title="保留" secondary grow onPress={close} disabled={busy} />
+        <Button
+          title="删除"
+          danger
+          grow
+          onPress={() => { remove().catch(() => undefined); }}
+          busy={busy}
+          disabled={phase === 'checking'}
+        />
+      </View>
+    </Sheet>
+  );
+}
+
 export function AddEntrySheet({
   visible, categories, categoryStatus = 'ready', onRetryCategories, busy = false, error = '',
-  pending, onClose, onSave, onRetry, onAbandon,
+  pending, onClose, onSave, onRetry, onAbandon, categoryActions,
 }: {
   visible: boolean;
   categories: Category[];
@@ -498,6 +722,8 @@ export function AddEntrySheet({
   onSave: (payload: AddPayload) => void;
   onRetry?: () => void;
   onAbandon?: () => void;
+  /** 自定义分类新建/删除（PRD §10）；未提供时“自定义”只提示尚未接入。 */
+  categoryActions?: CategoryEditorActions;
 }) {
   const [direction, setDirection] = useState<Direction>('expense');
   const [amount, setAmount] = useState('');
@@ -506,7 +732,20 @@ export function AddEntrySheet({
   const [note, setNote] = useState('');
   const [scene, setScene] = useState<Scene | null>(null);
   const [message, setMessage] = useState('');
+  const [notice, setNotice] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [deleting, setDeleting] = useState<Category | null>(null);
+  const [rowHeight, setRowHeight] = useState(0);
+  const gridRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  // 新建后新分类排在“自定义”之前、即分类区末尾：内容高度更新后滚到底，使其可见（PRD §10）。
+  const revealCreated = useRef(false);
   const locked = Boolean(pending);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(''), 3000);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const lockedPayload = pending?.payload;
 
   useEffect(() => {
@@ -518,6 +757,9 @@ export function AddEntrySheet({
     setNote(lockedPayload?.note ?? '');
     setScene(lockedPayload?.scene ?? null);
     setMessage('');
+    setNotice('');
+    setCreating(false);
+    setDeleting(null);
   }, [visible, lockedPayload]);
 
   const options = sortCategories((Array.isArray(categories) ? categories : [])
@@ -526,6 +768,7 @@ export function AddEntrySheet({
   const sceneVisible = direction === 'expense' && categoryId !== null && diningId === categoryId;
   const pickCategory = (id: string) => {
     if (locked) return;
+    setNotice('');
     // 再点一次已选分类即取消，回到未分类。
     setCategoryId(current => (current === id ? null : id));
   };
@@ -547,6 +790,41 @@ export function AddEntrySheet({
     });
   };
   const feedback = message || error || pending?.message || '';
+  // PRD §10：超过两行时分类区固定为两行半高，在区域内部滚动；“自定义”始终排在最后。
+  const rows = Math.ceil((options.length + 1) / CAT_COLUMNS);
+  const gridMaxHeight = rows > 2 && rowHeight > 0
+    ? spacing.sm + rowHeight * 2.5 + CAT_GAP * 2
+    : undefined;
+  const holdCategory = (category: Category) => {
+    if (locked || !categoryActions) return;
+    if (category.isPreset !== false) {
+      setNotice('预置分类不能删除，长按自定义分类可删除。');
+      return;
+    }
+    setNotice('');
+    setDeleting(category);
+  };
+  const openCreate = () => {
+    if (locked) return;
+    if (!categoryActions) {
+      setMessage('自定义分类暂未接入');
+      return;
+    }
+    setNotice('');
+    setCreating(true);
+  };
+  // 新分类可能在 onCreated 之前就已渲染（列表先由 useAddEntry 更新），也可能之后才渲染：
+  // 两条路径谁先到谁滚动一次。
+  const revealNew = () => {
+    if (!revealCreated.current) return;
+    revealCreated.current = false;
+    gridRef.current?.scrollToEnd({ animated: true });
+  };
+  const closeEditor = (unconfirmed: boolean) => {
+    setCreating(false);
+    setDeleting(null);
+    if (unconfirmed) onRetryCategories?.();
+  };
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -620,17 +898,35 @@ export function AddEntrySheet({
               {!locked && categoryStatus === 'ready' && options.length === 0 ? (
                 <Text style={styles.hint}>暂无{direction === 'expense' ? '支出' : '收入'}分类，可以不选分类直接保存</Text>
               ) : null}
-              <View style={styles.catGrid}>
-                {options.map(category => {
+              <ScrollView
+                ref={gridRef}
+                onContentSizeChange={revealNew}
+                style={[styles.catScroll, gridMaxHeight !== undefined && { maxHeight: gridMaxHeight }]}
+                contentContainerStyle={styles.catGrid}
+                scrollEnabled={gridMaxHeight !== undefined}
+                nestedScrollEnabled
+                keyboardShouldPersistTaps="handled"
+                accessibilityLabel="分类（可选）"
+                accessibilityHint="分类较多时可在区域内上下滑动"
+              >
+                {options.map((category, index) => {
                   const selected = categoryId === category.id;
+                  const custom = category.isPreset === false && Boolean(categoryActions);
                   return (
                     <Pressable
                       key={category.id}
                       accessibilityRole="button"
-                      accessibilityLabel={category.name}
-                      accessibilityHint={selected ? '再点一次取消选择' : '选择该分类'}
+                      accessibilityLabel={custom ? `${category.name}（自定义）` : category.name}
+                      accessibilityHint={`${selected ? '再点一次取消选择' : '选择该分类'}${custom ? '，长按可删除' : ''}`}
                       accessibilityState={{ selected, disabled: locked }}
+                      accessibilityActions={custom ? [{ name: 'longpress', label: '删除分类' }] : undefined}
+                      onAccessibilityAction={event => {
+                        if (event.nativeEvent.actionName === 'longpress') holdCategory(category);
+                      }}
                       onPress={() => pickCategory(category.id)}
+                      onLongPress={() => holdCategory(category)}
+                      delayLongPress={500}
+                      onLayout={index === 0 ? event => setRowHeight(event.nativeEvent.layout.height) : undefined}
                       style={[styles.catCell, selected && styles.catCellSelected]}
                     >
                       <CategoryBadge category={category} size={34} />
@@ -640,15 +936,16 @@ export function AddEntrySheet({
                 })}
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="自定义"
-                  accessibilityHint="自定义分类尚未接入"
-                  onPress={() => { if (!locked) setMessage('自定义分类暂未接入'); }}
+                  accessibilityLabel="自定义分类"
+                  accessibilityHint={categoryActions ? '新建一个分类' : '自定义分类尚未接入'}
+                  accessibilityState={{ disabled: locked }}
+                  onPress={openCreate}
                   style={styles.catCell}
                 >
                   <View style={styles.customIcon}><Text style={styles.customPlus}>＋</Text></View>
                   <Text style={styles.catName}>自定义</Text>
                 </Pressable>
-              </View>
+              </ScrollView>
             </View>
             {sceneVisible ? (
               <View style={styles.tagRow}>
@@ -710,7 +1007,43 @@ export function AddEntrySheet({
             )}
           </ScrollView>
         </SafeAreaView>
+        {/* 分类提示浮在面板上、不占布局，避免面板高度变化（PRD §10）；不拦截触摸。 */}
+        <View pointerEvents="none" style={styles.recToast}>
+          <Toast text={notice} />
+        </View>
       </LinearGradient>
+      {categoryActions ? (
+        <>
+          <NewCategorySheet
+            visible={creating}
+            direction={direction}
+            categories={Array.isArray(categories) ? categories : []}
+            actions={categoryActions}
+            onClose={closeEditor}
+            onCreated={category => {
+              setCreating(false);
+              // 新分类自动选中（PRD §10）；餐饮场景只随“餐饮”提交，这里一并清掉。
+              if (category.direction === direction) {
+                setCategoryId(category.id);
+                setScene(null);
+                revealCreated.current = true;
+                setTimeout(revealNew, 120);
+              }
+              setNotice(`已添加分类“${category.name}”。`);
+            }}
+          />
+          <DeleteCategorySheet
+            category={deleting}
+            actions={categoryActions}
+            onClose={closeEditor}
+            onDeleted={category => {
+              setDeleting(null);
+              setCategoryId(current => (current === category.id ? null : current));
+              setNotice(`已删除分类“${category.name}”。`);
+            }}
+          />
+        </>
+      ) : null}
     </Modal>
   );
 }
@@ -719,6 +1052,8 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   recorder: { flex: 1 },
   catStatus: { gap: 6 },
+  // Toast 在容器内距底 96：容器高 350 时提示落在“本月账本”卡片上，不遮挡分类与按钮。
+  recToast: { position: 'absolute', top: 0, left: 0, right: 0, height: 350 },
   recorderContent: { paddingHorizontal: 16, paddingBottom: 32, gap: 12 },
   recTopTabs: { flexDirection: 'row', gap: spacing.sm, justifyContent: 'center', marginTop: spacing.sm },
   recTopTab: {
@@ -771,11 +1106,8 @@ const styles = StyleSheet.create({
   catGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 4,
+    gap: CAT_GAP,
     padding: spacing.sm,
-    backgroundColor: colors.paper,
-    borderBottomLeftRadius: 14,
-    borderBottomRightRadius: 14,
   },
   catCell: {
     width: '19%',
@@ -788,6 +1120,22 @@ const styles = StyleSheet.create({
   },
   catCellSelected: { borderColor: colors.primary, backgroundColor: 'rgba(245,195,78,0.16)' },
   catName: { color: colors.paperInk, fontSize: typography.chip },
+  catScroll: {
+    backgroundColor: colors.paper,
+    borderBottomLeftRadius: 14,
+    borderBottomRightRadius: 14,
+  },
+  iconGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  iconCell: {
+    width: 48,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.transparent,
+  },
+  sheetText: { color: colors.text, fontSize: typography.caption, lineHeight: 21 },
   tagRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   twoCols: { flexDirection: 'row', gap: spacing.sm },
   flexField: { flex: 1 },
