@@ -4,11 +4,17 @@ import { FormOperation } from '../../auth/operations';
 import {
   buildCreateBody, classifyFailure, pendingAddStore, type AddPayload, type PendingAdd,
 } from './addEntry';
-import { createEntry, listCategories, type Category } from './ledgerApi';
+import {
+  categoryEvents, classifyCategoryFailure, type CategoryEditorActions,
+} from './customCategory';
+import {
+  countCategoryEntries, createCategory, createEntry, deleteCategory, listCategories, type Category,
+} from './ledgerApi';
 
 export type CategoryStatus = 'loading' | 'ready' | 'error';
 
 const SESSION_LOST = '登录状态已失效，请重新登录后再记账';
+const SESSION_LOST_CATEGORY = '登录状态已失效，请重新登录后再操作';
 
 /**
  * 记一笔面板的打开、分类读取与提交（首页、账单页共用）。
@@ -28,6 +34,8 @@ export function useAddEntry(onSaved: () => void) {
   const form = useRef(new FormOperation());
   const locked = useRef(false);
   const categorySeq = useRef(0);
+  const createForm = useRef(new FormOperation());
+  const deleteForm = useRef(new FormOperation());
   const savedRef = useRef(onSaved);
   savedRef.current = onSaved;
 
@@ -125,8 +133,92 @@ export function useAddEntry(onSaved: () => void) {
     setOpen(false);
   };
 
+  /**
+   * 自定义分类的新建与删除（PRD §10）。结果未确认时保留原请求标识：
+   * 原样再点“添加”/“删除”会复用同一标识，服务端按原结果返回，不会重复新建。
+   */
+  const categoryActions: CategoryEditorActions = {
+    create: async body => {
+      let scope: ReturnType<typeof manager.scope>;
+      try {
+        scope = manager.scope();
+      } catch {
+        return { ok: false, message: SESSION_LOST_CATEGORY, unknown: false };
+      }
+      const owner = userId;
+      try {
+        const created = await createCategory(scope.client, body, createForm.current.for(body), scope.signal);
+        createForm.current.clear();
+        if (!scope.current()) return { ok: false, message: '', unknown: false };
+        categorySeq.current += 1; // 作废进行中的旧列表读取，避免覆盖新分类
+        setCategories(list => (list.some(item => item.id === created.id) ? list : [...list, created]));
+        if (owner) categoryEvents.emit({ userId: owner });
+        return { ok: true, category: created };
+      } catch (caught) {
+        const failure = classifyCategoryFailure(caught);
+        if (failure.kind === 'unknown') {
+          return { ok: false, unknown: true,
+            message: '网络或服务异常，分类可能已经添加。再点“添加”可确认结果，不会重复添加' };
+        }
+        createForm.current.clear();
+        return { ok: false, message: failure.message, unknown: false };
+      }
+    },
+    count: async id => {
+      try {
+        const scope = manager.scope();
+        return await countCategoryEntries(scope.client, id, scope.signal);
+      } catch {
+        return null;
+      }
+    },
+    remove: async category => {
+      let scope: ReturnType<typeof manager.scope>;
+      try {
+        scope = manager.scope();
+      } catch {
+        return { ok: false, message: SESSION_LOST_CATEGORY, unknown: false };
+      }
+      const owner = userId;
+      const removed = () => {
+        deleteForm.current.clear();
+        if (!scope.current()) return;
+        categorySeq.current += 1;
+        setCategories(list => list.filter(item => item.id !== category.id));
+        if (owner) categoryEvents.emit({ userId: owner, deletedId: category.id });
+      };
+      try {
+        await deleteCategory(scope.client, category.id, deleteForm.current.for({ id: category.id }), scope.signal);
+        removed();
+        return { ok: true };
+      } catch (caught) {
+        const failure = classifyCategoryFailure(caught);
+        if (failure.kind === 'unknown') {
+          return { ok: false, unknown: true,
+            message: '网络或服务异常，分类可能已经删除。再点“删除”可确认结果' };
+        }
+        deleteForm.current.clear();
+        if (failure.kind === 'rejected' && failure.code === 'NOT_FOUND') {
+          // 已不存在（例如上一次删除其实已成功）：按已删除处理。
+          removed();
+          return { ok: true };
+        }
+        if (failure.kind === 'rejected' && failure.code === 'CATEGORY_IN_USE') {
+          let count: number | null = null;
+          try {
+            count = await countCategoryEntries(scope.client, category.id, scope.signal);
+          } catch {
+            count = null;
+          }
+          return { ok: false, message: failure.message, unknown: false, inUse: { count } };
+        }
+        return { ok: false, message: failure.message, unknown: false };
+      }
+    },
+  };
+
   return {
     open, show, close, busy, error, categories, categoryStatus,
-    reloadCategories: loadCategories, pending, save, retry, abandon,
+    reloadCategories: loadCategories, pending, save, retry, abandon, categoryActions,
   };
 }

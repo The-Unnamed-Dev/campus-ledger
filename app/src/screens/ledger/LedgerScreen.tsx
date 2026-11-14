@@ -39,6 +39,7 @@ import {
   type DetailPayload,
 } from './LedgerSheets';
 import { useAddEntry } from './useAddEntry';
+import { categoryEvents } from './customCategory';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Ledger'>;
 type Tab = 'detail' | 'category' | 'trend';
@@ -322,6 +323,16 @@ export function LedgerScreen({ navigation }: Props) {
   useFocusEffect(useCallback(() => {
     if (state.userId) load('reset').catch(() => undefined);
   }, [state.userId, load]));
+
+  // 记一笔中新建/删除了分类（首页或本页）：刷新筛选与详情使用的分类列表；
+  // 筛选正使用被删分类时重置为全部分类（PRD §10）。
+  useEffect(() => categoryEvents.subscribe(change => {
+    if (change.userId !== state.userId) return;
+    loadCategories().catch(() => undefined);
+    if (change.deletedId !== undefined) {
+      setCategoryId(current => (current === change.deletedId ? undefined : current));
+    }
+  }), [state.userId, loadCategories]);
 
   useEffect(() => {
     if (tab === 'category' && state.userId) loadShare().catch(() => undefined);
@@ -1181,6 +1192,7 @@ export function LedgerScreen({ navigation }: Props) {
         categories={recorder.categories}
         categoryStatus={recorder.categoryStatus}
         onRetryCategories={recorder.reloadCategories}
+        categoryActions={recorder.categoryActions}
         busy={recorder.busy}
         error={recorder.error}
         pending={recorder.pending}

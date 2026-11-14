@@ -241,6 +241,7 @@ export function HomeScreen({ navigation }: Props) {
         categories={recorder.categories}
         categoryStatus={recorder.categoryStatus}
         onRetryCategories={recorder.reloadCategories}
+        categoryActions={recorder.categoryActions}
         busy={recorder.busy}
         error={recorder.error}
         pending={recorder.pending}
