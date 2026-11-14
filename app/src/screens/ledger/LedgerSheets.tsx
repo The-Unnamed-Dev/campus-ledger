@@ -1,4 +1,4 @@
-import { ComponentRef, useEffect, useRef, useState } from 'react';
+import { ComponentRef, RefObject, useEffect, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -182,7 +182,7 @@ export function NumberPad({ onKey, disabled = false }: { onKey: (key: string) =>
 }
 
 export function DatePickerSheet({
-  visible, title, value, min, max, allowClear = false, onPick, onClose,
+  visible, title, value, min, max, allowClear = false, onPick, onClose, returnFocus, today = localDate(),
 }: {
   visible: boolean;
   title: string;
@@ -191,34 +191,39 @@ export function DatePickerSheet({
   max?: string;
   allowClear?: boolean;
   allowToday?: boolean;
+  today?: string;
+  returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
   onPick: (date: string | null) => void;
   onClose: () => void;
 }) {
-  const [month, setMonth] = useState((value ?? localDate()).slice(0, 7));
+  const minMonth = min && min.slice(0, 7) > MIN_MONTH ? min.slice(0, 7) : MIN_MONTH;
+  const maxMonth = max && max.slice(0, 7) < MAX_MONTH ? max.slice(0, 7) : MAX_MONTH;
+  const initial = (value ?? today).slice(0, 7);
+  const initialMonth = initial < minMonth ? minMonth : initial > maxMonth ? maxMonth : initial;
+  const [month, setMonth] = useState(initialMonth);
   useEffect(() => {
-    if (visible) setMonth((value ?? localDate()).slice(0, 7));
-  }, [visible, value]);
-  const today = localDate();
+    if (visible) setMonth(initialMonth);
+  }, [visible, initialMonth]);
   const go = (next: string) => setMonth(
-    next < MIN_MONTH ? MIN_MONTH : next > MAX_MONTH ? MAX_MONTH : next,
+    next < minMonth ? minMonth : next > maxMonth ? maxMonth : next,
   );
   const disabled = (date: string) =>
     date < '2000-01-01' || date > '2099-12-31' ||
     (min !== undefined && date < min) || (max !== undefined && date > max);
   return (
-    <Sheet visible={visible} title={title} onClose={onClose}>
+    <Sheet visible={visible} title={title} onClose={onClose} returnFocus={returnFocus}>
       <View style={styles.calendarHead}>
-        <Pressable accessibilityRole="button" accessibilityLabel="上一年" accessibilityHint="切换到上一年" onPress={() => go(shiftYear(month, -1))} style={styles.calendarArrow}>
+        <Pressable accessibilityRole="button" accessibilityLabel="上一年" accessibilityHint="切换到上一年" disabled={month === minMonth} accessibilityState={{ disabled: month === minMonth }} onPress={() => go(shiftYear(month, -1))} style={styles.calendarArrow}>
           <Text style={styles.calendarArrowText}>«</Text>
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="上个月" accessibilityHint="切换到上个月" onPress={() => go(shiftMonth(month, -1))} style={styles.calendarArrow}>
+        <Pressable accessibilityRole="button" accessibilityLabel="上个月" accessibilityHint="切换到上个月" disabled={month === minMonth} accessibilityState={{ disabled: month === minMonth }} onPress={() => go(shiftMonth(month, -1))} style={styles.calendarArrow}>
           <Text style={styles.calendarArrowText}>‹</Text>
         </Pressable>
         <Text accessibilityRole="header" style={styles.calendarTitle}>{monthTitle(month)}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="下个月" accessibilityHint="切换到下个月" onPress={() => go(shiftMonth(month, 1))} style={styles.calendarArrow}>
+        <Pressable accessibilityRole="button" accessibilityLabel="下个月" accessibilityHint="切换到下个月" disabled={month === maxMonth} accessibilityState={{ disabled: month === maxMonth }} onPress={() => go(shiftMonth(month, 1))} style={styles.calendarArrow}>
           <Text style={styles.calendarArrowText}>›</Text>
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="下一年" accessibilityHint="切换到下一年" onPress={() => go(shiftYear(month, 1))} style={styles.calendarArrow}>
+        <Pressable accessibilityRole="button" accessibilityLabel="下一年" accessibilityHint="切换到下一年" disabled={month === maxMonth} accessibilityState={{ disabled: month === maxMonth }} onPress={() => go(shiftYear(month, 1))} style={styles.calendarArrow}>
           <Text style={styles.calendarArrowText}>»</Text>
         </Pressable>
       </View>
