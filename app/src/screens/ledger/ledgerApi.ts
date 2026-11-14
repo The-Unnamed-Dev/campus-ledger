@@ -1,4 +1,5 @@
 import type { ApiClient } from '../../api/client';
+import type { CreateEntryBody } from './addEntry';
 import type { Direction, Scene } from './ledgerFormat';
 
 export type LedgerSource = 'manual' | 'wechat';
@@ -176,15 +177,7 @@ export function getBudget(
 
 export function createEntry(
   client: ApiClient,
-  body: {
-    amount: string;
-    direction: Direction;
-    categoryId?: string | null;
-    merchant?: string | null;
-    note?: string | null;
-    occurredOn: string;
-    scene?: Scene | null;
-  },
+  body: CreateEntryBody,
   idempotencyKey: string,
   signal?: AbortSignal,
 ) {

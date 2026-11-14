@@ -29,15 +29,16 @@ import {
   topLabelIndices,
 } from './trendSeries';
 import {
-  createEntry, deleteEntry, getCalendar, getCategoryShare, getEntry, getOverview,
+  deleteEntry, getCalendar, getCategoryShare, getEntry, getOverview,
   listCategories, listEntries, updateEntry,
   type CalendarResult, type Category, type CategoryShare, type LedgerEntry, type Overview,
 } from './ledgerApi';
 import {
   AddEntrySheet, CategoryBadge, CategoryPickerSheet, DatePickerSheet,
   DeleteConfirmSheet, EntryDetailSheet, categoryColor,
-  type AddPayload, type DetailPayload,
+  type DetailPayload,
 } from './LedgerSheets';
+import { useAddEntry } from './useAddEntry';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Ledger'>;
 type Tab = 'detail' | 'category' | 'trend';
@@ -163,7 +164,6 @@ export function LedgerScreen({ navigation }: Props) {
   const [selected, setSelected] = useState<LedgerEntry | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [addOpen, setAddOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [detailError, setDetailError] = useState('');
   const [toast, setToast] = useState('');
@@ -180,13 +180,11 @@ export function LedgerScreen({ navigation }: Props) {
   const [trendDirection, setTrendDirection] = useState<Direction>('expense');
   const [trendView, setTrendView] = useState<'daily' | 'cumulative'>('daily');
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
-  const [addError, setAddError] = useState('');
   const [deleteError, setDeleteError] = useState('');
   const sequence = useRef(0);
   const detailSeq = useRef(0);
   const shareSeq = useRef(0);
   const trendSeq = useRef(0);
-  const addForm = useRef(new FormOperation());
   const detailForm = useRef(new FormOperation());
   const deleteForm = useRef(new FormOperation());
   const monthBudget = useBudget('month', `${calendarMonth}-01`);
@@ -400,25 +398,12 @@ export function LedgerScreen({ navigation }: Props) {
     }
   };
 
-  const saveAdd = async (payload: AddPayload) => {
-    let scope: ReturnType<typeof manager.scope>;
-    try { scope = manager.scope(); } catch { return; }
-    setBusy(true);
-    setAddError('');
-    const key = addForm.current.for(payload);
-    try {
-      await createEntry(scope.client, payload, key, scope.signal);
-      addForm.current.clear();
-      setAddOpen(false);
-      showToast('已记一笔');
-      monthBudget.reload();
-      await load('reset');
-    } catch (caught) {
-      setAddError(errorText(caught));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const recorder = useAddEntry(() => {
+    showToast('已记一笔');
+    monthBudget.reload();
+    load('reset').catch(() => undefined);
+    loadCategories().catch(() => undefined);
+  });
 
   const categoryOf = (id: string | null) => id === null ? undefined
     : categories.find(category => category.id === id);
@@ -1139,7 +1124,7 @@ export function LedgerScreen({ navigation }: Props) {
           active="ledger"
           onHome={() => navigation.navigate('Home')}
           onLedger={() => undefined}
-          onAdd={() => setAddOpen(true)}
+          onAdd={recorder.show}
           onImport={() => navigation.navigate('ImportBills')}
         />
       </SafeAreaView>
@@ -1192,12 +1177,17 @@ export function LedgerScreen({ navigation }: Props) {
         />
       ) : null}
       <AddEntrySheet
-        visible={addOpen}
-        categories={categories}
-        busy={busy}
-        error={addError}
-        onClose={() => { setAddOpen(false); setAddError(''); }}
-        onSave={saveAdd}
+        visible={recorder.open}
+        categories={recorder.categories}
+        categoryStatus={recorder.categoryStatus}
+        onRetryCategories={recorder.reloadCategories}
+        busy={recorder.busy}
+        error={recorder.error}
+        pending={recorder.pending}
+        onClose={recorder.close}
+        onSave={recorder.save}
+        onRetry={recorder.retry}
+        onAbandon={recorder.abandon}
       />
       <Toast text={toast} />
     </LinearGradient>
