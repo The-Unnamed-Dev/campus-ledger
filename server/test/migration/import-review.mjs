@@ -150,7 +150,7 @@ export async function importReviewChecks({ root, instance, check }) {
       const created = (await upload().expect(201)).body.data; batch = created.id;
       assert.equal(created.duplicateDetection, 'complete'); assert.equal(created.confirmationAvailable, false);
       const data = await read(batch);
-      assert.equal(data.summary.stagingVersion, 2);
+      assert.equal(data.summary.stagingVersion, 3);
       assert.deepEqual(data.summary.duplicates, { inFile: 1, history: 0 });
       assert.deepEqual(data.summary.review, { include: 2, skip: 0, pendingInvalid: 2, pendingConfirmation: 2, pendingDuplicate: 1 });
       const rows = data.rows;
@@ -659,6 +659,16 @@ export async function importReviewChecks({ root, instance, check }) {
       await confirm(id, 2, key).expect(409).expect((res) => assert.equal(res.body.error.code, 'IDEMPOTENCY_RESULT_UNAVAILABLE'));
       assert.deepEqual(await counts(), before);
     });
+    const { merchantAliasChecks } = await import('./import-merchant-alias.mjs');
+    const { aliasKeyOf } = await code('imports/import-review.js');
+    // The preceding revocation test intentionally leaves tokens[1] revoked. Use a fresh login without reviving it.
+    await request(app.getHttpServer()).get('/auth/me').set('Authorization', `Bearer ${tokens[1]}`).expect(401);
+    const aliasForeignToken = (await request(app.getHttpServer()).post('/auth/login').set('Idempotency-Key', ledgerKey())
+      .send({ account: users[1].account, password }).expect(200)).body.data.token;
+    await merchantAliasChecks({ app, peer, prisma, instance, database, users, tokens: [tokens[0], aliasForeignToken], upload, read, patch, row, file, check,
+      cleanup: app.get(ImportCleanupService), aliasKeyOf });
+    const { aliasConfirmChecks } = await import('./import-alias-confirm.mjs');
+    await aliasConfirmChecks({ app, peer, prisma, instance, database, users, tokens, upload, read, patch, row, file, check, confirm });
   } finally {
     await peer?.close(); await app?.close();
     delete process.env.IMPORT_CONFIRM_ENABLED;

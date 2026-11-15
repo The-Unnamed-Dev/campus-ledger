@@ -50,6 +50,7 @@ const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.IMPORT_DECISION_REQUIRED,
   ErrorCode.IMPORT_NOTHING_SELECTED,
   ErrorCode.IMPORT_SOURCE_CONFLICT,
+  ErrorCode.MERCHANT_ALIAS_UNAVAILABLE,
 ]);
 
 /**

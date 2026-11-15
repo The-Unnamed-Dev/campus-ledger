@@ -5,7 +5,7 @@ import { Prisma } from '../generated/prisma/client.js';
 import { digestIdempotencyKey } from '../ledger/ledger-idempotency.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { confirmCandidate } from './import-confirm-candidate.js';
-import { REVIEW_STAGING_VERSION, SOURCE_TYPE, type Corrections, type Decision, type DuplicateReason, type StagedPreview } from './import-review.js';
+import { REVIEWABLE_STAGING_VERSIONS, SOURCE_TYPE, type Corrections, type Decision, type DuplicateReason, type StagedPreview } from './import-review.js';
 
 const id = () => randomBytes(16).toString('hex');
 const conflict = (code: string, message: string) => new ConflictException({ code, message });
@@ -57,7 +57,7 @@ export class ImportConfirmService {
           throw conflict('IMPORT_VERSION_CONFLICT', '批次状态或版本已变更');
         }
         const summary = batch.summary as { stagingVersion?: unknown; total?: unknown } | null;
-        if (summary?.stagingVersion !== REVIEW_STAGING_VERSION) throw conflict('IMPORT_REVIEW_UNAVAILABLE', '该批次不支持确认');
+        if (typeof summary?.stagingVersion !== 'number' || !REVIEWABLE_STAGING_VERSIONS.includes(summary.stagingVersion)) throw conflict('IMPORT_REVIEW_UNAVAILABLE', '该批次不支持确认');
         const rows = await tx.importRow.findMany({ where: { batchId, userId: identity.userId }, orderBy: { ordinal: 'asc' } });
         if (typeof summary.total !== 'number' || !Number.isInteger(summary.total) || summary.total < 0 || summary.total > 10000
           || rows.length !== summary.total || rows.some((row, ordinal) => row.ordinal !== ordinal)) {
@@ -67,12 +67,13 @@ export class ImportConfirmService {
           data: row.data as unknown as StagedPreview, sourceKey: row.sourceKey, duplicate: row.duplicate as DuplicateReason | null,
           duplicateOf: row.duplicateOf, duplicateOverride: row.duplicateOverride, decision: row.decision as Decision | null,
           corrections: row.corrections as unknown as Corrections | null,
+          alias: row.aliasMerchant != null && row.aliasVersion != null ? { merchant: row.aliasMerchant, version: row.aliasVersion } : null,
         }) })).filter((row) => row.item !== null);
         if (!candidates.length) throw conflict('IMPORT_NOTHING_SELECTED', '没有选择入账的行');
         // The version is protected by the batch lock; persist a digest of every stored
         // decision and its effective data alongside the independently replayable request identity.
         const semanticFingerprint = createHash('sha256').update(JSON.stringify([requestFingerprint,
-          rows.map((row) => [row.ordinal, row.decision, row.duplicate, row.duplicateOf, row.duplicateOverride, row.sourceKey, row.data, row.corrections])])).digest('hex');
+          rows.map((row) => [row.ordinal, row.decision, row.duplicate, row.duplicateOf, row.duplicateOverride, row.sourceKey, row.data, row.corrections, row.aliasMerchant, row.aliasVersion])])).digest('hex');
         const selected = candidates.flatMap(({ ordinal, item }) => item ? [{ ordinal, item }] : []);
         const categoryIds = [...new Set(selected.flatMap(({ item }) => item.categoryId ? [item.categoryId] : []))].sort();
         const categories = new Map<string, string>();

@@ -7,8 +7,8 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { WechatBillParser } from './wechat-bill-parser.js';
 import type { ParsedImportRow } from './import-types.js';
 import {
-  REVIEW_STAGING_VERSION, SOURCE_TYPE, canonicalCorrections, effectiveValues, emptyCounts, markDuplicates, reviewOf, reviewView,
-  sourceKeyOf, stagedTransactionId, type Corrections, type Decision, type DuplicateReason, type ReviewCounts,
+  REVIEW_STAGING_VERSION, REVIEWABLE_STAGING_VERSIONS, SOURCE_TYPE, canonicalCorrections, effectiveValues, emptyCounts, markDuplicates, reviewOf, reviewView,
+  sourceKeyOf, stagedAliasKey, stagedTransactionId, type Corrections, type Decision, type DuplicateReason, type ReviewCounts,
   type ReviewState, type StagedPreview,
 } from './import-review.js';
 
@@ -24,18 +24,21 @@ export interface RowUpdate {
   readonly corrections?: Corrections | null;
   readonly duplicateOverride?: boolean;
   readonly decision?: Decision;
+  readonly saveMerchantAlias?: boolean;
 }
 
 interface StoredRow {
   ordinal: number; data: unknown; sourceKey: string | null; duplicate: string | null; duplicateOf: number | null;
   duplicateOverride: boolean; decision: string | null; corrections: unknown;
+  aliasMerchant?: string | null; aliasVersion?: number | null;
 }
 const stateOf = (row: StoredRow): ReviewState => ({ data: row.data as StagedPreview, sourceKey: row.sourceKey,
   duplicate: row.duplicate as DuplicateReason | null, duplicateOf: row.duplicateOf, duplicateOverride: row.duplicateOverride,
-  decision: row.decision as Decision | null, corrections: row.corrections as Corrections | null });
+  decision: row.decision as Decision | null, corrections: row.corrections as Corrections | null,
+  alias: row.aliasMerchant != null && row.aliasVersion != null ? { merchant: row.aliasMerchant, version: row.aliasVersion } : null });
 /** Batches staged by the #65 service have no duplicate detection or review state and cannot be reviewed. */
 const reviewable = (summary: unknown) => !!summary && typeof summary === 'object'
-  && (summary as { stagingVersion?: unknown }).stagingVersion === REVIEW_STAGING_VERSION;
+  && REVIEWABLE_STAGING_VERSIONS.includes((summary as { stagingVersion: number }).stagingVersion);
 const conflict = (code: string, message: string) => new ConflictException({ code, message });
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const PRISMA_CATEGORIES = new Map([
@@ -137,15 +140,26 @@ export class ImportPreviewService {
         const now = new Date();
         const staged = parsed.rows.map((row) => previewRow(row, parsed.sourceColumns));
         const detected = await this.detect(tx, identity.userId, staged as unknown as StagedPreview[], parsed.sourceColumns['transactionId']);
+        const aliasKeys = staged.map((data) => stagedAliasKey(data as unknown as StagedPreview, parsed.sourceColumns['merchant']));
+        const uniqueAliases = [...new Set(aliasKeys.filter((key): key is string => key !== null))];
+        const aliases = new Map<string, { merchant: string; version: number }>();
+        for (let start = 0; start < uniqueAliases.length; start += EVIDENCE_LOOKUP_CHUNK) {
+          const found = await tx.importMerchantAlias.findMany({ where: { userId: identity.userId, sourceType: SOURCE_TYPE,
+            aliasKey: { in: uniqueAliases.slice(start, start + EVIDENCE_LOOKUP_CHUNK) } }, select: { aliasKey: true, merchant: true, version: true } });
+          for (const alias of found) aliases.set(alias.aliasKey, alias);
+        }
         const batch = await tx.importBatch.create({ data: { id: randomBytes(16).toString('hex'), userId: identity.userId,
           state: 'preview_ready', version: 1, createdAt: now, expiresAt: new Date(now.getTime() + TTL),
           summary: { ...parsed.summary, sourceFormat: parsed.format, stagingVersion: REVIEW_STAGING_VERSION,
             duplicates: detected.duplicates, review: detected.counts } as Prisma.InputJsonValue } });
         for (let start = 0; start < staged.length; start += 100) {
-          await tx.importRow.createMany({ data: staged.slice(start, start + 100).map((data, index) => ({
-            batchId: batch.id, userId: identity.userId, ordinal: start + index, data,
-            sourceKey: detected.keys[start + index] ?? null, ...detected.marks[start + index]!,
-          })) });
+          await tx.importRow.createMany({ data: staged.slice(start, start + 100).map((data, index) => {
+            const ordinal = start + index, aliasKey = aliasKeys[ordinal] ?? null;
+            const alias = aliasKey === null ? undefined : aliases.get(aliasKey);
+            return { batchId: batch.id, userId: identity.userId, ordinal, data,
+              sourceKey: detected.keys[ordinal] ?? null, ...detected.marks[ordinal]!,
+              aliasKey, aliasMerchant: alias?.merchant ?? null, aliasVersion: alias?.version ?? null };
+          }) });
         }
         await tx.importOperation.create({ data: { userId: identity.userId, operation: 'upload', keyHash, fingerprint,
           batchId: batch.id, resultVersion: 1 } });
@@ -221,13 +235,17 @@ export class ImportPreviewService {
   /** Persist one row's corrections, duplicate override and decision. Never writes ledger entries or evidence. */
   async updateRow(identity: Identity, id: string, ordinal: number, key: string, update: RowUpdate) {
     const keyHash = digestIdempotencyKey(key);
-    const fingerprint = hash(JSON.stringify(['import-row:v1', id, ordinal, update.version, update.source.sheet, update.source.row,
-      canonicalCorrections(update.corrections), update.duplicateOverride ?? null, update.decision ?? null]));
+    // Preserve fingerprints of pre-#68 operations when alias saving was not requested.
+    const semantics: unknown[] = ['import-row:v1', id, ordinal, update.version, update.source.sheet, update.source.row,
+      canonicalCorrections(update.corrections), update.duplicateOverride ?? null, update.decision ?? null];
+    if (update.saveMerchantAlias === true) semantics.push(['saveMerchantAlias', true]);
+    const fingerprint = hash(JSON.stringify(semantics));
     return this.tx(identity, 'row_update', async (tx) => {
       // Serialize review changes with cancellation, expiry cleanup and other row updates of this batch.
       await tx.$queryRaw`SELECT id FROM import_batches WHERE id = ${id} AND user_id = ${identity.userId} FOR UPDATE`;
       const previous = await this.previous(tx, identity.userId, 'row_update', keyHash, fingerprint);
-      if (previous) return { id, ordinal, version: previous.resultVersion };
+      if (previous) return { id, ordinal, version: previous.resultVersion,
+        ...(previous.aliasOutcome != null ? { merchantAlias: { outcome: previous.aliasOutcome, version: previous.aliasVersion } } : {}) };
       const batch = await tx.importBatch.findFirst({ where: { id, userId: identity.userId } });
       if (!batch) throw new NotFoundException();
       if (batch.state !== 'preview_ready' || batch.expiresAt <= new Date()) throw conflict('IMPORT_VERSION_CONFLICT', '批次状态或版本已变更');
@@ -235,6 +253,12 @@ export class ImportPreviewService {
       if (batch.version !== update.version) throw conflict('IMPORT_VERSION_CONFLICT', '预览版本已变更，请重新读取');
       const stored = await tx.importRow.findFirst({ where: { batchId: id, userId: identity.userId, ordinal } });
       if (!stored) throw new NotFoundException();
+      if (update.saveMerchantAlias === true && (typeof update.corrections?.merchant !== 'string' || !update.corrections.merchant)) {
+        throw new BadRequestException({ code: 'INVALID_REQUEST', message: '保存别名须同时提交非空的修正商户' });
+      }
+      if (update.saveMerchantAlias === true && stored.aliasKey == null) {
+        throw conflict('MERCHANT_ALIAS_UNAVAILABLE', '该行没有可用于保存别名的原始商户，请重新上传或只改本次');
+      }
       const before = stateOf(stored);
       if (before.data.source.sheet !== update.source.sheet || before.data.source.row !== update.source.row) {
         throw new BadRequestException({ code: 'INVALID_REQUEST', message: '行定位与预览不一致' });
@@ -267,9 +291,27 @@ export class ImportPreviewService {
       await tx.importRow.update({ where: { batchId_ordinal: { batchId: id, ordinal } }, data: {
         corrections: after.corrections === null ? Prisma.DbNull : after.corrections as Prisma.InputJsonValue,
         duplicateOverride: after.duplicateOverride, decision: after.decision } });
+      const merchantAlias = update.saveMerchantAlias === true
+        ? await this.saveAlias(tx, identity.userId, stored.aliasKey!, update.corrections!.merchant!) : null;
       await tx.importOperation.create({ data: { userId: identity.userId, operation: 'row_update', keyHash, fingerprint,
-        batchId: id, resultVersion: update.version + 1 } });
-      return { id, ordinal, version: update.version + 1 };
+        batchId: id, resultVersion: update.version + 1,
+        aliasOutcome: merchantAlias?.outcome ?? null, aliasVersion: merchantAlias?.version ?? null } });
+      return { id, ordinal, version: update.version + 1, ...(merchantAlias ? { merchantAlias } : {}) };
     });
+  }
+
+  private async saveAlias(tx: Prisma.TransactionClient, userId: string, aliasKey: string, merchant: string) {
+    // Every caller holds the owner's database row lock from SessionService.authorizeWrite in this same transaction.
+    // This serializes saves across batches, sessions and instances, including the first insert of an absent alias.
+    const where = { userId_sourceType_aliasKey: { userId, sourceType: SOURCE_TYPE, aliasKey } };
+    const previous = await tx.importMerchantAlias.findUnique({ where });
+    if (previous?.merchant === merchant) return { outcome: 'unchanged' as const, version: previous.version };
+    const now = new Date();
+    if (!previous) {
+      await tx.importMerchantAlias.create({ data: { userId, sourceType: SOURCE_TYPE, aliasKey, merchant, version: 1, createdAt: now, updatedAt: now } });
+      return { outcome: 'created' as const, version: 1 };
+    }
+    const replaced = await tx.importMerchantAlias.update({ where, data: { merchant, version: { increment: 1 }, updatedAt: now } });
+    return { outcome: 'replaced' as const, version: replaced.version };
   }
 }

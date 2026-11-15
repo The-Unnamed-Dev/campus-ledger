@@ -162,7 +162,7 @@ it('行视图返回规范金额和审阅信息，不暴露来源摘要', () => {
   expect(view.ordinal).toBe(7);
   expect(view.review).toEqual({ defaultDecision: 'skip', decision: 'include', explicit: true,
     duplicate: { reason: 'in_file', firstOrdinal: 2 }, duplicateOverride: true,
-    corrections: { amount: '12300.00', categoryId: 'c'.repeat(32) },
+    corrections: { amount: '12300.00', categoryId: 'c'.repeat(32) }, merchantAlias: null,
     effective: { amount: '12300.00', direction: 'expense', occurredOn: '2026-01-02', merchant: '示例商户', note: '午餐', categoryId: 'c'.repeat(32) },
     eligible: true, blockers: [] });
   expect(JSON.stringify(view)).not.toContain(sourceKeyOf('T-1'));
