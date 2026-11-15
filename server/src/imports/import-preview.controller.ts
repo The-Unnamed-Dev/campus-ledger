@@ -15,7 +15,7 @@ const integer = (value: unknown, min: number, max: number) => {
   const n = Number(value); if (!Number.isSafeInteger(n) || n < min || n > max) throw invalid(); return n;
 };
 const batchId = (id: string) => { if (!/^[a-f0-9]{32}$/.test(id)) throw invalid(); return id; };
-const UPDATE_FIELDS = ['version', 'source', 'corrections', 'duplicateOverride', 'decision'];
+const UPDATE_FIELDS = ['version', 'source', 'corrections', 'duplicateOverride', 'decision', 'saveMerchantAlias'];
 /** Strict row-update body: declared fields only, a version and row locator, and at least one change. */
 export function parseRowUpdate(body: unknown): RowUpdate {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid();
@@ -30,8 +30,12 @@ export function parseRowUpdate(body: unknown): RowUpdate {
   if (!['corrections', 'duplicateOverride', 'decision'].some((name) => Object.hasOwn(input, name))) throw invalid();
   if (Object.hasOwn(input, 'duplicateOverride') && typeof input['duplicateOverride'] !== 'boolean') throw invalid();
   if (Object.hasOwn(input, 'decision') && input['decision'] !== 'include' && input['decision'] !== 'skip') throw invalid();
+  if (Object.hasOwn(input, 'saveMerchantAlias') && typeof input['saveMerchantAlias'] !== 'boolean') throw invalid();
+  const corrections = Object.hasOwn(input, 'corrections') ? parseCorrections(input['corrections']) : undefined;
+  if (input['saveMerchantAlias'] === true && (typeof corrections?.merchant !== 'string' || !corrections.merchant)) throw invalid();
   return { version, source: { sheet: locator['sheet'], row: locator['row'] },
-    ...(Object.hasOwn(input, 'corrections') ? { corrections: parseCorrections(input['corrections']) } : {}),
+    ...(corrections !== undefined ? { corrections } : {}),
+    ...(Object.hasOwn(input, 'saveMerchantAlias') ? { saveMerchantAlias: input['saveMerchantAlias'] as boolean } : {}),
     ...(Object.hasOwn(input, 'duplicateOverride') ? { duplicateOverride: input['duplicateOverride'] as boolean } : {}),
     ...(Object.hasOwn(input, 'decision') ? { decision: input['decision'] as 'include' | 'skip' } : {}) };
 }

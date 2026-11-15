@@ -5,8 +5,10 @@ import { parseBusinessDate } from '../ledger/business-date.js';
 import { formatMinorAmount, parseEntryAmount } from '../ledger/money.js';
 import type { ImportRowProblem, ImportSource, ParsedTransaction } from './import-types.js';
 
-/** Batches staged with this version carry duplicate detection and row review state (#66). */
-export const REVIEW_STAGING_VERSION = 2;
+/** Batches staged with this version carry duplicate detection, row review state (#66) and merchant alias snapshots (#68). */
+export const REVIEW_STAGING_VERSION = 3;
+/** Staging versions this service reviews: #66 batches (no alias snapshot or merchant key) and the current one. */
+export const REVIEWABLE_STAGING_VERSIONS: readonly number[] = [2, REVIEW_STAGING_VERSION];
 export const SOURCE_TYPE = 'wechat';
 
 export type Direction = 'income' | 'expense';
@@ -33,8 +35,16 @@ export interface Corrections {
   categoryId?: string | null;
 }
 
+/** Alias merchant matched when the batch was staged, with the alias version it came from (#68). */
+export interface AliasSnapshot {
+  readonly merchant: string;
+  readonly version: number;
+}
+
 export interface ReviewState {
   readonly data: StagedPreview;
+  /** Null or absent when no alias matched at upload, or on batches staged before #68. */
+  readonly alias?: AliasSnapshot | null;
   readonly sourceKey: string | null;
   readonly duplicate: DuplicateReason | null;
   readonly duplicateOf: number | null;
@@ -113,7 +123,7 @@ export function defaultDecision(state: Pick<ReviewState, 'data' | 'duplicate'>):
   return state.data.kind === 'ready' && state.duplicate === null ? 'include' : 'skip';
 }
 
-export function effectiveValues(state: Pick<ReviewState, 'data' | 'corrections'>): Effective {
+export function effectiveValues(state: Pick<ReviewState, 'data' | 'corrections' | 'alias'>): Effective {
   const parsed = state.data.kind === 'invalid' || !state.data.normalized ? null : state.data.normalized;
   // Refund direction and amount are only ever the user's choice; never present the parsed values as effective.
   const base = parsed && isRefund(state.data) ? { ...parsed, direction: null, amountMinor: null } : parsed;
@@ -124,7 +134,8 @@ export function effectiveValues(state: Pick<ReviewState, 'data' | 'corrections'>
     amountMinor: pick('amountMinor', base?.amountMinor ?? null) as string | null,
     direction: pick('direction', base?.direction ?? null) as Direction | null,
     occurredOn: pick('occurredOn', base?.occurredOn ?? null) as string | null,
-    merchant: pick('merchant', base?.merchant ?? null) as string | null,
+    // The user's correction wins, then the alias snapshot taken at upload, then the parsed value (Spec 05 §5.8).
+    merchant: pick('merchant', state.alias?.merchant ?? base?.merchant ?? null) as string | null,
     note: pick('note', base?.note ?? null) as string | null,
     categoryId: pick('categoryId', null) as string | null,
   };
@@ -167,7 +178,7 @@ export function reviewView(ordinal: number, state: ReviewState, context: ReviewC
     review: {
       defaultDecision: review.defaultDecision, decision: review.decision, explicit: state.decision !== null,
       duplicate: state.duplicate === null ? null : { reason: state.duplicate, firstOrdinal: state.duplicateOf },
-      duplicateOverride: state.duplicateOverride, corrections,
+      duplicateOverride: state.duplicateOverride, corrections, merchantAlias: state.alias ?? null,
       effective: { amount: amount(amountMinor), ...effective },
       eligible: review.eligible, blockers: review.blockers,
     },
@@ -212,6 +223,39 @@ export function parseCorrections(value: unknown): Corrections | null {
     result.categoryId = category as string | null;
   }
   return result;
+}
+
+/**
+ * Normalized raw merchant text used to match personal aliases (#68): NFKC, trimmed, inner whitespace runs folded to
+ * one space; case is kept. Null for text that cannot identify a merchant: non-string, empty, the "/" placeholder,
+ * control or lone surrogate characters, or beyond the ledger merchant length.
+ */
+export function normalizeAliasText(value: unknown): string | null {
+  if (typeof value !== 'string' || !validLedgerMerchant(value)) return null;
+  const text = value.normalize('NFKC').trim().replace(/\s+/g, ' ');
+  return text && text !== '/' && validLedgerMerchant(text) ? text : null;
+}
+
+/** Versioned digest of normalized raw merchant text; aliases never persist the raw text itself. */
+export function aliasKeyOf(text: string): string {
+  return createHash('sha256').update(`wechat-merchant:v1\0${text}`, 'utf8').digest('hex');
+}
+
+/**
+ * Alias key of a freshly parsed row's raw merchant, or null when the parser did not prove the cell usable.
+ * merchantColumn is the sheet column of the merchant: formula and cell-type problems are reported by cell only.
+ */
+export function stagedAliasKey(data: StagedPreview, merchantColumn: string | undefined): string | null {
+  let raw: unknown;
+  if (data.normalized) raw = data.normalized.merchant;
+  else {
+    if (!merchantColumn) return null;
+    const cell = `${merchantColumn}${data.source.row}`;
+    if (data.problems.some((problem) => problem.field === 'merchant' || problem.cell === cell)) return null;
+    raw = data.sourceFields?.['merchant'];
+  }
+  const text = normalizeAliasText(raw);
+  return text === null ? null : aliasKeyOf(text);
 }
 
 /** Canonical, order-independent encoding of corrections for request fingerprints. */

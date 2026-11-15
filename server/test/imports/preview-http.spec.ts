@@ -145,6 +145,16 @@ describe('导入 HTTP 边界', () => {
       await patch({ ...base, decision: 'skip' }).expect(200);
       expect(imports.updateRow).toHaveBeenLastCalledWith(identity, id, 3, key, { ...base, decision: 'skip' });
     });
+    it('保存别名开关通过完整原始 JSON 接收边界，并返回可核对保存结果', async () => {
+      imports.updateRow.mockResolvedValue({ id, ordinal: 3, version: 3, merchantAlias: { outcome: 'created', version: 1 } });
+      const response = await patch({ ...base, corrections: { merchant: ' 学校食堂 ' }, saveMerchantAlias: true }).expect(200);
+      expect(response.body.data.merchantAlias).toEqual({ outcome: 'created', version: 1 });
+      expect(imports.updateRow).toHaveBeenLastCalledWith(identity, id, 3, key, {
+        ...base, corrections: { merchant: '学校食堂' }, saveMerchantAlias: true });
+      imports.updateRow.mockClear();
+      await patch('{"version":2,"source":{"sheet":"账单","row":18},"corrections":{"merchant":"学校食堂"},"saveMerchantAlias":true,"saveMerchantAlias":false}').expect(400);
+      expect(imports.updateRow).not.toHaveBeenCalled();
+    });
     it.each([
       ['未声明字段', { ...base, decision: 'skip', userId: 'victim' }],
       ['缺少版本', { source: base.source, decision: 'skip' }],

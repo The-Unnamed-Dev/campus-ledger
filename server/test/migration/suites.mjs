@@ -20,6 +20,7 @@ export const migrationStages = [
   ['import', '导入预览迁移恢复', async (ctx) => (await import('./import-preview-migration.mjs')).importPreviewMigrationChecks(ctx)],
   ['import', '导入确认迁移恢复', async (ctx) => (await import('./import-review-migration.mjs')).importReviewMigrationChecks(ctx)],
   ['import', '导入回执迁移恢复', async (ctx) => (await import('./import-confirm-migration.mjs')).importConfirmMigrationChecks(ctx)],
+  ['import', '商户别名迁移恢复', async (ctx) => (await import('./import-alias-migration.mjs')).importAliasMigrationChecks(ctx)],
   ['ledger', '#51 PRD 字段迁移恢复', async (ctx) => (await import('./issue51-prd-fields.mjs')).issue51MigrationChecks(ctx)],
 ];
 
