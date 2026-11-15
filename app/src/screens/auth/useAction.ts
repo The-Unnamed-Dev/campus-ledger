@@ -6,7 +6,7 @@ export function errorMessage(error: unknown): string {
     if (error.code === 'HTTP_ERROR' && error.status === 409) { return '资料版本已改变，请重新读取后编辑'; }
     if (error.status === 503) { return '服务暂时不可用，请稍后重试'; }
     const messages: Record<string, string> = {
-      AUTHENTICATION_FAILED: '身份验证失败，请检查账号和密码',
+      AUTHENTICATION_FAILED: '账号或密码不正确',
       RATE_LIMITED: '操作过于频繁，请稍后再试',
       SERVICE_UNAVAILABLE: '服务暂时不可用，请稍后重试',
       REGISTRATION_UNAVAILABLE: '无法完成注册，请检查信息或尝试登录',

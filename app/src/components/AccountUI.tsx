@@ -1,4 +1,4 @@
-import { PropsWithChildren, useState } from 'react';
+import { ComponentProps, PropsWithChildren, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -18,7 +18,7 @@ import { colors, radius, spacing, typography } from '../theme/tokens';
 export function Page({
   title,
   children,
-}: PropsWithChildren<{ title: string }>) {
+}: PropsWithChildren<{ title?: string }>) {
   return (
     <LinearGradient
       colors={[colors.surface, colors.background, colors.backgroundDeep]}
@@ -33,9 +33,11 @@ export function Page({
             contentContainerStyle={ui.page}
             keyboardShouldPersistTaps="handled"
           >
-            <Text accessibilityRole="header" style={ui.title}>
-              {title}
-            </Text>
+            {title ? (
+              <Text accessibilityRole="header" style={ui.title}>
+                {title}
+              </Text>
+            ) : null}
             {children}
           </ScrollView>
         </KeyboardAvoidingView>
@@ -66,15 +68,22 @@ export function Button({
   busy = false,
   disabled = false,
   secondary = false,
+  danger = false,
+  grow = false,
+  ref,
 }: {
   title: string;
   onPress: () => void;
   busy?: boolean;
   disabled?: boolean;
   secondary?: boolean;
+  danger?: boolean;
+  grow?: boolean;
+  ref?: ComponentProps<typeof Pressable>['ref'];
 }) {
   return (
     <Pressable
+      ref={ref}
       onPress={onPress}
       disabled={disabled || busy}
       accessibilityRole="button"
@@ -83,25 +92,39 @@ export function Button({
       accessibilityState={{ disabled: disabled || busy, busy }}
       style={({ pressed }) => [
         ui.buttonOuter,
+        grow && ui.grow,
         secondary && ui.secondaryOuter,
+        danger && ui.dangerOuter,
         (disabled || busy) && ui.disabled,
         pressed && ui.pressed,
       ]}
     >
       <LinearGradient
         colors={
-          secondary
-            ? [colors.surfaceHigh, colors.surface]
-            : [colors.primaryHigh, colors.primary]
+          danger
+            ? [colors.danger, colors.dangerFill]
+            : secondary
+              ? [colors.surfaceHigh, colors.surface]
+              : [colors.primaryHigh, colors.primary]
         }
-        style={[ui.button, secondary && ui.secondary]}
+        style={[
+          ui.button,
+          secondary && ui.secondary,
+          danger && ui.danger,
+        ]}
       >
         {busy ? (
           <ActivityIndicator
-            color={secondary ? colors.text : colors.onPrimary}
+            color={danger ? colors.bubble : secondary ? colors.text : colors.onPrimary}
           />
         ) : null}
-        <Text style={[ui.buttonText, secondary && ui.secondaryText]}>
+        <Text
+          style={[
+            ui.buttonText,
+            secondary && ui.secondaryText,
+            danger && ui.dangerText,
+          ]}
+        >
           {title}
         </Text>
       </LinearGradient>
@@ -143,7 +166,7 @@ export function Field({
             onPress={() => setVisible(!visible)}
             style={ui.reveal}
           >
-            <Text style={ui.link}>{visible ? '隐藏' : '显示'}</Text>
+            <Text style={ui.revealText}>{visible ? '隐藏' : '显示'}</Text>
           </Pressable>
         ) : null}
       </View>
@@ -220,6 +243,7 @@ export const ui = StyleSheet.create({
     elevation: 3,
   },
   paper: { backgroundColor: colors.paper },
+  grow: { flex: 1 },
   buttonOuter: {
     borderRadius: radius.md,
     borderBottomWidth: 3,
@@ -227,7 +251,7 @@ export const ui = StyleSheet.create({
     overflow: 'hidden',
   },
   button: {
-    minHeight: 48,
+    minHeight: 46,
     padding: spacing.sm,
     paddingHorizontal: spacing.md,
     borderWidth: 2,
@@ -240,17 +264,20 @@ export const ui = StyleSheet.create({
   },
   buttonText: {
     color: colors.onPrimary,
-    fontSize: typography.body,
+    fontSize: typography.form,
     fontWeight: '700',
     flexShrink: 1,
   },
   secondary: { borderColor: colors.borderHigh },
   secondaryOuter: { borderColor: colors.borderHigh },
   secondaryText: { color: colors.text },
+  danger: { borderColor: colors.dangerLow },
+  dangerOuter: { borderColor: colors.dangerLow },
+  dangerText: { color: colors.bubble },
   pressed: { transform: [{ translateY: 2 }] },
   disabled: { opacity: 0.5 },
   field: { gap: spacing.sm },
-  label: { color: colors.textSecondary, fontSize: typography.caption },
+  label: { color: colors.textSecondary, fontSize: typography.label },
   inputRow: {
     borderRadius: radius.md,
     borderWidth: 1,
@@ -261,7 +288,7 @@ export const ui = StyleSheet.create({
   },
   input: {
     flex: 1,
-    minHeight: 50,
+    minHeight: 46,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
     color: colors.text,
@@ -279,6 +306,7 @@ export const ui = StyleSheet.create({
     fontSize: typography.caption,
     textDecorationLine: 'underline',
   },
+  revealText: { color: colors.primary, fontSize: typography.caption },
   linkButton: {
     minHeight: 48,
     justifyContent: 'center',

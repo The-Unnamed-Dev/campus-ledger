@@ -1,7 +1,7 @@
 import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { SessionService } from '../auth/session.service.js';
-import type { Prisma } from '../generated/prisma/client.js';
+import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { businessDateAt } from './business-date.js';
 import { formatMinorAmount } from './money.js';
@@ -19,18 +19,33 @@ import type {
 import { LedgerStore } from './ledger-store.js';
 import { fingerprintCreateEntry, fingerprintCreateEntryV2, EDIT_ENTRY_OPERATION, DELETE_ENTRY_OPERATION } from './ledger-idempotency.js';
 import type { NormalizedEditEntry } from './edit-entry.dto.js';
+import { LEDGER_SCENES, LEDGER_SOURCES, type LedgerScene, type LedgerSource } from './create-entry.dto.js';
+
+// 回执可能因旧版本或人工修数写入非法枚举；损坏回执不能当成成功结果重放。
+export function validLedgerReceiptFields(scene: unknown, source: unknown): boolean {
+  return (scene === null || (typeof scene === 'string' && LEDGER_SCENES.includes(scene as LedgerScene)))
+    && typeof source === 'string' && LEDGER_SOURCES.includes(source as LedgerSource);
+}
 
 const id = (): string => randomBytes(16).toString('hex');
 
-function present(row: {
+export function present(row: {
   id: string; amountMinor: bigint; direction: 'income' | 'expense'; categoryId: string | null;
+  scene: string | null; source: string;
   occurredOn: Date; merchant: string | null; note: string | null; version: number; createdAt: Date; updatedAt: Date;
 }): LedgerEntryResult {
+  // 回执清理后的重建路径会绕过 replay()；这里统一拦截损坏的列值。
+  // 这是确定性数据错误，不能映射成「可重试」的临时不可用。
+  if (!validLedgerReceiptFields(row.scene, row.source)) {
+    throw new LedgerProblem('IDEMPOTENCY_RESULT_UNAVAILABLE');
+  }
   return {
     id: row.id,
     amount: formatMinorAmount(row.amountMinor),
     direction: row.direction,
     categoryId: row.categoryId,
+    scene: row.scene as LedgerEntryResult['scene'],
+    source: row.source as LedgerEntryResult['source'],
     occurredOn: row.occurredOn.toISOString().slice(0, 10),
     merchant: row.merchant,
     note: row.note,
@@ -43,13 +58,18 @@ function present(row: {
 function replay(value: Prisma.JsonValue | null): LedgerEntryResult | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const result = value as Record<string, unknown>;
-  // Backfill BEFORE validation: v1 receipts were written before merchant/version existed.
-  // Validation below would otherwise reject undefined merchant as neither null nor string.
+  // Backfill BEFORE validation: v1 receipts were written before merchant/version/scene/source existed.
+  // Validation below would otherwise reject undefined fields as neither null nor string.
   if (result['merchant'] === undefined) result['merchant'] = null;
   if (typeof result['version'] !== 'number') result['version'] = 1;
+  if (result['scene'] === undefined) result['scene'] = null;
+  if (result['source'] === undefined) result['source'] = 'manual';
+  if (!validLedgerReceiptFields(result['scene'], result['source'])) return null;
   if (typeof result['id'] !== 'string' || typeof result['amount'] !== 'string' ||
     (result['direction'] !== 'income' && result['direction'] !== 'expense') ||
     (result['categoryId'] !== null && typeof result['categoryId'] !== 'string') ||
+    (result['scene'] !== null && typeof result['scene'] !== 'string') ||
+    typeof result['source'] !== 'string' ||
     typeof result['occurredOn'] !== 'string' ||
     (result['merchant'] !== null && typeof result['merchant'] !== 'string') ||
     (result['note'] !== null && typeof result['note'] !== 'string') ||
@@ -114,7 +134,8 @@ class PrismaLedgerTransaction implements LedgerTransaction {
           const original = present(entry);
           const reconstructed = { amountMinor: entry.amountMinor, direction: entry.direction,
             categoryId: entry.categoryId, occurredOn: original.occurredOn,
-            merchant: entry.merchant, note: entry.note };
+            merchant: entry.merchant, note: entry.note,
+            scene: entry.scene as LedgerEntryResult['scene'] };
           // §7.2.8: check both v1 and v2 fingerprints — gate may have been toggled since creation
           const manualV1 = fingerprintCreateEntry(reconstructed) === row.fingerprint;
           const manualV2 = fingerprintCreateEntryV2(reconstructed, 'manual') === row.fingerprint;
@@ -227,6 +248,8 @@ class PrismaLedgerTransaction implements LedgerTransaction {
       amountMinor: record.amountMinor,
       direction: record.direction,
       categoryId: record.categoryId,
+      scene: record.scene,
+      source: 'manual',
       occurredOn: new Date(`${record.occurredOn}T00:00:00.000Z`),
       merchant: record.merchant,
       note: record.note,
@@ -239,6 +262,22 @@ class PrismaLedgerTransaction implements LedgerTransaction {
   async editEntry(params: { ownerId: string; entry: NormalizedEditEntry; now: Date }): Promise<LedgerEntryResult> {
     const { ownerId, entry, now } = params;
 
+    // 场景只对支出账目有效。按「本次提交后的最终方向」判定：DTO 只能拒绝显式
+    // direction=income 的场景写入，这里补上原账目为收入、以及把支出改成收入时
+    // 旧场景残留下来的两种情况。
+    let clearScene = false;
+    if (entry.direction !== undefined || entry.scene !== undefined) {
+      const current = await this.tx.ledgerEntry.findFirst({
+        where: { id: entry.entryId, userId: ownerId }, select: { direction: true },
+      });
+      if (!current) throw new LedgerProblem('NOT_FOUND');
+      const finalDirection = entry.direction ?? current.direction;
+      if (finalDirection === 'income' && entry.scene !== undefined && entry.scene !== null) {
+        throw new LedgerProblem('INVALID_SCENE');
+      }
+      clearScene = finalDirection === 'income';
+    }
+
     // Build only the fields that were submitted (undefined = keep current value)
     type PrismaUpdateData = Parameters<typeof this.tx.ledgerEntry.updateMany>[0]['data'];
     const data: PrismaUpdateData = { updatedAt: now, version: { increment: 1 } };
@@ -248,6 +287,9 @@ class PrismaLedgerTransaction implements LedgerTransaction {
     if (entry.occurredOn !== undefined) data.occurredOn = new Date(`${entry.occurredOn}T00:00:00.000Z`);
     if (entry.merchant !== undefined) data.merchant = entry.merchant;
     if (entry.note !== undefined) data.note = entry.note;
+    if (entry.scene !== undefined) data.scene = entry.scene;
+    if (clearScene) data.scene = null;
+    // source 由服务端在写入时决定，编辑与删除都不改写；导入来源身份保持不变。
 
     // OCC: match entry_id + user_id + version — zero rows means conflict or not-found
     const updated = await this.tx.ledgerEntry.updateMany({
@@ -275,6 +317,17 @@ class PrismaLedgerTransaction implements LedgerTransaction {
     if (locked.length === 0) throw new LedgerProblem('NOT_FOUND');
     if (locked[0]!.version !== entry.clientVersion) throw new LedgerProblem('LEDGER_VERSION_CONFLICT');
 
+    // Imported entries retain their source identity after deletion, but any complete batch
+    // receipt or unexpectedly retained staged rows must be removed in the same transaction.
+    const evidence = await this.tx.importSourceEvidence.findUnique({ where: { entryId: entry.entryId },
+      select: { userId: true, batchId: true } });
+    if (evidence && evidence.userId !== ownerId) throw new Error('导入来源归属不一致');
+    if (evidence) {
+      await this.tx.$queryRaw`SELECT id FROM import_batches WHERE id = ${evidence.batchId} AND user_id = ${ownerId} FOR UPDATE`;
+      await this.tx.importRow.deleteMany({ where: { batchId: evidence.batchId, userId: ownerId } });
+      await this.tx.importOperation.updateMany({ where: { batchId: evidence.batchId, userId: ownerId },
+        data: { receipt: Prisma.DbNull, receiptExpiresAt: null } });
+    }
     const tombstoneId = id();
 
     // Create tombstone — original_entry_id preserves stable identity for traceability (§2.13/§8.1.9)

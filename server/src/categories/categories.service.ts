@@ -6,12 +6,13 @@ import { type Category, type CategoryMutationOperation, type Prisma } from '../g
 import { ErrorCode } from '../common/errors/error-codes.js';
 import { type CategoryQueryDto, type CategoryUpdate, type CreateCategoryDto } from './category.dto.js';
 
-export type CategoryResult = Pick<Category, 'id' | 'name' | 'icon' | 'direction'> & {
+export type CategoryResult = Pick<Category, 'id' | 'name' | 'icon' | 'direction' | 'isPreset'> & {
   createdAt: string; updatedAt: string;
 };
 
 function present(category: Category): CategoryResult {
   return { id: category.id, name: category.name, icon: category.icon, direction: category.direction,
+    isPreset: category.isPreset,
     createdAt: category.createdAt.toISOString(), updatedAt: category.updatedAt.toISOString() };
 }
 
@@ -39,6 +40,17 @@ export class CategoriesService {
     }
   }
 
+  // 预置分类不可删除、改名或改图标；失败不产生幂等回执或任何写入。
+  private async assertMutable(tx: Prisma.TransactionClient, identity: Identity, id: string): Promise<void> {
+    const category = await tx.category.findFirst({
+      where: { id, userId: identity.userId }, select: { isPreset: true },
+    });
+    if (!category) throw new NotFoundException();
+    if (category.isPreset) {
+      throw new ConflictException({ code: ErrorCode.CATEGORY_PRESET, message: '预置分类不能删除或修改' });
+    }
+  }
+
   create(identity: Identity, input: CreateCategoryDto, key: string): Promise<CategoryResult> {
     const keyHash = digest(['category:create:key:v1', key]);
     const fingerprint = digest(['category:create:payload:v1', input.name, input.icon, input.direction]);
@@ -58,7 +70,7 @@ export class CategoriesService {
       const now = new Date();
       const category = await tx.category.create({ data: { id: randomBytes(16).toString('hex'),
         userId: identity.userId, name: input.name, icon: input.icon, direction: input.direction,
-        createdAt: now, updatedAt: now } });
+        isPreset: false, createdAt: now, updatedAt: now } });
       const result = present(category);
       await tx.categoryCreation.update({ where, data: { result } });
       return result;
@@ -76,12 +88,15 @@ export class CategoriesService {
   }
 
   update(identity: Identity, id: string, input: CategoryUpdate, key: string): Promise<CategoryResult> {
-    return this.mutate(identity, 'update', key, [id, input.name, input.icon], async (tx) =>
-      present(await tx.category.update({ where: { id, userId: identity.userId }, data: input })));
+    return this.mutate(identity, 'update', key, [id, input.name, input.icon], async (tx) => {
+      await this.assertMutable(tx, identity, id);
+      return present(await tx.category.update({ where: { id, userId: identity.userId }, data: input }));
+    });
   }
 
   delete(identity: Identity, id: string, key: string): Promise<{ id: string; deleted: true }> {
     return this.mutate(identity, 'delete', key, [id], async (tx) => {
+      await this.assertMutable(tx, identity, id);
       await tx.category.delete({ where: { id, userId: identity.userId } });
       return { id, deleted: true };
     });

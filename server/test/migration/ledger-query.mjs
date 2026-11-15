@@ -8,6 +8,7 @@ import request from 'supertest';
 import { migrate } from '../../scripts/db/command.mjs';
 import { statisticsChecks } from './statistics.mjs';
 import { categoryShareChecks } from './category-share.mjs';
+import { calendarChecks } from './calendar.mjs';
 
 const id = () => randomBytes(16).toString('hex');
 const key = () => randomBytes(24).toString('base64url');
@@ -99,13 +100,16 @@ export async function ledgerQueryChecks({ root, instance, check, record = () => 
       const food = await http(`?${range}&direction=expense&categoryId=${categories[0].id}`).expect(200);
       assert.deepEqual(food.body.data.totals, { income: '0.00', expense: '20.00', balance: '-20.00' });
       assert.equal(food.body.data.items.length, 2);
+      assert.equal(food.body.data.totalCount, 2);
       const uncategorized = await http(`?${range}&categoryId=uncategorized`).expect(200);
       assert.deepEqual(uncategorized.body.data.items, [entries[3]]);
+      assert.equal(uncategorized.body.data.totalCount, 1);
       assert.deepEqual(uncategorized.body.data.totals, { income: '0.00', expense: '5.00', balance: '-5.00' });
       for (const [suffix, token] of [[`?${range}&categoryId=${categories[2].id}`, tokens[0]], [`?${range}&categoryId=${id()}`, tokens[0]],
         [`?${range}&direction=income&categoryId=${categories[0].id}`, tokens[0]], ['', tokens[2]]]) {
         const empty = await http(suffix, token).expect(200);
-        assert.deepEqual(empty.body.data, { items: [], nextCursor: null, totals: { income: '0.00', expense: '0.00', balance: '0.00' } });
+        assert.deepEqual(empty.body.data, { items: [], nextCursor: null, totalCount: 0,
+          totals: { income: '0.00', expense: '0.00', balance: '0.00' } });
       }
       record('categoryFilter', food.body); record('uncategorized', uncategorized.body);
     });
@@ -207,6 +211,8 @@ export async function ledgerQueryChecks({ root, instance, check, record = () => 
     await statisticsChecks({ app, prisma, instance, database, tokens, users, entries, check,
       socketTimeoutMs: app.get(APP_CONFIG).db.socketTimeoutMs });
     await categoryShareChecks({ app, prisma, instance, database, users, password, check });
+    await calendarChecks({ app, prisma, instance, database, password, passwordHash: hash, precisionToken: tokens[3], check,
+      socketTimeoutMs: app.get(APP_CONFIG).db.socketTimeoutMs });
     await check('账单查询：真实会话撤销后无法查询原账单', async () => {
       await request(app.getHttpServer()).post('/auth/logout').set('Authorization', `Bearer ${tokens[0]}`).expect(200);
       await http(`?${range}`).expect(401); await http(`/${entries[0].id}`).expect(401);

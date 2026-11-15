@@ -3,8 +3,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { AuthProblem } from '../auth/auth-error.js';
 import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import { ledgerIdempotencyKey } from '../ledger/create-entry.dto.js';
+import { ImportConfirmService } from './import-confirm.service.js';
 import { ImportParseError } from './import-types.js';
-import { ImportPreviewService, type RowUpdate } from './import-preview.service.js';
+import { ImportPreviewService, type PreviewPage, type RowUpdate } from './import-preview.service.js';
 import { parseCorrections } from './import-review.js';
 
 const invalid = () => new BadRequestException({ code: 'INVALID_REQUEST', message: '导入请求无效' });
@@ -43,7 +44,7 @@ function requireSingleHeader(request: IncomingMessage, name: string): void {
 @Controller('imports')
 export class ImportPreviewController {
   private active = 0;
-  constructor(private readonly imports: ImportPreviewService) {}
+  constructor(private readonly imports: ImportPreviewService, private readonly confirms: ImportConfirmService) {}
 
   @Post()
   async upload(@Req() request: IncomingMessage & AuthenticatedRequest & { originalUrl: string },
@@ -84,9 +85,18 @@ export class ImportPreviewController {
   @Get(':id')
   get(@Req() request: AuthenticatedRequest & { headers: AuthenticatedRequest['headers'] & { 'content-length'?: string; 'transfer-encoding'?: string } }, @Param('id') id: string, @Query() query: Record<string, unknown>) {
     if (request.headers['transfer-encoding'] || (request.headers['content-length'] !== undefined && request.headers['content-length'] !== '0')) throw invalid();
-    if (Object.keys(query).some((k) => !['version', 'offset', 'limit'].includes(k))) throw invalid();
-    return this.imports.get(who(request), batchId(id), integer(query.version, 1, 2147483647),
-      integer(query.offset ?? '0', 0, 10000), integer(query.limit ?? '100', 1, 100));
+    if (Object.keys(query).some((k) => !['version', 'offset', 'limit', 'page', 'filter'].includes(k))) throw invalid();
+    const limit = integer(query.limit ?? '100', 1, 100);
+    let selection: PreviewPage;
+    if (query.page === undefined) {
+      if (query.filter !== undefined) throw invalid();
+      selection = { offset: integer(query.offset ?? '0', 0, 10000), limit };
+    } else {
+      const filter = query.filter ?? 'all';
+      if (query.offset !== undefined || (filter !== 'all' && filter !== 'review')) throw invalid();
+      selection = { number: integer(query.page, 1, Math.ceil(10000 / limit)), limit, filter };
+    }
+    return this.imports.get(who(request), batchId(id), integer(query.version, 1, 2147483647), selection);
   }
 
   @Patch(':id/rows/:ordinal')
@@ -97,6 +107,16 @@ export class ImportPreviewController {
     return this.imports.updateRow(who(request), batchId(id), integer(ordinal, 0, 9999), ledgerIdempotencyKey(key), parseRowUpdate(body));
   }
 
+  @Post(':id/confirm')
+  confirm(@Req() request: IncomingMessage & AuthenticatedRequest & { originalUrl: string }, @Param('id') id: string,
+    @Headers('idempotency-key') key: unknown, @Body() body: unknown) {
+    if (request.originalUrl.includes('?')) throw invalid();
+    requireSingleHeader(request, 'content-type'); requireSingleHeader(request, 'idempotency-key');
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1 || !('version' in body)) throw invalid();
+    const version = (body as { version: unknown }).version;
+    if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version >= 2147483647) throw invalid();
+    return this.confirms.confirm(who(request), batchId(id), version, ledgerIdempotencyKey(key));
+  }
   @Post(':id/cancel')
   cancel(@Req() request: IncomingMessage & AuthenticatedRequest & { originalUrl: string }, @Param('id') id: string, @Headers('idempotency-key') key: unknown, @Body() body: unknown) {
     if (request.originalUrl.includes('?')) throw invalid();

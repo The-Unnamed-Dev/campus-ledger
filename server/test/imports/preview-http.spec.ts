@@ -8,6 +8,7 @@ import { AppModule } from '../../src/app.module.js';
 import { SessionService } from '../../src/auth/session.service.js';
 import { configureApp } from '../../src/bootstrap.js';
 import { ImportParseError, type ImportFailureCode } from '../../src/imports/import-types.js';
+import { ImportConfirmService } from '../../src/imports/import-confirm.service.js';
 import { ImportPreviewService } from '../../src/imports/import-preview.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 
@@ -19,10 +20,12 @@ describe('导入 HTTP 边界', () => {
   let app: INestApplication;
   const imports = { upload: jest.fn<ImportPreviewService['upload']>(), get: jest.fn<ImportPreviewService['get']>(),
     cancel: jest.fn<ImportPreviewService['cancel']>(), updateRow: jest.fn<ImportPreviewService['updateRow']>() };
+  const confirms = { confirm: jest.fn<ImportConfirmService['confirm']>() };
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SessionService).useValue({ authenticate: async () => identity })
-      .overrideProvider(PrismaService).useValue({}).overrideProvider(ImportPreviewService).useValue(imports).compile();
+      .overrideProvider(PrismaService).useValue({}).overrideProvider(ImportPreviewService).useValue(imports)
+      .overrideProvider(ImportConfirmService).useValue(confirms).compile();
     app = module.createNestApplication(); app.useLogger(false); configureApp(app); await app.init();
   });
   afterAll(async () => app.close());
@@ -85,6 +88,40 @@ describe('导入 HTTP 边界', () => {
     await request(app.getHttpServer()).post(`/imports/${id}/cancel?userId=victim`).set('Authorization', `Bearer ${token}`)
       .set('Idempotency-Key', key).send({ version: 1 }).expect(400);
     expect(imports.get).not.toHaveBeenCalled(); expect(imports.cancel).not.toHaveBeenCalled();
+  });
+  describe('确认 HTTP 输入', () => {
+    const post = (body: string) => request(app.getHttpServer()).post(`/imports/${id}/confirm`)
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).set('Content-Type', 'application/json').send(body);
+    it('只传递服务端身份、批次、版本和操作键', async () => {
+      confirms.confirm.mockResolvedValueOnce({ id, version: 3, entries: [] });
+      await post('{"version":2}').expect(201);
+      expect(confirms.confirm).toHaveBeenCalledWith(identity, id, 2, key);
+    });
+    it.each(['{"version":2,"version":3}', '{"version":2,"ver\\u0073ion":3}',
+      '{"version":2,"rows":[]}', '{"version":"2"}', '[]', '{'])('拒绝伪造、重复或非法的请求体', async (body) => {
+      await post(body).expect(400);
+      expect(confirms.confirm).not.toHaveBeenCalled();
+    });
+    it('拒绝非 JSON、查询参数与缺少幂等键', async () => {
+      await request(app.getHttpServer()).post(`/imports/${id}/confirm`).set('Authorization', `Bearer ${token}`)
+        .set('Idempotency-Key', key).set('Content-Type', 'text/plain').send('{"version":2}').expect(400);
+      await request(app.getHttpServer()).post(`/imports/${id}/confirm?userId=other`).set('Authorization', `Bearer ${token}`)
+        .set('Idempotency-Key', key).send({ version: 2 }).expect(400);
+      await request(app.getHttpServer()).post(`/imports/${id}/confirm`).set('Authorization', `Bearer ${token}`).send({ version: 2 }).expect(400);
+      expect(confirms.confirm).not.toHaveBeenCalled();
+    });
+  });
+  it('按页码读取预览时使用可信身份，并保留原偏移参数', async () => {
+    const get = (query: string) => request(app.getHttpServer()).get(`/imports/${id}?version=1&${query}`)
+      .set('Authorization', `Bearer ${token}`);
+    await get('offset=20&limit=20').expect(200);
+    expect(imports.get).toHaveBeenLastCalledWith(identity, id, 1, { offset: 20, limit: 20 });
+    await get('page=2&limit=20&filter=review').expect(200);
+    expect(imports.get).toHaveBeenLastCalledWith(identity, id, 1, { number: 2, limit: 20, filter: 'review' });
+    for (const query of ['page=0', 'page=501&limit=20', 'page=1&offset=0', 'page=1&filter=review&filter=all', 'filter=review']) {
+      await get(query).expect(400);
+    }
+    expect(imports.get).toHaveBeenCalledTimes(2);
   });
   describe('逐行审阅 PATCH', () => {
     const patch = (body: unknown, path = `/imports/${id}/rows/3`) => request(app.getHttpServer()).patch(path)

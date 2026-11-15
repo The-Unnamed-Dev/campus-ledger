@@ -8,19 +8,28 @@ import {
   ForgotScreen,
   LoginScreen,
   RegisterScreen,
-  ResetScreen,
-} from '../screens/auth/AuthScreens';
+} from '../screens/auth/PrdAuthScreens';
+import { ResetScreen } from '../screens/auth/AuthScreens';
 import {
   AccountScreen,
   ChangePasswordScreen,
   ProfileScreen,
 } from '../screens/account/AccountScreens';
+import { HomeScreen } from '../screens/home/HomeScreen';
+import { ImportScreen } from '../screens/imports/ImportScreen';
+import { LedgerScreen } from '../screens/ledger/LedgerScreen';
+import { CalendarScreen } from '../screens/calendar/CalendarScreen';
+import type { CalendarSelection } from '../screens/calendar/calendar';
 import { colors } from '../theme/tokens';
 
 export type RootStackParamList = {
-  Login: undefined;
+  Login: { account?: string; notice?: string } | undefined;
   Register: undefined;
   Forgot: undefined;
+  Home: undefined;
+  ImportBills: undefined;
+  Ledger: { openAdd?: boolean } | undefined;
+  Calendar: { selection?: CalendarSelection } | undefined;
   Account: undefined;
   Profile: undefined;
   ChangePassword: { account: string };
@@ -110,16 +119,29 @@ export function RootNavigator() {
     <Stack.Navigator
       key={state.status === 'authenticated' ? state.userId : 'guest'}
       screenOptions={{
-        headerStyle: { backgroundColor: colors.backgroundDeep },
-        headerTintColor: colors.text,
-        headerTitle: '',
+        headerShown: false,
         contentStyle: { backgroundColor: colors.background },
         statusBarStyle: 'light',
-        headerBackButtonDisplayMode: 'minimal',
       }}
     >
       {state.status === 'authenticated' ? (
         <>
+          <Stack.Screen
+            name="Home"
+            component={HomeScreen}
+            options={{ title: '首页' }}
+          />
+          <Stack.Screen
+            name="ImportBills"
+            component={ImportScreen}
+            options={{ title: '导入账单' }}
+          />
+          <Stack.Screen
+            name="Ledger"
+            component={LedgerScreen}
+            options={{ title: '账单' }}
+          />
+          <Stack.Screen name="Calendar" component={CalendarScreen} options={{ title: '账单日历' }} />
           <Stack.Screen
             name="Account"
             component={AccountScreen}
@@ -133,7 +155,12 @@ export function RootNavigator() {
           <Stack.Screen
             name="ChangePassword"
             component={ChangePasswordScreen}
-            options={{ title: '修改密码' }}
+            options={{
+              title: '修改密码',
+              headerShown: true,
+              headerStyle: { backgroundColor: colors.backgroundDeep },
+              headerTintColor: colors.text,
+            }}
           />
         </>
       ) : (

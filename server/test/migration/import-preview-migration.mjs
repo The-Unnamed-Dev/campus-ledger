@@ -74,8 +74,26 @@ export async function importPreviewMigrationChecks({ root, base, instance, check
           const history = await instance.query(db, 'SELECT * FROM _prisma_migrations ORDER BY id');
           assert.equal((await run()).code, 0);
           assert.deepEqual(await instance.query(db, 'SELECT * FROM _prisma_migrations ORDER BY id'), history);
-          assert.equal(await snapshotLedgerHistory(instance, db), previous);
-          assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_entries'), ledger);
+          // The later nickname migration adds a nullable column; preserve and compare every prior value.
+          const upgraded = JSON.parse(await snapshotLedgerHistory(instance, db));
+          for (const profile of upgraded.user_profiles) {
+            assert.equal(profile.nickname, null);
+            delete profile.nickname;
+          }
+          // 后续迁移新增列：核对默认值后投影，比较升级前的全部业务值。
+          for (const category of upgraded.categories) {
+            assert.equal(Number(category.is_preset), 0);
+            delete category.is_preset;
+          }
+          assert.deepEqual(upgraded, JSON.parse(previous));
+          const upgradedLedger = await instance.query(db, 'SELECT * FROM ledger_entries');
+          for (const entry of upgradedLedger) {
+            assert.equal(entry.scene, null);
+            assert.equal(entry.source, 'manual');
+            delete entry.scene;
+            delete entry.source;
+          }
+          assert.deepEqual(upgradedLedger, ledger);
           const shadow = await instance.createDatabase();
           const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) }, timeout: 60000 });
           assert.equal(diff.code, 0, diff.output);

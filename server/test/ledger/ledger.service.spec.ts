@@ -17,6 +17,7 @@ import type { NormalizedEditEntry } from '../../src/ledger/edit-entry.dto.js';
 const now = new Date('2026-11-03T12:00:00.000Z');
 const result: LedgerEntryResult = {
   id: 'entry-1', amount: '12.30', direction: 'expense', categoryId: 'a'.repeat(32),
+  scene: null, source: 'manual',
   occurredOn: '2026-11-03', merchant: null, note: '午餐', version: 1,
   createdAt: now.toISOString(), updatedAt: now.toISOString(),
 };
@@ -202,11 +203,20 @@ describe('记账写事务编排', () => {
     expect(setup.store.committed).toBe(false);
     expect(setup.store.rolledBack).toBe(true);
   });
+  it('门禁关闭时携带 scene 的创建请求返回 503，不打开事务也不占用幂等键', async () => {
+    const setup = service();
+    const withScene = plainToInstance(CreateEntryDto, { ...body, scene: 'takeout' });
+    await expect(setup.service.create(identity, 'k'.repeat(32), withScene))
+      .rejects.toMatchObject({ code: 'LEDGER_TEMPORARILY_UNAVAILABLE' });
+    expect(setup.store.tx.calls).toEqual([]);
+    expect(setup.store.committed).toBe(false);
+  });
 });
 
 const editPayload: NormalizedEditEntry = {
   entryId: 'entry-1', clientVersion: 1, amount: 1230n, direction: 'expense',
   categoryId: undefined, occurredOn: undefined, merchant: undefined, note: undefined,
+  scene: undefined,
 };
 
 describe('编辑记录服务编排', () => {

@@ -1,0 +1,90 @@
+import React from 'react';
+import { fireEvent, render } from '@testing-library/react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { AddEntrySheet, DeleteConfirmSheet } from '../src/screens/ledger/LedgerSheets';
+import type { Category } from '../src/screens/ledger/ledgerApi';
+
+const categories: Category[] = [
+  {
+    id: 'c'.repeat(32), name: '餐饮', icon: 'food', direction: 'expense', isPreset: true,
+    createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z',
+  },
+  {
+    id: 'd'.repeat(32), name: '生活费', icon: 'salary', direction: 'income', isPreset: true,
+    createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z',
+  },
+];
+
+function wrap(ui: React.ReactElement) {
+  return render(<SafeAreaProvider>{ui}</SafeAreaProvider>);
+}
+
+describe('记一笔面板', () => {
+  it('数字键盘输入金额，完成时提交规范两位小数且不传来源', async () => {
+    const onSave = jest.fn();
+    const screen = await wrap(
+      <AddEntrySheet
+        visible
+        categories={categories}
+        onClose={jest.fn()}
+        onSave={onSave}
+      />,
+    );
+    await screen.findByText('本月账本');
+    await screen.findByText('¥0.00');
+    for (const key of ['1', '8', '.', '0', '0']) {
+      await fireEvent.press(await screen.findByLabelText(key));
+    }
+    await fireEvent.press(await screen.findByLabelText('餐饮'));
+    await fireEvent.press(await screen.findByLabelText('保存'));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      amount: '18.00',
+      direction: 'expense',
+      categoryId: categories[0].id,
+    }));
+    expect(onSave.mock.calls[0][0]).not.toHaveProperty('source');
+  });
+
+  it('金额为空或为零时不提交并提示', async () => {
+    const onSave = jest.fn();
+    const screen = await wrap(
+      <AddEntrySheet visible categories={categories} onClose={jest.fn()} onSave={onSave} />,
+    );
+    await fireEvent.press(await screen.findByLabelText('保存'));
+    expect(onSave).not.toHaveBeenCalled();
+    await screen.findByText('请输入金额');
+  });
+
+  it('切换到收入后只显示收入分类', async () => {
+    const screen = await wrap(
+      <AddEntrySheet visible categories={categories} onClose={jest.fn()} onSave={jest.fn()} />,
+    );
+    await screen.findByLabelText('餐饮');
+    await fireEvent.press(await screen.findByLabelText('收入'));
+    await screen.findByLabelText('生活费');
+    expect(screen.queryByLabelText('餐饮')).toBeNull();
+  });
+});
+
+describe('删除确认', () => {
+  const entry = {
+    amount: '18.00', merchant: '三食堂', note: null,
+    occurredOn: '2026-11-13', direction: 'expense' as const,
+  };
+
+  it('显示金额、对象与日期，只有确认删除才回调', async () => {
+    const onCancel = jest.fn();
+    const onConfirm = jest.fn();
+    const screen = await wrap(
+      <DeleteConfirmSheet visible entry={entry} onCancel={onCancel} onConfirm={onConfirm} />,
+    );
+    await screen.findByText('删除这笔账目？');
+    expect(screen.getByText('−¥18.00')).toBeTruthy();
+    expect(screen.getByText(/三食堂 · 2026年11月13日 周五/)).toBeTruthy();
+    await fireEvent.press(await screen.findByLabelText('保留账目'));
+    expect(onCancel).toHaveBeenCalled();
+    expect(onConfirm).not.toHaveBeenCalled();
+    await fireEvent.press(await screen.findByLabelText('确认删除'));
+    expect(onConfirm).toHaveBeenCalled();
+  });
+});

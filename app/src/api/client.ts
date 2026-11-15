@@ -46,6 +46,7 @@ export interface RequestOptions {
   headers?: Record<string, string>;
   signal?: AbortSignal;
   rawBody?: Blob;
+  timeoutMs?: number;
 }
 
 // 写方法的请求体直传第二参，其余选项走 options。
@@ -141,7 +142,7 @@ export class ApiClient {
     };
     const timer = setTimeout(
       () => cancel(new ApiError('TIMEOUT', '请求超时')),
-      this.timeoutMs,
+      options.timeoutMs ?? this.timeoutMs,
     );
     const onCallerAbort = () =>
       cancel(new ApiError('ABORTED', '请求已被调用方取消'));

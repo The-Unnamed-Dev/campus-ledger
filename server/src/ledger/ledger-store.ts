@@ -1,4 +1,4 @@
-import type { LedgerDirection, NormalizedCreateEntry } from './create-entry.dto.js';
+import type { LedgerDirection, LedgerScene, LedgerSource, NormalizedCreateEntry } from './create-entry.dto.js';
 import type { NormalizedEditEntry } from './edit-entry.dto.js';
 import type { Identity } from '../auth/session.service.js';
 
@@ -7,6 +7,8 @@ export interface LedgerEntryResult {
   readonly amount: string;
   readonly direction: LedgerDirection;
   readonly categoryId: string | null;
+  readonly scene: LedgerScene | null;
+  readonly source: LedgerSource;
   readonly occurredOn: string;
   readonly merchant: string | null;
   readonly note: string | null;

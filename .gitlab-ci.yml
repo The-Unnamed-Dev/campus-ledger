@@ -127,7 +127,8 @@ app:verify:
 .db:mysql:
   stage: verify
   image: $NODE_IMAGE
-  timeout: 30 minutes
+  # 全量 DB 组要跑 5 个业务组 + 生命周期清理；本地实测 30 分钟不够。
+  timeout: 90 minutes
   # 迁移集成测试要一台真实 MySQL 8.4.11。由 GitLab services 提供，
   # Runner 负责把它接入与 job 相同的网络，用别名 mysql 访问。
   # 版本必须与 server/scripts/db/mysql-image.json 一致：instance.mjs 会校验
@@ -193,7 +194,9 @@ db:migration-verify:
     # 全量包含基础迁移和清理检查。同一流水线只启动一个 DB job。
     - if: &db_full_request '$CI_COMMIT_BRANCH && $DB_PREFLIGHT_FULL == "1" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "schedule")'
       when: never
+    # main 交给 db:migration-full，避免同一流水线启动两个 DB job、同一份代码跑两遍。
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       changes:
         # GitLab changes 只支持正向 glob。末尾的备选项匹配不以 .md 结尾的文件，
@@ -219,8 +222,26 @@ db:migration-verify:
 
 db:migration-full:
   extends: .db:mysql
+  # main 上所有非文档更新都跑全量；纯文档（docs/、*.md）不触发，避免空耗 90 分钟。
   rules:
     - if: *db_full_request
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      changes:
+        - '{app,server,ci,scripts,deploy}/**/{*[^dD],*[^mM][dD],*[^.][mM][dD],[dD],[mM][dD]}'
+        - .gitlab-ci.yml
+        - .gitlab/**/*.yml
+        - .gitlab/**/*.yaml
+        - .gitattributes
+        - .gitignore
+        - .editorconfig
+        - .npmrc
+        - .nvmrc
+        - .node-version
+        - package*.json
+        - npm-shrinkwrap.json
+        - pnpm-lock.yaml
+        - pnpm-workspace.yaml
+        - yarn.lock
   script:
     - echo "[metric] db_preflight_start=$(date +%s)"
     - npm run preflight:db

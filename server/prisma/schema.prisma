@@ -245,6 +245,7 @@ model Category {
   name      String          @db.VarChar(32)
   icon      CategoryIcon
   direction LedgerDirection
+  isPreset  Boolean         @default(false) @map("is_preset")
   createdAt DateTime        @default(now()) @map("created_at") @db.DateTime(3)
   updatedAt DateTime        @updatedAt @map("updated_at") @db.DateTime(3)
   user      User            @relation(fields: [userId], references: [id], onDelete: Restrict)
@@ -273,6 +274,8 @@ model LedgerEntry {
   amountMinor  BigInt          @map("amount_minor") @db.BigInt
   direction    LedgerDirection
   categoryId   String?         @map("category_id") @db.Char(32)
+  scene        String?         @db.VarChar(16)
+  source       String          @default("manual") @db.VarChar(16)
   occurredOn   DateTime        @map("occurred_on") @db.Date
   merchant     String?         @db.VarChar(400)
   note         String?         @db.VarChar(2000)
@@ -466,10 +469,14 @@ model ImportOperation {
   fingerprint String @db.Char(64)
   batchId     String @map("batch_id") @db.Char(32)
   resultVersion Int @map("result_version")
+  receipt Json?
+  requestFingerprint String? @map("request_fingerprint") @db.Char(64)
+  receiptExpiresAt DateTime? @map("receipt_expires_at") @db.DateTime(3)
   batch       ImportBatch @relation(fields: [batchId, userId], references: [id, userId], onDelete: Restrict, onUpdate: Restrict)
 
   @@id([userId, operation, keyHash])
   @@index([batchId, userId])
+  @@index([receiptExpiresAt], map: "import_operations_receipt_expiry_idx")
   @@map("import_operations")
 }
 

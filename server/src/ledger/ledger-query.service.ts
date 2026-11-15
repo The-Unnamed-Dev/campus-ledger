@@ -4,31 +4,40 @@ import { SessionService, type Identity } from '../auth/session.service.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { LedgerEntryResult } from './ledger-store.js';
+import type { LedgerScene, LedgerSource } from './create-entry.dto.js';
 import { presentCategoryShare, type CategoryShareQuery, type CategoryShareRow } from './category-share.js';
 import { presentStatistics, type StatisticsPeriod, type StatisticsRow } from './ledger-statistics.js';
 import { formatLedgerTotals, ledgerSumColumns, type LedgerMinorSums } from './ledger-totals.js';
 import { formatMinorAmount } from './money.js';
 import { decodeLedgerCursor, encodeLedgerCursor } from './query-cursor.js';
 import type { LedgerQuery } from './query-entry.dto.js';
+import { presentCalendar, type CalendarQuery, type CalendarRow } from './ledger-calendar.js';
+import { validLedgerReceiptFields } from './prisma-ledger.store.js';
 
 interface QueryRow {
   id: string; amountMinor: string; direction: 'income' | 'expense'; categoryId: string | null;
+  scene: string | null; source: string;
   occurredOn: string; merchant: string | null; note: string | null; version: number; createdAt: string; updatedAt: string;
 }
 export interface LedgerPage {
   items: LedgerEntryResult[];
   nextCursor: string | null;
+  totalCount: number;
   totals: { income: string; expense: string; balance: string };
 }
 
 const columns = Prisma.sql`id, CAST(amount_minor AS CHAR) AS amountMinor, direction, category_id AS categoryId,
+  scene, source,
   CAST(occurred_on AS CHAR) AS occurredOn, merchant, note, version,
   DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS createdAt,
   DATE_FORMAT(updated_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS updatedAt`;
 
 function present(row: QueryRow): LedgerEntryResult {
+  // 查询侧同样拒绝损坏的列值，由 read() 统一转 503，不能把非法枚举当成功响应返回。
+  if (!validLedgerReceiptFields(row.scene, row.source)) throw new Error('账目列值异常');
   return { id: row.id, amount: formatMinorAmount(BigInt(row.amountMinor)), direction: row.direction,
-    categoryId: row.categoryId, occurredOn: row.occurredOn, merchant: row.merchant ?? null,
+    categoryId: row.categoryId, scene: row.scene as LedgerScene | null, source: row.source as LedgerSource,
+    occurredOn: row.occurredOn, merchant: row.merchant ?? null,
     note: row.note, version: row.version,
     createdAt: new Date(row.createdAt).toISOString(), updatedAt: new Date(row.updatedAt).toISOString() };
 }
@@ -93,6 +102,23 @@ export class LedgerQueryService {
     });
   }
 
+  calendar(identity: Identity, query: CalendarQuery) {
+    const clauses = [Prisma.sql`user_id = ${identity.userId}`, Prisma.sql`occurred_on >= ${query.bounds.start}`];
+    clauses.push(query.bounds.endExclusive !== undefined
+      ? Prisma.sql`occurred_on < ${query.bounds.endExclusive}` : Prisma.sql`occurred_on <= ${query.bounds.endInclusive}`);
+    if (query.from !== undefined) clauses.push(Prisma.sql`occurred_on >= ${query.from}`);
+    if (query.to !== undefined) clauses.push(Prisma.sql`occurred_on < ${query.to}`);
+    if (query.direction !== undefined) clauses.push(Prisma.sql`direction = ${query.direction}`);
+    return this.read(identity, async (tx) => {
+      // Even a disjoint range uses the authorized database path: an outage must not look like a successful empty month.
+      const rows = await tx.$queryRaw<CalendarRow[]>(Prisma.sql`
+        SELECT /*+ MAX_EXECUTION_TIME(4000) */ CAST(occurred_on AS CHAR) AS date, ${ledgerSumColumns}
+        FROM ledger_entries WHERE ${Prisma.join(clauses, ' AND ')}
+        GROUP BY occurred_on`);
+      return presentCalendar(query, rows);
+    }, 'read');
+  }
+
   categoryShare(identity: Identity, query: CategoryShareQuery) {
     return this.read(identity, async (tx) => {
       // Group by category id, never by name. The join repeats user and direction so a
@@ -120,19 +146,24 @@ export class LedgerQueryService {
     const after = position === undefined ? Prisma.empty : Prisma.sql` AND
       (occurred_on < ${position.occurredOn} OR (occurred_on = ${position.occurredOn} AND id < ${position.id}))`;
     return this.read(identity, async (tx) => {
-      const rows = await tx.$queryRaw<QueryRow[]>(Prisma.sql`SELECT /*+ MAX_EXECUTION_TIME(4000) */ ${columns}
+      // 三条查询共享 5000ms 事务预算，各自语句上限 1500ms（3 × 1500 < 5000）。
+      const rows = await tx.$queryRaw<QueryRow[]>(Prisma.sql`SELECT /*+ MAX_EXECUTION_TIME(1500) */ ${columns}
         FROM ledger_entries WHERE ${where}${after} ORDER BY occurred_on DESC, id DESC LIMIT ${query.limit + 1}`);
-      // Intentionally omit the cursor predicate: totals cover the entire filtered set.
+      // Intentionally omit the cursor predicate: totals and totalCount cover the entire filtered set.
       const sums = await tx.$queryRaw<LedgerMinorSums[]>(Prisma.sql`
-        SELECT /*+ MAX_EXECUTION_TIME(4000) */ ${ledgerSumColumns}
+        SELECT /*+ MAX_EXECUTION_TIME(1500) */ ${ledgerSumColumns}
         FROM ledger_entries WHERE ${where}`);
-      if (!sums[0]) throw new Error('Missing aggregate result');
+      const counts = await tx.$queryRaw<Array<{ total: bigint }>>(Prisma.sql`
+        SELECT /*+ MAX_EXECUTION_TIME(1500) */ COUNT(*) AS total
+        FROM ledger_entries WHERE ${where}`);
+      if (!sums[0]) throw new Error('Missing ledger aggregate result');
+      if (!counts[0]) throw new Error('Missing ledger count result');
       const income = BigInt(sums[0].incomeMinor), expense = BigInt(sums[0].expenseMinor);
       const items = rows.slice(0, query.limit).map(present);
       const last = items.at(-1);
       const nextCursor = rows.length > query.limit && last !== undefined
         ? encodeLedgerCursor(this.config, identity.userId, query, last) : null;
-      return { items, nextCursor, totals: formatLedgerTotals(income, expense) };
+      return { items, nextCursor, totalCount: Number(counts[0].total), totals: formatLedgerTotals(income, expense) };
     });
   }
 }

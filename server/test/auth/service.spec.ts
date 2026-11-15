@@ -31,7 +31,8 @@ function fixture(changes: Partial<AuthChallenge> = {}) {
       findUniqueOrThrow: jest.fn(async () => challenge), update: jest.fn(async (_args: unknown) => challenge),
       updateMany: jest.fn(async (_args: unknown) => ({ count: 1 })) },
     authRequest: { update: jest.fn(async () => row) },
-    user: { create: jest.fn(async (_args: unknown) => ({ id: 'e'.repeat(32) })) } };
+    user: { create: jest.fn(async (_args: unknown) => ({ id: 'e'.repeat(32) })) },
+    category: { createMany: jest.fn(async (_args: unknown) => ({ count: 10 })) } };
   const tx = db as unknown as AuthTransaction;
   const store = { transaction: async <T>(work: (value: AuthTransaction) => Promise<T>): Promise<T> => work(tx) } as AuthStore;
   const requests = { claim: jest.fn<AuthRequests['claim']>().mockResolvedValue({ owned }),
@@ -50,6 +51,7 @@ describe('注册授权、派生与提交边界', () => {
     const f = fixture();
     expect(await f.service.register(input, 'k'.repeat(32))).toEqual({ registered: true });
     expect(f.db.user.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ account: input.account, passwordHash: 'hash-record-fixture' }) }));
+    expect(f.db.category.createMany).toHaveBeenCalledTimes(1);
     expect(f.db.authChallenge.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ state: 'consumed' }) }));
     expect(f.requests.finish).toHaveBeenCalledWith(f.tx, f.owned, { status: 201, data: { registered: true } }, 'e'.repeat(32));
   });

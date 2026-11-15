@@ -52,7 +52,7 @@ export async function directRegistrationChecks({ root, instance, check }) {
   }
   async function reset(options) {
     await app?.close(); app = undefined; now = Date.now(); logs.length = 0;
-    for (const table of ['auth_sessions', 'auth_requests', 'auth_challenges', 'user_contacts', 'users',
+    for (const table of ['auth_sessions', 'auth_requests', 'auth_challenges', 'user_contacts', 'categories', 'users',
       'auth_rate_events', 'auth_rate_buckets', 'auth_key_versions']) {
       await instance.query(database, `DELETE FROM ${table}`);
     }
@@ -77,6 +77,7 @@ export async function directRegistrationChecks({ root, instance, check }) {
       const user = await prisma.user.findFirstOrThrow({ include: { contacts: true } });
       assert.equal(user.account, 'student_7');
       assert.equal(user.role, 'user'); assert.equal(user.enabled, true);
+      assert.equal(await prisma.category.count({ where: { userId: user.id, isPreset: true } }), 10);
       assert.match(user.id, /^[a-f0-9]{32}$/);
       assert.ok(user.passwordHash.startsWith('scrypt$1$131072$8$1$'));
       assert.equal(user.contacts.length, 0);

@@ -17,6 +17,7 @@ describe('本人分类 HTTP 契约', () => {
   const token = randomBytes(32).toString('base64url');
   const sessions = { authenticate: jest.fn<SessionService['authenticate']>().mockResolvedValue(identity) };
   const item = { id: 'a'.repeat(32), name: '餐饮', icon: 'food' as const, direction: 'expense' as const,
+    isPreset: false,
     createdAt: '2026-11-03T00:00:00.000Z', updatedAt: '2026-11-03T00:00:00.000Z' };
   const categories = {
     create: jest.fn<CategoriesService['create']>().mockResolvedValue(item),
@@ -122,6 +123,18 @@ describe('本人分类 HTTP 契约', () => {
     const deleted = await mutation('delete');
     expect(deleted.status).toBe(200); expect(deleted.body).toEqual({ data: { id: item.id, deleted: true } });
     expect(categories.delete).toHaveBeenCalledWith(identity, item.id, 'k'.repeat(32));
+  });
+
+  it('预置分类编辑和删除均保留约定的冲突错误码', async () => {
+    const payload = { code: 'CATEGORY_PRESET', message: '预置分类不能删除或修改' };
+    categories.update.mockRejectedValueOnce(new ConflictException(payload));
+    const edited = await mutation('patch').send({ name: '改名' });
+    expect(edited.status).toBe(409);
+    expect(edited.body.error).toEqual(payload);
+    categories.delete.mockRejectedValueOnce(new ConflictException(payload));
+    const deleted = await mutation('delete');
+    expect(deleted.status).toBe(409);
+    expect(deleted.body.error).toEqual(payload);
   });
 
   it.each([

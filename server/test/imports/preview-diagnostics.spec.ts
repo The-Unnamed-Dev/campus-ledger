@@ -15,7 +15,7 @@ describe('导入事务诊断', () => {
     const prisma = { $transaction: async () => { throw failure; } };
     const service = new ImportPreviewService(prisma as unknown as PrismaService, {} as SessionService);
     try {
-      await expect(service.get(identity, 'a'.repeat(32), 1, 0, 10)).rejects.toBeInstanceOf(ServiceUnavailableException);
+      await expect(service.get(identity, 'a'.repeat(32), 1, { offset: 0, limit: 10 })).rejects.toBeInstanceOf(ServiceUnavailableException);
       expect(log).toHaveBeenCalledWith(`IMPORT_TRANSACTION_FAILED operation=preview_read stage=begin category=${category}`);
       expect(JSON.stringify(log.mock.calls)).not.toMatch(/fixture-password|private-row|private-host|SQL/);
     } finally { log.mockRestore(); }
@@ -38,7 +38,7 @@ describe('导入事务诊断', () => {
     const service = new ImportPreviewService(prisma as unknown as PrismaService, sessions as unknown as SessionService);
     try {
       let caught: unknown;
-      try { await service.get(identity, 'a'.repeat(32), 1, 0, 10); } catch (error) { caught = error; }
+      try { await service.get(identity, 'a'.repeat(32), 1, { offset: 0, limit: 10 }); } catch (error) { caught = error; }
       expect(caught).toBeInstanceOf(ServiceUnavailableException);
       expect(JSON.stringify(caught)).not.toContain(secret);
       expect(log).toHaveBeenCalledWith(`IMPORT_TRANSACTION_FAILED operation=preview_read stage=${stage} category=unexpected`);

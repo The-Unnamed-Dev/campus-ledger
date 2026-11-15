@@ -18,14 +18,16 @@ export async function importReviewChecks({ root, instance, check }) {
   const { PasswordHasher } = await code('auth/password-hasher.js');
   const { LEDGER_CAPABILITY } = await code('ledger/ledger-capability.js');
   const { ImportCleanupService } = await code('imports/import-cleanup.service.js');
+  const { ImportConfirmService } = await code('imports/import-confirm.service.js');
   const { sourceKeyOf } = await code('imports/import-review.js');
   const { zip, workbook, ROW } = await import('../imports/xlsx-fixture.ts');
   const database = await instance.createDatabase();
   const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(database) };
   delete env.MIGRATION_DATABASE_URL; delete env.SHADOW_DATABASE_URL;
   const deployed = await migrate({ root, env }); assert.equal(deployed.code, 0, deployed.output);
-  const names = ['NODE_ENV', 'PORT', 'DATABASE_URL', 'DB_AUTH_RSA_PUBLIC_KEY'];
+  const names = ['NODE_ENV', 'PORT', 'DATABASE_URL', 'DB_AUTH_RSA_PUBLIC_KEY', 'IMPORT_CONFIRM_ENABLED'];
   const previous = new Map(names.map((name) => [name, process.env[name]]));
+  delete process.env.IMPORT_CONFIRM_ENABLED;
   process.env.NODE_ENV = 'test'; process.env.PORT = '3003';
   process.env.DATABASE_URL = await instance.runtimeUrl(database);
   process.env.DB_AUTH_RSA_PUBLIC_KEY = (await instance.query(database, "SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'"))[0].Value;
@@ -72,6 +74,76 @@ export async function importReviewChecks({ root, instance, check }) {
       .patch(`/imports/${batch}/rows/${ordinal}`).set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send(body);
     const at = (rows, ordinal) => rows.find((item) => item.ordinal === ordinal);
     const counts = async () => ({ entries: await prisma.ledgerEntry.count(), evidences: await prisma.importSourceEvidence.count() });
+
+    await check('导入删除兼容：清除批次回执和遗留暂存并保留来源证据', async () => {
+      const batchId = ledgerId(), entryId = ledgerId(), evidenceId = ledgerId(), now = new Date();
+      await prisma.importBatch.create({ data: { id: batchId, userId: users[0].id, state: 'confirmed', version: 2,
+        createdAt: now, expiresAt: new Date(now.getTime() + 86400000) } });
+      await prisma.ledgerEntry.create({ data: { id: entryId, userId: users[0].id, amountMinor: 123n,
+        direction: 'expense', occurredOn: new Date('2026-01-01T00:00:00Z'), createdAt: now, updatedAt: now } });
+      await prisma.importSourceEvidence.create({ data: { id: evidenceId, userId: users[0].id, sourceType: 'wechat',
+        sourceKey: sourceKeyOf('synthetic-delete-fixture'), occurrence: 0, entryId, batchId, override: false, createdAt: now } });
+      await prisma.importRow.create({ data: { batchId, userId: users[0].id, ordinal: 0, data: { private: 'fixture' } } });
+      await prisma.importOperation.create({ data: { userId: users[0].id, operation: 'confirm', keyHash: 'e'.repeat(64),
+        fingerprint: 'f'.repeat(64), batchId, resultVersion: 2, receipt: { private: 'fixture' },
+        receiptExpiresAt: new Date(now.getTime() + 86400000) } });
+      const deleteKey = ledgerKey();
+      await instance.query(database, "CREATE TRIGGER fail_import_row_delete BEFORE DELETE ON import_rows FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fixture failure'");
+      try {
+        await request(app.getHttpServer()).delete(`/ledger/entries/${entryId}`).set('Authorization', `Bearer ${tokens[0]}`)
+          .set('Idempotency-Key', deleteKey).set('X-Ledger-Version', '1').expect(503);
+        assert.ok(await prisma.ledgerEntry.findUnique({ where: { id: entryId } }));
+        assert.equal(await prisma.importRow.count({ where: { batchId } }), 1);
+        assert.ok((await prisma.importOperation.findFirstOrThrow({ where: { batchId, operation: 'confirm' } })).receipt);
+      } finally { await instance.query(database, 'DROP TRIGGER fail_import_row_delete'); }
+      await instance.query(database, "CREATE TRIGGER fail_import_receipt_update BEFORE UPDATE ON import_operations FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fixture failure'");
+      try {
+        await request(app.getHttpServer()).delete(`/ledger/entries/${entryId}`).set('Authorization', `Bearer ${tokens[0]}`)
+          .set('Idempotency-Key', deleteKey).set('X-Ledger-Version', '1').expect(503);
+        assert.ok(await prisma.ledgerEntry.findUnique({ where: { id: entryId } }));
+        assert.equal(await prisma.importRow.count({ where: { batchId } }), 1);
+        assert.ok((await prisma.importOperation.findFirstOrThrow({ where: { batchId, operation: 'confirm' } })).receipt);
+      } finally { await instance.query(database, 'DROP TRIGGER fail_import_receipt_update'); }
+      await request(app.getHttpServer()).delete(`/ledger/entries/${entryId}`).set('Authorization', `Bearer ${tokens[0]}`)
+        .set('Idempotency-Key', deleteKey).set('X-Ledger-Version', '1').expect(200);
+      assert.equal(await prisma.ledgerEntry.findUnique({ where: { id: entryId } }), null);
+      assert.ok(await prisma.importSourceEvidence.findUnique({ where: { id: evidenceId } }));
+      assert.equal(await prisma.importRow.count({ where: { batchId } }), 0);
+      const operation = await prisma.importOperation.findFirstOrThrow({ where: { batchId, operation: 'confirm' } });
+      assert.equal(operation.receipt, null); assert.equal(operation.receiptExpiresAt, null);
+      await prisma.importOperation.deleteMany({ where: { batchId } });
+      await prisma.importSourceEvidence.delete({ where: { id: evidenceId } });
+      await prisma.importBatch.delete({ where: { id: batchId } });
+    });
+
+    await check('导入预览：全批次待核对分页覆盖首屏以外的异常，重叠只计一次', async () => {
+      const normal = Array.from({ length: 21 }, (_, index) => row(index + 100));
+      const records = [...normal, row(100, { 1: '零钱提现', 4: '/' }), row(130, { 7: '支付失败' })];
+      const { id } = (await upload(file(records)).expect(201)).body.data;
+      const get = (query, token = tokens[0], version = 1) => request(app.getHttpServer())
+        .get(`/imports/${id}?version=${version}&${query}`).set('Authorization', `Bearer ${token}`);
+      const first = (await get('page=1&limit=20').expect(200)).body.data;
+      assert.deepEqual(first.pagination, { page: 1, limit: 20, totalRows: 23, reviewRows: 2 });
+      assert.deepEqual(first.rows.map(({ ordinal }) => ordinal), Array.from({ length: 20 }, (_, index) => index));
+      const second = (await get('page=2&limit=20').expect(200)).body.data;
+      assert.deepEqual(second.rows.map(({ ordinal }) => ordinal), [20, 21, 22]);
+      assert.equal(second.rows[1].kind, 'needs_confirmation');
+      assert.equal(second.rows[1].review.duplicate.reason, 'in_file');
+      const filtered = (await get('page=1&limit=20&filter=review').expect(200)).body.data;
+      assert.deepEqual(filtered.pagination, { page: 1, limit: 20, totalRows: 2, reviewRows: 2 });
+      assert.deepEqual(filtered.rows.map(({ ordinal }) => ordinal), [21, 22]);
+      const legacy = (await get('offset=20&limit=1').expect(200)).body.data;
+      assert.equal(legacy.pagination, undefined);
+      assert.equal(legacy.nextOffset, 21);
+      const empty = (await upload(file(normal)).expect(201)).body.data.id;
+      const emptyPage = (await request(app.getHttpServer()).get(`/imports/${empty}?version=1&page=1&limit=20&filter=review`)
+        .set('Authorization', `Bearer ${tokens[0]}`).expect(200)).body.data;
+      assert.deepEqual(emptyPage.pagination, { page: 1, limit: 20, totalRows: 0, reviewRows: 0 });
+      assert.deepEqual(emptyPage.rows, []);
+      await get('page=1&limit=20&filter=review', tokens[1]).expect(404);
+      await get('page=1&limit=20&filter=review', tokens[0], 2).expect(409);
+      assert.deepEqual(await counts(), { entries: 0, evidences: 0 });
+    });
 
     let batch;
     await check('导入审阅：上传判重区分正常、异常、中性、退款与文件内重复，默认决策不写账', async () => {
@@ -303,8 +375,293 @@ export async function importReviewChecks({ root, instance, check }) {
         [legacy, users[0].id, 100, JSON.stringify({ kind: 'ready' })]);
       assert.equal((await prisma.importRow.findUnique({ where: { batchId_ordinal: { batchId: legacy, ordinal: 100 } } })).duplicateOverride, false);
     });
+    const confirm = (batchId, version, key = ledgerKey(), token = tokens[0], target = app) => request(target.getHttpServer())
+      .post(`/imports/${batchId}/confirm`).set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send({ version });
+    await check('确认开关默认关闭，关闭时不写账', async () => {
+      const id = (await upload(file([row(91)])).expect(201)).body.data.id;
+      await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }).expect(200);
+      const before = await counts();
+      delete process.env.IMPORT_CONFIRM_ENABLED;
+      await confirm(id, 2).expect(503);
+      assert.deepEqual(await counts(), before);
+    });
+    process.env.IMPORT_CONFIRM_ENABLED = 'true';
+    await check('确认：明确决策、事务写入、重放、删除与再次导入', async () => {
+      const id = (await upload(file([row(92), row(93)])).expect(201)).body.data.id;
+      await confirm(id, 1).expect(409).expect((res) => assert.equal(res.body.error.code, 'IMPORT_DECISION_REQUIRED'));
+      await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }).expect(200);
+      await patch(id, 1, { version: 2, source: { sheet: '微信明细', row: 3 }, decision: 'include' }).expect(200);
+      await confirm(id, 2).expect(409).expect((res) => assert.equal(res.body.error.code, 'IMPORT_VERSION_CONFLICT'));
+      await confirm(id, 3, ledgerKey(), tokens[1]).expect(404);
+      const key = ledgerKey(), response = await confirm(id, 3, key).expect(201), receipt = response.body.data;
+      assert.equal(receipt.entries.length, 2);
+      assert.deepEqual((await confirm(id, 3, key).expect(201)).body.data, receipt);
+      process.env.IMPORT_CONFIRM_ENABLED = 'false';
+      try {
+        assert.deepEqual((await confirm(id, 3, key).expect(201)).body.data, receipt);
+        await confirm(id, 3).expect(503);
+      } finally { process.env.IMPORT_CONFIRM_ENABLED = 'true'; }
+      await confirm(id, 2, key).expect(409).expect((res) => assert.equal(res.body.error.code, 'IDEMPOTENCY_CONFLICT'));
+      assert.equal(await prisma.importRow.count({ where: { batchId: id } }), 0);
+      assert.equal(await prisma.importSourceEvidence.count({ where: { batchId: id } }), 2);
+      const entryId = receipt.entries[0].entryId;
+      const audit = await prisma.ledgerAudit.findFirstOrThrow({ where: { entryId, operation: 'create' } });
+      assert.equal(audit.source, 'wechat');
+      const detail = (await request(app.getHttpServer()).get(`/ledger/entries/${entryId}`).set('Authorization', `Bearer ${tokens[0]}`).expect(200)).body.data;
+      // #51：真实导入确认写入的账目来源为 wechat，且没有餐饮场景。
+      assert.equal(detail.source, 'wechat');
+      assert.equal(detail.scene, null);
+      const nextDay = new Date(Date.parse(`${detail.occurredOn}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+      const listed = (await request(app.getHttpServer()).get(`/ledger/entries?from=${detail.occurredOn}&to=${nextDay}`)
+        .set('Authorization', `Bearer ${tokens[0]}`).expect(200)).body.data;
+      assert.ok(listed.items.some((entry) => entry.id === entryId));
+      await request(app.getHttpServer()).patch(`/ledger/entries/${entryId}`).set('Authorization', `Bearer ${tokens[0]}`)
+        .set('Idempotency-Key', ledgerKey()).send({ version: 1, note: '已修改' }).expect(200);
+      const editedDetail = (await request(app.getHttpServer()).get(`/ledger/entries/${entryId}`)
+        .set('Authorization', `Bearer ${tokens[0]}`).expect(200)).body.data;
+      assert.equal(editedDetail.note, '已修改');
+      assert.equal(editedDetail.source, 'wechat');
+      assert.deepEqual((await confirm(id, 3, key).expect(201)).body.data, receipt);
+      await request(app.getHttpServer()).delete(`/ledger/entries/${entryId}`).set('Authorization', `Bearer ${tokens[0]}`)
+        .set('Idempotency-Key', ledgerKey()).set('X-Ledger-Version', '2').expect(200);
+      await confirm(id, 3, key).expect(409).expect((res) => assert.equal(res.body.error.code, 'IDEMPOTENCY_RESULT_UNAVAILABLE'));
+      assert.equal(await prisma.importSourceEvidence.count({ where: { batchId: id } }), 2);
+      const next = (await upload(file([row(92)])).expect(201)).body.data.id;
+      assert.equal((await read(next)).rows[0].review.duplicate.reason, 'history');
+    });
+    await check('确认：空选择、来源并发与故障回滚', async () => {
+      const skipped = (await upload(file([row(94)])).expect(201)).body.data.id;
+      await patch(skipped, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'skip' }).expect(200);
+      await confirm(skipped, 2).expect(409).expect((res) => assert.equal(res.body.error.code, 'IMPORT_NOTHING_SELECTED'));
+      const a = (await upload(file([row(95)])).expect(201)).body.data.id;
+      const b = (await upload(file([row(95)])).expect(201)).body.data.id;
+      for (const id of [a, b]) await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }).expect(200);
+      const results = await Promise.all([confirm(a, 2), confirm(b, 2, ledgerKey(), tokens[0], peer)]);
+      assert.deepEqual(results.map((result) => result.status).sort(), [201, 409]);
+      const fail = (await upload(file([row(96)])).expect(201)).body.data.id;
+      await patch(fail, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }).expect(200);
+      const key = ledgerKey(), before = await counts();
+      await instance.query(database, "CREATE TRIGGER fail_confirm_evidence BEFORE INSERT ON import_source_evidences FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fixture failure'");
+      try { await confirm(fail, 2, key).expect(503); } finally { await instance.query(database, 'DROP TRIGGER fail_confirm_evidence'); }
+      assert.deepEqual(await counts(), before);
+      assert.equal((await prisma.importBatch.findUniqueOrThrow({ where: { id: fail } })).state, 'preview_ready');
+      await confirm(fail, 2, key).expect(201);
+    });
+    await check('确认：暂存或预览回执清理失败时整批回滚并原键重试', async () => {
+      for (const [suffix, table, action] of [['rows', 'import_rows', 'DELETE'], ['receipt', 'import_operations', 'UPDATE']]) {
+        const id = (await upload(file([row(suffix === 'rows' ? 104 : 105)])).expect(201)).body.data.id;
+        await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }).expect(200);
+        await prisma.importOperation.updateMany({ where: { batchId: id, operation: 'upload' }, data: { receipt: { private: 'fixture' } } });
+        const key = ledgerKey(), before = await counts();
+        await instance.query(database, `CREATE TRIGGER fail_confirm_${suffix} BEFORE ${action} ON ${table} FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fixture failure'`);
+        try { await confirm(id, 2, key).expect(503); } finally { await instance.query(database, `DROP TRIGGER fail_confirm_${suffix}`); }
+        assert.deepEqual(await counts(), before);
+        assert.equal(await prisma.importRow.count({ where: { batchId: id } }), 1);
+        assert.ok((await prisma.importOperation.findFirstOrThrow({ where: { batchId: id, operation: 'upload' } })).receipt);
+        assert.equal((await prisma.importBatch.findUniqueOrThrow({ where: { id } })).state, 'preview_ready');
+        await confirm(id, 2, key).expect(201);
+        assert.equal((await prisma.importOperation.findFirstOrThrow({ where: { batchId: id, operation: 'upload' } })).receipt, null);
+      }
+    });
+    await check('确认：重新校验持久化修正值，即使暂存被污染也拒绝写入', async () => {
+      for (const [index, corrections] of [[106, { amountMinor: '0' }], [107, { amountMinor: '1000000000000' }],
+        [108, { direction: 'other' }], [109, { occurredOn: '2026-02-30' }]]) {
+        const id = (await upload(file([row(index)])).expect(201)).body.data.id;
+        await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }).expect(200);
+        await prisma.importRow.update({ where: { batchId_ordinal: { batchId: id, ordinal: 0 } }, data: { corrections } });
+        const before = await counts();
+        await confirm(id, 2).expect(409).expect((res) => assert.equal(res.body.error.code, 'IMPORT_ROW_NOT_ELIGIBLE'));
+        assert.deepEqual(await counts(), before);
+      }
+    });
+    await check('确认：暂存行缺失或序号不连续时拒绝部分入账', async () => {
+      const id = (await upload(file([row(114), row(115)])).expect(201)).body.data.id;
+      await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }).expect(200);
+      await patch(id, 1, { version: 2, source: { sheet: '微信明细', row: 3 }, decision: 'include' }).expect(200);
+      await prisma.importRow.delete({ where: { batchId_ordinal: { batchId: id, ordinal: 1 } } });
+      const before = await counts();
+      await confirm(id, 3).expect(409).expect((res) => assert.equal(res.body.error.code, 'IMPORT_ROW_NOT_ELIGIBLE'));
+      assert.deepEqual(await counts(), before);
+      assert.equal((await prisma.importBatch.findUniqueOrThrow({ where: { id } })).state, 'preview_ready');
+    });
+    await check('确认：覆盖证据先行阻止无覆盖写入，删除后仍保持重复', async () => {
+      const covered = (await upload(file([row(98), row(98)])).expect(201)).body.data.id;
+      const plain = (await upload(file([row(98)])).expect(201)).body.data.id;
+      await patch(covered, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'skip' }).expect(200);
+      await patch(covered, 1, { version: 2, source: { sheet: '微信明细', row: 3 }, duplicateOverride: true, decision: 'include' }).expect(200);
+      await patch(plain, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }).expect(200);
+      const result = (await confirm(covered, 3).expect(201)).body.data;
+      assert.equal(result.entries[0].override, true);
+      const evidence = await prisma.importSourceEvidence.findUniqueOrThrow({ where: { id: result.entries[0].evidenceId } });
+      assert.equal(evidence.occurrence, 0); assert.equal(evidence.override, true);
+      await confirm(plain, 2).expect(409).expect((res) => assert.equal(res.body.error.code, 'IMPORT_SOURCE_CONFLICT'));
+      await request(app.getHttpServer()).delete(`/ledger/entries/${result.entries[0].entryId}`).set('Authorization', `Bearer ${tokens[0]}`)
+        .set('Idempotency-Key', ledgerKey()).set('X-Ledger-Version', '1').expect(200);
+      assert.ok(await prisma.importSourceEvidence.findUnique({ where: { id: evidence.id } }));
+      const again = (await upload(file([row(98)])).expect(201)).body.data.id;
+      assert.equal((await read(again)).rows[0].review.duplicate.reason, 'history');
+    });
+    await check('确认：文件内同源显式覆盖形成连续证据链', async () => {
+      const id = (await upload(file([row(99), row(99)])).expect(201)).body.data.id;
+      await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }).expect(200);
+      await patch(id, 1, { version: 2, source: { sheet: '微信明细', row: 3 }, duplicateOverride: true, decision: 'include' }).expect(200);
+      const receipt = (await confirm(id, 3).expect(201)).body.data;
+      const evidence = await prisma.importSourceEvidence.findMany({ where: { batchId: id }, orderBy: { occurrence: 'asc' } });
+      assert.deepEqual(evidence.map((item) => [item.occurrence, item.previousOccurrence, item.override]), [[0, null, false], [1, 0, true]]);
+      assert.deepEqual(receipt.entries.map((item) => item.override), [false, true]);
+    });
+    await check('确认：同键跨实例并发、期限与重新启动后的原键重放', async () => {
+      const id = (await upload(file([row(100)])).expect(201)).body.data.id, key = ledgerKey();
+      await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }).expect(200);
+      const outcomes = await Promise.all([confirm(id, 2, key), confirm(id, 2, key, tokens[0], peer)]);
+      assert.ok(outcomes.some((res) => res.status === 201));
+      assert.ok(outcomes.every((res) => [201, 409].includes(res.status)));
+      const receipt = (await confirm(id, 2, key).expect(201)).body.data;
+      const op = await prisma.importOperation.findFirstOrThrow({ where: { batchId: id, operation: 'confirm' } });
+      assert.ok(op.receiptExpiresAt.getTime() - Date.now() >= 86400000);
+      await app.get(ImportCleanupService).run();
+      assert.deepEqual((await confirm(id, 2, key).expect(201)).body.data, receipt);
+      await peer.close(); peer = await open();
+      assert.deepEqual((await confirm(id, 2, key, tokens[0], peer).expect(201)).body.data, receipt);
+      assert.equal(await prisma.importSourceEvidence.count({ where: { batchId: id } }), 1);
+    });
+    await check('确认：提交后响应丢失，另一实例原键恢复', async () => {
+      const id = (await upload(file([row(113)])).expect(201)).body.data.id, key = ledgerKey();
+      await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }).expect(200);
+      const service = app.get(ImportConfirmService), original = service.confirm;
+      service.confirm = async function (...args) { await original.apply(this, args); throw new Error('synthetic response loss'); };
+      try { await confirm(id, 2, key).expect(500); } finally { service.confirm = original; }
+      assert.equal(await prisma.importSourceEvidence.count({ where: { batchId: id } }), 1);
+      const result = (await confirm(id, 2, key, tokens[0], peer).expect(201)).body.data;
+      assert.equal(result.entries.length, 1);
+      assert.equal(await prisma.importSourceEvidence.count({ where: { batchId: id } }), 1);
+    });
+    await check('确认：分类删除、会话撤销和过期批次不可写入', async () => {
+      const id = (await upload(file([row(101)])).expect(201)).body.data.id;
+      const category = (await request(app.getHttpServer()).post('/categories').set('Authorization', `Bearer ${tokens[0]}`)
+        .set('Idempotency-Key', ledgerKey()).send({ name: '确认临时分类', icon: 'food', direction: 'expense' }).expect(201)).body.data;
+      await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, corrections: { categoryId: category.id }, decision: 'include' }).expect(200);
+      await request(app.getHttpServer()).delete(`/categories/${category.id}`).set('Authorization', `Bearer ${tokens[0]}`)
+        .set('Idempotency-Key', ledgerKey()).expect(200);
+      await confirm(id, 2).expect(409).expect((res) => assert.equal(res.body.error.code, 'CATEGORY_UNAVAILABLE'));
+      await prisma.importBatch.update({ where: { id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+      await confirm(id, 2).expect(409).expect((res) => assert.equal(res.body.error.code, 'IMPORT_VERSION_CONFLICT'));
+      const revoked = (await upload(file([row(102)]), tokens[1]).expect(201)).body.data.id;
+      await patch(revoked, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }, { token: tokens[1] }).expect(200);
+      await prisma.authSession.updateMany({ where: { userId: users[1].id }, data: { revokedAt: new Date() } });
+      await confirm(revoked, 2, ledgerKey(), tokens[1]).expect(401);
+      assert.equal(await prisma.importSourceEvidence.count({ where: { batchId: revoked } }), 0);
+    });
+    await check('确认：分类删除竞态不能提交失效分类账目', async () => {
+      const id = (await upload(file([row(110)])).expect(201)).body.data.id;
+      const category = (await request(app.getHttpServer()).post('/categories').set('Authorization', `Bearer ${tokens[0]}`)
+        .set('Idempotency-Key', ledgerKey()).send({ name: '确认并发分类', icon: 'food', direction: 'expense' }).expect(201)).body.data;
+      await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, corrections: { categoryId: category.id }, decision: 'include' }).expect(200);
+      const [created, deleted] = await Promise.all([confirm(id, 2), request(peer.getHttpServer()).delete(`/categories/${category.id}`)
+        .set('Authorization', `Bearer ${tokens[0]}`).set('Idempotency-Key', ledgerKey())]);
+      assert.ok([201, 409, 503].includes(created.status)); assert.ok([200, 409, 503].includes(deleted.status));
+      assert.ok(created.status === 201 || deleted.status === 200, '竞态至少一个操作必须成功');
+      const evidence = await prisma.importSourceEvidence.findMany({ where: { batchId: id } });
+      const categoryAfter = await prisma.category.findUnique({ where: { id: category.id } });
+      if (created.status === 201) { assert.equal(evidence.length, 1); assert.ok(categoryAfter); assert.notEqual(deleted.status, 200); }
+      if (deleted.status === 200) { assert.equal(evidence.length, 0); assert.notEqual(created.status, 201); }
+    });
+    await check('确认：禁用用户不能提交批次', async () => {
+      const token = (await request(app.getHttpServer()).post('/auth/login').set('Idempotency-Key', ledgerKey())
+        .send({ account: users[1].account, password }).expect(200)).body.data.token;
+      const id = (await upload(file([row(111)]), token).expect(201)).body.data.id;
+      await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }, { token }).expect(200);
+      await prisma.user.update({ where: { id: users[1].id }, data: { enabled: false } });
+      try { await confirm(id, 2, ledgerKey(), token).expect(401); }
+      finally { await prisma.user.update({ where: { id: users[1].id }, data: { enabled: true } }); }
+      assert.equal(await prisma.importSourceEvidence.count({ where: { batchId: id } }), 0);
+    });
+    await check('确认：回执损坏时不能冒充成功或重新执行', async () => {
+      const id = (await upload(file([row(112)])).expect(201)).body.data.id, key = ledgerKey();
+      await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }).expect(200);
+      const original = (await confirm(id, 2, key).expect(201)).body.data;
+      const before = await counts();
+      for (const invalid of [{ id, version: 3, entries: [] }, { ...original, extra: 'not allowed' },
+        { ...original, entries: [{ ...original.entries[0], extra: 'not allowed' }] }]) {
+        await prisma.importOperation.updateMany({ where: { batchId: id, operation: 'confirm' }, data: { receipt: invalid } });
+        await confirm(id, 2, key).expect(409).expect((res) => assert.equal(res.body.error.code, 'IDEMPOTENCY_RESULT_UNAVAILABLE'));
+        assert.deepEqual(await counts(), before);
+      }
+    });
+    await check('确认：临近预览到期，原上传键跨清理及重启不恢复暂存', async () => {
+      const bytes = file([row(117)]), uploadKey = ledgerKey(), confirmKey = ledgerKey();
+      const replayUpload = (target = app) => request(target.getHttpServer()).post('/imports').set('Authorization', `Bearer ${tokens[0]}`)
+        .set('Idempotency-Key', uploadKey).set('Content-Type', mime).send(bytes);
+      const id = (await replayUpload().expect(201)).body.data.id;
+      await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }).expect(200);
+      await prisma.importBatch.update({ where: { id }, data: { expiresAt: new Date(Date.now() + 10000) } });
+      const result = (await confirm(id, 2, confirmKey).expect(201)).body.data;
+      await prisma.importBatch.update({ where: { id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+      await app.get(ImportCleanupService).run();
+      assert.equal(await prisma.importRow.count({ where: { batchId: id } }), 0);
+      assert.deepEqual((await confirm(id, 2, confirmKey).expect(201)).body.data, result);
+      const current = (await replayUpload().expect(201)).body.data;
+      assert.equal(current.id, id); assert.equal(current.state, 'confirmed');
+      await prisma.importOperation.updateMany({ where: { batchId: id, operation: 'confirm' }, data: { receiptExpiresAt: new Date(Date.now() - 1000) } });
+      await app.get(ImportCleanupService).run();
+      await peer.close(); peer = await open();
+      assert.equal((await replayUpload(peer).expect(201)).body.data.state, 'confirmed');
+      assert.equal(await prisma.importRow.count({ where: { batchId: id } }), 0);
+      assert.equal(await prisma.importSourceEvidence.count({ where: { batchId: id } }), 1);
+      await confirm(id, 2, confirmKey, tokens[0], peer).expect(409)
+        .expect((response) => assert.equal(response.body.error.code, 'IDEMPOTENCY_RESULT_UNAVAILABLE'));
+    });
+    await check('确认重放、删除与回执清理并发，最终无重复及无完整回执', async () => {
+      const id = (await upload(file([row(116)])).expect(201)).body.data.id, confirmKey = ledgerKey(), deleteKey = ledgerKey();
+      await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }).expect(200);
+      const receipt = (await confirm(id, 2, confirmKey).expect(201)).body.data, entryId = receipt.entries[0].entryId;
+      await prisma.importOperation.updateMany({ where: { batchId: id, operation: 'confirm' }, data: { receiptExpiresAt: new Date(Date.now() - 1000) } });
+      const [replayed, deleted] = await Promise.all([
+        confirm(id, 2, confirmKey, tokens[0], peer),
+        request(app.getHttpServer()).delete(`/ledger/entries/${entryId}`).set('Authorization', `Bearer ${tokens[0]}`)
+          .set('Idempotency-Key', deleteKey).set('X-Ledger-Version', '1'),
+        app.get(ImportCleanupService).run(),
+      ]);
+      assert.ok([201, 409, 503].includes(replayed.status));
+      assert.ok([200, 409, 503].includes(deleted.status));
+      if (deleted.status !== 200) await request(app.getHttpServer()).delete(`/ledger/entries/${entryId}`)
+        .set('Authorization', `Bearer ${tokens[0]}`).set('Idempotency-Key', deleteKey).set('X-Ledger-Version', '1').expect(200);
+      assert.equal(await prisma.ledgerEntry.findUnique({ where: { id: entryId } }), null);
+      assert.equal(await prisma.importSourceEvidence.count({ where: { batchId: id } }), 1);
+      assert.equal((await prisma.importOperation.findFirstOrThrow({ where: { batchId: id, operation: 'confirm' } })).receipt, null);
+      await confirm(id, 2, confirmKey).expect(409).expect((response) => assert.equal(response.body.error.code, 'IDEMPOTENCY_RESULT_UNAVAILABLE'));
+    });
+    await check('确认：一万条明确决策在事务预算内入账', async () => {
+      const id = (await upload(file([row(103)])).expect(201)).body.data.id;
+      const original = await prisma.importRow.findFirstOrThrow({ where: { batchId: id } });
+      await prisma.importBatch.update({ where: { id }, data: { summary: { total: 10000, stagingVersion: 2 } } });
+      await prisma.importRow.deleteMany({ where: { batchId: id } });
+      for (let offset = 0; offset < 10000; offset += 200) {
+        await prisma.importRow.createMany({ data: Array.from({ length: 200 }, (_, index) => ({
+          batchId: id, userId: users[0].id, ordinal: offset + index, data: original.data,
+          sourceKey: sourceKeyOf(`load-test-${offset + index}`), decision: 'include',
+        })) });
+      }
+      const started = Date.now(), result = (await confirm(id, 1).expect(201)).body.data;
+      assert.equal(result.entries.length, 10000);
+      assert.equal(await prisma.importSourceEvidence.count({ where: { batchId: id } }), 10000);
+      assert.equal(await prisma.importRow.count({ where: { batchId: id } }), 0);
+      const elapsed = Date.now() - started; console.log(`确认一万行耗时 ${elapsed}ms`);
+      assert.ok(elapsed < 30000);
+    });
+    await check('确认：到期清理保留成功证据且不重新入账', async () => {
+      const id = (await upload(file([row(97)])).expect(201)).body.data.id, key = ledgerKey();
+      await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'include' }).expect(200);
+      await confirm(id, 2, key).expect(201);
+      const before = await counts();
+      await prisma.importOperation.updateMany({ where: { batchId: id, operation: 'confirm' }, data: { receiptExpiresAt: new Date(Date.now() - 1000) } });
+      await app.get(ImportCleanupService).run();
+      await confirm(id, 2, key).expect(409).expect((res) => assert.equal(res.body.error.code, 'IDEMPOTENCY_RESULT_UNAVAILABLE'));
+      assert.deepEqual(await counts(), before);
+    });
   } finally {
     await peer?.close(); await app?.close();
+    delete process.env.IMPORT_CONFIRM_ENABLED;
     for (const [name, value] of previous) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
   }
 }
