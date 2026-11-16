@@ -18,7 +18,7 @@
     "predev": "prisma generate",
     "dev": "nest start --watch",
     "start": "node dist/main.js",
-    "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\" \"scripts/db/**/*.mjs\" \"test/migration/**/*.mjs\" \"src/users/*.mjs\" \"src/imports/*.mjs\" \"test/imports/*.mjs\" scripts/avatar-storage.mjs scripts/dev-account.mjs \"test/*.mjs\" \"test/users/*.mjs\" prisma.config.ts",
+    "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\" \"scripts/db/**/*.mjs\" \"test/migration/**/*.mjs\" \"src/users/*.mjs\" \"src/imports/*.mjs\" \"src/reports/*.mjs\" \"test/imports/*.mjs\" \"test/reports/*.mjs\" scripts/avatar-storage.mjs scripts/dev-account.mjs \"test/*.mjs\" \"test/users/*.mjs\" prisma.config.ts",
     "pretest": "prisma generate",
     "test": "npm run test:migration:unit && node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "test:cov": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage",

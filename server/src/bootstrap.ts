@@ -3,6 +3,7 @@ import { AllExceptionsFilter } from './common/http/all-exceptions.filter.js';
 import { ResponseInterceptor } from './common/http/response.interceptor.js';
 import { validationExceptionFactory } from './common/http/validation.js';
 import { installLedgerIngress } from './ledger/ledger-ingress.js';
+import { installReportIngress } from './reports/report-ingress.js';
 import { installAuthIngress } from './auth/auth-ingress.js';
 
 /**
@@ -31,6 +32,7 @@ export function configureApp(app: INestApplication): void {
   });
   installAuthIngress(app);
   installLedgerIngress(app);
+  installReportIngress(app);
   app.useGlobalPipes(new ValidationPipe(VALIDATION_PIPE_OPTIONS));
   app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalInterceptors(new ResponseInterceptor());
