@@ -140,8 +140,13 @@ export async function importReviewChecks({ root, instance, check }) {
         .set('Authorization', `Bearer ${tokens[0]}`).expect(200)).body.data;
       assert.deepEqual(emptyPage.pagination, { page: 1, limit: 20, totalRows: 0, reviewRows: 0 });
       assert.deepEqual(emptyPage.rows, []);
-      await get('page=1&limit=20&filter=review', tokens[1]).expect(404);
-      await get('page=1&limit=20&filter=review', tokens[0], 2).expect(409);
+      await get('page=1&limit=20&filter=review', tokens[1], 2).expect(404)
+        .expect((res) => assert.equal(res.body.error.details, undefined));
+      await get('page=1&limit=20&filter=review', tokens[0], 2).expect(409)
+        .expect((res) => {
+          assert.equal(res.body.error.code, 'IMPORT_VERSION_CONFLICT');
+          assert.deepEqual(res.body.error.details, { currentVersion: 1 });
+        });
       assert.deepEqual(await counts(), { entries: 0, evidences: 0 });
     });
 
@@ -184,6 +189,7 @@ export async function importReviewChecks({ root, instance, check }) {
         occurredOn: '2026-01-02', merchant: null, note: null }, decision: 'include' }).expect(409);
       const data = await read(batch);
       assert.equal(data.version, 5);
+      assert.deepEqual(data.selection, { count: 3, income: '17.30', expense: '0.01' });
       assert.deepEqual(data.summary.review, { include: 4, skip: 1, pendingInvalid: 1, pendingConfirmation: 0, pendingDuplicate: 1 });
       assert.deepEqual(at(data.rows, 2).review.effective, { amount: '12.30', direction: 'income', occurredOn: '2026-01-02',
         merchant: '示例商户', note: '午餐', categoryId: categories.income });
@@ -393,9 +399,14 @@ export async function importReviewChecks({ root, instance, check }) {
       await patch(id, 1, { version: 2, source: { sheet: '微信明细', row: 3 }, decision: 'include' }).expect(200);
       await confirm(id, 2).expect(409).expect((res) => assert.equal(res.body.error.code, 'IMPORT_VERSION_CONFLICT'));
       await confirm(id, 3, ledgerKey(), tokens[1]).expect(404);
+      const count = async (token) => (await request(app.getHttpServer()).get('/imports/confirmed-count')
+        .set('Authorization', `Bearer ${token}`).expect(200)).body.data.count;
+      const ownerCount = await count(tokens[0]), otherCount = await count(tokens[1]);
       const key = ledgerKey(), response = await confirm(id, 3, key).expect(201), receipt = response.body.data;
       assert.equal(receipt.entries.length, 2);
       assert.deepEqual((await confirm(id, 3, key).expect(201)).body.data, receipt);
+      assert.equal(await count(tokens[0]), ownerCount + 1);
+      assert.equal(await count(tokens[1]), otherCount);
       process.env.IMPORT_CONFIRM_ENABLED = 'false';
       try {
         assert.deepEqual((await confirm(id, 3, key).expect(201)).body.data, receipt);

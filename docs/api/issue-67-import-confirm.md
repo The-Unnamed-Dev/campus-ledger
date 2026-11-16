@@ -4,6 +4,8 @@
 
 ## 交付能力
 
+`GET /imports/confirmed-count` 使用本人有效会话，返回 `data.count`。它统计成功确认的批次，重复请求确认回执或后续删除账目均不改变已确认批次的计数。
+
 `POST /imports/{batchId}/confirm` 使用有效 Bearer 会话，批次必须属于该用户。服务端开关 `IMPORT_CONFIRM_ENABLED=true` 才受理首次确认；缺省关闭。关闭期间同用户、同键、同载荷的已成功确认仍可查询原回执。预览的 `confirmationAvailable` 表示开关和批次阶段可用，**不表示所有行已经审阅**。
 
 请求头：`Content-Type: application/json`、`Idempotency-Key: <32～128 位字母数字下划线或连字符>`。JSON 仅允许 `version`，它必须是用户实际审阅的当前预览版本。每行都须先通过 #66 接口明确保存 `include` 或 `skip`；客户端不能传入账单、用户 ID、覆盖结果或来源证据。

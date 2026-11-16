@@ -1,4 +1,10 @@
-import { type ComponentRef, Fragment, useEffect, useRef } from 'react';
+import {
+  type ComponentRef,
+  Fragment,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
@@ -9,7 +15,11 @@ import { Chip, Segmented, TabBar } from '../../components/HomeParts';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { colors, radius, spacing, typography } from '../../theme/tokens';
 import type { ImportRow, PreviewFilter } from './importApi';
+import { readConfirmedCount } from './importApi';
 import { useImportPreview } from './useImportPreview';
+import { ImportRowEditor } from './ImportRowEditor';
+import { ImportConfirmationPanel } from './ImportConfirmationPanel';
+import { useImportConfirmation } from './useImportConfirmation';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'ImportBills'>;
 
@@ -32,8 +42,7 @@ const problems: Record<string, string> = {
   INVALID_MERCHANT_ORDER_ID: '商户单号格式无效',
 };
 
-function ImportSteps({ preview }: { preview: boolean }) {
-  const active = preview ? 1 : 0;
+function ImportSteps({ active }: { active: number }) {
   return (
     <View
       accessible
@@ -85,17 +94,22 @@ function ImportSteps({ preview }: { preview: boolean }) {
 }
 
 function amountText(row: ImportRow) {
+  if (row.review?.effective.amount) return `¥${row.review.effective.amount}`;
   const minor = row.normalized?.amountMinor;
   if (minor == null)
     return row.sourceFields?.amount
       ? `原始金额 ${row.sourceFields.amount}`
       : '金额未识别';
   const padded = minor.padStart(3, '0');
-  return `¥${padded.slice(0, -2)}.${padded.slice(-2)}`;
+  return `${row.review ? '原始金额 ' : ''}¥${padded.slice(
+    0,
+    -2,
+  )}.${padded.slice(-2)}`;
 }
 
 function PreviewRow({ row }: { row: ImportRow }) {
-  const duplicate = row.review?.duplicate;
+  const { review } = row;
+  const duplicate = review?.duplicate;
   const needsReview = row.kind !== 'ready';
   const originalStatus = row.normalized?.status ?? row.sourceFields?.status;
   const reasons = new Set(
@@ -117,25 +131,42 @@ function PreviewRow({ row }: { row: ImportRow }) {
     >
       <View style={styles.rowHeading}>
         <Text style={styles.merchant}>
-          {row.normalized?.merchant ??
-            row.sourceFields?.merchant ??
-            '交易对象未识别'}
+          {review
+            ? review.effective.merchant ?? '未填写交易对象'
+            : row.normalized?.merchant ??
+              row.sourceFields?.merchant ??
+              '交易对象未识别'}
         </Text>
         <Text style={styles.amount}>{amountText(row)}</Text>
       </View>
       <View style={styles.rowMeta}>
         <Text style={styles.detail}>
-          {row.normalized?.occurredOn ??
+          {review?.effective.occurredOn ??
+            row.normalized?.occurredOn ??
             row.sourceTime?.slice(0, 10) ??
             '日期未识别'}{' '}
           · {row.review?.effective.categoryId ? '已分类' : '未分类'}
         </Text>
         {duplicate ? <Chip tone="red" text="疑似重复" /> : null}
-        {needsReview || duplicate ? <Chip tone="gold" text="待确认" /> : null}
-        {!needsReview && !duplicate ? (
-          <Chip tone="green" text="可导入" />
-        ) : null}
+        {review?.explicit && review.decision === 'skip' ? (
+          <Chip text="已跳过" />
+        ) : review?.explicit && review.eligible ? (
+          <Chip tone="green" text="已选入账" />
+        ) : (
+          <Chip tone="gold" text="待核对" />
+        )}
       </View>
+      <Text style={styles.detail}>
+        {row.source.sheet} · Excel 第 {row.source.row} 行
+      </Text>
+      {review?.merchantAlias ? (
+        <Text style={styles.detail}>
+          已匹配个人别名 · {review.merchantAlias.merchant}
+        </Text>
+      ) : null}
+      {review?.blockers.includes('CATEGORY_UNAVAILABLE') ? (
+        <Text style={styles.reason}>分类已不可用，请重新选择</Text>
+      ) : null}
       {originalStatus ? (
         <Text style={styles.detail}>原始状态：{originalStatus}</Text>
       ) : null}
@@ -149,9 +180,34 @@ function PreviewRow({ row }: { row: ImportRow }) {
 }
 
 export function ImportScreen({ navigation }: Props) {
-  const { manager } = useSession();
-  const flow = useImportPreview(manager);
+  const { manager, state: session } = useSession();
+  const flow = useImportPreview(manager, session.userId);
+  const confirmation = useImportConfirmation(manager, session.userId ?? '');
+  const showingConfirmation = confirmation.state.stage !== 'idle';
   const { state, busy, filter } = flow;
+  const [confirmedCount, setConfirmedCount] = useState<number | null>();
+  const justConfirmed = confirmation.state.stage === 'result';
+  useEffect(() => {
+    const request = new AbortController();
+    async function loadCount() {
+      try {
+        const scope = manager.scope();
+        const result = await readConfirmedCount(scope.client, request.signal);
+        if (scope.current() && !request.signal.aborted) {
+          setConfirmedCount(
+            Number.isSafeInteger(result?.count) && result.count >= 0
+              ? result.count
+              : null,
+          );
+        }
+      } catch {
+        if (!request.signal.aborted) setConfirmedCount(null);
+      }
+    }
+    loadCount();
+    return () => request.abort();
+  }, [manager, session.userId, justConfirmed]);
+  const [editor, setEditor] = useState<{ row: ImportRow; version: number }>();
   const preview = state.preview;
   const pagination = preview?.pagination;
   const page = pagination?.page;
@@ -162,7 +218,16 @@ export function ImportScreen({ navigation }: Props) {
   useEffect(() => {
     scroll.current?.scrollTo({ y: 0, animated: false });
   }, [page, filter]);
+  useEffect(() => {
+    setEditor(undefined);
+  }, [preview]);
   const loading = state.stage === 'upload' || state.stage === 'parse';
+  const editingDisabled =
+    busy ||
+    flow.aliasStorage !== 'ready' ||
+    state.retry === 'row' ||
+    state.retry === 'read';
+  const review = preview?.summary?.review;
 
   return (
     <LinearGradient
@@ -170,141 +235,333 @@ export function ImportScreen({ navigation }: Props) {
       style={ui.flex}
     >
       <SafeAreaView edges={['top', 'left', 'right']} style={ui.flex}>
-        <ScrollView ref={scroll} contentContainerStyle={ui.page}>
+        <ScrollView
+          ref={scroll}
+          contentContainerStyle={ui.page}
+          keyboardShouldPersistTaps="handled"
+        >
           <Text accessibilityRole="header" style={ui.title}>
             导入账单
           </Text>
-          <ImportSteps preview={!!preview} />
-          <Panel>
-            <Text
-              accessibilityRole="header"
-              accessibilityLiveRegion="polite"
-              style={styles.heading}
-            >
-              {state.stage === 'upload'
-                ? '正在上传并解析账单…'
-                : state.stage === 'parse'
-                ? '正在读取账单预览…'
-                : '微信账单'}
-            </Text>
-            {state.name ? (
-              <Text style={styles.detail}>{state.name}</Text>
-            ) : null}
-            {preview ? (
-              <>
-                <Segmented<PreviewFilter>
-                  label="预览筛选"
-                  options={[
-                    { value: 'all', label: '全部' },
-                    {
-                      value: 'review',
-                      label: `待核对 (${preview.pagination.reviewRows})`,
-                    },
-                  ]}
-                  value={filter}
-                  onChange={flow.setFilter}
-                  disabled={busy}
-                  filledSelection
-                />
-                {preview.duplicateDetection === 'unavailable' ? (
-                  <Feedback text="暂时无法核对疑似重复记录" />
-                ) : null}
-                {preview.rows.length ? (
-                  <View>
-                    {preview.rows.map(row => (
-                      <PreviewRow key={row.ordinal} row={row} />
-                    ))}
-                  </View>
-                ) : (
-                  <Feedback
-                    text={
-                      filter === 'review'
-                        ? '没有待核对记录'
-                        : '该账单没有可预览的记录'
-                    }
+          <ImportSteps
+            active={
+              confirmation.state.stage === 'result'
+                ? 2
+                : preview || showingConfirmation
+                ? 1
+                : 0
+            }
+          />
+          {showingConfirmation ? (
+            <ImportConfirmationPanel
+              confirmation={confirmation}
+              onReturn={(request, refresh) => {
+                if (refresh) flow.refresh(request);
+                else flow.reset();
+              }}
+              onLedger={() => navigation.navigate('Ledger')}
+              onHome={() => navigation.popTo('Home')}
+            />
+          ) : (
+            <>
+              {confirmation.state.stage === 'idle' &&
+              confirmation.state.message ? (
+                <Feedback text={confirmation.state.message} error />
+              ) : null}
+              {flow.aliasStorage === 'loading' ? (
+                <Feedback text="正在读取个人别名保存记录…" />
+              ) : null}
+              {flow.aliasStorage === 'error' ? (
+                <Panel>
+                  <Feedback text="无法安全读取或保存个人别名请求" error />
+                  <Button
+                    title="重试读取别名保存记录"
+                    onPress={flow.retryAliasStorage}
                   />
-                )}
+                </Panel>
+              ) : null}
+              <Panel>
                 <Text
-                  style={styles.pageSummary}
+                  accessibilityRole="header"
                   accessibilityLiveRegion="polite"
+                  style={styles.heading}
                 >
-                  共 {preview.pagination.totalRows} 行
-                  {totalPages > 0
-                    ? ` · 第 ${preview.pagination.page} / ${totalPages} 页`
-                    : ''}
+                  {state.stage === 'upload'
+                    ? '正在上传并解析账单…'
+                    : state.stage === 'parse'
+                    ? '正在读取账单预览…'
+                    : '微信账单'}
                 </Text>
-                {totalPages > 1 ? (
+                {state.name ? (
+                  <Text style={styles.detail}>{state.name}</Text>
+                ) : null}
+                {preview ? (
+                  <>
+                    <Segmented<PreviewFilter>
+                      label="预览筛选"
+                      options={[
+                        { value: 'all', label: '全部' },
+                        {
+                          value: 'review',
+                          label: `待核对 (${preview.pagination.reviewRows})`,
+                        },
+                      ]}
+                      value={filter}
+                      onChange={flow.setFilter}
+                      disabled={editingDisabled}
+                      filledSelection
+                    />
+                    {preview.duplicateDetection === 'unavailable' ? (
+                      <Feedback text="暂时无法核对疑似重复记录" />
+                    ) : null}
+                    {preview.selection ? (
+                      <Text
+                        style={styles.detail}
+                        accessibilityLiveRegion="polite"
+                      >
+                        已选 {preview.selection.count} 行 · 收入 ¥
+                        {preview.selection.income} · 支出 ¥
+                        {preview.selection.expense}
+                      </Text>
+                    ) : review ? (
+                      <Text style={styles.detail}>
+                        候选 {review.include} 行 · 已跳过 {review.skip} 行
+                      </Text>
+                    ) : null}
+                    {state.aliasNotice ? (
+                      <Feedback text={state.aliasNotice} />
+                    ) : null}
+                    {preview.rows.length ? (
+                      <View>
+                        {preview.rows.map(row => {
+                          const selection = row.review;
+                          const editing =
+                            editor?.row === row &&
+                            editor.version === preview.version;
+                          return (
+                            <View key={row.ordinal}>
+                              <PreviewRow row={row} />
+                              {selection ? (
+                                <View style={styles.rowActions}>
+                                  {!editing &&
+                                  (selection.eligible ||
+                                    (selection.duplicate &&
+                                      selection.blockers.length === 1 &&
+                                      selection.blockers[0] ===
+                                        'DUPLICATE_NOT_OVERRIDDEN')) &&
+                                  (!selection.explicit ||
+                                    selection.decision === 'skip') ? (
+                                    <Button
+                                      title={
+                                        selection.duplicate
+                                          ? `第 ${row.source.row} 行：保留并计入`
+                                          : `第 ${row.source.row} 行选为入账`
+                                      }
+                                      onPress={() =>
+                                        flow.saveRow(row, {
+                                          decision: 'include',
+                                          ...(selection.duplicate
+                                            ? { duplicateOverride: true }
+                                            : {}),
+                                        })
+                                      }
+                                      disabled={editingDisabled}
+                                      secondary
+                                    />
+                                  ) : null}
+                                  {!selection.blockers.some(
+                                    code =>
+                                      code === 'SOURCE_ID_INVALID' ||
+                                      code === 'UNCORRECTABLE_PROBLEM',
+                                  ) && !editing ? (
+                                    <Button
+                                      title={`处理第 ${row.source.row} 行`}
+                                      onPress={() =>
+                                        setEditor({
+                                          row,
+                                          version: preview.version,
+                                        })
+                                      }
+                                      disabled={editingDisabled}
+                                      secondary
+                                    />
+                                  ) : null}
+                                  {!selection.explicit ||
+                                  selection.decision !== 'skip' ? (
+                                    <Button
+                                      title={`跳过第 ${row.source.row} 行`}
+                                      onPress={() =>
+                                        flow.saveRow(row, { decision: 'skip' })
+                                      }
+                                      disabled={editingDisabled}
+                                      secondary
+                                    />
+                                  ) : null}
+                                  {editing ? (
+                                    <ImportRowEditor
+                                      review={selection}
+                                      allowAlias={
+                                        preview.summary?.stagingVersion === 3
+                                      }
+                                      categories={state.categories}
+                                      disabled={editingDisabled}
+                                      onLoadCategories={flow.loadCategories}
+                                      onSave={choice =>
+                                        flow.saveRow(row, choice)
+                                      }
+                                      onClose={() => setEditor(undefined)}
+                                    />
+                                  ) : null}
+                                  {state.rowErrorOrdinal === row.ordinal &&
+                                  state.message ? (
+                                    <Feedback text={state.message} error />
+                                  ) : null}
+                                  {state.rowErrorOrdinal === row.ordinal &&
+                                  state.retry === 'row' ? (
+                                    <Button
+                                      title="重试保存此行"
+                                      onPress={flow.retry}
+                                      secondary
+                                      disabled={busy}
+                                    />
+                                  ) : null}
+                                </View>
+                              ) : null}
+                            </View>
+                          );
+                        })}
+                      </View>
+                    ) : (
+                      <Feedback
+                        text={
+                          filter === 'review'
+                            ? '没有待核对记录'
+                            : '该账单没有可预览的记录'
+                        }
+                      />
+                    )}
+                    <Text
+                      style={styles.pageSummary}
+                      accessibilityLiveRegion="polite"
+                    >
+                      共 {preview.pagination.totalRows} 行
+                      {totalPages > 0
+                        ? ` · 第 ${preview.pagination.page} / ${totalPages} 页`
+                        : ''}
+                    </Text>
+                    {totalPages > 1 ? (
+                      <View style={styles.previewActions}>
+                        <Button
+                          title="上一页"
+                          onPress={() =>
+                            flow.goToPage(preview.pagination.page - 1)
+                          }
+                          secondary
+                          grow
+                          disabled={
+                            editingDisabled || preview.pagination.page === 1
+                          }
+                        />
+                        <Button
+                          title="下一页"
+                          onPress={() =>
+                            flow.goToPage(preview.pagination.page + 1)
+                          }
+                          secondary
+                          grow
+                          disabled={
+                            editingDisabled ||
+                            preview.pagination.page === totalPages
+                          }
+                        />
+                      </View>
+                    ) : null}
+                  </>
+                ) : null}
+                {!preview && !loading ? (
+                  <>
+                    <Text
+                      style={styles.detail}
+                      accessibilityLiveRegion="polite"
+                    >
+                      {confirmedCount === undefined
+                        ? '正在读取已导入份数…'
+                        : confirmedCount === null
+                        ? '暂时无法读取已导入份数'
+                        : `已导入 ${confirmedCount} 份`}
+                    </Text>
+                    {[
+                      '先预览核对，再确认入账',
+                      '逐条处理疑似重复和特殊状态记录',
+                      '可多次导入，已入账的交易会标为疑似重复',
+                    ].map(line => (
+                      <View key={line} style={styles.guidance}>
+                        <View style={styles.bullet} />
+                        <Text style={[styles.detail, styles.guidanceText]}>
+                          {line}
+                        </Text>
+                      </View>
+                    ))}
+                    <Button
+                      title="选择微信账单"
+                      onPress={flow.choose}
+                      busy={busy}
+                      disabled={editingDisabled}
+                    />
+                  </>
+                ) : null}
+              </Panel>
+              {state.message && state.rowErrorOrdinal === undefined ? (
+                <Feedback text={state.message} error={!busy} />
+              ) : null}
+              {state.retry &&
+              (state.retry !== 'row' || state.rowErrorOrdinal === undefined) ? (
+                <Button
+                  title={state.retry === 'row' ? '核对原别名保存结果' : '重试'}
+                  onPress={flow.retry}
+                  secondary
+                  disabled={busy}
+                />
+              ) : null}
+              {preview ? (
+                <>
+                  {preview.confirmationAvailable ? (
+                    <Button
+                      title="确认入账"
+                      onPress={() =>
+                        confirmation.prepare(preview, () =>
+                          flow.refresh({
+                            batchId: preview.id,
+                            version: preview.version,
+                          }),
+                        )
+                      }
+                      disabled={editingDisabled}
+                    />
+                  ) : (
+                    <Feedback text="当前环境暂未开放确认入账" />
+                  )}
                   <View style={styles.previewActions}>
                     <Button
-                      title="上一页"
-                      onPress={() => flow.goToPage(preview.pagination.page - 1)}
+                      title="取消"
+                      onPress={flow.cancel}
                       secondary
                       grow
-                      disabled={busy || preview.pagination.page === 1}
+                      disabled={editingDisabled}
                     />
                     <Button
-                      title="下一页"
-                      onPress={() => flow.goToPage(preview.pagination.page + 1)}
-                      secondary
+                      title="重新选择文件"
+                      onPress={flow.choose}
                       grow
-                      disabled={busy || preview.pagination.page === totalPages}
+                      disabled={editingDisabled}
                     />
                   </View>
-                ) : null}
-              </>
-            ) : null}
-            {!preview && !loading ? (
-              <>
-                {[
-                  '先预览核对，再确认入账',
-                  '逐条处理疑似重复和特殊状态记录',
-                  '可多次导入，已入账的交易会标为疑似重复',
-                ].map(line => (
-                  <View key={line} style={styles.guidance}>
-                    <View style={styles.bullet} />
-                    <Text style={[styles.detail, styles.guidanceText]}>
-                      {line}
-                    </Text>
-                  </View>
-                ))}
-                <Button
-                  title="选择微信账单"
-                  onPress={flow.choose}
-                  busy={busy}
-                />
-              </>
-            ) : null}
-          </Panel>
-          {state.message ? (
-            <Feedback text={state.message} error={!busy} />
-          ) : null}
-          {state.retry ? (
-            <Button
-              title="重试"
-              onPress={flow.retry}
-              secondary
-              disabled={busy}
-            />
-          ) : null}
-          {preview ? (
-            <View style={styles.previewActions}>
-              <Button
-                title="取消"
-                onPress={flow.cancel}
-                secondary
-                grow
-                disabled={busy}
-              />
-              <Button
-                title="重新选择文件"
-                onPress={flow.choose}
-                grow
-                disabled={busy}
-              />
-            </View>
-          ) : loading ? (
-            <Button title="取消" onPress={flow.cancel} secondary />
-          ) : null}
+                </>
+              ) : loading ? (
+                <Button title="取消" onPress={flow.cancel} secondary />
+              ) : null}
+            </>
+          )}
         </ScrollView>
         <TabBar
           active="import"
@@ -412,6 +669,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.xs,
   },
+  rowActions: { gap: spacing.xs, paddingBottom: spacing.sm },
   merchant: {
     color: colors.text,
     fontSize: typography.body,

@@ -1,8 +1,10 @@
-import { act, renderHook } from '@testing-library/react-native';
+import { act, renderHook, waitFor } from '@testing-library/react-native';
+import * as Keychain from 'react-native-keychain';
 import { ApiClient, ApiError } from '../src/api/client';
 import { requestId } from '../src/auth/operations';
 import { SessionManager } from '../src/auth/session';
 import { BillFile, pickBill, XLSX_TYPE } from '../src/screens/imports/billFile';
+import type { ImportRow } from '../src/screens/imports/importApi';
 import { useImportPreview } from '../src/screens/imports/useImportPreview';
 
 jest.mock('../src/auth/operations', () => ({ requestId: jest.fn() }));
@@ -28,6 +30,31 @@ const page = {
   summary: null,
 };
 const token = 'test-token';
+const reviewRow: ImportRow = {
+  ordinal: 2,
+  kind: 'needs_confirmation',
+  source: { sheet: '微信明细', row: 7 },
+  normalized: null,
+  sourceFields: null,
+  sourceTime: null,
+  problems: [],
+  review: {
+    decision: 'skip',
+    explicit: false,
+    duplicate: { reason: 'history', firstOrdinal: null },
+    duplicateOverride: false,
+    eligible: false,
+    blockers: ['DIRECTION_REQUIRED', 'DUPLICATE_NOT_OVERRIDDEN'],
+    effective: {
+      amount: '12.30',
+      direction: null,
+      occurredOn: '2026-11-12',
+      merchant: null,
+      note: null,
+      categoryId: null,
+    },
+  },
+};
 
 function file(name = '微信账单.xlsx'): BillFile {
   return { name, body: { close: jest.fn() } as unknown as BillFile['body'] };
@@ -37,7 +64,7 @@ function response(data: unknown) {
   return { ok: true, status: 200, json: async () => ({ data }) } as Response;
 }
 
-async function setup() {
+async function setup(userId?: string) {
   const http = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>();
   const session = new AbortController();
   const manager = new SessionManager('https://api.example.com', {
@@ -55,13 +82,94 @@ async function setup() {
     signal: session.signal,
     token,
   });
-  const view = await renderHook(() => useImportPreview(manager));
+  const view = await renderHook(() => useImportPreview(manager, userId));
   return { view, http, session, manager };
 }
 
 beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(requestId).mockReturnValue(key);
+});
+
+it('recovers an unknown alias save for the original account and reports the service receipt', async () => {
+  const storage = new Map<string, Keychain.UserCredentials>();
+  jest
+    .mocked(Keychain.getGenericPassword)
+    .mockImplementation(
+      async options => storage.get(options?.service ?? '') ?? false,
+    );
+  jest
+    .mocked(Keychain.setGenericPassword)
+    .mockImplementation(async (username, password, options) => {
+      const service = options?.service ?? '';
+      const value = {
+        service,
+        username,
+        password,
+        storage: Keychain.STORAGE_TYPE.AES_GCM_NO_AUTH,
+      };
+      storage.set(service, value);
+      return value;
+    });
+  jest
+    .mocked(Keychain.resetGenericPassword)
+    .mockImplementation(async options =>
+      storage.delete(options?.service ?? ''),
+    );
+  const first = await setup('owner');
+  await waitFor(() =>
+    expect(first.view.result.current.aliasStorage).toBe('ready'),
+  );
+  pick.mockResolvedValue(file());
+  const reviewPage = { ...page, rows: [reviewRow] };
+  first.http
+    .mockResolvedValueOnce(response(batch))
+    .mockResolvedValueOnce(response(reviewPage))
+    .mockRejectedValueOnce(new Error('offline'));
+  await act(() => first.view.result.current.choose());
+  await act(() =>
+    first.view.result.current.saveRow(
+      first.view.result.current.state.preview!.rows[0],
+      {
+        decision: 'include',
+        duplicateOverride: true,
+        corrections: { merchant: '学校食堂', direction: 'expense' },
+        saveMerchantAlias: true,
+      },
+    ),
+  );
+  await first.view.unmount();
+  const other = await setup('other');
+  await waitFor(() =>
+    expect(other.view.result.current.aliasStorage).toBe('ready'),
+  );
+  expect(other.view.result.current.state.retry).toBeUndefined();
+  await other.view.unmount();
+  const restored = await setup('owner');
+  await waitFor(() =>
+    expect(restored.view.result.current.state.retry).toBe('row'),
+  );
+  restored.http
+    .mockResolvedValueOnce(
+      response({
+        id: batch.id,
+        ordinal: reviewRow.ordinal,
+        version: 2,
+        merchantAlias: { outcome: 'created', version: 1 },
+      }),
+    )
+    .mockResolvedValueOnce(response({ ...reviewPage, version: 2 }));
+  await act(() => restored.view.result.current.retry());
+  expect(restored.view.result.current.state).toMatchObject({
+    stage: 'preview',
+    aliasNotice: '已保存个人别名',
+  });
+  const [oldUrl, oldOptions] = first.http.mock.calls[2];
+  const [newUrl, newOptions] = restored.http.mock.calls[0];
+  expect(newUrl).toBe(oldUrl);
+  expect(newOptions?.body).toBe(oldOptions?.body);
+  expect(new Headers(newOptions?.headers).get('Idempotency-Key')).toBe(key);
+  expect(storage.size).toBe(0);
 });
 
 it('uploads the selected bytes and reads the same batch and version', async () => {
@@ -289,6 +397,105 @@ it('retries a cancel of unknown outcome with the original cancel key and version
     );
   }
   expect(view.result.current.state).toEqual({ stage: 'select' });
+});
+
+it('replays an unknown row update with the original locator, corrections, version and key', async () => {
+  const { view, http } = await setup();
+  const rowKey = 'r'.repeat(48);
+  jest.mocked(requestId).mockReturnValueOnce(key).mockReturnValueOnce(rowKey);
+  pick.mockResolvedValue(file());
+  const reviewPage = { ...page, rows: [reviewRow] };
+  http
+    .mockResolvedValueOnce(response(batch))
+    .mockResolvedValueOnce(response(reviewPage))
+    .mockRejectedValueOnce(new Error('network lost'))
+    .mockResolvedValueOnce(
+      response({ id: batch.id, ordinal: reviewRow.ordinal, version: 2 }),
+    )
+    .mockResolvedValueOnce(response({ ...reviewPage, version: 2 }));
+  await act(() => view.result.current.choose());
+  const row = view.result.current.state.preview!.rows[0];
+  const choice = {
+    decision: 'include',
+    duplicateOverride: true,
+    corrections: { direction: 'expense' },
+  } as const;
+  await act(() => view.result.current.saveRow(row, choice));
+  expect(view.result.current.state.retry).toBe('row');
+  await act(() => view.result.current.saveRow(row, { decision: 'skip' }));
+  await act(() => view.result.current.cancel());
+  expect(http).toHaveBeenCalledTimes(3);
+  await act(() => view.result.current.retry());
+  for (const [url, request] of http.mock.calls.slice(2, 4)) {
+    expect(url).toContain(`/imports/${batch.id}/rows/2`);
+    expect(request?.method).toBe('PATCH');
+    expect(JSON.parse(String(request?.body))).toEqual({
+      ...choice,
+      version: 1,
+      source: reviewRow.source,
+    });
+    expect(new Headers(request?.headers).get('Idempotency-Key')).toBe(rowKey);
+  }
+  expect(http.mock.calls[4][0]).toContain('version=2&page=1');
+  expect(view.result.current.state.preview?.version).toBe(2);
+});
+
+it('retries only the preview read after the row update is acknowledged', async () => {
+  const { view, http } = await setup();
+  const reviewPage = { ...page, rows: [reviewRow] };
+  pick.mockResolvedValue(file());
+  http
+    .mockResolvedValueOnce(response(batch))
+    .mockResolvedValueOnce(response(reviewPage))
+    .mockResolvedValueOnce(
+      response({ id: batch.id, ordinal: reviewRow.ordinal, version: 2 }),
+    )
+    .mockRejectedValueOnce(new Error('network lost'))
+    .mockResolvedValueOnce(response({ ...reviewPage, version: 2 }));
+  await act(() => view.result.current.choose());
+  await act(() =>
+    view.result.current.saveRow(view.result.current.state.preview!.rows[0], {
+      decision: 'skip',
+    }),
+  );
+  expect(view.result.current.state).toMatchObject({
+    stage: 'preview',
+    retry: 'read',
+  });
+  await act(() => view.result.current.retry());
+  expect(
+    http.mock.calls.filter(([, request]) => request?.method === 'PATCH'),
+  ).toHaveLength(1);
+  expect(http.mock.calls[4][0]).toContain('version=2&page=1');
+  expect(view.result.current.state.preview?.version).toBe(2);
+});
+
+it('opens the latest preview after a version conflict without replaying a write', async () => {
+  const { view, http } = await setup();
+  http
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 409,
+      text: async () =>
+        JSON.stringify({
+          error: {
+            code: 'IMPORT_VERSION_CONFLICT',
+            message: 'changed',
+            details: { currentVersion: 4 },
+          },
+        }),
+    } as Response)
+    .mockResolvedValueOnce(response({ ...page, version: 4 }));
+  await act(() =>
+    view.result.current.refresh({ batchId: batch.id, version: 1 }),
+  );
+  expect(
+    http.mock.calls.map(([url]) => String(url).match(/version=(\d+)/)?.[1]),
+  ).toEqual(['1', '4']);
+  expect(
+    http.mock.calls.every(([, options]) => options?.method === 'GET'),
+  ).toBe(true);
+  expect(view.result.current.state.preview?.version).toBe(4);
 });
 
 it('stops an upload at the upload deadline and offers an explicit retry', async () => {
