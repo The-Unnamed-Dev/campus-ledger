@@ -213,7 +213,7 @@ export async function importPreviewChecks({ root, instance, check }) {
       const batch = (await upload(ledgerKey(), tokens[0], app, file).expect(201)).body.data;
       const result = (await get(batch.id).expect(200)).body.data;
       assert.equal(result.summary.invalid, 1); assert.equal(result.summary.sourceFormat, 'wechat-detail-v1');
-      assert.equal(result.summary.stagingVersion, 2);
+      assert.equal(result.summary.stagingVersion, 3);
       assert.equal(result.rows[0].sourceFields.amount, '0.001');
       assert.equal(result.rows[0].sourceFields.merchant, '示例商户');
       assert.equal(result.rows[0].sourceTime, '2026-01-02T12:30:45+08:00');

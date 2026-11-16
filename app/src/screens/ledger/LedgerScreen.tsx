@@ -13,7 +13,7 @@ import { useSession } from '../../auth/context';
 import { FormOperation } from '../../auth/operations';
 import { formatYuan } from '../../budgets/budget';
 import { useBudget } from '../../budgets/useBudget';
-import { Button, Feedback } from '../../components/AccountUI';
+import { Button, Feedback, Page, Panel } from '../../components/AccountUI';
 import { Icon } from '../../components/Icon';
 import { Chip, Segmented, TabBar, Toast } from '../../components/HomeParts';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
@@ -30,7 +30,7 @@ import {
 } from './trendSeries';
 import {
   deleteEntry, getCalendar, getCategoryShare, getEntry, getOverview,
-  listCategories, listEntries, updateEntry,
+  listCategories, updateEntry,
   type CalendarResult, type Category, type CategoryShare, type LedgerEntry, type Overview,
 } from './ledgerApi';
 import {
@@ -40,8 +40,10 @@ import {
 } from './LedgerSheets';
 import { useAddEntry } from './useAddEntry';
 import { categoryEvents } from './customCategory';
+import { dailyBounds } from './dailyLedger';
+import { useLedgerPage } from './useLedgerPage';
 
-type Props = NativeStackScreenProps<RootStackParamList, 'Ledger'>;
+type Props = NativeStackScreenProps<RootStackParamList, 'Ledger' | 'DailyLedger'>;
 type Tab = 'detail' | 'category' | 'trend';
 type DirectionFilter = 'all' | Direction;
 
@@ -147,6 +149,8 @@ function EntryRow({ item, category, last, onPress }: {
 
 export function LedgerScreen({ navigation, route }: Props) {
   const { manager, state } = useSession();
+  const isDaily = route.name === 'DailyLedger';
+  const selectedDate = route.params && 'date' in route.params ? route.params.date : '';
   const [tab, setTab] = useState<Tab>('detail');
   const [range, setRange] = useState<RangeKey>('month');
   const [custom, setCustom] = useState<{ from?: string; to?: string }>({});
@@ -155,13 +159,12 @@ export function LedgerScreen({ navigation, route }: Props) {
   const [dateTarget, setDateTarget] = useState<'from' | 'to' | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [categories, setCategories] = useState<Category[]>([]);
-  const [items, setItems] = useState<LedgerEntry[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [totalCount, setTotalCount] = useState(0);
-  const [totals, setTotals] = useState({ income: '0.00', expense: '0.00', balance: '0.00' });
-  const [loading, setLoading] = useState(true);
-  const [moreLoading, setMoreLoading] = useState(false);
-  const [error, setError] = useState('');
+  const bounds = isDaily ? dailyBounds(selectedDate) : undefined;
+  const window = rangeOf(range, custom);
+  const { items, nextCursor, totalCount, totals, loading, moreLoading, error, load, reload, status: listStatus } = useLedgerPage({
+    ...(isDaily ? bounds ?? { from: '' } : { from: window.from, to: window.toExclusive }),
+    direction: direction === 'all' ? undefined : direction, categoryId, limit: 20,
+  }, !isDaily || bounds !== undefined);
   const [selected, setSelected] = useState<LedgerEntry | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -182,7 +185,6 @@ export function LedgerScreen({ navigation, route }: Props) {
   const [trendView, setTrendView] = useState<'daily' | 'cumulative'>('daily');
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState('');
-  const sequence = useRef(0);
   const detailSeq = useRef(0);
   const shareSeq = useRef(0);
   const trendSeq = useRef(0);
@@ -204,47 +206,6 @@ export function LedgerScreen({ navigation, route }: Props) {
       setCategories([]);
     }
   }, [manager]);
-
-  const load = useCallback(async (mode: 'reset' | 'more', cursor?: string) => {
-    let scope: ReturnType<typeof manager.scope>;
-    try { scope = manager.scope(); } catch { return; }
-    const id = mode === 'reset' ? ++sequence.current : sequence.current;
-    const window = rangeOf(range, custom);
-    if (mode === 'reset') {
-      setLoading(true);
-      setMoreLoading(false);
-      setNextCursor(null);
-      setError('');
-    } else {
-      setMoreLoading(true);
-    }
-    try {
-      const page = await listEntries(scope.client, {
-        from: window.from,
-        to: window.toExclusive,
-        direction: direction === 'all' ? undefined : direction,
-        categoryId,
-        limit: 20,
-        cursor,
-      }, scope.signal);
-      if (id !== sequence.current || !scope.current()) return;
-      setItems(current => mode === 'reset' ? page.items : [...current, ...page.items]);
-      setNextCursor(page.nextCursor);
-      setTotalCount(page.totalCount);
-      setTotals(page.totals);
-      setError('');
-    } catch (caught) {
-      if (id !== sequence.current || !scope.current()) return;
-      setError(errorText(caught));
-    } finally {
-      if (id === sequence.current) {
-        setLoading(false);
-        setMoreLoading(false);
-      } else {
-        setMoreLoading(false);
-      }
-    }
-  }, [manager, range, custom, direction, categoryId]);
 
   const loadShare = useCallback(async () => {
     let scope: ReturnType<typeof manager.scope>;
@@ -302,10 +263,6 @@ export function LedgerScreen({ navigation, route }: Props) {
   }, [manager, calendarMonth, trendPeriod]);
 
   useEffect(() => {
-    setItems([]);
-    setNextCursor(null);
-    setTotalCount(0);
-    setTotals({ income: '0.00', expense: '0.00', balance: '0.00' });
     setSelected(null);
     setDetailOpen(false);
     setCategories([]);
@@ -320,9 +277,7 @@ export function LedgerScreen({ navigation, route }: Props) {
     if (state.userId) loadCategories().catch(() => undefined);
   }, [state.userId, loadCategories]);
 
-  useFocusEffect(useCallback(() => {
-    if (state.userId) load('reset').catch(() => undefined);
-  }, [state.userId, load]));
+  useFocusEffect(useCallback(() => () => { ++detailSeq.current; }, []));
 
   // 记一笔中新建/删除了分类（首页或本页）：刷新筛选与详情使用的分类列表；
   // 筛选正使用被删分类时重置为全部分类（PRD §10）。
@@ -343,8 +298,7 @@ export function LedgerScreen({ navigation, route }: Props) {
   }, [tab, state.userId, loadTrend]);
 
   const resetFilters = () => {
-    setRange('month');
-    setCustom({});
+    if (!isDaily) { setRange('month'); setCustom({}); }
     setDirection('all');
     setCategoryId(undefined);
   };
@@ -360,7 +314,9 @@ export function LedgerScreen({ navigation, route }: Props) {
       setSelected(entry);
       setDetailOpen(true);
     } catch (caught) {
-      if (id === detailSeq.current) showToast(errorText(caught));
+      if (id !== detailSeq.current || !scope.current()) return;
+      showToast(errorText(caught));
+      if (caught instanceof ApiError && caught.status === 404) { await reload(); }
     }
   };
 
@@ -373,16 +329,17 @@ export function LedgerScreen({ navigation, route }: Props) {
     const key = detailForm.current.for(payload);
     try {
       const updated = await updateEntry(scope.client, selected.id, payload, key, scope.signal);
+      if (!scope.current()) return;
       detailForm.current.clear();
       setSelected(updated);
       setDetailOpen(false);
       showToast('账目已更新，收支、预算和统计已同步');
       monthBudget.reload();
-      await load('reset');
+      await reload();
     } catch (caught) {
-      setDetailError(errorText(caught));
+      if (scope.current()) setDetailError(errorText(caught));
     } finally {
-      setBusy(false);
+      if (scope.current()) setBusy(false);
     }
   };
 
@@ -395,33 +352,34 @@ export function LedgerScreen({ navigation, route }: Props) {
     const key = deleteForm.current.for({ id: selected.id, version: selected.version });
     try {
       await deleteEntry(scope.client, selected.id, selected.version, key, scope.signal);
+      if (!scope.current()) return;
       deleteForm.current.clear();
       setDeleteOpen(false);
       setDetailOpen(false);
       setSelected(null);
       showToast('账目已删除');
       monthBudget.reload();
-      await load('reset');
+      await reload();
     } catch (caught) {
-      setDeleteError(errorText(caught));
+      if (scope.current()) setDeleteError(errorText(caught));
     } finally {
-      setBusy(false);
+      if (scope.current()) setBusy(false);
     }
   };
 
   const recorder = useAddEntry(() => {
     showToast('已记一笔');
     monthBudget.reload();
-    load('reset').catch(() => undefined);
+    reload().catch(() => undefined);
     loadCategories().catch(() => undefined);
   });
   const openAdd = recorder.show;
   useEffect(() => {
-    if (route?.params?.openAdd) {
+    if (route?.params && 'openAdd' in route.params && route.params.openAdd) {
       navigation.setParams({ openAdd: undefined });
       openAdd();
     }
-  }, [navigation, route?.params?.openAdd, openAdd]);
+  }, [navigation, route?.params, openAdd]);
 
   const categoryOf = (id: string | null) => id === null ? undefined
     : categories.find(category => category.id === id);
@@ -578,13 +536,21 @@ export function LedgerScreen({ navigation, route }: Props) {
       });
   })();
 
+  if (isDaily && !bounds) {
+    return <Page title="当日账单"><Panel><Feedback text="日期无效，请返回月历重新选择" error />
+      <Button title="返回月历" onPress={() => navigation.goBack()} /></Panel></Page>;
+  }
   return (
     <LinearGradient colors={[colors.surface, colors.background, colors.backgroundDeep]} style={styles.flex}>
       <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
         <ScrollView contentContainerStyle={styles.content}>
-          <Text accessibilityRole="header" style={styles.title}>账单</Text>
-          <Button title="日历筛选" secondary onPress={() => navigation.navigate('Calendar')} />
-          <Segmented
+          <Text accessibilityRole="header" style={styles.title}>{isDaily ? `${dateTitle(selectedDate)} · 当日明细` : '账单'}</Text>
+          {isDaily ? <>
+            <Button title="返回月历" secondary onPress={() => navigation.goBack()} />
+            <Text style={styles.hint}>仅查看 {selectedDate} · {direction === 'all' ? '全部收支' : direction === 'income' ? '仅收入' : '仅支出'} · {activeCategory}</Text>
+          </> : <>
+            <Button title="日历筛选" secondary onPress={() => navigation.navigate('Calendar')} />
+            <Segmented
             label="账单视图"
             options={[
               { value: 'detail', label: '明细' },
@@ -593,13 +559,14 @@ export function LedgerScreen({ navigation, route }: Props) {
             ]}
             value={tab}
             onChange={setTab}
-          />
+            />
+          </>}
 
           {tab === 'detail' ? (
             <>
               <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.panel}>
                 <View style={styles.filters}>
-                  <Segmented
+                  {!isDaily ? <Segmented
                     small
                     label="时间段"
                     options={[
@@ -610,8 +577,8 @@ export function LedgerScreen({ navigation, route }: Props) {
                     ]}
                     value={range}
                     onChange={setRange}
-                  />
-                  {range === 'custom' ? (
+                  /> : null}
+                  {!isDaily && range === 'custom' ? (
                     <View style={styles.dateRow}>
                       <View style={styles.dfield}>
                         <Text style={styles.dfieldLabel}>起始日期</Text>
@@ -671,7 +638,7 @@ export function LedgerScreen({ navigation, route }: Props) {
                 </View>
               </LinearGradient>
 
-              <View style={styles.sum}>
+              {listStatus === 'ready' ? <View style={styles.sum}>
                 <Text style={styles.sumText}>
                   共 <Text style={styles.sumB}>{totalCount}</Text> 笔
                 </Text>
@@ -681,7 +648,8 @@ export function LedgerScreen({ navigation, route }: Props) {
                 <Text style={styles.sumText}>
                   收入 <Text style={styles.sumB}>{formatYuan(totals.income)}</Text>
                 </Text>
-              </View>
+              </View> : null}
+              {isDaily && listStatus === 'ready' ? <Text style={styles.hint}>已加载 {items.length} / {totalCount} 笔 · 合计包含当天全部筛选结果</Text> : null}
 
               {loading ? <Feedback text="正在读取账单…" /> : null}
               {error ? (
@@ -692,12 +660,12 @@ export function LedgerScreen({ navigation, route }: Props) {
               ) : null}
               {!loading && !error && items.length === 0 ? (
                 <View style={styles.empty}>
-                  <Text style={styles.emptyTitle}>没有符合条件的账单</Text>
-                  <Button title="清除筛选" secondary onPress={resetFilters} />
+                  <Text style={styles.emptyTitle}>{isDaily ? '当天暂无符合条件的账单' : '没有符合条件的账单'}</Text>
+                  <Button title={isDaily ? '恢复当天全部收支' : '清除筛选'} secondary onPress={resetFilters} />
                 </View>
               ) : null}
               {groups.map(group => {
-                const day = dayTotals(group.items);
+                const day = isDaily ? totals : dayTotals(group.items);
                 return (
                   <View key={group.date}>
                     <View style={styles.dayHead}>
@@ -1139,13 +1107,13 @@ export function LedgerScreen({ navigation, route }: Props) {
             </>
           ) : null}
         </ScrollView>
-        <TabBar
+        {!isDaily ? <TabBar
           active="ledger"
           onHome={() => navigation.navigate('Home')}
           onLedger={() => undefined}
           onAdd={recorder.show}
           onImport={() => navigation.navigate('ImportBills')}
-        />
+        /> : null}
       </SafeAreaView>
 
       <CategoryPickerSheet

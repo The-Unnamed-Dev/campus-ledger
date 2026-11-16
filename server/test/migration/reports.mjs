@@ -136,6 +136,7 @@ export async function reportExportChecks({ app, prisma, instance, database, user
 
   await check('报表导出：年度分桶、9999 极大合计和空周期', async () => {
     const yearly = workbook((await report('format=xlsx&period=year&year=2026').expect(200)).body);
+    assert.ok(yearly.summary.includes('年度 2026'));
     for (const value of ['1000.00', '61.00', '939.00']) assert.ok(yearly.summary.includes(value), value);
     assert.equal(yearly.trend.match(/<row /g).length, 13);
     assert.ok(yearly.trend.includes('2026-11'));
@@ -149,6 +150,15 @@ export async function reportExportChecks({ app, prisma, instance, database, user
     for (const value of ['0.00']) assert.ok(empty.summary.includes(value));
     assert.equal(empty.trend.match(/<row /g).length, 30);
     assert.equal(empty.categories.match(/<row /g).length, 1);
+  });
+
+  await check('报表导出：已保存的 Excel 转义字样与 XML 非字符按原文导出', async () => {
+    const name = '分类_x0041_\uFFFE\uFFFF';
+    const special = await category(name, 'expense');
+    assert.equal(special.name, name);
+    await entry('1.00', 'expense', '2027-02-01', special.id);
+    const file = workbook((await report('format=xlsx&period=month&year=2027&month=2').expect(200)).body);
+    assert.ok(file.categories.includes('分类_x005F_x0041__xFFFE__xFFFF_'));
   });
 
   await check('报表导出：同一快照读取趋势与分类，并发提交只在新请求可见', async () => {
@@ -228,7 +238,13 @@ export async function reportExportChecks({ app, prisma, instance, database, user
     let count = 0;
     prisma.$transaction = async (work, options) => {
       count += 1;
-      if (count === 3) throw new Error('synthetic recheck failure');
+      if (count === 3) {
+        return original(async (tx) => {
+          // The guard and snapshot succeeded. Fail a real MySQL statement in the send-time recheck.
+          await tx.$queryRaw`SELECT id FROM test_missing_report_recheck_table`;
+          return work(tx);
+        }, options);
+      }
       return original(work, options);
     };
     let response;
@@ -240,6 +256,8 @@ export async function reportExportChecks({ app, prisma, instance, database, user
     assert.equal(count, 3);
     assert.equal(response.body.error.code, 'SERVICE_UNAVAILABLE');
     assert.equal(response.headers['content-disposition'], undefined);
+    assert.match(response.headers['content-type'], /^application\/json/);
+    assert.equal(response.headers['www-authenticate'], undefined);
     assert.equal((await report(month, failureToken).expect(200)).headers['content-disposition'],
       'attachment; filename="campus-ledger-report-2026-12.xlsx"');
   });

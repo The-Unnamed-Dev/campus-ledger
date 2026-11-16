@@ -18,10 +18,11 @@ interface ReportRequest extends AuthenticatedRequest {
 interface FileResponse extends RawResponseMarker {
   statusCode: number;
   writableEnded: boolean;
+  writableFinished: boolean;
   destroyed: boolean;
   setHeader(name: string, value: string): void;
   once(event: 'finish' | 'close', listener: () => void): unknown;
-  removeListener(event: 'close', listener: () => void): unknown;
+  removeListener(event: 'finish' | 'close', listener: () => void): unknown;
   end(value?: Buffer): void;
   destroy(): void;
 }
@@ -32,6 +33,9 @@ export class ReportsController {
 
   @Get('statistics')
   async statistics(@Req() request: ReportRequest, @Res() response: FileResponse): Promise<void> {
+    // The connection may already have closed while the session guard was waiting.
+    if (response.destroyed) return;
+
     // Express dispatches HEAD to the GET handler. The global session guard runs
     // first, so an unauthenticated HEAD still gets 401; an authenticated one is
     // refused here before query parsing or any database work.
@@ -43,7 +47,7 @@ export class ReportsController {
     const abort = new AbortController();
     const onAbort = (): void => abort.abort();
     const onClose = (): void => {
-      if (!response.writableEnded) abort.abort();
+      if (!response.writableFinished) abort.abort();
     };
     request.once('aborted', onAbort);
     response.once('close', onClose);
@@ -85,20 +89,15 @@ export class ReportsController {
     response.setHeader('X-Content-Type-Options', 'nosniff');
 
     return new Promise<void>((resolve) => {
-      let settled = false;
-      const state: { timer?: NodeJS.Timeout } = {};
       const done = (): void => {
-        if (settled) return;
-        settled = true;
-        if (state.timer !== undefined) clearTimeout(state.timer);
+        clearTimeout(timer);
+        response.removeListener('finish', done);
+        response.removeListener('close', done);
         resolve();
       };
       // Once the first byte is sent the response cannot be replaced by JSON;
-      // exceeding the total budget must terminate the transfer instead.
-      state.timer = setTimeout(() => {
-        try { response.destroy(); } catch { /* close settles the promise */ }
-        done();
-      }, remaining);
+      // keep the slot until the transfer finishes or the destroyed socket closes.
+      const timer = setTimeout(() => response.destroy(), remaining);
       response.once('finish', done);
       response.once('close', done);
       try {
@@ -106,7 +105,7 @@ export class ReportsController {
       } catch {
         // The socket went away between the final check and the write; there is
         // no pre-send JSON left to emit once bytes may have been written.
-        done();
+        response.destroy();
       }
     });
   }

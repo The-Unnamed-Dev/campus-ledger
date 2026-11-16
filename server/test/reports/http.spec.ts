@@ -1,6 +1,6 @@
 import { jest } from '@jest/globals';
 import { randomBytes } from 'node:crypto';
-import { request as httpRequest, type IncomingHttpHeaders } from 'node:http';
+import { request as httpRequest, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -239,6 +239,33 @@ describe('报表导出 HTTP 合约', () => {
     expect(response.headers['content-disposition']).toBeUndefined();
     expect(response.headers['content-type']).toContain('application/json');
     expect(response.json?.error?.code).toBe('AUTHENTICATION_FAILED');
+  });
+
+  it('会话校验期间客户端断开时，跳过快照与生成', async () => {
+    const server: Server = app.getHttpServer();
+    const closed = new Promise<void>((resolve) => {
+      server.prependOnceListener('request', (_request, response) => response.once('close', resolve));
+    });
+    const enteredAuth = new Promise<void>((resolve) => {
+      sessions.authenticate.mockImplementationOnce(async () => {
+        resolve();
+        await closed;
+        return identity;
+      });
+    });
+    const client = httpRequest({
+      host: '127.0.0.1', port, path: reportPath(month),
+      headers: { Authorization: `Bearer ${token}` }, agent: false,
+    });
+    client.on('error', () => {});
+    client.end();
+    await enteredAuth;
+    client.destroy();
+    await closed;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(generator.generate).not.toHaveBeenCalled();
+    expect((await call(reportPath(month))).status).toBe(200);
   });
 
   it('快照事务内会话失效返回 401，丢弃文件并释放容量', async () => {

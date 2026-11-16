@@ -23,7 +23,7 @@ const isBudgetWrite = (request: LedgerHttpRequest): boolean => request.method ==
 const isImportCancel = (request: LedgerHttpRequest): boolean => request.method === 'POST' && /^\/imports\/[^/?]+\/cancel\/?(?:\?|$)/i.test(request.url ?? '');
 const isImportConfirm = (request: LedgerHttpRequest): boolean => request.method === 'POST' && /^\/imports\/[^/?]+\/confirm\/?(?:\?|$)/i.test(request.url ?? '');
 const isImportRowUpdate = (request: LedgerHttpRequest): boolean => request.method === 'PATCH' && /^\/imports\/[^/?]+\/rows\/[^/?]+\/?(?:\?|$)/i.test(request.url ?? '');
-const IMPORT_ROW_FIELDS = new Set(['version', 'source', 'corrections', 'duplicateOverride', 'decision']);
+const IMPORT_ROW_FIELDS = new Set(['version', 'source', 'corrections', 'duplicateOverride', 'decision', 'saveMerchantAlias']);
 const isJson = (request: LedgerHttpRequest): boolean =>
   /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(request.headers['content-type'] ?? '');
 

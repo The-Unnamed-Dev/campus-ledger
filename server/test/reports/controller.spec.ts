@@ -1,46 +1,30 @@
 import { jest } from '@jest/globals';
+import { EventEmitter } from 'node:events';
 import { ServiceUnavailableException } from '@nestjs/common';
 import { ReportsController } from '../../src/reports/reports.controller.js';
 import type { PreparedReport, ReportExportService } from '../../src/reports/report-export.service.js';
 import { XLSX_CONTENT_TYPE } from '../../src/reports/report-model.js';
 
-type Listener = () => void;
-
-class FakeResponse {
+class FakeResponse extends EventEmitter {
   statusCode = 200;
   writableEnded = false;
+  writableFinished = false;
   destroyed = false;
   readonly headers = new Map<string, string>();
-  private readonly listeners = new Map<string, Listener[]>();
 
   setHeader(name: string, value: string): void {
     this.headers.set(name, value);
   }
 
-  once(event: string, listener: Listener): this {
-    const listeners = this.listeners.get(event) ?? [];
-    listeners.push(listener);
-    this.listeners.set(event, listeners);
-    return this;
-  }
-
-  removeListener(event: string, listener: Listener): this {
-    this.listeners.set(event, (this.listeners.get(event) ?? []).filter((item) => item !== listener));
-    return this;
-  }
-
   end(): void {
     this.writableEnded = true;
+    this.writableFinished = true;
     this.emit('finish');
   }
 
   destroy(): void {
     this.destroyed = true;
     this.emit('close');
-  }
-
-  private emit(event: string): void {
-    for (const listener of this.listeners.get(event) ?? []) listener();
   }
 }
 
@@ -93,5 +77,27 @@ describe('报表文件响应边界', () => {
       .rejects.toBeInstanceOf(ServiceUnavailableException);
     expect(response.writableEnded).toBe(false);
     expect(response.headers.size).toBe(0);
+  });
+
+  it('传输超时销毁连接后，等待 close 才能释放并发槽', async () => {
+    jest.useFakeTimers();
+    try {
+      const response = new FakeResponse();
+      jest.spyOn(response, 'end').mockImplementation(() => { response.writableEnded = true; });
+      const destroy = jest.spyOn(response, 'destroy').mockImplementation(() => { response.destroyed = true; });
+      const released = jest.fn();
+      const pending = controllerWith(Date.now() + 50)
+        .statistics(new FakeRequest() as never, response as never).then(released);
+      await jest.advanceTimersByTimeAsync(50);
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(released).not.toHaveBeenCalled();
+      response.emit('close');
+      await pending;
+      expect(released).toHaveBeenCalledTimes(1);
+      expect(response.listenerCount('finish')).toBe(0);
+      expect(response.listenerCount('close')).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

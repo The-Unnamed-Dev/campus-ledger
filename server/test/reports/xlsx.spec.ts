@@ -86,9 +86,21 @@ describe('零依赖 XLSX 写入器', () => {
     expect(sheet2).not.toContain('<午餐');
   });
 
+  it.each([
+    ['_x0041_', '_x005F_x0041_'],
+    ['_x005F_x0041_', '_x005F_x005F_x005F_x0041_'],
+    ['分类\uFFFE\uFFFF', '分类_xFFFE__xFFFF_'],
+  ])('Excel 解码后保留分类名 %j', (name, encoded) => {
+    const bytes = buildXlsx(model({ categories: [
+      { direction: 'expense', name, amount: '1.00', directionTotal: '1.00', shareBps: 10000 },
+    ] }));
+    const sheet = textOf(unzipFixture(bytes), 'xl/worksheets/sheet2.xml');
+    expect(sheet).toContain(`<c r="B2" t="inlineStr"><is><t xml:space="preserve">${encoded}</t></is></c>`);
+  });
+
   it('汇总与趋势保留金额文本、生成时间和负结余', () => {
     const summary = textOf(parts, 'xl/worksheets/sheet1.xml');
-    expect(summary).toContain('2026-12');
+    expect(summary).toContain('月度 2026-12');
     expect(summary).toContain('2026-12-01 至 2026-12-31');
     expect(summary).toContain('2026-12-31T12:00:00.000Z');
     expect(summary).toContain('1000.00');

@@ -27,4 +27,15 @@ describe('确认候选行', () => {
     expect(() => confirmCandidate({ ...row(), corrections: { direction: 'other' as 'income' } })).toThrow();
     expect(() => confirmCandidate({ ...row(), sourceKey: 'bad' })).toThrow();
   });
+  it('确认使用上传时的别名快照，用户修正和显式清空优先，来源身份不变', () => {
+    const original = row();
+    const matched = { ...original, alias: { merchant: '快照食堂', version: 1 } };
+    expect(confirmCandidate(matched)).toMatchObject({ merchant: '快照食堂', sourceKey: original.sourceKey });
+    expect(confirmCandidate({ ...matched, corrections: { merchant: '仅本次名称' } })?.merchant).toBe('仅本次名称');
+    expect(confirmCandidate({ ...matched, corrections: { merchant: null } })?.merchant).toBeNull();
+    expect(confirmCandidate(original)?.merchant).toBe('商户');
+  });
+  it.each(['商'.repeat(101), 'a\nb', 'a\u0000b'])('确认仍拒绝非法别名快照 %s', merchant => {
+    expect(() => confirmCandidate({ ...row(), alias: { merchant, version: 1 } })).toThrow();
+  });
 });

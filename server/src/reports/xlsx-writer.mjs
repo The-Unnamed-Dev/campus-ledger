@@ -32,30 +32,33 @@ export class ReportFileLimitError extends Error {
   }
 }
 
-function invalidXmlCharacter(codePoint) {
+function unsupportedCellCharacter(codePoint) {
   return !(
     codePoint === 0x09 ||
     codePoint === 0x0a ||
     codePoint === 0x0d ||
     (codePoint >= 0x20 && codePoint <= 0xd7ff) ||
-    (codePoint >= 0xe000 && codePoint <= 0xfffd) ||
+    (codePoint >= 0xe000 && codePoint <= 0xffff) ||
     (codePoint >= 0x10000 && codePoint <= 0x10ffff)
   );
 }
 
-function text(value) {
+function encodeCellText(value) {
   if (typeof value !== 'string') throw new Error('Report cell must be text');
   if (value.length > MAX_CELL_CHARS) throw new Error('Report cell exceeds the spreadsheet text limit');
   for (const character of value) {
-    if (invalidXmlCharacter(character.codePointAt(0))) {
+    if (unsupportedCellCharacter(character.codePointAt(0))) {
       throw new Error('Report cell contains a character XML cannot represent');
     }
   }
-  return value;
+  // Escape literal ST_Xstring sequences and encode noncharacters accepted by
+  // the category API. Match on the original text to avoid escaping our own output.
+  return value.replace(/_(?=x[\da-fA-F]{4}_)|[\r\uFFFE\uFFFF]/g, (character) =>
+    `_x${character.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}_`);
 }
 
 function escapeXml(value) {
-  return text(value)
+  return value
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -73,7 +76,7 @@ function columnName(index) {
 
 function cellXml(value, row, column, style) {
   return `<c r="${columnName(column)}${row}" t="inlineStr"${style === 0 ? '' : ` s="${style}"`}>` +
-    `<is><t xml:space="preserve">${escapeXml(value)}</t></is></c>`;
+    `<is><t xml:space="preserve">${escapeXml(encodeCellText(value))}</t></is></c>`;
 }
 
 function rowXml(row, values, style = 0) {
@@ -107,8 +110,8 @@ function percent(shareBps) {
 
 function summaryRows(report) {
   const periodValue = report.period === 'month'
-    ? `${report.year}-${String(report.month).padStart(2, '0')}`
-    : String(report.year);
+    ? `月度 ${report.year}-${String(report.month).padStart(2, '0')}`
+    : `年度 ${report.year}`;
   return [
     rowXml(1, ['青禾记账统计报表'], 1),
     rowXml(2, ['周期', periodValue]),

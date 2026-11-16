@@ -1,7 +1,7 @@
 import { HttpException } from '@nestjs/common';
 import { Prisma } from '../../src/generated/prisma/client.js';
 import { ImportPreviewService, type RowUpdate } from '../../src/imports/import-preview.service.js';
-import { sourceKeyOf, type StagedPreview } from '../../src/imports/import-review.js';
+import { aliasKeyOf, sourceKeyOf, type StagedPreview } from '../../src/imports/import-review.js';
 import type { PrismaService } from '../../src/prisma/prisma.service.js';
 import type { SessionService } from '../../src/auth/session.service.js';
 
@@ -16,21 +16,29 @@ const neutral = (row: number): StagedPreview => ({ ...ready(row), kind: 'needs_c
   normalized: { ...ready(row).normalized!, direction: null }, problems: [{ code: 'NEUTRAL_CONFIRMATION_REQUIRED' }] });
 
 interface Row { batchId: string; userId: string; ordinal: number; data: StagedPreview; sourceKey: string | null; duplicate: string | null;
-  duplicateOf: number | null; duplicateOverride: boolean; decision: string | null; corrections: unknown }
+  duplicateOf: number | null; duplicateOverride: boolean; decision: string | null; corrections: unknown; aliasKey?: string | null }
 
 function fixture() {
   const batch = { id, userId: owner.userId, state: 'preview_ready', version: 1, createdAt: new Date(), expiresAt: new Date(Date.now() + 3600000),
     summary: { total: 3, stagingVersion: 2, review: { include: 1, skip: 0, pendingInvalid: 0, pendingConfirmation: 1, pendingDuplicate: 1 } } as Record<string, unknown> };
   const row = (ordinal: number, data: StagedPreview, over: Partial<Row> = {}): Row => ({ batchId: id, userId: owner.userId, ordinal, data,
     sourceKey: sourceKeyOf(data.normalized!.transactionId), duplicate: null, duplicateOf: null, duplicateOverride: false, decision: null,
-    corrections: null, ...over });
+    corrections: null, aliasKey: aliasKeyOf('商户'), ...over });
   const rows = [row(0, ready(2)), row(1, neutral(3)), row(2, ready(4), { duplicate: 'history' })];
   const operations: { userId: string; operation: string; keyHash: string; fingerprint: string; resultVersion: number }[] = [];
   const categories = [{ id: category, userId: owner.userId, direction: 'income' }];
+  const aliases: { userId: string; sourceType: string; aliasKey: string; merchant: string; version: number; createdAt: Date; updatedAt: Date }[] = [];
   /** Runs between the row read and the batch write, to model time passing or a concurrent writer. */
   const hooks: { afterRowRead?: () => Promise<void> | void } = {};
   const tx = {
     $queryRaw: async () => [],
+    importMerchantAlias: {
+      findUnique: async () => aliases[0] ?? null,
+      create: async ({ data }: { data: (typeof aliases)[number] }) => { aliases.push(data); return data; },
+      update: async ({ data }: { data: { merchant: string; version: { increment: number }; updatedAt: Date } }) => {
+        const alias = aliases[0]!; alias.merchant = data.merchant; alias.version += data.version.increment; alias.updatedAt = data.updatedAt; return alias;
+      },
+    },
     importOperation: {
       findUnique: async ({ where: { userId_operation_keyHash: w } }: { where: { userId_operation_keyHash: { userId: string; operation: string; keyHash: string } } }) =>
         operations.find((o) => o.userId === w.userId && o.operation === w.operation && o.keyHash === w.keyHash) ?? null,
@@ -62,7 +70,7 @@ function fixture() {
   };
   const prisma = { $transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx) } as unknown as PrismaService;
   const sessions = { authorizeWrite: async () => undefined } as unknown as SessionService;
-  return { service: new ImportPreviewService(prisma, sessions), batch, rows, operations, hooks };
+  return { service: new ImportPreviewService(prisma, sessions), batch, rows, operations, hooks, aliases };
 }
 
 const code = async (promise: Promise<unknown>) => {
@@ -73,6 +81,45 @@ const code = async (promise: Promise<unknown>) => {
   return 'resolved';
 };
 const update = (over: Partial<RowUpdate> = {}): RowUpdate => ({ version: 1, source: source(2), decision: 'skip', ...over });
+
+describe('行修正与个人商户别名', () => {
+  const save = (version = 1, merchant = '学校食堂'): RowUpdate => update({ version, corrections: { merchant }, saveMerchantAlias: true });
+  it('只改本次不写别名；显式保存创建映射并返回结果版本，当前其他行不变', async () => {
+    const once = fixture();
+    await once.service.updateRow(owner, id, 0, key, update({ corrections: { merchant: '学校食堂' } }));
+    expect(once.aliases).toHaveLength(0);
+    const { service, aliases, rows } = fixture();
+    await expect(service.updateRow(owner, id, 0, key, save())).resolves.toEqual({ id, ordinal: 0, version: 2,
+      merchantAlias: { outcome: 'created', version: 1 } });
+    expect(aliases[0]).toMatchObject({ userId: owner.userId, sourceType: 'wechat', aliasKey: aliasKeyOf('商户'), merchant: '学校食堂', version: 1 });
+    expect(rows[0]!.corrections).toEqual({ merchant: '学校食堂' });
+    expect(rows[1]!.corrections).toBeNull();
+  });
+  it('覆盖递增版本，同值重复保存不递增；重放原键返回首次结果而非当前别名', async () => {
+    const { service, aliases, batch } = fixture();
+    const original = await service.updateRow(owner, id, 0, key, save());
+    await expect(service.updateRow(owner, id, 0, 'z'.repeat(32), save(2, '校内食堂'))).resolves.toMatchObject({
+      merchantAlias: { outcome: 'replaced', version: 2 } });
+    await expect(service.updateRow(owner, id, 0, 'y'.repeat(32), save(3, '校内食堂'))).resolves.toMatchObject({
+      merchantAlias: { outcome: 'unchanged', version: 2 } });
+    await expect(service.updateRow(owner, id, 0, key, save())).resolves.toEqual(original);
+    expect(batch.version).toBe(4); expect(aliases[0]!.version).toBe(2); expect(aliases[0]!.merchant).toBe('校内食堂');
+    expect(await code(service.updateRow(owner, id, 0, key, { ...save(), saveMerchantAlias: false }))).toEqual([409, 'IDEMPOTENCY_CONFLICT']);
+  });
+  it('缺少同请求商户或缺少可信原文拒绝保存，批次与映射不变', async () => {
+    const { service, aliases, rows, batch } = fixture();
+    expect(await code(service.updateRow(owner, id, 0, key, update({ saveMerchantAlias: true })))).toEqual([400, 'INVALID_REQUEST']);
+    rows[0]!.aliasKey = null;
+    expect(await code(service.updateRow(owner, id, 0, key, save()))).toEqual([409, 'MERCHANT_ALIAS_UNAVAILABLE']);
+    expect(batch.version).toBe(1); expect(rows[0]!.corrections).toBeNull(); expect(aliases).toHaveLength(0);
+  });
+  it('没有保存的显式 false 与旧请求指纹兼容', async () => {
+    const { service, batch } = fixture();
+    const result = await service.updateRow(owner, id, 0, key, update());
+    await expect(service.updateRow(owner, id, 0, key, update({ saveMerchantAlias: false }))).resolves.toEqual(result);
+    expect(batch.version).toBe(2);
+  });
+});
 
 describe('逐行审阅写入', () => {
   it('修正与决策同一请求原子生效、版本递增并更新待处理计数；不写账目或证据', async () => {

@@ -68,12 +68,16 @@ export async function importPreviewMigrationChecks({ root, base, instance, check
           assert.equal((await checkTables(db)).length, 3);
           const cleanupIndex = await instance.query(db, "SELECT COLUMN_NAME AS name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME='import_batches' AND INDEX_NAME='import_batches_state_cleaned_at_expires_at_idx' ORDER BY SEQ_IN_INDEX", [db]);
           assert.deepEqual(cleanupIndex.map((row) => row.name), ['state', 'cleaned_at', 'expires_at']);
+          // Assert this migration preserved every existing field before applying unrelated later schema changes.
+          assert.equal(await snapshotLedgerHistory(instance, db), previous);
           // Later migrations build on these tables; apply them so the schema coverage check sees the full model.
           for (const name of later) await cp(join(source, name), join(target, name), { recursive: true });
           const forward = await run(); assert.equal(forward.code, 0, forward.output);
+          const afterForward = await snapshotLedgerHistory(instance, db);
           const history = await instance.query(db, 'SELECT * FROM _prisma_migrations ORDER BY id');
           assert.equal((await run()).code, 0);
           assert.deepEqual(await instance.query(db, 'SELECT * FROM _prisma_migrations ORDER BY id'), history);
+          assert.equal(await snapshotLedgerHistory(instance, db), afterForward);
           // The later nickname migration adds a nullable column; preserve and compare every prior value.
           const upgraded = JSON.parse(await snapshotLedgerHistory(instance, db));
           for (const profile of upgraded.user_profiles) {
