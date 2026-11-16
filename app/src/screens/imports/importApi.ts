@@ -1,4 +1,5 @@
 import { ApiClient } from '../../api/client';
+import type { Direction } from '../ledger/ledgerFormat';
 import { BillFile, XLSX_TYPE } from './billFile';
 
 export type ImportBatch = {
@@ -10,6 +11,28 @@ export type ImportBatch = {
 
 export const PREVIEW_PAGE_SIZE = 20;
 export type PreviewFilter = 'all' | 'review';
+
+export type ImportDecision = 'include' | 'skip';
+export type RowCorrections = {
+  amount?: string;
+  direction?: Direction;
+  occurredOn?: string;
+  merchant?: string | null;
+  note?: string | null;
+  categoryId?: string | null;
+};
+
+export type RowChoice = {
+  decision: ImportDecision;
+  corrections?: RowCorrections;
+  duplicateOverride?: boolean;
+  saveMerchantAlias?: boolean;
+};
+
+export type MerchantAliasReceipt = {
+  outcome: 'created' | 'replaced' | 'unchanged';
+  version: number;
+};
 
 export type ImportRow = {
   ordinal: number;
@@ -29,13 +52,39 @@ export type ImportRow = {
       reason: 'in_file' | 'history';
       firstOrdinal: number | null;
     } | null;
-    effective: { categoryId: string | null };
+    decision: ImportDecision;
+    explicit: boolean;
+    duplicateOverride: boolean;
+    merchantAlias?: { merchant: string; version: number } | null;
+    eligible: boolean;
+    blockers: string[];
+    effective: {
+      amount: string | null;
+      direction: Direction | null;
+      occurredOn: string | null;
+      merchant: string | null;
+      note: string | null;
+      categoryId: string | null;
+    };
   };
 };
 
 export type Preview = ImportBatch & {
   state: 'preview_ready';
   duplicateDetection: 'complete' | 'unavailable';
+  confirmationAvailable?: boolean;
+  selection?: { count: number; income: string; expense: string };
+  summary?: {
+    total: number;
+    stagingVersion?: number;
+    review?: {
+      include: number;
+      skip: number;
+      pendingInvalid: number;
+      pendingConfirmation: number;
+      pendingDuplicate: number;
+    };
+  } | null;
   pagination: {
     page: number;
     limit: number;
@@ -45,9 +94,13 @@ export type Preview = ImportBatch & {
   rows: ImportRow[];
 };
 
-type PreviewResponse =
+export type PreviewResponse =
   | Preview
   | (ImportBatch & { state: Exclude<ImportBatch['state'], 'preview_ready'> });
+
+export function readConfirmedCount(client: ApiClient, signal: AbortSignal) {
+  return client.get<{ count: number }>('/imports/confirmed-count', { signal });
+}
 
 export function uploadBill(
   client: ApiClient,
@@ -66,7 +119,7 @@ export function uploadBill(
 
 export function readPreview(
   client: ApiClient,
-  batch: ImportBatch,
+  batch: Pick<ImportBatch, 'id' | 'version'>,
   page: number,
   filter: PreviewFilter,
   signal: AbortSignal,
@@ -90,5 +143,66 @@ export function cancelPreview(
       signal,
       headers: { 'Idempotency-Key': key },
     },
+  );
+}
+
+export function updateImportRow(
+  client: ApiClient,
+  batch: Pick<ImportBatch, 'id' | 'version'>,
+  row: Pick<ImportRow, 'ordinal' | 'source'>,
+  choice: RowChoice,
+  key: string,
+  signal: AbortSignal,
+) {
+  return client.patch<{
+    id: string;
+    ordinal: number;
+    version: number;
+    merchantAlias?: MerchantAliasReceipt;
+  }>(
+    `/imports/${batch.id}/rows/${row.ordinal}`,
+    { version: batch.version, source: row.source, ...choice },
+    { signal, headers: { 'Idempotency-Key': key } },
+  );
+}
+
+export type ConfirmationRequest = {
+  batchId: string;
+  version: number;
+  key: string;
+};
+
+export type ConfirmationReceipt = {
+  id: string;
+  version: number;
+  entries: {
+    ordinal: number;
+    entryId: string;
+    evidenceId: string;
+    override: boolean;
+  }[];
+};
+
+export function readConfirmationPage(
+  client: ApiClient,
+  batch: ImportBatch,
+  offset: number,
+  signal: AbortSignal,
+) {
+  return client.get<PreviewResponse & { nextOffset?: number | null }>(
+    `/imports/${batch.id}?version=${batch.version}&offset=${offset}&limit=100`,
+    { signal },
+  );
+}
+
+export function confirmImport(
+  client: ApiClient,
+  request: ConfirmationRequest,
+  signal: AbortSignal,
+) {
+  return client.post<ConfirmationReceipt>(
+    `/imports/${request.batchId}/confirm`,
+    { version: request.version },
+    { signal, headers: { 'Idempotency-Key': request.key } },
   );
 }

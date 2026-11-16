@@ -86,6 +86,12 @@ export class ImportPreviewController {
     finally { clearTimeout(timer); this.active--; }
   }
 
+  @Get('confirmed-count')
+  count(@Req() request: AuthenticatedRequest & { originalUrl: string }) {
+    if (request.originalUrl.includes('?')) throw invalid();
+    return this.imports.confirmedCount(who(request));
+  }
+
   @Get(':id')
   get(@Req() request: AuthenticatedRequest & { headers: AuthenticatedRequest['headers'] & { 'content-length'?: string; 'transfer-encoding'?: string } }, @Param('id') id: string, @Query() query: Record<string, unknown>) {
     if (request.headers['transfer-encoding'] || (request.headers['content-length'] !== undefined && request.headers['content-length'] !== '0')) throw invalid();

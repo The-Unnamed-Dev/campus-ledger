@@ -40,6 +40,22 @@ const stateOf = (row: StoredRow): ReviewState => ({ data: row.data as StagedPrev
 const reviewable = (summary: unknown) => !!summary && typeof summary === 'object'
   && REVIEWABLE_STAGING_VERSIONS.includes((summary as { stagingVersion: number }).stagingVersion);
 const conflict = (code: string, message: string) => new ConflictException({ code, message });
+type SelectedTotals = { count: number; incomeMinor: bigint; expenseMinor: bigint };
+const emptySelection = (): SelectedTotals => ({ count: 0, incomeMinor: 0n, expenseMinor: 0n });
+function adjustSelection(totals: SelectedTotals, state: ReviewState, change: 1 | -1) {
+  if (state.decision !== 'include') return;
+  const { amountMinor, direction } = effectiveValues(state);
+  if (amountMinor === null || (direction !== 'income' && direction !== 'expense')) {
+    throw new ServiceUnavailableException();
+  }
+  totals.count += change;
+  const field = direction === 'income' ? 'incomeMinor' : 'expenseMinor';
+  totals[field] += BigInt(amountMinor) * BigInt(change);
+}
+const storeSelection = (totals: SelectedTotals, version: number) => ({
+  version, count: totals.count, incomeMinor: String(totals.incomeMinor), expenseMinor: String(totals.expenseMinor),
+});
+const yuan = (minor: bigint) => `${minor / 100n}.${String(minor % 100n).padStart(2, '0')}`;
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const PRISMA_CATEGORIES = new Map([
   ['P1001', 'connection'], ['P1002', 'connection'], ['P1017', 'connection'],
@@ -151,7 +167,7 @@ export class ImportPreviewService {
         const batch = await tx.importBatch.create({ data: { id: randomBytes(16).toString('hex'), userId: identity.userId,
           state: 'preview_ready', version: 1, createdAt: now, expiresAt: new Date(now.getTime() + TTL),
           summary: { ...parsed.summary, sourceFormat: parsed.format, stagingVersion: REVIEW_STAGING_VERSION,
-            duplicates: detected.duplicates, review: detected.counts } as Prisma.InputJsonValue } });
+            duplicates: detected.duplicates, review: detected.counts, selected: storeSelection(emptySelection(), 1) } as Prisma.InputJsonValue } });
         for (let start = 0; start < staged.length; start += 100) {
           await tx.importRow.createMany({ data: staged.slice(start, start + 100).map((data, index) => {
             const ordinal = start + index, aliasKey = aliasKeys[ordinal] ?? null;
@@ -168,6 +184,29 @@ export class ImportPreviewService {
     } finally { this.pending.delete(pendingKey); }
   }
 
+  confirmedCount(identity: Identity) {
+    return this.tx(identity, 'preview_read', async (tx) => ({
+      count: await tx.importBatch.count({ where: { userId: identity.userId, state: 'confirmed' } }),
+    }));
+  }
+
+  private async selectionTotals(
+    tx: Prisma.TransactionClient, batch: { id: string; userId: string; version: number; summary: unknown },
+  ): Promise<SelectedTotals> {
+    const saved = (batch.summary as { selected?: ReturnType<typeof storeSelection> } | null)?.selected;
+    // Older services preserve unknown summary fields but invalidate their version when changing a row.
+    if (saved?.version === batch.version && Number.isInteger(saved.count) && saved.count >= 0 && saved.count <= 10000
+      && typeof saved.incomeMinor === 'string' && /^\d{1,16}$/.test(saved.incomeMinor)
+      && typeof saved.expenseMinor === 'string' && /^\d{1,16}$/.test(saved.expenseMinor)) {
+      return { count: saved.count, incomeMinor: BigInt(saved.incomeMinor), expenseMinor: BigInt(saved.expenseMinor) };
+    }
+    const rows = await tx.importRow.findMany({ where: { batchId: batch.id, userId: batch.userId, decision: 'include' }, take: 10001 });
+    if (rows.length > 10000) throw new ServiceUnavailableException();
+    const totals = emptySelection();
+    for (const row of rows) adjustSelection(totals, stateOf(row), 1);
+    return totals;
+  }
+
   async get(identity: Identity, id: string, version: number, selection: PreviewPage) {
     return this.tx(identity, 'preview_read', async (tx) => {
       // Prevent cancellation or expiry cleanup from changing the batch between its header and row queries.
@@ -176,7 +215,10 @@ export class ImportPreviewService {
       if (!batch) throw new NotFoundException();
       const state = this.state(batch);
       if (state.state !== 'preview_ready') return { ...state, rows: [] };
-      if (version !== batch.version) throw conflict('IMPORT_VERSION_CONFLICT', '预览版本已变更，请重新读取');
+      if (version !== batch.version) throw new ConflictException({
+        code: 'IMPORT_VERSION_CONFLICT', message: '预览版本已变更，请重新读取',
+        details: { currentVersion: batch.version },
+      });
       const { limit } = selection;
       const owner = { batchId: id, userId: identity.userId };
       let where: Prisma.ImportRowWhereInput;
@@ -200,12 +242,16 @@ export class ImportPreviewService {
       const page = rows.slice(0, limit), nextOffset = rows.length > limit ? rows[limit]!.ordinal : null;
       const result = { ...state, summary: batch.summary, nextOffset, ...(pagination ? { pagination } : {}) };
       if (!reviewable(batch.summary)) return { ...result, rows: page.map((row) => ({ ...(row.data as object), ordinal: row.ordinal })) };
+      const totals = await this.selectionTotals(tx, batch);
       // Categories live outside the batch and may be deleted after review; eligibility reflects the current ones.
       const states = page.map(stateOf);
       const ids = [...new Set(states.map((item) => effectiveValues(item).categoryId).filter((value): value is string => value !== null))];
       const categories = new Map(ids.length ? (await tx.category.findMany({ where: { userId: identity.userId, id: { in: ids } },
         select: { id: true, direction: true } })).map((category) => [category.id, category.direction]) : []);
-      return { ...result, rows: page.map((row, index) => {
+      const { selected: _storedSelection, ...summary } = batch.summary as Record<string, unknown>;
+      return { ...result, summary, selection: {
+        count: totals.count, income: yuan(totals.incomeMinor), expense: yuan(totals.expenseMinor),
+      }, rows: page.map((row, index) => {
         const { categoryId, direction } = effectiveValues(states[index]!);
         return reviewView(row.ordinal, states[index]!, { categoryAvailable: categoryId === null || (direction !== null && categories.get(categoryId) === direction) });
       }) };
@@ -283,10 +329,15 @@ export class ImportPreviewService {
       const summary = batch.summary as Record<string, unknown> & { review: ReviewCounts };
       const counts = { ...summary.review };
       counts[reviewOf(before).bucket]--; counts[review.bucket]++;
+      const totals = await this.selectionTotals(tx, batch);
+      adjustSelection(totals, before, -1);
+      adjustSelection(totals, after, 1);
       // Re-check expiry at the atomic write: the batch may have expired since it was read.
       const updated = await tx.importBatch.updateMany({ where: { id, userId: identity.userId, state: 'preview_ready', version: update.version,
         expiresAt: { gt: new Date() } },
-        data: { version: { increment: 1 }, summary: { ...summary, review: counts } as Prisma.InputJsonValue } });
+        data: { version: { increment: 1 }, summary: {
+          ...summary, review: counts, selected: storeSelection(totals, update.version + 1),
+        } as Prisma.InputJsonValue } });
       if (updated.count !== 1) throw conflict('IMPORT_VERSION_CONFLICT', '批次状态或版本已变更');
       await tx.importRow.update({ where: { batchId_ordinal: { batchId: id, ordinal } }, data: {
         corrections: after.corrections === null ? Prisma.DbNull : after.corrections as Prisma.InputJsonValue,

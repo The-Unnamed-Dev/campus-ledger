@@ -53,6 +53,8 @@ function fixture() {
       },
     },
     importRow: {
+      findMany: async ({ where }: { where: { batchId: string; userId: string; decision: string } }) =>
+        rows.filter((r) => r.batchId === where.batchId && r.userId === where.userId && r.decision === where.decision),
       findFirst: async ({ where }: { where: { batchId: string; userId: string; ordinal: number } }) => {
         const found = rows.find((r) => r.batchId === where.batchId && r.userId === where.userId && r.ordinal === where.ordinal) ?? null;
         await hooks.afterRowRead?.();
@@ -122,6 +124,15 @@ describe('行修正与个人商户别名', () => {
 });
 
 describe('逐行审阅写入', () => {
+  it('旧服务更新过的汇总在下一次修改时按实际选择重新计算', async () => {
+    const { service, rows, batch } = fixture();
+    rows[0]!.decision = 'include';
+    batch.summary.selected = { version: 0, count: 0, incomeMinor: '0', expenseMinor: '0' };
+    await service.updateRow(owner, id, 1, key, update({
+      source: source(3), decision: 'include', corrections: { direction: 'income' },
+    }));
+    expect(batch.summary.selected).toEqual({ version: 2, count: 2, incomeMinor: '1230', expenseMinor: '1230' });
+  });
   it('修正与决策同一请求原子生效、版本递增并更新待处理计数；不写账目或证据', async () => {
     const { service, batch, rows } = fixture();
     await expect(service.updateRow(owner, id, 1, key, update({ source: source(3), corrections: { direction: 'income', categoryId: category },
