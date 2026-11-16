@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Worker } from 'node:worker_threads';
-import { excelRowCount, REPORT_LIMITS, type ReportModel } from './report-model.js';
+import { REPORT_LIMITS, reportRowCount, type ReportFormat, type ReportModel } from './report-model.js';
 
 export type ReportGenerationCode =
   | 'REPORT_LIMIT_EXCEEDED'
@@ -16,16 +16,25 @@ export class ReportGenerationError extends Error {
 }
 
 /**
- * Runs the text-only XLSX writer in a terminable worker so a large workbook
- * cannot block the main event loop. Capacity is bounded by ReportSlots; this
- * class owns the 15-second generation budget, cancellation and result checks.
+ * One worker entry per file format. Both entries take the same `ReportModel` and
+ * return bytes; nothing format-specific leaks into the caller.
+ */
+const WORKERS: Readonly<Record<ReportFormat, URL>> = Object.freeze({
+  xlsx: new URL('./xlsx-worker.mjs', import.meta.url),
+  pdf: new URL('./pdf-worker.mjs', import.meta.url),
+});
+
+/**
+ * Runs the file writer in a terminable worker so a large report cannot block the
+ * main event loop. Capacity is bounded by ReportSlots; this class owns the
+ * 15-second generation budget, cancellation and result checks.
  */
 @Injectable()
 export class ReportGenerator {
   protected readonly timeoutMs: number = REPORT_LIMITS.generationMs;
 
-  protected startWorker(report: ReportModel): Worker {
-    return new Worker(new URL('./xlsx-worker.mjs', import.meta.url), {
+  protected startWorker(report: ReportModel, format: ReportFormat): Worker {
+    return new Worker(WORKERS[format], {
       workerData: { report },
       execArgv: [],
       env: {},
@@ -39,9 +48,10 @@ export class ReportGenerator {
 
   async generate(
     report: ReportModel,
+    format: ReportFormat,
     { signal, deadline }: { signal?: AbortSignal; deadline?: number } = {},
   ): Promise<Buffer> {
-    if (report.categories.length > REPORT_LIMITS.categoryRows || excelRowCount(report) > REPORT_LIMITS.excelRows) {
+    if (report.categories.length > REPORT_LIMITS.categoryRows || reportRowCount(report) > REPORT_LIMITS.reportRows) {
       throw new ReportGenerationError('REPORT_LIMIT_EXCEEDED');
     }
     if (signal?.aborted) throw new ReportGenerationError('REPORT_CANCELLED');
@@ -52,7 +62,7 @@ export class ReportGenerator {
     return await new Promise<Buffer>((resolve, reject) => {
       let worker: Worker;
       try {
-        worker = this.startWorker(report);
+        worker = this.startWorker(report, format);
       } catch {
         reject(new ReportGenerationError('REPORT_GENERATION_FAILED'));
         return;

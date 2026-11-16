@@ -1,5 +1,5 @@
 export interface XlsxLimits {
-  excelRows?: number;
+  rows?: number;
   categoryRows?: number;
   fileBytes?: number;
 }

@@ -26,18 +26,36 @@ describe('报表导出查询解析', () => {
     expect(yearly).not.toHaveProperty('month');
   });
 
+  it('两种已交付格式共用同一周期解析', () => {
+    const pdf = parseReportQuery('/reports/statistics?format=pdf&period=month&year=2024&month=2');
+    const xlsx = parseReportQuery('/reports/statistics?format=xlsx&period=month&year=2024&month=2');
+    expect(pdf.format).toBe('pdf');
+    expect({ ...pdf, format: 'xlsx' }).toEqual(xlsx);
+    expect(parseReportQuery('/reports/statistics?format=pdf&period=year&year=2024'))
+      .toMatchObject({ format: 'pdf', period: 'year', year: 2024 });
+  });
+
   it('省略年月时按 Asia/Shanghai 取当前周期', () => {
     const shanghaiNewYear = new Date('2026-12-31T16:00:00Z');
     expect(parseReportQuery('/reports/statistics?format=xlsx&period=month', shanghaiNewYear))
       .toMatchObject({ year: 2027, month: 1, start: '2027-01-01', endInclusive: '2027-01-31' });
     expect(parseReportQuery('/reports/statistics?format=xlsx&period=year', shanghaiNewYear))
       .toMatchObject({ year: 2027, start: '2027-01-01', endInclusive: '2027-12-31' });
+    expect(parseReportQuery('/reports/statistics?format=pdf&period=month', shanghaiNewYear))
+      .toMatchObject({ format: 'pdf', year: 2027, month: 1 });
   });
 
   it.each([
     '',
     'period=month&year=2024&month=2',
-    'format=pdf&period=month&year=2024&month=2',
+    'format=docx&period=month&year=2024&month=2',
+    'format=csv&period=year&year=2024',
+    'format=PDF&period=month&year=2024&month=2',
+    'format=pdf&period=month&year=2024',
+    'format=pdf&period=year&year=2024&month=2',
+    'format=pdf&period=month&year=2024&month=13',
+    'format=pdf&period=year&year=2024&ownerId=victim',
+    'format=pdf&period=year&year=2024&format=pdf',
     'format=XLSX&period=month&year=2024&month=2',
     'format=xlsx&period=week&year=2024',
     'format=xlsx&period=month&year=2024',
@@ -56,6 +74,7 @@ describe('报表导出查询解析', () => {
     'format=xlsx&period=year&year=2024&year%00=2025',
     'format=&period=year&year=2024',
     'format=%20xlsx&period=year&year=2024',
+    'format=%20pdf&period=year&year=2024',
   ])('拒绝非法或歧义查询 %s', (query) => {
     expect(codeOf(`/reports/statistics?${query}`)).toBe('INVALID_REQUEST');
   });

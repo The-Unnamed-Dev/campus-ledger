@@ -2,14 +2,14 @@
 
 **状态**：随 #78 合入，供前端与 #79/#80 接入
 **权威契约**：`docs/specs/spec_06_统计报表导出契约.md`——字段、快照、文件格式、上限与失败语义以该文件为准。本文件记录交接信息、可复现示例与对接方需要知道的行为边界，不复述完整契约。
-**归属 issue**：后端 #78（EPIC-8 / #11，US-504）。本次只交付服务端 xlsx；PDF 由 #79、Android 保存/分享由 #80 交付，完整 US-504 需两种真实文件与 App 闭环。
+**归属 issue**：后端 #78（EPIC-8 / #11，US-504）。本文件只记录 xlsx 侧；PDF 见 [`issue-79-pdf-report.md`](issue-79-pdf-report.md)，Android 保存/分享由 #80 交付，完整 US-504 需两种真实文件与 App 闭环。
 
 ## 1. 可用能力
 
 | 项 | 值 |
 |---|---|
 | 方法与路径 | `GET /reports/statistics` |
-| 查询参数 | `format`（本批固定 `xlsx`）、`period`（`month`/`year`）、`year`、`month`（仅月度） |
+| 查询参数 | `format`（`xlsx`；PDF 见 #79 交接说明）、`period`（`month`/`year`）、`year`、`month`（仅月度） |
 | 鉴权 | 与全站一致，`Authorization: Bearer <accessToken>` |
 | 请求体 | 不接受。带请求体、chunked 或非零 `Content-Length` 均返回 `400 INVALID_REQUEST` |
 | HEAD | 显式拒绝，不进入生成流程。会话校验在前：无/无效令牌返回 `401`，已认证请求返回 `405` |
@@ -70,11 +70,11 @@ X-Content-Type-Options: nosniff
 
 | 状态 | 错误码 | 触发 |
 |---|---|---|
-| `400` | `INVALID_REQUEST` | 未知/重复/空值/空白参数、未交付格式（含 `pdf`）、非法周期、请求体 |
+| `400` | `INVALID_REQUEST` | 未知/重复/空值/空白参数、未支持格式、非法周期、请求体 |
 | `401` | `AUTHENTICATION_FAILED` | 无令牌、会话撤销/过期、账号禁用；发送前复核失败同样只返回 401 |
 | `405` | `HTTP_ERROR` | 已认证请求对该路由发起 HEAD；无/无效令牌先返回 `401` |
-| `422` | `REPORT_LIMIT_EXCEEDED` | 分类超过 1,000 行；Excel 1,050 行与 2 MiB 上限作为生成边界的防御性复核 |
-| `429` | `RATE_LIMITED` | 进程或用户并发槽已满（带 `Retry-After: 1`） |
+| `422` | `REPORT_LIMIT_EXCEEDED` | 分类超过 1,000 行；行数与 2 MiB 上限作为生成边界的防御性复核 |
+| `429` | `RATE_LIMITED` | 进程或用户并发槽已满（带 `Retry-After: 1`），跨格式共用 |
 | `503` | `SERVICE_UNAVAILABLE` | 快照读取、会话复核、生成超时/失败或依赖不可用；不发送文件头或文件字节 |
 
 发送前失败一律走统一 `{ error: { code, message } }`。发送开始后断流或取消会终止传输，客户端必须把截断文件视为失败并重新请求。读接口天然幂等，重试无副作用；503 不表示「没有数据」，不得渲染为零报表。
@@ -92,7 +92,7 @@ X-Content-Type-Options: nosniff
 | 阶段 | 状态 |
 |---|---|
 | xlsx 后端与契约 | 完成（#78 分支，待合入 `main`） |
-| PDF | 未交付（#79）；`format=pdf` 当前按非法参数返回 400 |
+| PDF | 由 #79 交付，见 [`issue-79-pdf-report.md`](issue-79-pdf-report.md) |
 | Android 下载/保存/分享 | 未交付（#80）；临时文件与分享副本生命周期见 Spec 06 §4.1 |
 | 切换判据 | `main` 含 #78，且该路由返回 200 与可打开的三表 xlsx |
 

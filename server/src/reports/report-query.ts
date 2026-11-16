@@ -1,11 +1,11 @@
 import { resolveStatisticsPeriod } from '../ledger/ledger-statistics.js';
 import { invalidReportRequest } from './report-errors.js';
+import { REPORT_FORMATS, type ReportFormat } from './report-model.js';
 
-const REPORT_FORMAT = 'xlsx';
 const queryFields = new Set(['format', 'period', 'year', 'month']);
 
 export interface ReportQuery {
-  format: typeof REPORT_FORMAT;
+  format: ReportFormat;
   period: 'month' | 'year';
   year: number;
   month?: number;
@@ -30,13 +30,14 @@ export function parseReportQuery(url: string, now = new Date()): ReportQuery {
     fields.set(name, value);
   }
 
-  if (fields.get('format') !== REPORT_FORMAT) throw invalidReportRequest();
+  const format = fields.get('format');
+  if (!REPORT_FORMATS.includes(format as ReportFormat)) throw invalidReportRequest();
   const period = fields.get('period');
   if (period !== 'month' && period !== 'year') throw invalidReportRequest();
 
   const resolved = resolveStatisticsPeriod(period, fields.get('year'), fields.get('month'), now);
   return {
-    format: REPORT_FORMAT,
+    format: format as ReportFormat,
     period: resolved.period,
     year: resolved.year,
     ...(resolved.period === 'month' ? { month: resolved.month } : {}),
