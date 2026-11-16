@@ -83,6 +83,7 @@ export function CalendarScreen({ navigation }: Props) {
           <Text style={ui.caption}>＋收入　−支出　—无收支；范围外日期不计入概览</Text>
           {view ? <CalendarGrid month={month} days={view.days} selected={chosen} today={today} onSelect={date => {
             setSelected({ date, key }); navigation.setParams({ selection: { ...query, date } });
+            navigation.navigate('DailyLedger', { date });
           }} /> : <Feedback text="月历读取成功后可选择日期" />}
           <Button title="回到本月" secondary onPress={() => changeMonth(today.slice(0, 7))} />
         </Panel>

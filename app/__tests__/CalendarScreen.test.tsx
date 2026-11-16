@@ -40,13 +40,19 @@ async function setup() {
   await waitFor(() => expect(view.getByRole('header', { name: /收支概览/ })).toBeTruthy());
   return { view, http, navigator };
 }
-it('从真实导航入口打开月历，切换方向、选择零日并在条件变化时清除选择', async () => {
+it('从真实导航入口打开月历，选择零日查看全部收支，返回保留筛选，改条件清除选择', async () => {
   const { view, http } = await setup();
   const month = businessToday().slice(0, 7);
   await fireEvent.press(view.getByRole('button', { name: /收支类型：支出/ }));
   await waitFor(() => expect(http.mock.calls.some(([url]) => url.endsWith(`month=${month}&direction=expense`))).toBe(true));
   const first = view.getByRole('button', { name: new RegExp(`${Number(month.slice(0, 4))}年${Number(month.slice(5))}月1日`) });
   await fireEvent.press(first);
+  await waitFor(() => expect(view.getByRole('header', { name: /当日明细/ })).toBeTruthy());
+  expect(http.mock.calls.some(([url]) => url.endsWith(`/ledger/entries?from=${month}-01&to=${month}-02&limit=20`))).toBe(true);
+  expect(view.getByRole('button', { name: '收支类型：全部' }).props.accessibilityState.selected).toBe(true);
+  await fireEvent.press(view.getByRole('button', { name: '返回月历' }));
+  await waitFor(() => expect(view.getByRole('header', { name: /收支概览/ })).toBeTruthy());
+  expect(view.getByRole('button', { name: '收支类型：支出' }).props.accessibilityState.selected).toBe(true);
   expect(view.getByText('所选日期 · 当前筛选收支')).toBeTruthy();
   await fireEvent.press(view.getByRole('button', { name: '下个月' }));
   expect(view.queryByText('所选日期 · 当前筛选收支')).toBeNull();
@@ -100,5 +106,9 @@ it('跨月筛选随浏览月份取交集，空日与范围外日期保持区别'
   await waitFor(() => expect(view.getByRole('button', { name: new RegExp(`^${dateTitle(`${next}-05`)}.*收入0.00元`) })).toBeTruthy());
   const outside = view.getByRole('button', { name: new RegExp(`^${dateTitle(`${next}-06`)}.*筛选范围外`) });
   await fireEvent.press(outside);
+  await waitFor(() => expect(view.getByRole('header', { name: /当日明细/ })).toBeTruthy());
+  expect(http.mock.calls.some(([url]) => url.endsWith(`/ledger/entries?from=${next}-06&to=${next}-07&limit=20`))).toBe(true);
+  await fireEvent.press(view.getByRole('button', { name: '返回月历' }));
+  await waitFor(() => expect(view.getByRole('header', { name: /收支概览/ })).toBeTruthy());
   expect(view.getByText('所选日期在筛选范围外，不计入当前概览')).toBeTruthy();
 }, 20000);

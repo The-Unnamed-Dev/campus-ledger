@@ -93,7 +93,7 @@ export interface Budget {
 
 export interface ListQuery {
   from: string;
-  to: string;
+  to?: string;
   direction?: Direction;
   categoryId?: string | null;
   limit: number;
