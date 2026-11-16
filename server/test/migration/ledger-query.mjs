@@ -8,6 +8,7 @@ import request from 'supertest';
 import { migrate } from '../../scripts/db/command.mjs';
 import { statisticsChecks } from './statistics.mjs';
 import { categoryShareChecks } from './category-share.mjs';
+import { reportExportChecks } from './reports.mjs';
 import { calendarChecks } from './calendar.mjs';
 
 const id = () => randomBytes(16).toString('hex');
@@ -211,6 +212,7 @@ export async function ledgerQueryChecks({ root, instance, check, record = () => 
     await statisticsChecks({ app, prisma, instance, database, tokens, users, entries, check,
       socketTimeoutMs: app.get(APP_CONFIG).db.socketTimeoutMs });
     await categoryShareChecks({ app, prisma, instance, database, users, password, check });
+    await reportExportChecks({ app, prisma, instance, database, users, password, check });
     await calendarChecks({ app, prisma, instance, database, password, passwordHash: hash, precisionToken: tokens[3], check,
       socketTimeoutMs: app.get(APP_CONFIG).db.socketTimeoutMs });
     await check('账单查询：真实会话撤销后无法查询原账单', async () => {

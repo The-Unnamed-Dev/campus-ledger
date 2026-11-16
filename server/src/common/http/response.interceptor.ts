@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { map, type Observable } from 'rxjs';
 import type { SuccessResponseBody } from '../errors/error-codes.js';
+import { RAW_RESPONSE, type RawResponseMarker } from './raw-response.js';
 
 /**
  * 成功响应的统一包装：{ data: ... }。
@@ -15,11 +16,11 @@ import type { SuccessResponseBody } from '../errors/error-codes.js';
 @Injectable()
 export class ResponseInterceptor implements NestInterceptor<unknown, unknown> {
   intercept(context: ExecutionContext, next: CallHandler<unknown>): Observable<unknown> {
-    const response = context.switchToHttp().getResponse<{ statusCode: number }>();
+    const response = context.switchToHttp().getResponse<{ statusCode: number } & RawResponseMarker>();
 
     return next.handle().pipe(
       map((data: unknown): unknown => {
-        if (response.statusCode === 204) {
+        if (response.statusCode === 204 || response[RAW_RESPONSE] === true) {
           return undefined;
         }
         const body: SuccessResponseBody<unknown> = { data: data ?? null };

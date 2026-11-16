@@ -1,0 +1,67 @@
+import { HttpException } from '@nestjs/common';
+import { parseReportQuery } from '../../src/reports/report-query.js';
+
+const codeOf = (url: string): unknown => {
+  try {
+    parseReportQuery(url);
+  } catch (error) {
+    return error instanceof HttpException ? (error.getResponse() as { code?: string }).code : undefined;
+  }
+  return 'NO_ERROR';
+};
+
+describe('报表导出查询解析', () => {
+  it('解析月度与年度白名单，月度接受一位或两位月份', () => {
+    expect(parseReportQuery('/reports/statistics?format=xlsx&period=month&year=2024&month=02'))
+      .toMatchObject({
+        format: 'xlsx', period: 'month', year: 2024, month: 2, granularity: 'day',
+        start: '2024-02-01', endInclusive: '2024-02-29',
+      });
+    expect(parseReportQuery('/reports/statistics?format=xlsx&period=month&year=2024&month=2').buckets).toHaveLength(29);
+    const yearly = parseReportQuery('/reports/statistics?format=xlsx&period=year&year=9999');
+    expect(yearly).toMatchObject({
+      period: 'year', year: 9999, granularity: 'month', start: '9999-01-01', endInclusive: '9999-12-31',
+    });
+    expect(yearly.buckets).toHaveLength(12);
+    expect(yearly).not.toHaveProperty('month');
+  });
+
+  it('省略年月时按 Asia/Shanghai 取当前周期', () => {
+    const shanghaiNewYear = new Date('2026-12-31T16:00:00Z');
+    expect(parseReportQuery('/reports/statistics?format=xlsx&period=month', shanghaiNewYear))
+      .toMatchObject({ year: 2027, month: 1, start: '2027-01-01', endInclusive: '2027-01-31' });
+    expect(parseReportQuery('/reports/statistics?format=xlsx&period=year', shanghaiNewYear))
+      .toMatchObject({ year: 2027, start: '2027-01-01', endInclusive: '2027-12-31' });
+  });
+
+  it.each([
+    '',
+    'period=month&year=2024&month=2',
+    'format=pdf&period=month&year=2024&month=2',
+    'format=XLSX&period=month&year=2024&month=2',
+    'format=xlsx&period=week&year=2024',
+    'format=xlsx&period=month&year=2024',
+    'format=xlsx&period=month&month=2',
+    'format=xlsx&period=month&year=0999&month=2',
+    'format=xlsx&period=month&year=10000&month=2',
+    'format=xlsx&period=month&year=2024&month=13',
+    'format=xlsx&period=year&year=2024&month=2',
+    'format=xlsx&period=year&year=2024&granularity=day',
+    'format=xlsx&period=year&year=2024&ownerId=victim',
+    'format=xlsx&period=year&year=2024&userId=victim',
+    'format=xlsx&period=year&year=2024&categoryId=victim',
+    'format=xlsx&period=year&year=2024&format=xlsx',
+    'format=xlsx&period=month&year=2024&month=2&month=3',
+    'format=xlsx&period=year&year=2024&__proto__=victim',
+    'format=xlsx&period=year&year=2024&year%00=2025',
+    'format=&period=year&year=2024',
+    'format=%20xlsx&period=year&year=2024',
+  ])('拒绝非法或歧义查询 %s', (query) => {
+    expect(codeOf(`/reports/statistics?${query}`)).toBe('INVALID_REQUEST');
+  });
+
+  it('缺失查询串与未知格式一律拒绝', () => {
+    expect(codeOf('/reports/statistics')).toBe('INVALID_REQUEST');
+    expect(codeOf('/reports/statistics?')).toBe('INVALID_REQUEST');
+  });
+});
