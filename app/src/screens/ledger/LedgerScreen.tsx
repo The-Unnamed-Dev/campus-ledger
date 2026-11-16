@@ -717,7 +717,9 @@ export function LedgerScreen({ navigation, route }: Props) {
                   {share.categories.length === 0 ? (
                     <Feedback text="本月还没有支出记录" />
                   ) : share.categories.map(item => {
-                    const percent = Math.floor(item.shareBps / 100);
+                    // #77 要求 shareBps / 100 四舍五入为整数百分比；接口的 shareBps
+                    // 本身按 Spec 08 §4.2 向下取整，这里只决定界面显示值。
+                    const percent = Math.round(item.shareBps / 100);
                     const category = item.categoryId ? categoryOf(item.categoryId) : undefined;
                     return (
                       <ShareRow

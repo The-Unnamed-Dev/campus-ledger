@@ -25,7 +25,13 @@ const entry: LedgerEntry = {
   createdAt: '2026-11-13T00:00:00.000Z', updatedAt: '2026-11-13T00:00:00.000Z',
 };
 
-function makeManager(entries: LedgerEntry[] = [entry], options: { failCalendar?: boolean } = {}) {
+function makeManager(
+  entries: LedgerEntry[] = [entry],
+  options: {
+    failCalendar?: boolean;
+    shareCategories?: { categoryId: string | null; name: string | null; amount: string; shareBps: number }[];
+  } = {},
+) {
   // 用例跟随真实当月，避免在跨月/跨年时变成时间炸弹。
   const current = monthStart().slice(0, 7);
   const year = current.slice(0, 4);
@@ -80,7 +86,7 @@ function makeManager(entries: LedgerEntry[] = [entry], options: { failCalendar?:
       if (path.startsWith('/statistics/categories')) {
         return {
           period: 'month', year: 2026, month: 11, start: '2026-11-01', endInclusive: '2026-11-30',
-          direction: 'expense', total: '18.00', categories: [],
+          direction: 'expense', total: '18.00', categories: options.shareCategories ?? [],
         };
       }
       if (path.startsWith('/ledger/calendar')) {
@@ -104,7 +110,10 @@ function makeManager(entries: LedgerEntry[] = [entry], options: { failCalendar?:
   } as unknown as SessionManager;
 }
 
-function view(entries?: LedgerEntry[], options: { failCalendar?: boolean } = {}) {
+function view(
+  entries?: LedgerEntry[],
+  options: Parameters<typeof makeManager>[1] = {},
+) {
   return render(
     <SafeAreaProvider>
       <SessionProvider manager={makeManager(entries, options)}>
@@ -243,5 +252,38 @@ describe('账单趋势', () => {
 
     const monthLabel = monthTitle(`${monthStart().slice(0, 7)}-01`);
     expect(screen.queryAllByText(monthLabel).length).toBe(0);
+  });
+});
+
+describe('账单分类页签', () => {
+  const renderWith = (manager: SessionManager) => render(
+    <SafeAreaProvider>
+      <SessionProvider manager={manager}>
+        <LedgerScreen
+          navigation={{ navigate: jest.fn() } as never}
+          route={{ key: 'Ledger', name: 'Ledger', params: undefined } as never}
+        />
+      </SessionProvider>
+    </SafeAreaProvider>,
+  );
+
+  it('百分比按 shareBps / 100 四舍五入，不是向下取整', async () => {
+    // 7594 bps = 75.94%：向下取整得 75，四舍五入得 76。#77 要求四舍五入，
+    // 因此这条断言能区分两种实现，不会两种都通过。
+    const manager = makeManager([entry], {
+      shareCategories: [
+        { categoryId: 'a'.repeat(32), name: '餐饮', amount: '13.67', shareBps: 7594 },
+        { categoryId: null, name: null, amount: '4.33', shareBps: 2405 },
+      ],
+    });
+    const screen = await renderWith(manager);
+    await screen.findByText('共 1 笔');
+    await fireEvent.press(await screen.findByLabelText('账单视图：分类'));
+
+    await screen.findByText('餐饮');
+    expect(screen.getByLabelText(/餐饮 .*占比 76%/)).toBeTruthy();
+    expect(screen.queryByLabelText(/餐饮 .*占比 75%/)).toBeNull();
+    // 未分类 2405 bps = 24.05%，两种取整都得 24，用来确认不是整体偏移。
+    expect(screen.getByLabelText(/未分类 .*占比 24%/)).toBeTruthy();
   });
 });
