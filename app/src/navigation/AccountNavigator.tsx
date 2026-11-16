@@ -29,6 +29,7 @@ export type RootStackParamList = {
   Home: undefined;
   ImportBills: undefined;
   Ledger: { openAdd?: boolean } | undefined;
+  DailyLedger: { date: string };
   Calendar: { selection?: CalendarSelection } | undefined;
   Account: undefined;
   Profile: undefined;
@@ -142,6 +143,7 @@ export function RootNavigator() {
             options={{ title: '账单' }}
           />
           <Stack.Screen name="Calendar" component={CalendarScreen} options={{ title: '账单日历' }} />
+          <Stack.Screen name="DailyLedger" component={LedgerScreen} options={{ title: '当日账单' }} />
           <Stack.Screen
             name="Account"
             component={AccountScreen}
