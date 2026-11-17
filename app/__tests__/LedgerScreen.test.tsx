@@ -1,5 +1,6 @@
 import React from 'react';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { Animated } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SessionProvider } from '../src/auth/context';
 import type { SessionManager } from '../src/auth/session';
@@ -7,7 +8,7 @@ import { ApiError } from '../src/api/client';
 import { LedgerScreen } from '../src/screens/ledger/LedgerScreen';
 import { businessToday, periodStart } from '../src/budgets/budget';
 import { localDate, monthStart, monthTitle, shiftMonth } from '../src/screens/ledger/ledgerFormat';
-import type { LedgerEntry } from '../src/screens/ledger/ledgerApi';
+import type { Category, CategoryShare, LedgerEntry } from '../src/screens/ledger/ledgerApi';
 
 // 账单页只用 useFocusEffect，不需要真实导航器；用 useEffect 模拟焦点回调。
 jest.mock('@react-navigation/native', () => ({
@@ -29,7 +30,9 @@ function makeManager(
   entries: LedgerEntry[] = [entry],
   options: {
     failCalendar?: boolean;
-    shareCategories?: { categoryId: string | null; name: string | null; amount: string; shareBps: number }[];
+    categories?: Category[];
+    shareCategories?: CategoryShare['categories'];
+    loadShare?: () => Promise<CategoryShare>;
   } = {},
 ) {
   // 用例跟随真实当月，避免在跨月/跨年时变成时间炸弹。
@@ -51,7 +54,7 @@ function makeManager(
             : { income: '0.00', expense: '0.00', balance: '0.00' },
         };
       }
-      if (path.startsWith('/categories')) return [];
+      if (path.startsWith('/categories')) return options.categories ?? [];
       if (path.startsWith('/budgets')) {
         const start = /start=([0-9-]+)/.exec(path)?.[1] ?? periodStart('month', businessToday());
         return {
@@ -84,9 +87,11 @@ function makeManager(
         };
       }
       if (path.startsWith('/statistics/categories')) {
+        if (options.loadShare) return options.loadShare();
         return {
           period: 'month', year: 2026, month: 11, start: '2026-11-01', endInclusive: '2026-11-30',
-          direction: 'expense', total: '18.00', categories: options.shareCategories ?? [],
+          direction: 'expense', total: options.shareCategories?.length ? '18.00' : '0.00',
+          categories: options.shareCategories ?? [],
         };
       }
       if (path.startsWith('/ledger/calendar')) {
@@ -101,22 +106,35 @@ function makeManager(
     }),
     post: jest.fn(), patch: jest.fn(), delete: jest.fn(),
   };
-  const snapshot = { status: 'authenticated' as const, userId: 'u', pending: 0 };
+  let snapshot = { status: 'authenticated', userId: 'u' as string | null, pending: 0 };
+  const listeners = new Set<() => void>();
   return {
-    scope: () => ({ client, signal: new AbortController().signal, current: () => true, token: 't' }),
+    scope: () => {
+      const user = snapshot.userId;
+      return { client, signal: new AbortController().signal, current: () => user === snapshot.userId, token: 't' };
+    },
     restore: jest.fn(async () => undefined),
-    subscribe: jest.fn(() => () => undefined),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
     snapshot: () => snapshot,
-  } as unknown as SessionManager;
+    get: client.get,
+    switchUser: (userId: string | null) => {
+      snapshot = { ...snapshot, userId, status: userId ? 'authenticated' : 'anonymous' };
+      listeners.forEach(listener => listener());
+    },
+  } as unknown as SessionManager & { get: typeof client.get; switchUser(userId: string | null): void };
 }
 
-function view(
+async function view(
   entries?: LedgerEntry[],
   options: Parameters<typeof makeManager>[1] = {},
 ) {
-  return render(
+  const manager = makeManager(entries, options);
+  const queries = await render(
     <SafeAreaProvider>
-      <SessionProvider manager={makeManager(entries, options)}>
+      <SessionProvider manager={manager}>
         <LedgerScreen
           navigation={{ navigate: jest.fn() } as never}
           route={{ key: 'Ledger', name: 'Ledger', params: undefined } as never}
@@ -124,9 +142,67 @@ function view(
       </SessionProvider>
     </SafeAreaProvider>,
   );
+  return Object.assign(queries, { manager });
 }
 
 describe('账单明细', () => {
+  const learning: Category = {
+    id: 'c'.repeat(32), name: '学习', icon: 'study', direction: 'expense', isPreset: true,
+    createdAt: entry.createdAt, updatedAt: entry.updatedAt,
+  };
+
+  it('从全部切到支出时保留匹配的分类，切到收入时清除该支出分类', async () => {
+    const screen = await view(undefined, { categories: [learning] });
+    await fireEvent.press(await screen.findByRole('button', { name: '分类 全部分类' }));
+    await fireEvent.press(await screen.findByRole('button', { name: '学习' }));
+    await fireEvent.press(screen.getByRole('button', { name: '收支类型：支出' }));
+    expect(await screen.findByRole('button', { name: '分类 学习' })).toBeTruthy();
+    await waitFor(() => expect(screen.manager.get).toHaveBeenCalledWith(
+      expect.stringMatching(new RegExp(`/ledger/entries\\?.*direction=expense&categoryId=${learning.id}(?:&|$)`)),
+      expect.anything(),
+    ));
+
+    await fireEvent.press(screen.getByRole('button', { name: '收支类型：收入' }));
+    expect(await screen.findByRole('button', { name: '分类 全部分类' })).toBeTruthy();
+    await waitFor(() => expect(screen.manager.get).toHaveBeenCalledWith(
+      expect.stringMatching(/\/ledger\/entries\?.*&direction=income&limit=/), expect.anything(),
+    ));
+  });
+
+  it('从收入切回全部时，同名分类仍选中原来的收入分类', async () => {
+    const expense = { ...learning, name: '其他' };
+    const income: Category = { ...expense, id: 'd'.repeat(32), direction: 'income' };
+    const screen = await view(undefined, { categories: [expense, income] });
+    await fireEvent.press(await screen.findByRole('button', { name: '收支类型：收入' }));
+    await fireEvent.press(screen.getByRole('button', { name: '分类 全部分类' }));
+    await fireEvent.press(await screen.findByRole('button', { name: '其他' }));
+    await fireEvent.press(screen.getByRole('button', { name: '收支类型：全部' }));
+    await waitFor(() => expect(screen.manager.get).toHaveBeenCalledWith(
+      expect.stringMatching(new RegExp(`/ledger/entries\\?[^&]+&to=[^&]+&categoryId=${income.id}(?:&|$)`)),
+      expect.anything(),
+    ));
+    await fireEvent.press(screen.getByRole('button', { name: '分类 其他' }));
+    expect((await screen.findByRole('button', { name: '其他' })).props.accessibilityState.selected).toBe(true);
+  });
+
+  it('无商户时用分类做标题，备注在副行显示一次', async () => {
+    const screen = await view([
+      { ...entry, merchant: null, note: '分类统计验收账目', categoryId: learning.id, scene: null },
+    ], { categories: [learning] });
+    const row = await screen.findByRole('button', { name: '学习，支出 ¥18.00，手工记账，分类统计验收账目' });
+    expect(row).toBeTruthy();
+    expect(screen.getAllByText('学习')).toHaveLength(1);
+    expect(screen.getAllByText('分类统计验收账目')).toHaveLength(1);
+  });
+
+  it('导入账目有商户时保留商户标题，副行包含分类、来源和备注', async () => {
+    const screen = await view([
+      { ...entry, merchant: '校内打印店', note: '讲义打印', categoryId: learning.id, scene: null, source: 'wechat' },
+    ], { categories: [learning] });
+    expect(await screen.findByRole('button', { name: '校内打印店，支出 ¥18.00，学习，导入，讲义打印' })).toBeTruthy();
+    expect(screen.getAllByText('讲义打印')).toHaveLength(1);
+  });
+
   it('展示接口返回的精确合计与分类/来源/场景标签', async () => {
     const screen = await view();
     await screen.findByText('共 1 笔');
@@ -256,6 +332,111 @@ describe('账单趋势', () => {
 });
 
 describe('账单分类页签', () => {
+  const row = { categoryId: 'a'.repeat(32), name: '餐饮', amount: '18.00', shareBps: 10000 };
+  const result = (categories: CategoryShare['categories'] = [row]): CategoryShare => ({
+    period: 'month', year: 2026, month: 11, start: '2026-11-01', endInclusive: '2026-11-30',
+    direction: 'expense', total: categories.length ? '18.00' : '0.00', categories,
+  });
+
+  it('用本月支出接口展示空月', async () => {
+    const screen = await view();
+    await fireEvent.press(await screen.findByLabelText('账单视图：分类'));
+    expect(await screen.findByText('本月还没有支出记录')).toBeTruthy();
+    expect(screen.manager.get.mock.calls.some(([path]) =>
+      path.startsWith('/statistics/categories?') && path.includes('period=month') && path.includes('direction=expense'),
+    )).toBe(true);
+  });
+
+  it('从未分类进入本月支出明细，并可回到分类页签', async () => {
+    const screen = await view(undefined, { shareCategories: [{ ...row, categoryId: null, name: null }] });
+    await fireEvent.press(await screen.findByLabelText('账单视图：分类'));
+    await fireEvent.press(await screen.findByRole('button', { name: /未分类 .*占比 100%/ }));
+    await waitFor(() => expect(screen.manager.get.mock.calls.some(([path]) =>
+      path.startsWith('/ledger/entries?') && path.includes('direction=expense') && path.includes('categoryId=uncategorized'),
+    )).toBe(true));
+    await fireEvent.press(screen.getByRole('button', { name: '收支类型：全部' }));
+    await fireEvent.press(screen.getByRole('button', { name: '收支类型：支出' }));
+    expect(await screen.findByRole('button', { name: '分类 未分类' })).toBeTruthy();
+    await fireEvent.press(await screen.findByRole('button', { name: '返回分类' }));
+    expect(await screen.findByRole('button', { name: /未分类 .*占比 100%/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '返回分类' })).toBeNull();
+  });
+
+  it('旧服务 404 隐藏分类入口，返回明细并提示不可用', async () => {
+    const screen = await view(undefined, {
+      loadShare: async () => { throw new ApiError('NOT_FOUND', '旧实例没有统计接口', 404); },
+    });
+    await fireEvent.press(await screen.findByLabelText('账单视图：分类'));
+    expect(await screen.findByText('当前服务暂不支持分类统计')).toBeTruthy();
+    expect(screen.getByLabelText('账单视图：明细').props.accessibilityState).toMatchObject({ selected: true });
+    expect(screen.queryByLabelText('账单视图：分类')).toBeNull();
+    expect(screen.queryByText('本月还没有支出记录')).toBeNull();
+    expect(screen.queryByText('账目不存在或已删除')).toBeNull();
+  });
+
+  it('503 可重试，异常期间不显示真实空月文案', async () => {
+    const loadShare = jest.fn<Promise<CategoryShare>, []>()
+      .mockRejectedValueOnce(new ApiError('SERVICE_UNAVAILABLE', '查询失败', 503))
+      .mockResolvedValueOnce(result());
+    const screen = await view(undefined, { loadShare });
+    await fireEvent.press(await screen.findByLabelText('账单视图：分类'));
+    expect(await screen.findByText('服务暂时不可用，请稍后重试')).toBeTruthy();
+    expect(screen.queryByText('本月还没有支出记录')).toBeNull();
+    await fireEvent.press(await screen.findByRole('button', { name: '重试' }));
+    expect(await screen.findByRole('button', { name: /餐饮 .*占比 100%/ })).toBeTruthy();
+    expect(loadShare).toHaveBeenCalledTimes(2);
+  });
+
+  it('切换账户后丢弃旧账户的迟到响应', async () => {
+    let resolveOld!: (data: CategoryShare) => void;
+    const loadShare = jest.fn<Promise<CategoryShare>, []>()
+      .mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve; }))
+      .mockResolvedValueOnce(result([{ ...row, name: '新账号账目' }]));
+    const screen = await view(undefined, { loadShare });
+    await fireEvent.press(await screen.findByLabelText('账单视图：分类'));
+    expect(await screen.findByText('正在读取分类统计…')).toBeTruthy();
+    await act(async () => screen.manager.switchUser('new-user'));
+    expect(await screen.findByRole('button', { name: /新账号账目/ })).toBeTruthy();
+    await act(async () => resolveOld(result([{ ...row, name: '旧账号账目' }])));
+    expect(screen.queryByRole('button', { name: /旧账号账目/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /新账号账目/ })).toBeTruthy();
+  });
+
+  it('同一账户再次打开分类时丢弃早先请求的迟到错误', async () => {
+    let rejectOld!: (error: ApiError) => void;
+    const loadShare = jest.fn<Promise<CategoryShare>, []>()
+      .mockReturnValueOnce(new Promise((_resolve, reject) => { rejectOld = reject; }))
+      .mockResolvedValueOnce(result());
+    const screen = await view(undefined, { loadShare });
+    await fireEvent.press(await screen.findByLabelText('账单视图：分类'));
+    await waitFor(() => expect(loadShare).toHaveBeenCalledTimes(1));
+    await fireEvent.press(screen.getByLabelText('账单视图：明细'));
+    await fireEvent.press(screen.getByLabelText('账单视图：分类'));
+    expect(await screen.findByRole('button', { name: /餐饮 .*占比 100%/ })).toBeTruthy();
+    await act(async () => rejectOld(new ApiError('NOT_FOUND', '迟到的旧请求', 404)));
+    expect(screen.getByRole('button', { name: /餐饮 .*占比 100%/ })).toBeTruthy();
+    expect(screen.queryByText('当前服务暂不支持分类统计')).toBeNull();
+  });
+
+  it('401 触发会话失效后不再展示原账目或重试错误', async () => {
+    let rejectLatest!: (error: ApiError) => void;
+    const loadShare = jest.fn<Promise<CategoryShare>, []>()
+      .mockResolvedValueOnce(result())
+      .mockReturnValueOnce(new Promise((_resolve, reject) => { rejectLatest = reject; }));
+    const screen = await view(undefined, { loadShare });
+    await fireEvent.press(await screen.findByLabelText('账单视图：分类'));
+    expect(await screen.findByRole('button', { name: /餐饮 .*占比 100%/ })).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText('账单视图：明细'));
+    await fireEvent.press(screen.getByLabelText('账单视图：分类'));
+    await waitFor(() => expect(loadShare).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      screen.manager.switchUser(null);
+      rejectLatest(new ApiError('UNAUTHORIZED', '会话失效', 401));
+    });
+    expect(screen.queryByRole('button', { name: /餐饮 .*占比 100%/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+  });
+
   const renderWith = (manager: SessionManager) => render(
     <SafeAreaProvider>
       <SessionProvider manager={manager}>
@@ -267,7 +448,7 @@ describe('账单分类页签', () => {
     </SafeAreaProvider>,
   );
 
-  it('百分比按 shareBps / 100 四舍五入，不是向下取整', async () => {
+  it('条形长度使用同一个四舍五入后的总支出占比', async () => {
     // 7594 bps = 75.94%：向下取整得 75，四舍五入得 76。#77 要求四舍五入，
     // 因此这条断言能区分两种实现，不会两种都通过。
     const manager = makeManager([entry], {
@@ -278,12 +459,18 @@ describe('账单分类页签', () => {
     });
     const screen = await renderWith(manager);
     await screen.findByText('共 1 笔');
-    await fireEvent.press(await screen.findByLabelText('账单视图：分类'));
+    const timing = jest.spyOn(Animated, 'timing');
+    try {
+      await fireEvent.press(await screen.findByLabelText('账单视图：分类'));
 
-    await screen.findByText('餐饮');
-    expect(screen.getByLabelText(/餐饮 .*占比 76%/)).toBeTruthy();
-    expect(screen.queryByLabelText(/餐饮 .*占比 75%/)).toBeNull();
-    // 未分类 2405 bps = 24.05%，两种取整都得 24，用来确认不是整体偏移。
-    expect(screen.getByLabelText(/未分类 .*占比 24%/)).toBeTruthy();
+      await screen.findByText('餐饮');
+      expect(screen.getByLabelText(/餐饮 .*占比 76%/)).toBeTruthy();
+      expect(screen.queryByLabelText(/餐饮 .*占比 75%/)).toBeNull();
+      expect(screen.getByLabelText(/未分类 .*占比 24%/)).toBeTruthy();
+      expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 76 }));
+      expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 24 }));
+    } finally {
+      timing.mockRestore();
+    }
   });
 });

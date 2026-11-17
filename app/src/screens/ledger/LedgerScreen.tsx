@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Animated, Easing, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useFocusEffect } from '@react-navigation/native';
@@ -47,6 +47,11 @@ import { ReportExport } from './ReportExport';
 type Props = NativeStackScreenProps<RootStackParamList, 'Ledger' | 'DailyLedger'>;
 type Tab = 'detail' | 'category' | 'trend';
 type DirectionFilter = 'all' | Direction;
+type ShareState = { userId: string } & (
+  { status: 'ready'; data: CategoryShare } |
+  { status: 'error'; message: string } |
+  { status: 'unavailable' }
+);
 
 const PICKER_ORDER = ['餐饮', '生活', '出行', '学习', '娱乐', '其他', '生活费', '兼职', '退款'];
 
@@ -71,21 +76,23 @@ function errorText(error: unknown): string {
 }
 
 // PRD .cbar：柱条按分类着色，740ms cubic-bezier(.2,.8,.2,1) 从 0 生长。
-function ShareRow({ item, category, percent, onPress }: {
+function ShareRow({ item, category, onPress }: {
   item: CategoryShare['categories'][number];
   category?: Category;
-  percent: number;
   onPress: () => void;
 }) {
+  const percent = Math.round(item.shareBps / 100);
   const progress = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     progress.setValue(0);
-    Animated.timing(progress, {
-      toValue: Math.max(2, percent),
+    const animation = Animated.timing(progress, {
+      toValue: percent,
       duration: 700,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: false,
-    }).start();
+    });
+    animation.start();
+    return () => animation.stop();
   }, [percent, progress]);
   return (
     <Pressable
@@ -98,8 +105,8 @@ function ShareRow({ item, category, percent, onPress }: {
       <CategoryBadge category={category} />
       <View style={styles.entryMain}>
         <View style={styles.shareHead}>
-          <Text style={styles.entryTitle}>{item.name ?? '未分类'}</Text>
-          <Text style={styles.entryTags}>{formatYuan(item.amount)} · {percent}%</Text>
+          <Text style={[styles.entryTitle, styles.shareText]}>{item.name ?? '未分类'}</Text>
+          <Text style={[styles.entryTags, styles.shareText]}>{formatYuan(item.amount)} · {percent}%</Text>
         </View>
         <View style={styles.shareTrack}>
           <Animated.View
@@ -120,11 +127,18 @@ function EntryRow({ item, category, last, onPress }: {
   last: boolean;
   onPress: () => void;
 }) {
-  const title = item.merchant?.trim() || item.note?.trim() || category?.name || '未填写对象';
+  const categoryName = category?.name ?? '未分类';
+  const title = item.merchant?.trim() || categoryName;
+  const classification = [categoryName === title ? null : categoryName, item.scene && SCENE_LABELS[item.scene]]
+    .filter(Boolean).join(' · ');
+  const source = item.source === 'wechat' ? '导入' : '手工记账';
+  const note = item.note?.trim();
+  const remark = note === title ? null : note;
+  const amountLabel = `${item.direction === 'expense' ? '支出' : '收入'} ${formatYuan(item.amount)}`;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${title}，${item.direction === 'expense' ? '支出' : '收入'} ${formatYuan(item.amount)}`}
+      accessibilityLabel={[title, amountLabel, classification, source, remark].filter(Boolean).join('，')}
       accessibilityHint="打开账目详情"
       onPress={onPress}
       style={[styles.rec, !last && styles.recDivider]}
@@ -133,12 +147,10 @@ function EntryRow({ item, category, last, onPress }: {
       <View style={styles.recMain}>
         <Text style={styles.recTitle} numberOfLines={1}>{title}</Text>
         <View style={styles.recSub}>
-          <Text style={styles.recSubText}>
-            {category?.name ?? '未分类'}{item.scene ? ` · ${SCENE_LABELS[item.scene]}` : ''}
-          </Text>
-          <Chip text={item.source === 'wechat' ? '导入' : '手工记账'}
+          {classification ? <Text style={styles.recSubText}>{classification}</Text> : null}
+          <Chip text={source}
             tone={item.source === 'wechat' ? 'gold' : 'green'} />
-          {item.note ? <Text style={styles.recSubText}>{item.note}</Text> : null}
+          {remark ? <Text style={styles.recSubText}>{remark}</Text> : null}
         </View>
       </View>
       <Text style={[styles.recAmount, item.direction === 'income' && styles.incomeText]}>
@@ -172,9 +184,15 @@ export function LedgerScreen({ navigation, route }: Props) {
   const [busy, setBusy] = useState(false);
   const [detailError, setDetailError] = useState('');
   const [toast, setToast] = useState('');
-  const [shareDirection] = useState<Direction>('expense');
-  const [share, setShare] = useState<CategoryShare | null>(null);
-  const [shareError, setShareError] = useState('');
+  const [shareState, setShareState] = useState<ShareState | null>(null);
+  const currentShare = shareState?.userId === state.userId ? shareState : null;
+  const share = currentShare?.status === 'ready' ? currentShare.data : null;
+  const shareUnavailable = currentShare?.status === 'unavailable';
+  const [categoryDrilldown, setCategoryDrilldown] = useState(false);
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const scrollOffset = useRef(0);
+  const categoryOffset = useRef(0);
+  const restoreCategoryOffset = useRef(false);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [calendar, setCalendar] = useState<CalendarResult | null>(null);
   const [calendarMonth, setCalendarMonth] = useState(monthStart().slice(0, 7));
@@ -202,29 +220,38 @@ export function LedgerScreen({ navigation, route }: Props) {
     let scope: ReturnType<typeof manager.scope>;
     try { scope = manager.scope(); } catch { return; }
     try {
-      setCategories(await listCategories(scope.client, scope.signal));
+      const next = await listCategories(scope.client, scope.signal);
+      if (scope.current()) setCategories(next);
     } catch {
-      setCategories([]);
+      if (scope.current()) setCategories([]);
     }
   }, [manager]);
 
   const loadShare = useCallback(async () => {
+    if (!state.userId) return;
+    const userId = state.userId;
     let scope: ReturnType<typeof manager.scope>;
     try { scope = manager.scope(); } catch { return; }
     const id = ++shareSeq.current;
-    setShareError('');
+    setShareState(null);
     try {
       const next = await getCategoryShare(scope.client, {
-        period: 'month', start: monthStart(), direction: shareDirection,
+        period: 'month', start: monthStart(), direction: 'expense',
       }, scope.signal);
       if (id !== shareSeq.current || !scope.current()) return;
-      setShare(next);
+      setShareState({ userId, status: 'ready', data: next });
     } catch (caught) {
       if (id !== shareSeq.current || !scope.current()) return;
-      setShare(null);
-      setShareError(errorText(caught));
+      if (caught instanceof ApiError && caught.status === 404) {
+        restoreCategoryOffset.current = false;
+        setCategoryDrilldown(false);
+        setShareState({ userId, status: 'unavailable' });
+        setTab(previous => previous === 'category' ? 'detail' : previous);
+        return;
+      }
+      setShareState({ userId, status: 'error', message: errorText(caught) });
     }
-  }, [manager, shareDirection]);
+  }, [manager, state.userId]);
 
   const loadTrend = useCallback(async () => {
     let scope: ReturnType<typeof manager.scope>;
@@ -267,7 +294,11 @@ export function LedgerScreen({ navigation, route }: Props) {
     setSelected(null);
     setDetailOpen(false);
     setCategories([]);
-    setShare(null);
+    shareSeq.current += 1;
+    setShareState(null);
+    setCategoryDrilldown(false);
+    categoryOffset.current = 0;
+    restoreCategoryOffset.current = false;
     // 换号后旧会话的趋势与日历一律丢弃；递增序号让在途请求的收尾不再改动新会话状态。
     trendSeq.current += 1;
     setOverview(null);
@@ -290,9 +321,39 @@ export function LedgerScreen({ navigation, route }: Props) {
     }
   }), [state.userId, loadCategories]);
 
-  useEffect(() => {
-    if (tab === 'category' && state.userId) loadShare().catch(() => undefined);
-  }, [tab, state.userId, loadShare]);
+  useFocusEffect(useCallback(() => {
+    if (tab !== 'category' || !state.userId) return;
+    loadShare().catch(() => undefined);
+    return () => { shareSeq.current += 1; };
+  }, [tab, state.userId, loadShare]));
+
+  const changeTab = (next: Tab) => {
+    if (next === tab) return;
+    restoreCategoryOffset.current = next === 'category' && categoryDrilldown;
+    if (next === 'category') setShareState(null);
+    if (next !== 'detail') setCategoryDrilldown(false);
+    setTab(next);
+  };
+
+  const restoreCategoryScroll = () => {
+    if (!restoreCategoryOffset.current) return;
+    requestAnimationFrame(() => {
+      if (!restoreCategoryOffset.current) return;
+      restoreCategoryOffset.current = false;
+      scroll.current?.scrollTo({ y: categoryOffset.current, animated: false });
+    });
+  };
+
+  const openCategoryDetail = (id: string | null) => {
+    categoryOffset.current = scrollOffset.current;
+    scroll.current?.scrollTo({ y: 0, animated: false });
+    setCategoryDrilldown(true);
+    setCategoryId(id);
+    setDirection('expense');
+    setRange('month');
+    setCustom({});
+    setTab('detail');
+  };
 
   useEffect(() => {
     if (tab === 'trend' && state.userId) loadTrend().catch(() => undefined);
@@ -519,13 +580,14 @@ export function LedgerScreen({ navigation, route }: Props) {
       Number(calendarMonth.slice(0, 4)), Number(calendarMonth.slice(5, 7)) - 1, 1)).getUTCDay();
     return (first + 6) % 7;
   })();
-  const activeCategory = categoryId === undefined ? '全部分类'
-    : categoryId === null ? '未分类' : categoryOf(categoryId)?.name ?? '全部分类';
+  const selectedCategory = categoryId == null ? undefined : categoryOf(categoryId);
+  const activeCategory = categoryId === null ? '未分类' : selectedCategory?.name ?? '全部分类';
   const pickerList = (() => {
     const seen = new Set<string>();
     return categories
       .filter(category => direction === 'all' || category.direction === direction)
       .filter(category => {
+        if (selectedCategory?.name === category.name && selectedCategory.id !== category.id) return false;
         if (seen.has(category.name)) return false;
         seen.add(category.name);
         return true;
@@ -544,7 +606,12 @@ export function LedgerScreen({ navigation, route }: Props) {
   return (
     <LinearGradient colors={[colors.surface, colors.background, colors.backgroundDeep]} style={styles.flex}>
       <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
-        <ScrollView contentContainerStyle={styles.content}>
+        <ScrollView
+          ref={scroll}
+          contentContainerStyle={styles.content}
+          scrollEventThrottle={16}
+          onScroll={({ nativeEvent }) => { scrollOffset.current = nativeEvent.contentOffset.y; }}
+        >
           {isDaily ? (
             <Text accessibilityRole="header" style={styles.title}>{`${dateTitle(selectedDate)} · 当日明细`}</Text>
           ) : (
@@ -562,16 +629,20 @@ export function LedgerScreen({ navigation, route }: Props) {
             label="账单视图"
             options={[
               { value: 'detail', label: '明细' },
-              { value: 'category', label: '分类' },
+              ...(!shareUnavailable ? [{ value: 'category' as const, label: '分类' }] : []),
               { value: 'trend', label: '趋势' },
             ]}
             value={tab}
-            onChange={setTab}
+            onChange={changeTab}
             />
+            {shareUnavailable ? <Feedback text="当前服务暂不支持分类统计" /> : null}
           </>}
 
           {tab === 'detail' ? (
             <>
+              {categoryDrilldown ? (
+                <Button title="返回分类" secondary onPress={() => changeTab('category')} />
+              ) : null}
               <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.panel}>
                 <View style={styles.filters}>
                   {!isDaily ? <Segmented
@@ -629,7 +700,14 @@ export function LedgerScreen({ navigation, route }: Props) {
                       { value: 'income', label: '收入' },
                     ]}
                     value={direction}
-                    onChange={value => { setDirection(value); setCategoryId(undefined); }}
+                    onChange={value => {
+                      if (value === direction) return;
+                      setDirection(value);
+                      if (categoryId != null && (!selectedCategory ||
+                        (value !== 'all' && selectedCategory.direction !== value))) {
+                        setCategoryId(undefined);
+                      }
+                    }}
                   />
                   <Pressable
                     accessibilityRole="button"
@@ -708,15 +786,19 @@ export function LedgerScreen({ navigation, route }: Props) {
 
           {tab === 'category' ? (
             <>
-              {shareError ? (
+              {currentShare?.status === 'error' ? (
                 <>
-                  <Feedback text={shareError} error />
+                  <Feedback text={currentShare.message} error />
                   <Button title="重试" secondary onPress={loadShare} />
                 </>
               ) : null}
-              {!share && !shareError ? <Feedback text="正在读取分类统计…" /> : null}
+              {!currentShare ? <Feedback text="正在读取分类统计…" /> : null}
               {share ? (
-                <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.catsPanel}>
+                <LinearGradient
+                  colors={[colors.surfaceHigh, colors.surface]}
+                  style={styles.catsPanel}
+                  onLayout={restoreCategoryScroll}
+                >
                   <View style={styles.catsHead}>
                     <Text style={styles.catsHeadText}>本月支出</Text>
                     <Text style={styles.catsHeadText}>共 {share.categories.length} 类</Text>
@@ -725,23 +807,13 @@ export function LedgerScreen({ navigation, route }: Props) {
                   {share.categories.length === 0 ? (
                     <Feedback text="本月还没有支出记录" />
                   ) : share.categories.map(item => {
-                    // #77 要求 shareBps / 100 四舍五入为整数百分比；接口的 shareBps
-                    // 本身按 Spec 08 §4.2 向下取整，这里只决定界面显示值。
-                    const percent = Math.round(item.shareBps / 100);
                     const category = item.categoryId ? categoryOf(item.categoryId) : undefined;
                     return (
                       <ShareRow
                         key={item.categoryId ?? 'none'}
                         item={item}
                         category={category}
-                        percent={percent}
-                        onPress={() => {
-                          setCategoryId(item.categoryId);
-                          setDirection(share.direction);
-                          setRange('month');
-                          setCustom({});
-                          setTab('detail');
-                        }}
+                        onPress={() => openCategoryDetail(item.categoryId)}
                       />
                     );
                   })}
@@ -1355,7 +1427,8 @@ const styles = StyleSheet.create({
   entryAmount: { color: colors.text, fontSize: typography.caption + 0.5, fontWeight: '700' },
   incomeText: { color: colors.success },
   shareRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 14 },
-  shareHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  shareHead: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'baseline', columnGap: spacing.sm },
+  shareText: { flexShrink: 1 },
   shareTrack: { height: 10, borderRadius: 6, backgroundColor: colors.barTrack, marginTop: 6, overflow: 'hidden' },
   shareFill: { height: 10, borderRadius: 6, backgroundColor: colors.primary },
   monthArrow: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md, backgroundColor: colors.surface },

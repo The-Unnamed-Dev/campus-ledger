@@ -14,6 +14,7 @@ beforeAll(() => { (globalThis as typeof globalThis & { RN$Bridgeless?: boolean }
 afterAll(() => { delete (globalThis as typeof globalThis & { RN$Bridgeless?: boolean }).RN$Bridgeless; });
 
 const month = businessToday().slice(0, 7), next = shiftMonth(month, 1)!;
+const firstEntryLabel = 'day-row-1，支出 ¥1.00，未分类，手工记账';
 const makeEntry = (n: number, day = '05'): LedgerEntry => ({ id: n.toString(16).padStart(32, '0'), amount: n === 45 ? '100.00' : '1.00',
   direction: n === 45 ? 'income' : 'expense', categoryId: null, merchant: `day-row-${n}`, note: null, occurredOn: `${month}-${day}`,
   scene: null, source: 'manual', version: 1, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
@@ -93,7 +94,7 @@ it('月历筛选不污染当日全部明细，多页可达，跨月编辑后返�
   await fireEvent.press(view.getByRole('button', { name: '加载更多' }));
   await waitFor(() => expect(view.getByText('day-row-45')).toBeTruthy());
   expect(view.queryByRole('button', { name: '加载更多' })).toBeNull();
-  await fireEvent.press(view.getByRole('button', { name: 'day-row-1，支出 ¥1.00' }));
+  await fireEvent.press(view.getByRole('button', { name: firstEntryLabel }));
   await waitFor(() => expect(view.getByRole('header', { name: '账目详情' })).toBeTruthy());
   expect(http.mock.calls.some(([url]) => url.endsWith(`/ledger/entries/${makeEntry(1).id}`))).toBe(true);
   await fireEvent.changeText(view.getByLabelText('金额（元）'), '12.34');
@@ -114,7 +115,7 @@ it('月历筛选不污染当日全部明细，多页可达，跨月编辑后返�
 
 it('删除当天最后一笔后变为空态，恢复全部仍锁定当天，返回月历重新读取', async () => {
   const { view, http, choose } = await setup(1, '06'); await choose();
-  await fireEvent.press(view.getByRole('button', { name: 'day-row-1，支出 ¥1.00' }));
+  await fireEvent.press(view.getByRole('button', { name: firstEntryLabel }));
   await waitFor(() => expect(view.getByRole('header', { name: '账目详情' })).toBeTruthy());
   await fireEvent.press(view.getByRole('button', { name: '删除账目' }));
   await fireEvent.press(view.getByRole('button', { name: '确认删除' }));
@@ -131,14 +132,14 @@ it('删除当天最后一笔后变为空态，恢复全部仍锁定当天，返�
 
 it('单笔详情已删除时刷新当日列表，不能把列表内容当作当前详情', async () => {
   const { view, choose, remove } = await setup(1); await choose(); remove();
-  await fireEvent.press(view.getByRole('button', { name: 'day-row-1，支出 ¥1.00' }));
+  await fireEvent.press(view.getByRole('button', { name: firstEntryLabel }));
   await waitFor(() => expect(view.getByText('当天暂无符合条件的账单')).toBeTruthy());
   expect(view.queryByRole('header', { name: '账目详情' })).toBeNull();
 }, 30000);
 
 it('保存失败保留表单，重试仍用原幂等键，不被返回刷新自动重放', async () => {
   const { view, http, choose, failNextSave } = await setup(1); await choose();
-  await fireEvent.press(view.getByRole('button', { name: 'day-row-1，支出 ¥1.00' }));
+  await fireEvent.press(view.getByRole('button', { name: firstEntryLabel }));
   await waitFor(() => expect(view.getByRole('header', { name: '账目详情' })).toBeTruthy());
   await fireEvent.changeText(view.getByLabelText('金额（元）'), '12.34'); failNextSave();
   await fireEvent.press(view.getByRole('button', { name: '保存' }));
@@ -154,7 +155,7 @@ it('保存失败保留表单，重试仍用原幂等键，不被返回刷新自�
 
 it('保存返回前关闭详情并切换筛选，写入完成后刷新当前条件而非卡在旧查询', async () => {
   const { view, http, choose, holdNextSave } = await setup(1); await choose();
-  await fireEvent.press(view.getByRole('button', { name: 'day-row-1，支出 ¥1.00' }));
+  await fireEvent.press(view.getByRole('button', { name: firstEntryLabel }));
   await waitFor(() => expect(view.getByRole('header', { name: '账目详情' })).toBeTruthy());
   await fireEvent.changeText(view.getByLabelText('金额（元）'), '12.34');
   const release = holdNextSave(); await fireEvent.press(view.getByRole('button', { name: '保存' }));
