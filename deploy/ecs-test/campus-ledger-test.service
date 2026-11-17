@@ -1,0 +1,29 @@
+[Unit]
+Description=Campus Ledger API (isolated test)
+After=network.target campus-ledger-test-mysql.service campus-ledger-test-firewall.service
+Requires=campus-ledger-test-firewall.service
+RequiresMountsFor=/var/lib/campus-ledger-test
+AssertPathIsMountPoint=/var/lib/campus-ledger-test
+
+[Service]
+Type=simple
+User=campus-ledger-test
+Group=campus-ledger-test
+WorkingDirectory=/opt/campus-ledger-test/current/server
+EnvironmentFile=/etc/campus-ledger-test/runtime.env
+ExecStartPre=/usr/local/bin/node scripts/avatar-storage.mjs check
+ExecStart=/usr/local/bin/node dist/main.js
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=35s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/campus-ledger-test/avatars
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

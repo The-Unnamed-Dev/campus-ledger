@@ -1,0 +1,19 @@
+[Unit]
+Description=Campus Ledger manual test migration for %i
+After=network.target campus-ledger-test-mysql.service
+
+[Service]
+Type=oneshot
+User=campus-ledger-test-migrate
+Group=campus-ledger-test-migrate
+WorkingDirectory=/opt/campus-ledger-test/releases/%i/server
+EnvironmentFile=/etc/campus-ledger-test/migrate.env
+ExecStart=/usr/local/bin/node --experimental-strip-types scripts/db/migrate.mjs deploy
+TimeoutStartSec=310s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+IPAddressDeny=any
+IPAddressAllow=localhost

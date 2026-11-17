@@ -1,0 +1,12 @@
+server {
+    listen 80 default_server;
+    server_name ledger-test.example.invalid;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/campus-ledger-acme;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location / { return 404; }
+}

@@ -1,0 +1,11 @@
+[Unit]
+Description=Protect Campus Ledger test backend and MySQL ports
+Before=campus-ledger-test.service campus-ledger-test-mysql.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/campus-ledger-test/firewall.nft
+RemainAfterExit=true
+
+[Install]
+WantedBy=multi-user.target

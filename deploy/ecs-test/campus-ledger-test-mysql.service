@@ -1,0 +1,24 @@
+[Unit]
+Description=MySQL 8.4.11 for the Campus Ledger test environment
+After=local-fs.target
+RequiresMountsFor=/var/lib/campus-ledger-test
+AssertPathIsMountPoint=/var/lib/campus-ledger-test
+
+[Service]
+Type=exec
+User=campus-ledger-test-mysql
+Group=campus-ledger-test-mysql
+Environment=LD_LIBRARY_PATH=/opt/mysql/mysql-8.4.11-linux-glibc2.28-x86_64-minimal/lib/ubuntu24-compat
+ExecStart=/opt/mysql/mysql-8.4.11-linux-glibc2.28-x86_64-minimal/bin/mysqld --defaults-file=/etc/campus-ledger-test/mysql.cnf
+RuntimeDirectory=campus-ledger-test-mysql
+RuntimeDirectoryMode=0750
+Restart=on-failure
+TimeoutStopSec=90
+LimitNOFILE=10000
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
