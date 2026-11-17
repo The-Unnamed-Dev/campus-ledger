@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
 import request from 'supertest';
+import { pdfText, readPdf } from '../reports/pdf-fixture.mjs';
 
 const id = () => randomBytes(16).toString('hex');
 const key = () => randomBytes(24).toString('base64url');
 const month = 'format=xlsx&period=month&year=2026&month=12';
+const monthPdf = 'format=pdf&period=month&year=2026&month=12';
 
 const binaryParser = (response, callback) => {
   const chunks = [];
@@ -132,6 +134,64 @@ export async function reportExportChecks({ app, prisma, instance, database, user
     assert.ok(!file.summary.includes('500.00'), 'foreign amount leaked');
     assert.equal(file.trend.match(/<row /g).length, 32);
     console.log('DEMO issue78 report=' + JSON.stringify({ bytes: response.body.length, sheets: 3, totals: '1000.00/41.00/959.00' }));
+  });
+
+  await check('PDF 导出：真实月度下载含中文文本、汇总、分类与趋势', async () => {
+    const response = await report(monthPdf).expect(200);
+    assert.equal(response.headers['content-type'], 'application/pdf');
+    assert.equal(response.headers['content-disposition'], 'attachment; filename="campus-ledger-report-2026-12.pdf"');
+    assert.equal(response.headers['content-length'], String(response.body.length));
+    assert.equal(response.headers['cache-control'], 'no-store');
+    assert.equal(response.headers['x-content-type-options'], 'nosniff');
+    assert.equal(response.body.subarray(0, 5).toString(), '%PDF-');
+
+    const text = pdfText(response.body);
+    assert.ok(text.includes('青禾记账统计报表'));
+    assert.ok(text.includes('周期：月度 2026-12'));
+    assert.ok(text.includes('2026-12-01 至 2026-12-31'));
+    for (const value of ['1000.00', '41.00', '959.00']) assert.ok(text.includes(value), value);
+    for (const value of ['工资', '餐饮', '=SUM(A1)', '+cmd', '-1+1', '@cmd', '未分类']) {
+      assert.ok(text.includes(value), value);
+    }
+    // Same isolation as xlsx: nothing from the other account reaches the file.
+    assert.ok(!text.includes('他人餐饮'), 'foreign category leaked');
+    assert.ok(!text.includes('500.00'), 'foreign amount leaked');
+    assert.ok(text.includes('业务日'));
+    assert.ok(text.includes('第 1 页 / 共'));
+    console.log('DEMO issue79 pdf=' + JSON.stringify({
+      bytes: response.body.length, pages: readPdf(response.body).pages.length,
+    }));
+  });
+
+  await check('PDF 导出：年度分桶、9999 极大合计和空周期与 XLSX 口径一致', async () => {
+    const yearly = pdfText((await report('format=pdf&period=year&year=2026').expect(200)).body);
+    assert.ok(yearly.includes('年度 2026'));
+    for (const value of ['1000.00', '61.00', '939.00']) assert.ok(yearly.includes(value), value);
+    assert.ok(yearly.includes('2026-11'));
+    assert.ok(yearly.includes('2026-12'));
+    assert.ok(yearly.includes('月份'));
+
+    const final = pdfText((await report('format=pdf&period=month&year=9999&month=12').expect(200)).body);
+    assert.ok(final.includes('9999999999.99'));
+    assert.ok(final.includes('未分类'));
+
+    const empty = pdfText((await report('format=pdf&period=month&year=2020&month=2').expect(200)).body);
+    assert.ok(empty.includes('0.00'));
+    assert.ok(empty.includes('本周期没有分类数据'));
+  });
+
+  await check('PDF 导出：两种格式对同一周期给出相同金额文本', async () => {
+    const pdf = pdfText((await report(monthPdf).expect(200)).body);
+    const xlsx = workbook((await report(month).expect(200)).body);
+    for (const value of ['1000.00', '41.00', '959.00']) {
+      assert.ok(pdf.includes(value), `pdf missing ${value}`);
+      assert.ok(xlsx.summary.includes(value), `xlsx missing ${value}`);
+    }
+    const pdfCategoryNames = ['工资', '餐饮', '未分类'];
+    for (const name of pdfCategoryNames) {
+      assert.ok(pdf.includes(name), `pdf missing ${name}`);
+      assert.ok(xlsx.categories.includes(name), `xlsx missing ${name}`);
+    }
   });
 
   await check('报表导出：年度分桶、9999 极大合计和空周期', async () => {
@@ -302,7 +362,10 @@ export async function reportExportChecks({ app, prisma, instance, database, user
 
   await check('报表导出：非法参数、缺失令牌与撤销会话均不生成文件', async () => {
     for (const query of [
-      '', 'format=pdf&period=month&year=2024&month=2', 'format=xlsx&period=month&year=2024',
+      '', 'format=docx&period=month&year=2024&month=2', 'format=PDF&period=month&year=2024&month=2',
+      'format=pdf&period=month&year=2024', 'format=pdf&period=year&year=2024&month=2',
+      'format=pdf&period=year&year=2024&ownerId=forged', 'format=pdf&period=year&year=2024&format=pdf',
+      'format=xlsx&period=month&year=2024',
       'format=xlsx&period=year&year=2024&month=2', 'format=xlsx&period=month&year=2024&month=13',
       'format=xlsx&period=year&year=2024&ownerId=forged', 'format=xlsx&period=year&year=2024&format=xlsx',
     ]) {
@@ -311,11 +374,17 @@ export async function reportExportChecks({ app, prisma, instance, database, user
       assert.equal(response.headers['content-disposition'], undefined);
     }
     await request(app.getHttpServer()).get(`/reports/statistics?${month}`).expect(401);
+    await request(app.getHttpServer()).get(`/reports/statistics?${monthPdf}`).expect(401);
     await request(app.getHttpServer()).post('/auth/logout').set('Authorization', `Bearer ${ownerToken}`).expect(200);
     const revoked = await reportJson(month, ownerToken).expect(401);
     assert.equal(revoked.body.error.code, 'AUTHENTICATION_FAILED');
     assert.equal(revoked.headers['content-disposition'], undefined);
+    const revokedPdf = await reportJson(monthPdf, ownerToken).expect(401);
+    assert.equal(revokedPdf.body.error.code, 'AUTHENTICATION_FAILED');
+    assert.equal(revokedPdf.headers['content-disposition'], undefined);
     await request(app.getHttpServer()).head(`/reports/statistics?${month}`)
+      .set('Authorization', `Bearer ${otherToken}`).expect(405);
+    await request(app.getHttpServer()).head(`/reports/statistics?${monthPdf}`)
       .set('Authorization', `Bearer ${otherToken}`).expect(405);
   });
 }

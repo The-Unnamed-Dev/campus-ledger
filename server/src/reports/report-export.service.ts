@@ -6,7 +6,7 @@ import {
   reportLimitExceeded, reportRateLimited, reportUnavailable,
 } from './report-errors.js';
 import { ReportGenerationError, ReportGenerator } from './report-generator.js';
-import { REPORT_LIMITS, reportFilename, XLSX_CONTENT_TYPE } from './report-model.js';
+import { REPORT_CONTENT_TYPES, REPORT_LIMITS, reportFilename } from './report-model.js';
 import type { ReportQuery } from './report-query.js';
 import { ReportSlots } from './report-slots.js';
 import { ReportSource } from './report-source.js';
@@ -14,7 +14,7 @@ import { ReportSource } from './report-source.js';
 export interface PreparedReport {
   bytes: Buffer;
   filename: string;
-  contentType: typeof XLSX_CONTENT_TYPE;
+  contentType: string;
 }
 
 export type DeliverReport = (file: PreparedReport, deadline: number) => Promise<void>;
@@ -52,7 +52,7 @@ export class ReportExportService {
       if (signal.aborted) return;
       if (Date.now() >= deadline) throw reportUnavailable();
 
-      const bytes = await this.generator.generate(model, { signal, deadline });
+      const bytes = await this.generator.generate(model, query.format, { signal, deadline });
       if (signal.aborted) return;
 
       // Recheck the same session in a short transaction immediately before the
@@ -61,7 +61,11 @@ export class ReportExportService {
       if (signal.aborted) return;
       if (Date.now() >= deadline) throw reportUnavailable();
 
-      await deliver({ bytes, filename: reportFilename(query), contentType: XLSX_CONTENT_TYPE }, deadline);
+      await deliver({
+        bytes,
+        filename: reportFilename(query),
+        contentType: REPORT_CONTENT_TYPES[query.format],
+      }, deadline);
     } catch (error) {
       if (signal.aborted) return;
       if (error instanceof ReportGenerationError) {

@@ -4,7 +4,7 @@
   "sourceRoot": "src",
   "compilerOptions": {
     "deleteOutDir": true,
-    "assets": ["users/*.mjs", "imports/*.mjs", "reports/*.mjs"],
+    "assets": ["users/*.mjs", "imports/*.mjs", "reports/*.mjs", "reports/assets/*"],
     "tsConfigPath": "tsconfig.build.json"
   }
 }

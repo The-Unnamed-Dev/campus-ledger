@@ -66,7 +66,7 @@ describe('报表导出 HTTP 合约', () => {
     }),
     authorizeRead: jest.fn(async () => {}),
   };
-  const generator = { generate: jest.fn(async (_report: unknown) => generated) };
+  const generator = { generate: jest.fn(async (_report: unknown, _format: string) => generated) };
 
   const call = (
     path: string,
@@ -177,6 +177,80 @@ describe('报表导出 HTTP 合约', () => {
     expect(model.categories).toHaveLength(0);
   });
 
+  it('PDF 成功响应使用 application/pdf 与 .pdf 下载名', async () => {
+    const pdfBytes = Buffer.from('%PDF-1.3\npdf-report-bytes');
+    generator.generate.mockImplementation(async () => pdfBytes);
+    const response = await call(reportPath('format=pdf&period=month&year=2026&month=12'));
+    expect(response.status).toBe(200);
+    expect(response.headers['content-type']).toBe('application/pdf');
+    expect(response.headers['content-disposition']).toBe('attachment; filename="campus-ledger-report-2026-12.pdf"');
+    expect(response.headers['content-length']).toBe(String(pdfBytes.length));
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.headers['x-content-type-options']).toBe('nosniff');
+    expect(response.body.equals(pdfBytes)).toBe(true);
+    expect(response.json).toBeUndefined();
+    // Both formats take the same snapshot and session recheck.
+    expect(transactionCount).toBe(2);
+    expect(sessions.authorizeWrite).toHaveBeenCalledTimes(2);
+  });
+
+  it('PDF 年度下载名省略月份', async () => {
+    trendRows = [];
+    categoryRows = [];
+    generator.generate.mockImplementation(async () => Buffer.from('%PDF-1.3\npdf'));
+    const response = await call(reportPath('format=pdf&period=year&year=2026'));
+    expect(response.status).toBe(200);
+    expect(response.headers['content-type']).toBe('application/pdf');
+    expect(response.headers['content-disposition']).toBe('attachment; filename="campus-ledger-report-2026.pdf"');
+  });
+
+  it('格式分派把 format 传给生成器，两种格式共用同一报表模型', async () => {
+    const xlsx = await call(reportPath(month));
+    expect(xlsx.status).toBe(200);
+    const pdf = await call(reportPath('format=pdf&period=month&year=2026&month=12'));
+    expect(pdf.status).toBe(200);
+    expect(generator.generate.mock.calls[0]![1]).toBe('xlsx');
+    expect(generator.generate.mock.calls[1]![1]).toBe('pdf');
+    // Only the per-request generation timestamp differs: same period, same rows.
+    const [xlsxModel, pdfModel] = [
+      generator.generate.mock.calls[0]![0] as Record<string, unknown>,
+      generator.generate.mock.calls[1]![0] as Record<string, unknown>,
+    ];
+    expect({ ...pdfModel, generatedAt: 'fixed' }).toEqual({ ...xlsxModel, generatedAt: 'fixed' });
+    expect(typeof xlsxModel.generatedAt).toBe('string');
+  });
+
+  it('PDF 生成失败返回 503，不发送文件头', async () => {
+    generator.generate.mockImplementation(async () => {
+      throw new ReportGenerationError('REPORT_GENERATION_FAILED');
+    });
+    const response = await call(reportPath('format=pdf&period=month&year=2026&month=12'));
+    expect(response.status).toBe(503);
+    expect(response.headers['content-disposition']).toBeUndefined();
+    expect(response.headers['content-type']).toContain('application/json');
+    expect(response.json?.error?.code).toBe('SERVICE_UNAVAILABLE');
+  });
+
+  it('PDF 生成超限返回 422，不截断文件', async () => {
+    generator.generate.mockImplementation(async () => {
+      throw new ReportGenerationError('REPORT_LIMIT_EXCEEDED');
+    });
+    const response = await call(reportPath('format=pdf&period=month&year=2026&month=12'));
+    expect(response.status).toBe(422);
+    expect(response.json?.error?.code).toBe('REPORT_LIMIT_EXCEEDED');
+    expect(response.headers['content-disposition']).toBeUndefined();
+  });
+
+  it('PDF 请求同样拒绝 HEAD 与请求体', async () => {
+    const pdfQuery = 'format=pdf&period=month&year=2026&month=12';
+    const head = await call(reportPath(pdfQuery), { method: 'HEAD' });
+    expect(head.status).toBe(405);
+    const body = await call(reportPath(pdfQuery), { body: '{"userId":"victim"}' });
+    expect(body.status).toBe(400);
+    expect(body.json?.error?.code).toBe('INVALID_REQUEST');
+    expect(generator.generate).not.toHaveBeenCalled();
+  });
+
   it('空周期仍生成成功，零节点与空分类由快照给出', async () => {
     trendRows = [];
     categoryRows = [];
@@ -197,7 +271,12 @@ describe('报表导出 HTTP 合约', () => {
 
   it.each([
     '',
-    'format=pdf&period=month&year=2024&month=2',
+    'format=docx&period=month&year=2024&month=2',
+    'format=PDF&period=month&year=2024&month=2',
+    'format=pdf&period=month&year=2024',
+    'format=pdf&period=year&year=2024&month=2',
+    'format=pdf&period=year&year=2024&ownerId=victim',
+    'format=pdf&period=year&year=2024&format=pdf',
     'format=xlsx&period=month&year=2024',
     'format=xlsx&period=year&year=2024&month=2',
     'format=xlsx&period=month&year=2024&month=13',
@@ -386,5 +465,20 @@ describe('报表导出 HTTP 合约', () => {
     for (const resolve of pending) resolve(generated);
     expect((await first).status).toBe(200);
     expect((await second).status).toBe(200);
+  });
+
+  it('并发槽跨格式共用：xlsx 在途时同一用户的 pdf 请求返回 429', async () => {
+    const pending: Array<(value: Buffer<ArrayBuffer>) => void> = [];
+    generator.generate.mockImplementation(() => new Promise<Buffer<ArrayBuffer>>((resolve) => { pending.push(resolve); }));
+    const first = call(reportPath(month));
+    while (pending.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+    const second = await call(reportPath('format=pdf&period=month&year=2026&month=12'));
+    expect(second.status).toBe(429);
+    expect(second.json?.error?.code).toBe('RATE_LIMITED');
+    pending[0]!(generated);
+    expect((await first).status).toBe(200);
+
+    generator.generate.mockImplementation(async () => generated);
+    expect((await call(reportPath('format=pdf&period=month&year=2026&month=12'))).status).toBe(200);
   });
 });

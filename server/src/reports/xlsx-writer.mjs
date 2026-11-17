@@ -10,7 +10,7 @@ import { crc32, deflateRawSync } from 'node:zlib';
  */
 
 export const DEFAULT_LIMITS = Object.freeze({
-  excelRows: 1_050,
+  rows: 1_050,
   categoryRows: 1_000,
   fileBytes: 2 * 1024 * 1024,
 });
@@ -269,14 +269,14 @@ function validateReport(report) {
 
 /**
  * @param {object} report report model produced by buildReportModel
- * @param {{excelRows?: number, categoryRows?: number, fileBytes?: number}} [limits]
+ * @param {{rows?: number, categoryRows?: number, fileBytes?: number}} [limits]
  * @returns {Buffer}
  */
 export function buildXlsx(report, limits = DEFAULT_LIMITS) {
   validateReport(report);
   if (report.categories.length > limits.categoryRows) throw new ReportFileLimitError();
   const rows = SUMMARY_ROWS + 1 + report.categories.length + 1 + report.trend.length;
-  if (rows > limits.excelRows) throw new ReportFileLimitError();
+  if (rows > limits.rows) throw new ReportFileLimitError();
   const bytes = zip(workbookParts(report));
   if (bytes.length > limits.fileBytes) throw new ReportFileLimitError();
   return bytes;

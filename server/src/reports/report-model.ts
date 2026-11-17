@@ -3,12 +3,27 @@ import type { ReportQuery } from './report-query.js';
 
 export const XLSX_CONTENT_TYPE =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' as const;
+export const PDF_CONTENT_TYPE = 'application/pdf' as const;
 
-/** Limits from Spec 06 §4. Row and byte limits are rechecked at the generation boundary. */
+export type ReportFormat = 'xlsx' | 'pdf';
+
+export const REPORT_FORMATS: readonly ReportFormat[] = ['xlsx', 'pdf'];
+
+export const REPORT_CONTENT_TYPES: Readonly<Record<ReportFormat, string>> = Object.freeze({
+  xlsx: XLSX_CONTENT_TYPE,
+  pdf: PDF_CONTENT_TYPE,
+});
+
+/**
+ * Limits from Spec 06 §4. Row and byte limits are rechecked at the generation
+ * boundary; both formats share the same source bounds so a period that exports
+ * as xlsx cannot be refused as pdf for a different reason. The PDF page bound
+ * lives in `pdf-writer.mjs` because only the renderer can count pages.
+ */
 export const REPORT_LIMITS = Object.freeze({
   categoryRows: 1_000,
   categoryProbeRows: 1_001,
-  excelRows: 1_050,
+  reportRows: 1_050,
   fileBytes: 2 * 1024 * 1024,
   generationMs: 15_000,
   totalMs: 45_000,
@@ -76,10 +91,12 @@ export const SUMMARY_ROWS = 7;
 
 const DIRECTIONS: readonly ReportDirection[] = ['income', 'expense'];
 
+/** Filenames are server-generated from the resolved period and the format only. */
 export function reportFilename(query: ReportQuery): string {
-  return query.period === 'month'
-    ? `campus-ledger-report-${query.year}-${String(query.month).padStart(2, '0')}.xlsx`
-    : `campus-ledger-report-${query.year}.xlsx`;
+  const stem = query.period === 'month'
+    ? `campus-ledger-report-${query.year}-${String(query.month).padStart(2, '0')}`
+    : `campus-ledger-report-${query.year}`;
+  return `${stem}.${query.format}`;
 }
 
 /** Basis points to a two-decimal percentage without floating-point arithmetic. */
@@ -90,7 +107,11 @@ export function formatSharePercent(shareBps: number): string {
   return `${Math.trunc(shareBps / 100)}.${String(shareBps % 100).padStart(2, '0')}%`;
 }
 
-export function excelRowCount(model: ReportModel): number {
+/**
+ * Total rendered rows across the three sections, including their headers.
+ * Both formats render the same rows, so one bound covers both.
+ */
+export function reportRowCount(model: ReportModel): number {
   return SUMMARY_ROWS + 1 + model.categories.length + 1 + model.trend.length;
 }
 
@@ -152,6 +173,6 @@ export function buildReportModel(
     categories,
     trend,
   };
-  if (excelRowCount(model) > REPORT_LIMITS.excelRows) throw reportLimitExceeded();
+  if (reportRowCount(model) > REPORT_LIMITS.reportRows) throw reportLimitExceeded();
   return model;
 }

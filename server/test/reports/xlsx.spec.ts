@@ -147,7 +147,7 @@ describe('零依赖 XLSX 写入器', () => {
       })),
     });
     expect(() => buildXlsx(tooManyCategories)).toThrow(ReportFileLimitError);
-    expect(() => buildXlsx(model(), { excelRows: 10 })).toThrow(ReportFileLimitError);
+    expect(() => buildXlsx(model(), { rows: 10 })).toThrow(ReportFileLimitError);
     expect(() => buildXlsx(model(), { fileBytes: 100 })).toThrow(ReportFileLimitError);
   });
 
