@@ -19,7 +19,7 @@ function response(status: number, data: unknown) {
       JSON.stringify({ error: { code: data, message: 'safe' } }),
   };
 }
-function setup(value: Vault = emptyVault()) {
+function setup(value: Vault = emptyVault(), clearReports?: () => Promise<void>) {
   let stored = value;
   const store: SecureStore = {
     read: jest.fn(async () => stored),
@@ -40,9 +40,33 @@ function setup(value: Vault = emptyVault()) {
     'https://api.example.com',
     store,
     http as unknown as typeof fetch,
+    undefined,
+    clearReports,
   );
   return { manager, http, store, stored: () => stored };
 }
+
+test('恢复同一会话保留合法分享，退出清理失败时阻断换号，清理重试后可登录', async () => {
+  const clearReports = jest.fn<Promise<void>, []>()
+    .mockRejectedValueOnce(new Error('report file remains'))
+    .mockResolvedValue(undefined);
+  const { manager, http, stored } = setup({ ...emptyVault(), active: credentials }, clearReports);
+  await manager.restore();
+  expect(manager.snapshot().status).toBe('authenticated');
+  expect(clearReports).not.toHaveBeenCalled();
+  const scope = manager.reportScope();
+  await manager.logout();
+  expect(manager.snapshot().status).toBe('blocked');
+  expect(scope.signal.aborted).toBe(true);
+  expect(stored().active).toEqual(credentials);
+  await expect(manager.login({ account: 'another', password: 'test' }, 'request')).rejects.toThrow();
+  expect(http.mock.calls.some(([url]) => url.endsWith('/auth/login'))).toBe(false);
+  await manager.logout();
+  expect(stored().active).toBeUndefined();
+  expect(manager.snapshot().status).toBe('guest');
+  await manager.login({ account: 'another', password: 'test' }, 'request');
+  expect(manager.snapshot().status).toBe('authenticated');
+});
 
 test.each(['network', 'timeout', '503'])(
   '改密 %s 结果未知保留身份，跨冷启动阻断同一凭据，重新登录恢复写入',

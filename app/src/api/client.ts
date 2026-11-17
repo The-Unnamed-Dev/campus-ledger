@@ -86,6 +86,36 @@ export class ApiClient {
     });
   }
 
+  getFile(
+    path: string,
+    file: { name: string; mime: string; maxBytes: number },
+    options: RequestOptions = {},
+  ): Promise<Blob> {
+    return this.request('GET', path, {
+      ...options,
+      headers: { ...options.headers, Accept: file.mime, 'Cache-Control': 'no-store' },
+      readSuccess: async (response, signal) => {
+        const length = response.headers.get('Content-Length') ?? '';
+        const bytes = Number(length);
+        const mime = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+        const name = /^attachment\s*;\s*filename\s*=\s*"([^"]+)"\s*$/i
+          .exec(response.headers.get('Content-Disposition') ?? '')?.[1];
+        const invalid = new ApiError('INVALID_FILE', '报表文件无效或下载不完整');
+        if (response.status !== 200 || mime !== file.mime || name !== file.name ||
+            !/^[1-9]\d*$/.test(length) || bytes > file.maxBytes) {
+          throw invalid;
+        }
+        const blob = await response.blob();
+        if (signal.aborted || blob.size !== bytes ||
+            (blob.type && blob.type.split(';')[0].trim().toLowerCase() !== file.mime)) {
+          (blob as Blob & { close?: () => void }).close?.();
+          throw invalid;
+        }
+        return blob;
+      },
+    });
+  }
+
   post<T>(
     path: string,
     body?: unknown,
@@ -117,7 +147,11 @@ export class ApiClient {
   private async request<T>(
     method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
-    options: RequestOptions & { body?: unknown; responseType?: 'blob' },
+    options: RequestOptions & {
+      body?: unknown;
+      responseType?: 'blob';
+      readSuccess?: (response: Response, signal: AbortSignal) => Promise<T>;
+    },
   ): Promise<T> {
     // 路径必须在配置的 API 主机内，避免缺少斜杠时 @host 等输入改写 authority。
     if (!path.startsWith('/') || path.startsWith('//')) {
@@ -203,7 +237,9 @@ export class ApiClient {
         throw cancellationError;
       }
       return await Promise.race([
-        this.handleResponse<T>(response, options.responseType),
+        response.ok && options.readSuccess
+          ? options.readSuccess(response, controller.signal)
+          : this.handleResponse<T>(response, options.responseType),
         cancellation,
       ]);
     } catch (error) {

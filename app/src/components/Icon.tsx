@@ -12,6 +12,8 @@ export type IconName =
   | 'gear'
   | 'flame'
   | 'up'
+  | 'down'
+  | 'download'
   | 'right'
   | 'left'
   | 'check'
@@ -62,6 +64,10 @@ function glyph(name: IconName): ReactNode {
       );
     case 'up':
       return <Path d="M12 19V5M6 11l6-6 6 6" />;
+    case 'down':
+      return <Path d="m6 9 6 6 6-6" />;
+    case 'download':
+      return <Path d="M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4" />;
     case 'right':
       return <Path d="M9 6l6 6-6 6" />;
     case 'left':

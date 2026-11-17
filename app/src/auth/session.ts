@@ -26,12 +26,14 @@ export class SessionManager {
   private revocationBacklog: Credential[] = [];
   private passwordWrites = new Map<symbol, string>();
   private invalidPasswordTokens = new Set<string>();
+  private reportCleanup = Promise.resolve();
   private state: SessionState = { status: 'restoring', pending: 0 };
   constructor(
     readonly baseUrl: string,
     private store: SecureStore,
     private fetchImpl?: typeof fetch,
     private clearPrivateData: () => Promise<void> = async () => {},
+    private clearReportData: () => Promise<void> = async () => {},
   ) {}
   snapshot = () => this.state;
   subscribe = (fn: () => void) => {
@@ -50,10 +52,19 @@ export class SessionManager {
     };
     this.listeners.forEach(fn => fn());
   }
-  private rotate() {
+  private endReportSession() {
+    this.reportCleanup = this.clearReportData();
+    this.reportCleanup.catch(() => undefined);
+    return this.reportCleanup;
+  }
+  waitForReportCleanup() {
+    return this.reportCleanup;
+  }
+  private rotate(endReports = true) {
     this.epoch++;
     this.controller.abort();
     this.controller = new AbortController();
+    if (endReports) this.endReportSession();
   }
   private save(update: (vault: Vault) => Vault): Promise<void> {
     const task = this.queue
@@ -117,6 +128,7 @@ export class SessionManager {
                 notice: '正在清理失效会话',
               });
               try {
+                await this.reportCleanup;
                 await this.save(vault =>
                   vault.active?.token === value.token
                     ? { ...vault, active: undefined }
@@ -159,6 +171,10 @@ export class SessionManager {
         epoch === this.epoch && this.state.status === 'authenticated',
       token: this.vault.active.token,
     };
+  }
+  reportScope() {
+    const scope = this.scope();
+    return { ...scope, expiresAt: this.vault.active?.expiresAt ?? '' };
   }
   version() {
     const epoch = this.epoch;
@@ -279,14 +295,15 @@ export class SessionManager {
       await this.logout();
       return;
     }
-    this.rotate();
+    this.rotate(false);
     const epoch = this.epoch;
     this.publish({ status: 'restoring' });
     try {
       await this.queue.catch(() => undefined);
       await this.clearPrivateData();
-      const restored = await this.store.read().catch(() => {
+      const restored = await this.store.read().catch(async () => {
         this.storageUnreadable = true;
+        await this.endReportSession();
         throw new Error('安全会话无法读取');
       });
       if (epoch !== this.epoch) {
@@ -296,10 +313,14 @@ export class SessionManager {
       this.storageUnreadable = false;
       const active = this.vault.active;
       if (!active) {
+        await this.endReportSession();
+        if (epoch !== this.epoch) return;
         this.publish({ status: 'guest' });
         return;
       }
       if (this.passwordPending(active.token)) {
+        await this.endReportSession();
+        if (epoch !== this.epoch) return;
         this.publish({
           status: 'blocked',
           notice:
@@ -308,7 +329,10 @@ export class SessionManager {
         return;
       }
       if (Date.parse(active.expiresAt) <= Date.now()) {
+        await this.endReportSession();
+        if (epoch !== this.epoch) return;
         await this.save(vault => ({ ...vault, active: undefined }));
+        if (epoch !== this.epoch) return;
         this.publish({ status: 'guest', notice: '登录已过期，请重新登录' });
         return;
       }
@@ -341,6 +365,11 @@ export class SessionManager {
     const epoch = this.epoch;
     let issued: Credential | undefined;
     try {
+      await this.reportCleanup.catch(() => {
+        this.mustClear = true;
+        this.publish({ status: 'blocked', notice: '无法清理旧报表，请重试退出' });
+        throw new Error('无法清理旧报表，请重试退出');
+      });
       issued = await this.publicClient().post<Credential>('/auth/login', body, {
         headers: { 'Idempotency-Key': key },
       });
@@ -421,6 +450,7 @@ export class SessionManager {
       ]);
     }
     try {
+      await this.reportCleanup;
       if (this.storageUnreadable) {
         if (!this.store.reset) {
           throw new Error('安全存储无法重置');

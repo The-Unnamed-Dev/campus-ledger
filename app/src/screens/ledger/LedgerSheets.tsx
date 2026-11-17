@@ -6,6 +6,7 @@ import Svg, { Path } from 'react-native-svg';
 import { Button, Feedback, Field } from '../../components/AccountUI';
 import { Toast } from '../../components/HomeParts';
 import { Icon } from '../../components/Icon';
+import { PickerOption } from '../../components/PickerOption';
 import { Sheet } from '../../components/Sheet';
 import { colors, font, radius, spacing, typography } from '../../theme/tokens';
 import { formatYuan } from '../../budgets/budget';
@@ -285,38 +286,16 @@ export function CategoryPickerSheet({
   return (
     <Sheet visible={visible} title="选择分类" onClose={onClose}>
       <View style={styles.optList}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="全部分类"
-          accessibilityHint="清除分类筛选"
-          accessibilityState={{ selected: value === undefined }}
+        <PickerOption label="全部分类" hint="清除分类筛选" selected={value === undefined}
           onPress={() => { onPick(undefined); onClose(); }}
-          style={[styles.opt, value === undefined && styles.optSelected]}
-        >
-          <View style={styles.optAllIcon}>
+          leading={<View style={styles.optAllIcon}>
             <Icon name="search" size={18} color={colors.textSecondary} />
-          </View>
-          <Text style={styles.optLabel}>全部分类</Text>
-          {value === undefined ? <Icon name="check" size={22} color={colors.primary} /> : null}
-        </Pressable>
-        {list.map(category => {
-          const selected = value === category.id;
-          return (
-            <Pressable
-              key={category.id}
-              accessibilityRole="button"
-              accessibilityLabel={category.name}
-              accessibilityHint="选择该分类"
-              accessibilityState={{ selected }}
-              onPress={() => { onPick(category.id); onClose(); }}
-              style={[styles.opt, selected && styles.optSelected]}
-            >
-              <CategoryBadge category={category} size={32} />
-              <Text style={styles.optLabel}>{category.name}</Text>
-              {selected ? <Icon name="check" size={22} color={colors.primary} /> : null}
-            </Pressable>
-          );
-        })}
+          </View>} />
+        {list.map(category => (
+          <PickerOption key={category.id} label={category.name} hint="选择该分类"
+            selected={value === category.id} onPress={() => { onPick(category.id); onClose(); }}
+            leading={<CategoryBadge category={category} size={32} />} />
+        ))}
       </View>
       <View style={styles.rowButtons}>
         <Button title="取消" secondary grow onPress={onClose} />
@@ -1166,19 +1145,6 @@ const styles = StyleSheet.create({
   hint: { color: colors.muted, fontSize: typography.small },
   rowButtons: { flexDirection: 'row', gap: spacing.sm },
   optList: { gap: 6, marginTop: 8 },
-  opt: {
-    minHeight: 52,
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.backgroundDeep,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  optSelected: { borderColor: colors.primary, backgroundColor: 'rgba(245,195,78,0.1)' },
   optAllIcon: {
     width: 32,
     height: 32,
@@ -1187,7 +1153,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  optLabel: { flex: 1, color: colors.text, fontSize: 15, fontFamily: font },
   detailSub: { color: colors.muted, fontSize: typography.small, fontFamily: font },
   fieldLabel: { color: colors.textSecondary, fontSize: typography.small, fontFamily: font },
   dfield: { gap: 3, marginTop: 4 },

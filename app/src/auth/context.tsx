@@ -9,12 +9,17 @@ import { API_BASE_URL } from '../api/config';
 import { SessionManager } from './session';
 import { createSecureStore } from './storage';
 import { clearPrivateImages } from './privateImages';
+import { clearReportDocuments, sweepReportDocuments } from '../reports/reportDocuments';
 
 const defaultManager = new SessionManager(
   API_BASE_URL,
   createSecureStore(API_BASE_URL),
   undefined,
-  clearPrivateImages,
+  async () => {
+    await clearPrivateImages();
+    await sweepReportDocuments();
+  },
+  clearReportDocuments,
 );
 const SessionContext = createContext(defaultManager);
 export function SessionProvider({

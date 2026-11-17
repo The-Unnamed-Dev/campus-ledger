@@ -42,6 +42,7 @@ import { useAddEntry } from './useAddEntry';
 import { categoryEvents } from './customCategory';
 import { dailyBounds } from './dailyLedger';
 import { useLedgerPage } from './useLedgerPage';
+import { ReportExport } from './ReportExport';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Ledger' | 'DailyLedger'>;
 type Tab = 'detail' | 'category' | 'trend';
@@ -544,7 +545,14 @@ export function LedgerScreen({ navigation, route }: Props) {
     <LinearGradient colors={[colors.surface, colors.background, colors.backgroundDeep]} style={styles.flex}>
       <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
         <ScrollView contentContainerStyle={styles.content}>
-          <Text accessibilityRole="header" style={styles.title}>{isDaily ? `${dateTitle(selectedDate)} · 当日明细` : '账单'}</Text>
+          {isDaily ? (
+            <Text accessibilityRole="header" style={styles.title}>{`${dateTitle(selectedDate)} · 当日明细`}</Text>
+          ) : (
+            <View style={styles.titleRow}>
+              <Text accessibilityRole="header" style={styles.title}>账单</Text>
+              <ReportExport />
+            </View>
+          )}
           {isDaily ? <>
             <Button title="返回月历" secondary onPress={() => navigation.goBack()} />
             <Text style={styles.hint}>仅查看 {selectedDate} · {direction === 'all' ? '全部收支' : direction === 'income' ? '仅收入' : '仅支出'} · {activeCategory}</Text>
@@ -1188,6 +1196,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { padding: spacing.md, gap: 8, flexGrow: 1 },
   title: { color: colors.text, fontSize: 24, fontWeight: '700', fontFamily: font, marginTop: 2, marginBottom: 4 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   panel: { borderRadius: 16, borderWidth: 1, borderColor: colors.border, marginTop: 4 },
   trendPanel: { borderRadius: 16, borderWidth: 1, borderColor: colors.border, marginTop: 4, overflow: 'hidden' },
