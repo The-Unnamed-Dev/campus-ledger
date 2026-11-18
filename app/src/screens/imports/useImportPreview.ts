@@ -5,6 +5,9 @@ import { requestId } from '../../auth/operations';
 import { Category, listCategories } from '../ledger/ledgerApi';
 import { BillFile, pickBill } from './billFile';
 import {
+  applyDefaultDecisions,
+  bulkSkipRows,
+  type BulkSkipScope,
   cancelPreview,
   ConfirmationRequest,
   ImportBatch,
@@ -461,7 +464,8 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
         batch,
         name: request.file.name,
         page: 1,
-        filter: 'all',
+        // #94: show the rows that still need the user first; the rest are already defaulted.
+        filter: 'review',
       };
       setState({ stage: 'parse', name: request.file.name });
       await read(scope, signal, current);
@@ -519,7 +523,8 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
       };
       await read(scope, signal, current);
     });
-  const filter = state.filter ?? 'all';
+  // #94: land on the rows that still need the user, not on all of them.
+  const filter = state.filter ?? 'review';
 
   return {
     state,
@@ -623,6 +628,97 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
         updating.current = request;
         setState(previous => ({ ...previous, aliasNotice: undefined }));
         await saveRow(scope, signal, current);
+      }),
+    applyDefaults: () =>
+      run(async (scope, signal, current) => {
+        const preview = state.preview;
+        if (updating.current || reading.current || !preview) return;
+        const batch = { id: preview.id, version: preview.version };
+        const reload = async (version: number, allowVersionRefresh = false) => {
+          reading.current = {
+            batch: { id: batch.id, version },
+            name: state.name ?? '',
+            page: preview.pagination.page,
+            filter,
+            ...(allowVersionRefresh ? { allowVersionRefresh } : {}),
+          };
+          await read(scope, signal, current);
+        };
+        try {
+          const result = await applyDefaultDecisions(
+            scope.client,
+            batch,
+            requestId(),
+            signal,
+          );
+          if (!current()) return;
+          if (
+            result?.id !== batch.id ||
+            !Number.isInteger(result.applied) ||
+            result.applied < 0 ||
+            (result.version !== batch.version &&
+              result.version !== batch.version + 1)
+          ) {
+            throw new ApiError('INVALID_RESPONSE', '无法核对批量确认响应');
+          }
+          await reload(result.version);
+        } catch (error) {
+          if (!current()) return;
+          if (
+            error instanceof ApiError &&
+            error.code === 'IMPORT_VERSION_CONFLICT'
+          ) {
+            await reload(batch.version, true);
+            return;
+          }
+          throw error;
+        }
+      }),
+    skipMany: (bulk: BulkSkipScope = {}) =>
+      run(async (scope, signal, current) => {
+        const preview = state.preview;
+        if (updating.current || reading.current || !preview) return;
+        const batch = { id: preview.id, version: preview.version };
+        const reload = async (version: number, allowVersionRefresh = false) => {
+          reading.current = {
+            batch: { id: batch.id, version },
+            name: state.name ?? '',
+            page: preview.pagination.page,
+            filter,
+            ...(allowVersionRefresh ? { allowVersionRefresh } : {}),
+          };
+          await read(scope, signal, current);
+        };
+        try {
+          const result = await bulkSkipRows(
+            scope.client,
+            batch,
+            bulk,
+            requestId(),
+            signal,
+          );
+          if (!current()) return;
+          if (
+            result?.id !== batch.id ||
+            !Number.isInteger(result.skipped) ||
+            result.skipped < 0 ||
+            (result.version !== batch.version &&
+              result.version !== batch.version + 1)
+          ) {
+            throw new ApiError('INVALID_RESPONSE', '无法核对批量跳过响应');
+          }
+          await reload(result.version);
+        } catch (error) {
+          if (!current()) return;
+          if (
+            error instanceof ApiError &&
+            error.code === 'IMPORT_VERSION_CONFLICT'
+          ) {
+            await reload(batch.version, true);
+            return;
+          }
+          throw error;
+        }
       }),
     loadCategories: () =>
       run(async (scope, signal, current) => {

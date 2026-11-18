@@ -6,7 +6,7 @@ import {
   useState,
 } from 'react';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSession } from '../../auth/context';
@@ -16,6 +16,11 @@ import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { colors, radius, spacing, typography } from '../../theme/tokens';
 import type { ImportRow, PreviewFilter } from './importApi';
 import { readConfirmedCount } from './importApi';
+import {
+  confirmAction,
+  reviewProgress,
+  type ReviewCounts,
+} from './importProgress';
 import { useImportPreview } from './useImportPreview';
 import { ImportRowEditor } from './ImportRowEditor';
 import { ImportConfirmationPanel } from './ImportConfirmationPanel';
@@ -107,7 +112,15 @@ function amountText(row: ImportRow) {
   )}.${padded.slice(-2)}`;
 }
 
-function PreviewRow({ row }: { row: ImportRow }) {
+function PreviewRow({
+  row,
+  selected,
+  onToggle,
+}: {
+  row: ImportRow;
+  selected?: boolean;
+  onToggle?: () => void;
+}) {
   const { review } = row;
   const duplicate = review?.duplicate;
   const needsReview = row.kind !== 'ready';
@@ -130,6 +143,19 @@ function PreviewRow({ row }: { row: ImportRow }) {
       ]}
     >
       <View style={styles.rowHeading}>
+        {onToggle || selected !== undefined ? (
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: selected }}
+            accessibilityLabel={`勾选第 ${row.source.row} 行`}
+            accessibilityHint="点按勾选或取消这一行，用于批量跳过"
+            onPress={onToggle}
+            disabled={!onToggle}
+            style={[styles.checkbox, selected ? styles.checkboxOn : null]}
+          >
+            {selected ? <Text style={styles.checkMark}>✓</Text> : null}
+          </Pressable>
+        ) : null}
         <Text style={styles.merchant}>
           {review
             ? review.effective.merchant ?? '未填写交易对象'
@@ -148,11 +174,15 @@ function PreviewRow({ row }: { row: ImportRow }) {
           · {row.review?.effective.categoryId ? '已分类' : '未分类'}
         </Text>
         {duplicate ? <Chip tone="red" text="疑似重复" /> : null}
-        {review?.explicit && review.decision === 'skip' ? (
-          <Chip text="已跳过" />
-        ) : review?.explicit && review.eligible ? (
-          <Chip tone="green" text="已选入账" />
-        ) : (
+        {review?.auto ? (
+          <Chip tone="gold" text="已自动确认" />
+        ) : review?.explicit && review.decision === 'skip' ? (
+          <Chip text="你已跳过" />
+        ) : review?.explicit && review.decision === 'include' ? (
+          <Chip tone="green" text="你已选入账" />
+        ) : !duplicate && review?.decision === 'include' ? (
+          <Chip tone="gold" text="将入账" />
+        ) : duplicate ? null : (
           <Chip tone="gold" text="待核对" />
         )}
       </View>
@@ -175,6 +205,71 @@ function PreviewRow({ row }: { row: ImportRow }) {
           {reason}
         </Text>
       ))}
+    </View>
+  );
+}
+
+function ReviewSummary({
+  review,
+  busy,
+  onApplyDefaults,
+}: {
+  review: ReviewCounts;
+  busy: boolean;
+  onApplyDefaults: () => void;
+}) {
+  const progress = reviewProgress(review);
+  const pending = [
+    { label: '疑似重复', count: review.pendingDuplicate },
+    { label: '需补确认', count: review.pendingConfirmation },
+    { label: '无法解析', count: review.pendingInvalid },
+  ].filter(part => part.count > 0);
+  const breakdown = [
+    progress.auto > 0 ? `系统自动确认 ${progress.auto} 行` : '',
+    progress.manual > 0 ? `你确认 ${progress.manual} 行` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  // Only anomalies and edited rows need the user; the untouched clean rows are one tap away.
+  const needsUser = progress.pendingAnomaly + progress.pendingEdited;
+  return (
+    <View style={styles.summary}>
+      <Text style={styles.summaryTitle}>{progress.expected} 行将入账</Text>
+      {breakdown ? <Text style={styles.detail}>{breakdown}</Text> : null}
+      {needsUser > 0 ? (
+        <Text style={styles.summaryPending} accessibilityLiveRegion="polite">
+          {needsUser} 行待你处理
+          {pending.length
+            ? ` · ${pending
+                .map(part => `${part.label} ${part.count}`)
+                .join(' · ')}`
+            : ''}
+          {progress.pendingEdited > 0
+            ? ` · 你改过但没选入账 ${progress.pendingEdited}`
+            : ''}
+        </Text>
+      ) : null}
+      {progress.skipped > 0 ? (
+        <Text style={styles.detail}>已跳过 {progress.skipped} 行</Text>
+      ) : null}
+      {progress.pendingAuto > 0 ? (
+        <>
+          <Text style={styles.detail}>
+            其余 {progress.pendingAuto} 行没有异常，可一次按默认规则确认
+          </Text>
+          <Button
+            title={`自动确认这 ${progress.pendingAuto} 行`}
+            onPress={onApplyDefaults}
+            disabled={busy}
+            secondary
+          />
+        </>
+      ) : null}
+      {progress.pendingEdited > 0 ? (
+        <Text style={styles.detail}>
+          你改过的行不会被自动确认，请到「全部」里逐行选定
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -208,6 +303,19 @@ export function ImportScreen({ navigation }: Props) {
     return () => request.abort();
   }, [manager, session.userId, justConfirmed]);
   const [editor, setEditor] = useState<{ row: ImportRow; version: number }>();
+  // #94: tick rows to skip them in one go; 全选 covers every row the review list still asks about.
+  const [picked, setPicked] = useState<Set<number>>(() => new Set());
+  const [pickAll, setPickAll] = useState(false);
+  // 全选之后又取消的那几行；全选 + 排除 = “除这些之外全跳”。
+  const [excluded, setExcluded] = useState<Set<number>>(() => new Set());
+  const previewKey = state.preview
+    ? `${state.preview.id}:${state.preview.version}`
+    : '';
+  useEffect(() => {
+    setPicked(new Set());
+    setExcluded(new Set());
+    setPickAll(false);
+  }, [previewKey]);
   const preview = state.preview;
   const pagination = preview?.pagination;
   const page = pagination?.page;
@@ -228,6 +336,15 @@ export function ImportScreen({ navigation }: Props) {
     state.retry === 'row' ||
     state.retry === 'read';
   const review = preview?.summary?.review;
+  // #94: confirmation needs an explicit decision on every row, so anything undecided blocks it.
+  const progress = review ? reviewProgress(review) : undefined;
+  const pendingTotal = progress?.remaining ?? 0;
+  const action = progress ? confirmAction(progress) : 'blocked';
+  // 全选选的是“待核对里的每一行”（跨页），所以数量用服务端给的 reviewRows，不用当前页行数。
+  const pendingRows = preview?.pagination.reviewRows ?? 0;
+  const pickedCount = pickAll
+    ? Math.max(0, pendingRows - excluded.size)
+    : picked.size;
 
   return (
     <LinearGradient
@@ -305,6 +422,10 @@ export function ImportScreen({ navigation }: Props) {
                           value: 'review',
                           label: `待核对 (${preview.pagination.reviewRows})`,
                         },
+                        {
+                          value: 'auto',
+                          label: `自动 (${review?.autoInclude ?? 0})`,
+                        },
                       ]}
                       value={filter}
                       onChange={flow.setFilter}
@@ -314,7 +435,7 @@ export function ImportScreen({ navigation }: Props) {
                     {preview.duplicateDetection === 'unavailable' ? (
                       <Feedback text="暂时无法核对疑似重复记录" />
                     ) : null}
-                    {preview.selection ? (
+                    {preview.selection && preview.selection.count > 0 ? (
                       <Text
                         style={styles.detail}
                         accessibilityLiveRegion="polite"
@@ -323,10 +444,58 @@ export function ImportScreen({ navigation }: Props) {
                         {preview.selection.income} · 支出 ¥
                         {preview.selection.expense}
                       </Text>
-                    ) : review ? (
-                      <Text style={styles.detail}>
-                        候选 {review.include} 行 · 已跳过 {review.skip} 行
-                      </Text>
+                    ) : null}
+                    {review ? (
+                      <ReviewSummary
+                        review={review}
+                        busy={busy}
+                        onApplyDefaults={flow.applyDefaults}
+                      />
+                    ) : null}
+                    {review && filter !== 'auto' && preview.rows.length ? (
+                      <View style={styles.bulk}>
+                        <Text
+                          style={styles.detail}
+                          accessibilityLiveRegion="polite"
+                        >
+                          {pickedCount > 0
+                            ? `已勾选 ${pickedCount} 行${pickAll && excluded.size > 0
+                                ? `（全选 ${pendingRows} 行，已取消 ${excluded.size} 行）`
+                                : ''}`
+                            : `勾选后可一次跳过，也可以直接全选待处理 ${pendingRows} 行`}
+                        </Text>
+                        <View style={styles.bulkActions}>
+                          <Button
+                            title={
+                              pickAll
+                                ? '不全选'
+                                : `全选待处理 (${pendingRows})`
+                            }
+                            onPress={() => {
+                              setPickAll(!pickAll);
+                              setPicked(new Set());
+                              setExcluded(new Set());
+                            }}
+                            disabled={editingDisabled || pendingRows === 0}
+                            secondary
+                          />
+                          {pickedCount > 0 ? (
+                            <Button
+                              title={`跳过勾选的 ${pickedCount} 行`}
+                              onPress={() => {
+                                flow.skipMany(
+                                  pickAll
+                                    ? excluded.size > 0
+                                      ? { except: [...excluded] }
+                                      : {}
+                                    : { ordinals: [...picked] },
+                                );
+                              }}
+                              disabled={editingDisabled}
+                            />
+                          ) : null}
+                        </View>
+                      </View>
                     ) : null}
                     {state.aliasNotice ? (
                       <Feedback text={state.aliasNotice} />
@@ -340,7 +509,32 @@ export function ImportScreen({ navigation }: Props) {
                             editor.version === preview.version;
                           return (
                             <View key={row.ordinal}>
-                              <PreviewRow row={row} />
+                              <PreviewRow
+                                row={row}
+                                selected={
+                                  filter === 'auto'
+                                    ? undefined
+                                    : pickAll
+                                    ? !excluded.has(row.ordinal)
+                                    : picked.has(row.ordinal)
+                                }
+                                onToggle={
+                                  filter === 'auto' || !selection
+                                    ? undefined
+                                    : () =>
+                                        (pickAll ? setExcluded : setPicked)(
+                                          previous => {
+                                            const next = new Set(previous);
+                                            if (next.has(row.ordinal)) {
+                                              next.delete(row.ordinal);
+                                            } else {
+                                              next.add(row.ordinal);
+                                            }
+                                            return next;
+                                          },
+                                        )
+                                }
+                              />
                               {selection ? (
                                 <View style={styles.rowActions}>
                                   {!editing &&
@@ -436,6 +630,8 @@ export function ImportScreen({ navigation }: Props) {
                         text={
                           filter === 'review'
                             ? '没有待核对记录'
+                            : filter === 'auto'
+                            ? '还没有自动确认的行'
                             : '该账单没有可预览的记录'
                         }
                       />
@@ -526,18 +722,30 @@ export function ImportScreen({ navigation }: Props) {
               {preview ? (
                 <>
                   {preview.confirmationAvailable ? (
-                    <Button
-                      title="确认入账"
-                      onPress={() =>
-                        confirmation.prepare(preview, () =>
-                          flow.refresh({
-                            batchId: preview.id,
-                            version: preview.version,
-                          }),
-                        )
-                      }
-                      disabled={editingDisabled}
-                    />
+                    action === 'end' ? (
+                      <Button
+                        title="没有要入账的行 · 结束本次导入"
+                        onPress={flow.cancel}
+                        disabled={editingDisabled}
+                      />
+                    ) : (
+                      <Button
+                        title={
+                          action === 'blocked'
+                            ? `确认入账 · 还有 ${pendingTotal} 行未决定`
+                            : '确认入账'
+                        }
+                        onPress={() =>
+                          confirmation.prepare(preview, () =>
+                            flow.refresh({
+                              batchId: preview.id,
+                              version: preview.version,
+                            }),
+                          )
+                        }
+                        disabled={editingDisabled || action === 'blocked'}
+                      />
+                    )
                   ) : (
                     <Feedback text="当前环境暂未开放确认入账" />
                   )}
@@ -626,7 +834,38 @@ const styles = StyleSheet.create({
     transform: [{ rotate: '45deg' }],
   },
   guidanceText: { flexShrink: 1 },
+  bulk: {
+    gap: spacing.xs,
+    paddingVertical: spacing.xs,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  bulkActions: { flexDirection: 'row', gap: spacing.sm },
+  checkbox: {
+    width: 26,
+    height: 26,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: spacing.sm,
+  },
+  checkboxOn: { borderColor: colors.primary, backgroundColor: colors.primary },
+  checkMark: { color: colors.onPrimary, fontSize: 16, lineHeight: 20 },
   previewActions: { flexDirection: 'row', gap: spacing.sm },
+  summary: {
+    backgroundColor: colors.backgroundDeep,
+    borderRadius: radius.md,
+    padding: spacing.sm,
+    gap: spacing.xs,
+  },
+  summaryTitle: {
+    color: colors.primary,
+    fontSize: typography.caption,
+    fontWeight: '700',
+  },
+  summaryPending: { color: colors.dangerText, fontSize: typography.caption },
   pageSummary: {
     color: colors.textSecondary,
     fontSize: typography.caption,

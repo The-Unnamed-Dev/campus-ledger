@@ -190,8 +190,9 @@ it('uploads the selected bytes and reads the same batch and version', async () =
   expect(headers.get('Authorization')).toBe(`Bearer ${token}`);
   expect(headers.get('Content-Type')).toBe(XLSX_TYPE);
   expect(headers.get('Idempotency-Key')).toBe(key);
+  // #94: the first view lands on the rows that still need the user.
   expect(http.mock.calls[1][0]).toContain(
-    `/imports/${batch.id}?version=1&page=1&limit=20&filter=all`,
+    `/imports/${batch.id}?version=1&page=1&limit=20&filter=review`,
   );
   expect(view.result.current.state).toMatchObject({
     stage: 'preview',
@@ -316,11 +317,18 @@ it('reports the unavailable session without opening the picker', async () => {
   expect(pick).not.toHaveBeenCalled();
 });
 
-it('replaces the visible page and starts a batch-wide review filter at page one', async () => {
+it('上传后先落在待核对页，切到全部后照常翻页', async () => {
   const { view, http } = await setup();
   pick.mockResolvedValue(file());
   http
     .mockResolvedValueOnce(response(batch))
+    .mockResolvedValueOnce(
+      response({
+        ...page,
+        rows: [{ ordinal: 21 }, { ordinal: 23 }],
+        pagination: { ...page.pagination, totalRows: 2, reviewRows: 2 },
+      }),
+    )
     .mockResolvedValueOnce(
       response({
         ...page,
@@ -339,34 +347,182 @@ it('replaces the visible page and starts a batch-wide review filter at page one'
           reviewRows: 2,
         },
       }),
-    )
-    .mockResolvedValueOnce(
-      response({
-        ...page,
-        rows: [{ ordinal: 21 }, { ordinal: 23 }],
-        pagination: { ...page.pagination, totalRows: 2, reviewRows: 2 },
-      }),
     );
+
   await act(() => view.result.current.choose());
-  await act(() => view.result.current.goToPage(2));
-  expect(http.mock.calls[2][0]).toContain(
-    'version=1&page=2&limit=20&filter=all',
-  );
-  expect(
-    view.result.current.state.preview?.rows.map(row => row.ordinal),
-  ).toEqual([20]);
-  await act(() => view.result.current.setFilter('review'));
-  expect(http.mock.calls[3][0]).toContain(
+  expect(http.mock.calls[1][0]).toContain(
     'version=1&page=1&limit=20&filter=review',
   );
   expect(view.result.current.filter).toBe('review');
   expect(
     view.result.current.state.preview?.rows.map(row => row.ordinal),
   ).toEqual([21, 23]);
+
+  await act(() => view.result.current.setFilter('all'));
+  expect(http.mock.calls[2][0]).toContain(
+    'version=1&page=1&limit=20&filter=all',
+  );
+  expect(view.result.current.filter).toBe('all');
+
+  await act(() => view.result.current.goToPage(2));
+  expect(http.mock.calls[3][0]).toContain(
+    'version=1&page=2&limit=20&filter=all',
+  );
+  expect(
+    view.result.current.state.preview?.rows.map(row => row.ordinal),
+  ).toEqual([20]);
   expect(view.result.current.state.preview?.pagination).toMatchObject({
-    page: 1,
-    totalRows: 2,
+    page: 2,
+    totalRows: 24,
   });
+});
+
+it('applies the batch default pass and reloads the version it returns', async () => {
+  const { view, http } = await setup();
+  pick.mockResolvedValue(file());
+  const review = {
+    include: 48,
+    skip: 0,
+    pendingInvalid: 0,
+    pendingConfirmation: 1,
+    pendingDuplicate: 1,
+    autoInclude: 0,
+    userInclude: 0,
+  };
+  http
+    .mockResolvedValueOnce(response(batch))
+    .mockResolvedValueOnce(response({ ...page, summary: { total: 50, review } }))
+    .mockResolvedValueOnce(response({ id: batch.id, version: 2, applied: 48 }))
+    .mockResolvedValueOnce(
+      response({
+        ...page,
+        version: 2,
+        summary: { total: 50, review: { ...review, autoInclude: 48 } },
+      }),
+    );
+  await act(() => view.result.current.choose());
+  await act(() => view.result.current.applyDefaults());
+  const [url, request] = http.mock.calls[2];
+  expect(url).toBe(
+    `https://api.example.com/imports/${batch.id}/apply-defaults`,
+  );
+  expect(request?.method).toBe('POST');
+  expect(JSON.parse(String(request?.body))).toEqual({ version: 1 });
+  expect(new Headers(request?.headers).get('Idempotency-Key')).toBe(key);
+  expect(http.mock.calls[3][0]).toContain('version=2&page=1');
+  expect(view.result.current.state.preview?.summary?.review).toMatchObject({
+    autoInclude: 48,
+    pendingDuplicate: 1,
+  });
+});
+
+it('skips the whole review list in one request and reloads the new version', async () => {
+  const { view, http } = await setup();
+  pick.mockResolvedValue(file());
+  http
+    .mockResolvedValueOnce(response(batch))
+    .mockResolvedValueOnce(response(page))
+    .mockResolvedValueOnce(response({ id: batch.id, version: 2, skipped: 106 }))
+    .mockResolvedValueOnce(response({ ...page, version: 2 }));
+  await act(() => view.result.current.choose());
+  await act(() => view.result.current.skipMany({}));
+  const [url, request] = http.mock.calls[2];
+  expect(url).toBe(
+    `https://api.example.com/imports/${batch.id}/rows/bulk-skip`,
+  );
+  expect(request?.method).toBe('POST');
+  // 不传 ordinals 表示“整份待处理列表”，服务端按待核对范围处理。
+  expect(JSON.parse(String(request?.body))).toEqual({ version: 1 });
+  expect(new Headers(request?.headers).get('Idempotency-Key')).toBe(key);
+  expect(http.mock.calls[3][0]).toContain('version=2&page=1');
+  expect(view.result.current.state.preview?.version).toBe(2);
+});
+
+it('sends only the ticked ordinals when the user picked rows', async () => {
+  const { view, http } = await setup();
+  pick.mockResolvedValue(file());
+  http
+    .mockResolvedValueOnce(response(batch))
+    .mockResolvedValueOnce(response(page))
+    .mockResolvedValueOnce(response({ id: batch.id, version: 2, skipped: 2 }))
+    .mockResolvedValueOnce(response({ ...page, version: 2 }));
+  await act(() => view.result.current.choose());
+  await act(() => view.result.current.skipMany({ ordinals: [19, 21] }));
+  expect(JSON.parse(String(http.mock.calls[2][1]?.body))).toEqual({
+    version: 1,
+    ordinals: [19, 21],
+  });
+});
+
+it('sends the cancelled ticks as an exclusion when select-all is on', async () => {
+  const { view, http } = await setup();
+  pick.mockResolvedValue(file());
+  http
+    .mockResolvedValueOnce(response(batch))
+    .mockResolvedValueOnce(response(page))
+    .mockResolvedValueOnce(response({ id: batch.id, version: 2, skipped: 104 }))
+    .mockResolvedValueOnce(response({ ...page, version: 2 }));
+  await act(() => view.result.current.choose());
+  await act(() => view.result.current.skipMany({ except: [19, 21] }));
+  expect(JSON.parse(String(http.mock.calls[2][1]?.body))).toEqual({
+    version: 1,
+    except: [19, 21],
+  });
+});
+
+it('keeps the preview when the default pass response cannot be trusted', async () => {
+  const { view, http } = await setup();
+  pick.mockResolvedValue(file());
+  http
+    .mockResolvedValueOnce(response(batch))
+    .mockResolvedValueOnce(response(page))
+    .mockResolvedValueOnce(response({ id: batch.id, version: 9, applied: -1 }));
+  await act(() => view.result.current.choose());
+  await act(() => view.result.current.applyDefaults());
+  expect(view.result.current.state.preview?.version).toBe(1);
+  expect(view.result.current.state.message).toBeTruthy();
+  expect(http).toHaveBeenCalledTimes(3);
+});
+
+it('reloads the latest version instead of retrying a default pass after a conflict', async () => {
+  const { view, http } = await setup();
+  pick.mockResolvedValue(file());
+  const conflict = {
+    ok: false,
+    status: 409,
+    text: async () =>
+      JSON.stringify({
+        error: {
+          code: 'IMPORT_VERSION_CONFLICT',
+          message: 'changed',
+          details: { currentVersion: 5 },
+        },
+      }),
+  } as Response;
+  http
+    .mockResolvedValueOnce(response(batch))
+    .mockResolvedValueOnce(response(page))
+    .mockResolvedValueOnce(conflict)
+    .mockResolvedValueOnce(conflict)
+    .mockResolvedValueOnce(response({ ...page, version: 5 }));
+  await act(() => view.result.current.choose());
+  await act(() => view.result.current.applyDefaults());
+  expect(
+    http.mock.calls.map(([url, options]) => [
+      options?.method,
+      String(url).match(/version=(\d+)/)?.[1],
+    ]),
+  ).toEqual([
+    ['POST', undefined],
+    ['GET', '1'],
+    ['POST', undefined],
+    ['GET', '1'],
+    ['GET', '5'],
+  ]);
+  expect(
+    http.mock.calls.filter(([, options]) => options?.method === 'POST'),
+  ).toHaveLength(2);
+  expect(view.result.current.state.preview?.version).toBe(5);
 });
 
 it('retries a cancel of unknown outcome with the original cancel key and version', async () => {

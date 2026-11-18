@@ -19,7 +19,9 @@ const identity = { userId: 'trusted-user', sessionId: 'trusted-session' };
 describe('导入 HTTP 边界', () => {
   let app: INestApplication;
   const imports = { upload: jest.fn<ImportPreviewService['upload']>(), get: jest.fn<ImportPreviewService['get']>(),
-    cancel: jest.fn<ImportPreviewService['cancel']>(), updateRow: jest.fn<ImportPreviewService['updateRow']>() };
+    cancel: jest.fn<ImportPreviewService['cancel']>(), updateRow: jest.fn<ImportPreviewService['updateRow']>(),
+    applyDefaults: jest.fn<ImportPreviewService['applyDefaults']>(),
+    bulkSkip: jest.fn<ImportPreviewService['bulkSkip']>() };
   const confirms = { confirm: jest.fn<ImportConfirmService['confirm']>() };
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
@@ -111,6 +113,62 @@ describe('导入 HTTP 边界', () => {
       expect(confirms.confirm).not.toHaveBeenCalled();
     });
   });
+  describe('批量默认决策 HTTP 输入', () => {
+    const post = (body: string) => request(app.getHttpServer()).post(`/imports/${id}/apply-defaults`)
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).set('Content-Type', 'application/json').send(body);
+    it('只传递服务端身份、批次、版本和操作键', async () => {
+      imports.applyDefaults.mockResolvedValueOnce({ id, version: 3, applied: 48 });
+      const response = await post('{"version":2}').expect(201);
+      expect(response.body.data).toEqual({ id, version: 3, applied: 48 });
+      expect(imports.applyDefaults).toHaveBeenCalledWith(identity, id, 2, key);
+      expect(response.headers['cache-control']).toBe('no-store');
+    });
+    it.each(['{"version":2,"version":3}', '{"version":"2"}', '{"version":2,"rows":[]}', '[]', '{'])(
+      '拒绝伪造、重复或非法的请求体', async (body) => {
+        await post(body).expect(400);
+        expect(imports.applyDefaults).not.toHaveBeenCalled();
+      });
+    it('拒绝查询参数与缺少幂等键', async () => {
+      await request(app.getHttpServer()).post(`/imports/${id}/apply-defaults?userId=other`)
+        .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send({ version: 2 }).expect(400);
+      await request(app.getHttpServer()).post(`/imports/${id}/apply-defaults`)
+        .set('Authorization', `Bearer ${token}`).send({ version: 2 }).expect(400);
+      expect(imports.applyDefaults).not.toHaveBeenCalled();
+    });
+  });
+  describe('批量跳过 HTTP 输入', () => {
+    const post = (body: string) => request(app.getHttpServer()).post(`/imports/${id}/rows/bulk-skip`)
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).set('Content-Type', 'application/json').send(body);
+    it('不传 ordinals 表示跳过整份待处理列表', async () => {
+      imports.bulkSkip.mockResolvedValueOnce({ id, version: 3, skipped: 106 });
+      const response = await post('{"version":2}').expect(201);
+      expect(response.body.data).toEqual({ id, version: 3, skipped: 106 });
+      expect(imports.bulkSkip).toHaveBeenCalledWith(identity, id, 2, key, undefined, undefined);
+    });
+    it('传 ordinals 时原样交给服务层', async () => {
+      imports.bulkSkip.mockResolvedValueOnce({ id, version: 3, skipped: 2 });
+      await post('{"version":2,"ordinals":[1,5]}').expect(201);
+      expect(imports.bulkSkip).toHaveBeenLastCalledWith(identity, id, 2, key, [1, 5], undefined);
+    });
+    it('传 except 表示全选后取消的那几行', async () => {
+      imports.bulkSkip.mockResolvedValueOnce({ id, version: 3, skipped: 104 });
+      await post('{"version":2,"except":[19,21]}').expect(201);
+      expect(imports.bulkSkip).toHaveBeenLastCalledWith(identity, id, 2, key, undefined, [19, 21]);
+    });
+    it('ordinals 与 except 同时出现直接拒绝', async () => {
+      await post('{"version":2,"ordinals":[1],"except":[2]}').expect(400);
+    });
+    it.each(['{"version":2,"ordinals":[]}', '{"version":2,"ordinals":[1,1]}', '{"version":2,"ordinals":["1"]}',
+      '{"version":2,"ordinals":-1}', '{"version":"2"}', '[]', '{'])('拒绝非法请求体', async (body) => {
+      await post(body).expect(400);
+    });
+    it('拒绝查询参数与缺少幂等键', async () => {
+      await request(app.getHttpServer()).post(`/imports/${id}/rows/bulk-skip?userId=other`)
+        .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send({ version: 2 }).expect(400);
+      await request(app.getHttpServer()).post(`/imports/${id}/rows/bulk-skip`)
+        .set('Authorization', `Bearer ${token}`).send({ version: 2 }).expect(400);
+    });
+  });
   it('按页码读取预览时使用可信身份，并保留原偏移参数', async () => {
     const get = (query: string) => request(app.getHttpServer()).get(`/imports/${id}?version=1&${query}`)
       .set('Authorization', `Bearer ${token}`);
@@ -118,10 +176,12 @@ describe('导入 HTTP 边界', () => {
     expect(imports.get).toHaveBeenLastCalledWith(identity, id, 1, { offset: 20, limit: 20 });
     await get('page=2&limit=20&filter=review').expect(200);
     expect(imports.get).toHaveBeenLastCalledWith(identity, id, 1, { number: 2, limit: 20, filter: 'review' });
+    await get('page=1&limit=20&filter=auto').expect(200);
+    expect(imports.get).toHaveBeenLastCalledWith(identity, id, 1, { number: 1, limit: 20, filter: 'auto' });
     for (const query of ['page=0', 'page=501&limit=20', 'page=1&offset=0', 'page=1&filter=review&filter=all', 'filter=review']) {
       await get(query).expect(400);
     }
-    expect(imports.get).toHaveBeenCalledTimes(2);
+    expect(imports.get).toHaveBeenCalledTimes(3);
   });
   describe('逐行审阅 PATCH', () => {
     const patch = (body: unknown, path = `/imports/${id}/rows/3`) => request(app.getHttpServer()).patch(path)

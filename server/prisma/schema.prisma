@@ -456,6 +456,8 @@ model ImportRow {
   duplicateOf       Int?     @map("duplicate_of")
   duplicateOverride Boolean  @default(false) @map("duplicate_override")
   decision          String?  @db.VarChar(8)
+  // #94: who wrote decision. "auto" is the batch default pass, "user" is an explicit choice; null while undecided.
+  decisionSource    String?  @map("decision_source") @db.VarChar(8)
   corrections       Json?
   // #68: alias key of the row's raw merchant (null when unusable or staged before #68) and the alias matched at upload.
   aliasKey          String?  @map("alias_key") @db.Char(64)

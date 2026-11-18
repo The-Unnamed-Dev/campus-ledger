@@ -13,6 +13,8 @@ export const SOURCE_TYPE = 'wechat';
 
 export type Direction = 'income' | 'expense';
 export type Decision = 'include' | 'skip';
+/** Who wrote a decision: the batch default pass (#94) or the user. Stored NULL on rows decided before #94. */
+export type DecisionSource = 'auto' | 'user';
 export type DuplicateReason = 'in_file' | 'history';
 
 /** Stored preview data (see previewRow). */
@@ -50,6 +52,7 @@ export interface ReviewState {
   readonly duplicateOf: number | null;
   readonly duplicateOverride: boolean;
   readonly decision: Decision | null;
+  readonly decisionSource?: DecisionSource | null;
   readonly corrections: Corrections | null;
 }
 
@@ -177,6 +180,9 @@ export function reviewView(ordinal: number, state: ReviewState, context: ReviewC
     ...state.data, ordinal,
     review: {
       defaultDecision: review.defaultDecision, decision: review.decision, explicit: state.decision !== null,
+      // Rows decided before #94 have no provenance and were all chosen by the user.
+      decisionSource: state.decision === null ? null : state.decisionSource ?? 'user',
+      auto: state.decisionSource === 'auto',
       duplicate: state.duplicate === null ? null : { reason: state.duplicate, firstOrdinal: state.duplicateOf },
       duplicateOverride: state.duplicateOverride, corrections, merchantAlias: state.alias ?? null,
       effective: { amount: amount(amountMinor), ...effective },
