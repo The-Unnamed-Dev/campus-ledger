@@ -48,6 +48,13 @@ const conflict = (code: string, message: string) => new ConflictException({ code
 const defaultableRow = (userId: string, batchId: string): Prisma.ImportRowWhereInput => ({ batchId, userId, decision: null,
   duplicate: null, sourceKey: { not: null }, corrections: { equals: Prisma.AnyNull },
   data: { path: '$.kind', equals: 'ready' } });
+/** #94: rows the review list still asks about — duplicates, unparsable, special states and edited-but-undecided. */
+const reviewScope: Prisma.ImportRowWhereInput = { OR: [
+  { duplicate: { not: null } },
+  { corrections: { not: Prisma.DbNull } },
+  { data: { path: '$.kind', equals: 'invalid' } },
+  { data: { path: '$.kind', equals: 'needs_confirmation' } },
+] };
 type SelectedTotals = { count: number; incomeMinor: bigint; expenseMinor: bigint };
 const emptySelection = (): SelectedTotals => ({ count: 0, incomeMinor: 0n, expenseMinor: 0n });
 function adjustSelection(totals: SelectedTotals, state: ReviewState, change: 1 | -1) {
@@ -84,7 +91,7 @@ export class ImportPreviewService {
   private readonly pending = new Set<string>();
   constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService) {}
 
-  private async tx<T>(identity: Identity, operation: 'upload_check' | 'upload_save' | 'preview_read' | 'cancel' | 'row_update' | 'apply_defaults',
+  private async tx<T>(identity: Identity, operation: 'upload_check' | 'upload_save' | 'preview_read' | 'cancel' | 'row_update' | 'apply_defaults' | 'bulk_skip',
     fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
     let stage: 'begin' | 'authorize' | 'operation' | 'commit' = 'begin';
     try {
@@ -349,6 +356,55 @@ export class ImportPreviewService {
       await tx.importOperation.create({ data: { userId: identity.userId, operation: 'apply_defaults', keyHash, fingerprint,
         batchId: id, resultVersion: version + 1, receipt: { applied: applied.count } } });
       return { id, version: version + 1, applied: applied.count };
+    });
+  }
+
+  /**
+   * #94: skip many still-undecided rows at once. The user asserts every one of them, so this writes
+   * `skip` — never `include` — and only for rows the review list actually asks about.
+   */
+  async bulkSkip(identity: Identity, id: string, version: number, key: string, ordinals?: number[]) {
+    const keyHash = digestIdempotencyKey(key);
+    const fingerprint = hash(JSON.stringify(['import-bulk-skip:v1', id, version, ordinals ?? null]));
+    return this.tx(identity, 'bulk_skip', async (tx) => {
+      // Serialize with cancellation, expiry cleanup, row updates and confirmation of this batch.
+      await tx.$queryRaw`SELECT id FROM import_batches WHERE id = ${id} AND user_id = ${identity.userId} FOR UPDATE`;
+      const previous = await this.previous(tx, identity.userId, 'bulk_skip', keyHash, fingerprint);
+      if (previous) {
+        return { id, version: previous.resultVersion, skipped: (previous.receipt as { skipped?: number } | null)?.skipped ?? 0 };
+      }
+      const batch = await tx.importBatch.findFirst({ where: { id, userId: identity.userId } });
+      if (!batch) throw new NotFoundException();
+      if (batch.state !== 'preview_ready' || batch.expiresAt <= new Date()) throw conflict('IMPORT_VERSION_CONFLICT', '批次状态或版本已变更');
+      if (!reviewable(batch.summary)) throw conflict('IMPORT_REVIEW_UNAVAILABLE', '该批次不支持逐行审阅，请重新上传');
+      if (batch.version !== version) throw conflict('IMPORT_VERSION_CONFLICT', '预览版本已变更，请重新读取');
+      const where: Prisma.ImportRowWhereInput = { batchId: id, userId: identity.userId, decision: null,
+        ...(ordinals === undefined ? reviewScope : { ordinal: { in: ordinals } }) };
+      const rows = await tx.importRow.findMany({ where });
+      if (rows.length === 0) {
+        await tx.importOperation.create({ data: { userId: identity.userId, operation: 'bulk_skip', keyHash, fingerprint,
+          batchId: id, resultVersion: version, receipt: { skipped: 0 } } });
+        return { id, version, skipped: 0 };
+      }
+      const summary = batch.summary as Record<string, unknown> & { review: ReviewCounts };
+      const counts = { ...summary.review };
+      for (const row of rows) counts[reviewOf(stateOf(row)).bucket]--;
+      counts.skip += rows.length;
+      const totals = await this.selectionTotals(tx, batch);
+      const updated = await tx.importBatch.updateMany({ where: { id, userId: identity.userId, state: 'preview_ready', version,
+        expiresAt: { gt: new Date() } },
+        data: { version: { increment: 1 }, summary: {
+          ...summary, review: counts, selected: storeSelection(totals, version + 1),
+        } as Prisma.InputJsonValue } });
+      if (updated.count !== 1) throw conflict('IMPORT_VERSION_CONFLICT', '批次状态或版本已变更');
+      const skipped = await tx.importRow.updateMany({
+        where: { batchId: id, userId: identity.userId, decision: null,
+          ordinal: { in: rows.map((row) => row.ordinal) } },
+        data: { decision: 'skip', decisionSource: 'user' },
+      });
+      await tx.importOperation.create({ data: { userId: identity.userId, operation: 'bulk_skip', keyHash, fingerprint,
+        batchId: id, resultVersion: version + 1, receipt: { skipped: skipped.count } } });
+      return { id, version: version + 1, skipped: skipped.count };
     });
   }
 

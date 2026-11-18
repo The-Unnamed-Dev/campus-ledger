@@ -20,7 +20,8 @@ describe('导入 HTTP 边界', () => {
   let app: INestApplication;
   const imports = { upload: jest.fn<ImportPreviewService['upload']>(), get: jest.fn<ImportPreviewService['get']>(),
     cancel: jest.fn<ImportPreviewService['cancel']>(), updateRow: jest.fn<ImportPreviewService['updateRow']>(),
-    applyDefaults: jest.fn<ImportPreviewService['applyDefaults']>() };
+    applyDefaults: jest.fn<ImportPreviewService['applyDefaults']>(),
+    bulkSkip: jest.fn<ImportPreviewService['bulkSkip']>() };
   const confirms = { confirm: jest.fn<ImportConfirmService['confirm']>() };
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
@@ -133,6 +134,31 @@ describe('导入 HTTP 边界', () => {
       await request(app.getHttpServer()).post(`/imports/${id}/apply-defaults`)
         .set('Authorization', `Bearer ${token}`).send({ version: 2 }).expect(400);
       expect(imports.applyDefaults).not.toHaveBeenCalled();
+    });
+  });
+  describe('批量跳过 HTTP 输入', () => {
+    const post = (body: string) => request(app.getHttpServer()).post(`/imports/${id}/rows/bulk-skip`)
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).set('Content-Type', 'application/json').send(body);
+    it('不传 ordinals 表示跳过整份待处理列表', async () => {
+      imports.bulkSkip.mockResolvedValueOnce({ id, version: 3, skipped: 106 });
+      const response = await post('{"version":2}').expect(201);
+      expect(response.body.data).toEqual({ id, version: 3, skipped: 106 });
+      expect(imports.bulkSkip).toHaveBeenCalledWith(identity, id, 2, key, undefined);
+    });
+    it('传 ordinals 时原样交给服务层', async () => {
+      imports.bulkSkip.mockResolvedValueOnce({ id, version: 3, skipped: 2 });
+      await post('{"version":2,"ordinals":[1,5]}').expect(201);
+      expect(imports.bulkSkip).toHaveBeenLastCalledWith(identity, id, 2, key, [1, 5]);
+    });
+    it.each(['{"version":2,"ordinals":[]}', '{"version":2,"ordinals":[1,1]}', '{"version":2,"ordinals":["1"]}',
+      '{"version":2,"ordinals":-1}', '{"version":"2"}', '[]', '{'])('拒绝非法请求体', async (body) => {
+      await post(body).expect(400);
+    });
+    it('拒绝查询参数与缺少幂等键', async () => {
+      await request(app.getHttpServer()).post(`/imports/${id}/rows/bulk-skip?userId=other`)
+        .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send({ version: 2 }).expect(400);
+      await request(app.getHttpServer()).post(`/imports/${id}/rows/bulk-skip`)
+        .set('Authorization', `Bearer ${token}`).send({ version: 2 }).expect(400);
     });
   });
   it('按页码读取预览时使用可信身份，并保留原偏移参数', async () => {

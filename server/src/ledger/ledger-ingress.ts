@@ -24,6 +24,7 @@ const isImportCancel = (request: LedgerHttpRequest): boolean => request.method =
 const isImportConfirm = (request: LedgerHttpRequest): boolean => request.method === 'POST' && /^\/imports\/[^/?]+\/confirm\/?(?:\?|$)/i.test(request.url ?? '');
 const isImportApplyDefaults = (request: LedgerHttpRequest): boolean => request.method === 'POST' && /^\/imports\/[^/?]+\/apply-defaults\/?(?:\?|$)/i.test(request.url ?? '');
 const isImportRowUpdate = (request: LedgerHttpRequest): boolean => request.method === 'PATCH' && /^\/imports\/[^/?]+\/rows\/[^/?]+\/?(?:\?|$)/i.test(request.url ?? '');
+const isImportBulkSkip = (request: LedgerHttpRequest): boolean => request.method === 'POST' && /^\/imports\/[^/?]+\/rows\/bulk-skip\/?(?:\?|$)/i.test(request.url ?? '');
 const IMPORT_ROW_FIELDS = new Set(['version', 'source', 'corrections', 'duplicateOverride', 'decision', 'saveMerchantAlias']);
 const isJson = (request: LedgerHttpRequest): boolean =>
   /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(request.headers['content-type'] ?? '');
@@ -111,7 +112,8 @@ export function installLedgerIngress(app: INestApplication): void {
   adapter.useBodyParser('json', false, {
     verify: (request: LedgerHttpRequest, _response: unknown, buffer: Buffer) => {
       if (isCreate(request) || isEdit(request) || isDelete(request) || isBudgetWrite(request) || isImportCancel(request)
-        || isImportRowUpdate(request) || isImportConfirm(request) || isImportApplyDefaults(request)) request.rawBody = buffer;
+        || isImportRowUpdate(request) || isImportConfirm(request) || isImportApplyDefaults(request)
+        || isImportBulkSkip(request)) request.rawBody = buffer;
     },
   });
   app.use((error: unknown, request: LedgerHttpRequest, _response: unknown, next: (error?: unknown) => void) => {
@@ -139,6 +141,11 @@ export function installLedgerIngress(app: INestApplication): void {
       } else if (isImportCancel(request) || isImportConfirm(request) || isImportApplyDefaults(request)) {
         if (!isJson(request)) throw invalid();
         validateRawLedgerBody(request.rawBody, new Set(['version']));
+        next();
+      } else if (isImportBulkSkip(request)) {
+        if (!isJson(request)) throw invalid();
+        validateRawLedgerBody(request.rawBody, new Set(['version', 'ordinals']));
+        rejectNestedDuplicates(new TextDecoder('utf-8', { fatal: true }).decode(request.rawBody));
         next();
       } else if (isImportRowUpdate(request)) {
         if (!isJson(request)) throw invalid();

@@ -39,8 +39,21 @@ export function parseRowUpdate(body: unknown): RowUpdate {
     ...(Object.hasOwn(input, 'duplicateOverride') ? { duplicateOverride: input['duplicateOverride'] as boolean } : {}),
     ...(Object.hasOwn(input, 'decision') ? { decision: input['decision'] as 'include' | 'skip' } : {}) };
 }
-function requireSingleHeader(request: IncomingMessage, name: string): void {
-  let count = 0;
+/** Bulk-skip body: a version, and optionally the exact rows the user ticked. Omitted = every row on the review list. */
+export function parseBulkSkip(body: unknown): { version: number; ordinals?: number[] } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid();
+  const input = body as Record<string, unknown>, keys = Object.keys(input);
+  if (keys.some((name) => name !== 'version' && name !== 'ordinals')) throw invalid();
+  const version = input['version'];
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version >= 2147483647) throw invalid();
+  if (!Object.hasOwn(input, 'ordinals')) return { version };
+  const value = input['ordinals'];
+  if (!Array.isArray(value) || value.length === 0 || value.length > 10000) throw invalid();
+  if (value.some((item) => typeof item !== 'number' || !Number.isInteger(item) || item < 0 || item > 9999)) throw invalid();
+  if (new Set(value).size !== value.length) throw invalid();
+  return { version, ordinals: value as number[] };
+}
+function requireSingleHeader(request: IncomingMessage, name: string): void {  let count = 0;
   for (let i = 0; i < request.rawHeaders.length; i += 2) if (request.rawHeaders[i]!.toLowerCase() === name) count++;
   if (count !== 1) throw invalid();
 }
@@ -115,6 +128,15 @@ export class ImportPreviewController {
     if (request.originalUrl.includes('?')) throw invalid();
     requireSingleHeader(request, 'content-type'); requireSingleHeader(request, 'idempotency-key');
     return this.imports.updateRow(who(request), batchId(id), integer(ordinal, 0, 9999), ledgerIdempotencyKey(key), parseRowUpdate(body));
+  }
+
+  @Post(':id/rows/bulk-skip')
+  bulkSkip(@Req() request: IncomingMessage & AuthenticatedRequest & { originalUrl: string }, @Param('id') id: string,
+    @Headers('idempotency-key') key: unknown, @Body() body: unknown) {
+    if (request.originalUrl.includes('?')) throw invalid();
+    requireSingleHeader(request, 'content-type'); requireSingleHeader(request, 'idempotency-key');
+    const { version, ordinals } = parseBulkSkip(body);
+    return this.imports.bulkSkip(who(request), batchId(id), version, ledgerIdempotencyKey(key), ordinals);
   }
 
   @Post(':id/confirm')
