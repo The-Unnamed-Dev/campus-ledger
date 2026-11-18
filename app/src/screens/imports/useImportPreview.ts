@@ -7,6 +7,7 @@ import { BillFile, pickBill } from './billFile';
 import {
   applyDefaultDecisions,
   bulkSkipRows,
+  type BulkSkipScope,
   cancelPreview,
   ConfirmationRequest,
   ImportBatch,
@@ -673,7 +674,7 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
           throw error;
         }
       }),
-    skipMany: (ordinals?: number[]) =>
+    skipMany: (bulk: BulkSkipScope = {}) =>
       run(async (scope, signal, current) => {
         const preview = state.preview;
         if (updating.current || reading.current || !preview) return;
@@ -692,7 +693,7 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
           const result = await bulkSkipRows(
             scope.client,
             batch,
-            ordinals,
+            bulk,
             requestId(),
             signal,
           );

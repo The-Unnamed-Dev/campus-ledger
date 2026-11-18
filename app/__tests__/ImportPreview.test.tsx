@@ -425,7 +425,7 @@ it('skips the whole review list in one request and reloads the new version', asy
     .mockResolvedValueOnce(response({ id: batch.id, version: 2, skipped: 106 }))
     .mockResolvedValueOnce(response({ ...page, version: 2 }));
   await act(() => view.result.current.choose());
-  await act(() => view.result.current.skipMany(undefined));
+  await act(() => view.result.current.skipMany({}));
   const [url, request] = http.mock.calls[2];
   expect(url).toBe(
     `https://api.example.com/imports/${batch.id}/rows/bulk-skip`,
@@ -447,10 +447,26 @@ it('sends only the ticked ordinals when the user picked rows', async () => {
     .mockResolvedValueOnce(response({ id: batch.id, version: 2, skipped: 2 }))
     .mockResolvedValueOnce(response({ ...page, version: 2 }));
   await act(() => view.result.current.choose());
-  await act(() => view.result.current.skipMany([19, 21]));
+  await act(() => view.result.current.skipMany({ ordinals: [19, 21] }));
   expect(JSON.parse(String(http.mock.calls[2][1]?.body))).toEqual({
     version: 1,
     ordinals: [19, 21],
+  });
+});
+
+it('sends the cancelled ticks as an exclusion when select-all is on', async () => {
+  const { view, http } = await setup();
+  pick.mockResolvedValue(file());
+  http
+    .mockResolvedValueOnce(response(batch))
+    .mockResolvedValueOnce(response(page))
+    .mockResolvedValueOnce(response({ id: batch.id, version: 2, skipped: 104 }))
+    .mockResolvedValueOnce(response({ ...page, version: 2 }));
+  await act(() => view.result.current.choose());
+  await act(() => view.result.current.skipMany({ except: [19, 21] }));
+  expect(JSON.parse(String(http.mock.calls[2][1]?.body))).toEqual({
+    version: 1,
+    except: [19, 21],
   });
 });
 

@@ -306,11 +306,14 @@ export function ImportScreen({ navigation }: Props) {
   // #94: tick rows to skip them in one go; 全选 covers every row the review list still asks about.
   const [picked, setPicked] = useState<Set<number>>(() => new Set());
   const [pickAll, setPickAll] = useState(false);
+  // 全选之后又取消的那几行；全选 + 排除 = “除这些之外全跳”。
+  const [excluded, setExcluded] = useState<Set<number>>(() => new Set());
   const previewKey = state.preview
     ? `${state.preview.id}:${state.preview.version}`
     : '';
   useEffect(() => {
     setPicked(new Set());
+    setExcluded(new Set());
     setPickAll(false);
   }, [previewKey]);
   const preview = state.preview;
@@ -339,7 +342,9 @@ export function ImportScreen({ navigation }: Props) {
   const action = progress ? confirmAction(progress) : 'blocked';
   // 全选选的是“待核对里的每一行”（跨页），所以数量用服务端给的 reviewRows，不用当前页行数。
   const pendingRows = preview?.pagination.reviewRows ?? 0;
-  const pickedCount = pickAll ? pendingRows : picked.size;
+  const pickedCount = pickAll
+    ? Math.max(0, pendingRows - excluded.size)
+    : picked.size;
 
   return (
     <LinearGradient
@@ -454,7 +459,9 @@ export function ImportScreen({ navigation }: Props) {
                           accessibilityLiveRegion="polite"
                         >
                           {pickedCount > 0
-                            ? `已勾选 ${pickedCount} 行`
+                            ? `已勾选 ${pickedCount} 行${pickAll && excluded.size > 0
+                                ? `（全选 ${pendingRows} 行，已取消 ${excluded.size} 行）`
+                                : ''}`
                             : `勾选后可一次跳过，也可以直接全选待处理 ${pendingRows} 行`}
                         </Text>
                         <View style={styles.bulkActions}>
@@ -467,6 +474,7 @@ export function ImportScreen({ navigation }: Props) {
                             onPress={() => {
                               setPickAll(!pickAll);
                               setPicked(new Set());
+                              setExcluded(new Set());
                             }}
                             disabled={editingDisabled || pendingRows === 0}
                             secondary
@@ -476,7 +484,11 @@ export function ImportScreen({ navigation }: Props) {
                               title={`跳过勾选的 ${pickedCount} 行`}
                               onPress={() => {
                                 flow.skipMany(
-                                  pickAll ? undefined : [...picked],
+                                  pickAll
+                                    ? excluded.size > 0
+                                      ? { except: [...excluded] }
+                                      : {}
+                                    : { ordinals: [...picked] },
                                 );
                               }}
                               disabled={editingDisabled}
@@ -502,21 +514,25 @@ export function ImportScreen({ navigation }: Props) {
                                 selected={
                                   filter === 'auto'
                                     ? undefined
-                                    : pickAll || picked.has(row.ordinal)
+                                    : pickAll
+                                    ? !excluded.has(row.ordinal)
+                                    : picked.has(row.ordinal)
                                 }
                                 onToggle={
-                                  filter === 'auto' || pickAll || !selection
+                                  filter === 'auto' || !selection
                                     ? undefined
                                     : () =>
-                                        setPicked(previous => {
-                                          const next = new Set(previous);
-                                          if (next.has(row.ordinal)) {
-                                            next.delete(row.ordinal);
-                                          } else {
-                                            next.add(row.ordinal);
-                                          }
-                                          return next;
-                                        })
+                                        (pickAll ? setExcluded : setPicked)(
+                                          previous => {
+                                            const next = new Set(previous);
+                                            if (next.has(row.ordinal)) {
+                                              next.delete(row.ordinal);
+                                            } else {
+                                              next.add(row.ordinal);
+                                            }
+                                            return next;
+                                          },
+                                        )
                                 }
                               />
                               {selection ? (

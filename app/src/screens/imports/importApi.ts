@@ -175,17 +175,19 @@ export function updateImportRow(
   );
 }
 
-/** #94: skip the ticked rows, or every row the review list still asks about when no ordinals are given. */
+/** #94: ticked rows (`ordinals`), or everything but a few ticks removed while select-all was on (`except`). */
+export type BulkSkipScope = { ordinals?: number[]; except?: number[] };
+
 export function bulkSkipRows(
   client: ApiClient,
   batch: Pick<ImportBatch, 'id' | 'version'>,
-  ordinals: number[] | undefined,
+  scope: BulkSkipScope,
   key: string,
   signal: AbortSignal,
 ) {
   return client.post<{ id: string; version: number; skipped: number }>(
     `/imports/${batch.id}/rows/bulk-skip`,
-    { version: batch.version, ...(ordinals ? { ordinals } : {}) },
+    { version: batch.version, ...scope },
     { signal, headers: { 'Idempotency-Key': key } },
   );
 }
