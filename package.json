@@ -13,6 +13,8 @@
     "preflight:app": "npm run test:tooling && npm --prefix app run lint && npm --prefix app test -- --runInBand && npm --prefix app exec -- tsc --noEmit -p app && npm --prefix app run test:config-build && npm --prefix app run test:api-http && node scripts/android-build.mjs",
     "preflight:db": "npm --prefix server run test:migration && npm --prefix server run test:migration:lifecycle",
     "preflight:db:light": "npm --prefix server run test:migration:light",
-    "preflight:db:groups": "npm --prefix server run test:migration:groups --"
+    "preflight:db:groups": "npm --prefix server run test:migration:groups --",
+    "release:android": "node scripts/release-apk.mjs",
+    "version:bump": "node scripts/bump-version.mjs"
   }
 }

@@ -1,0 +1,11 @@
+{
+  "alias": "campus-ledger",
+  "subject": "CN=Campus Ledger, OU=Student Project, O=Tongji University, L=Shanghai, ST=Shanghai, C=CN",
+  "keyAlgorithm": "RSA",
+  "keySize": 4096,
+  "notAfter": "2054-04-05",
+  "sha1": "F1:46:46:06:EB:B4:28:FF:01:99:39:6C:76:FB:7F:5B:C0:0C:7F:28",
+  "sha256": "13:BC:FE:7D:CD:0D:E9:79:36:C4:2A:3D:70:07:DD:36:BC:B1:67:81:F4:39:F4:E6:3C:12:A8:9D:2F:2D:9E:03",
+  "generatedAt": "2026-11-18",
+  "notes": "正式分发证书的公开指纹，由 Owner 在生成密钥当天登记。只含公开信息，可进仓库；keystore 与口令严禁入库。发布脚本用它核对产物签名，防止用错密钥签名导致用户无法升级。更换密钥必须走新 issue 并同步 Android App Links 的 assetlinks.json。"
+}

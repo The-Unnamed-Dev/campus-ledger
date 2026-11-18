@@ -1,6 +1,82 @@
+import groovy.json.JsonSlurper
+
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
+
+// ---------------------------------------------------------------- 版本与发布（#88）
+// 版本号唯一来源是 app/version.json；Gradle 里不再硬编码，避免两个地方各写一份。
+def versionFile = rootProject.file("../version.json")
+if (!versionFile.isFile()) {
+    throw new GradleException("缺少 ${versionFile}：#88 要求版本号由 app/version.json 提供")
+}
+def releaseMeta
+try {
+    releaseMeta = new JsonSlurper().parse(versionFile)
+} catch (Exception error) {
+    throw new GradleException("app/version.json 解析失败：${error.message}")
+}
+def appVersionCode = releaseMeta.versionCode
+def appVersionName = releaseMeta.versionName
+if (!(appVersionCode instanceof Number) || appVersionCode < 1 || appVersionCode != appVersionCode.toInteger()) {
+    throw new GradleException("app/version.json 的 versionCode 必须是 >=1 的整数，当前：${appVersionCode}")
+}
+if (!(appVersionName instanceof String) || !(appVersionName ==~ /\d+\.\d+\.\d+/)) {
+    throw new GradleException("app/version.json 的 versionName 必须是 X.Y.Z，当前：${appVersionName}")
+}
+
+// 正式签名只从环境变量读取，keystore 与口令都不入仓库。
+def signingKeystore = System.getenv("CAMPUS_LEDGER_KEYSTORE")?.trim()
+def signingStorePassword = System.getenv("CAMPUS_LEDGER_KEYSTORE_PASSWORD")
+def signingKeyAlias = System.getenv("CAMPUS_LEDGER_KEY_ALIAS")?.trim() ?: "campus-ledger"
+def signingKeyPassword = System.getenv("CAMPUS_LEDGER_KEY_PASSWORD") ?: signingStorePassword
+// 生产发布开关：只有显式置位才要求正式签名 + HTTPS 地址。
+// 默认关闭是为了让 CI 的 assembleRelease 继续产出 debug 签名的验证产物（README「release 使用
+// debug keystore 签名，仅作为 CI 验证产物，不是生产签名发布」），否则 CI 需要持有生产密钥。
+def productionBuild = System.getenv("CAMPUS_LEDGER_PRODUCTION") == "true"
+def canSignRelease = signingKeystore != null && signingStorePassword != null
+
+if (canSignRelease && !file(signingKeystore).isFile()) {
+    throw new GradleException("CAMPUS_LEDGER_KEYSTORE 指向的文件不存在：${signingKeystore}")
+}
+
+if (productionBuild) {
+    if (!canSignRelease) {
+        throw new GradleException(
+            "生产构建必须提供正式签名：设置 CAMPUS_LEDGER_KEYSTORE 与 CAMPUS_LEDGER_KEYSTORE_PASSWORD"
+        )
+    }
+    def apiBaseUrl = System.getenv("API_BASE_URL")?.trim() ?: ""
+    if (apiBaseUrl.isEmpty()) {
+        throw new GradleException("生产构建必须设置 API_BASE_URL（HTTPS）")
+    }
+    if (!apiBaseUrl.toLowerCase().startsWith("https://")) {
+        throw new GradleException("生产构建的 API_BASE_URL 必须是 HTTPS，当前：${apiBaseUrl}")
+    }
+    // 内网、回环与模拟器别名不能作为对外发布的 API 目标。
+    // 用 URI 取 host 而不是正则：Groovy 的 slashy 字符串里 $ 会被当作插值，
+    // 写 ^...$ 这类锚点很容易触发解析错误。
+    def apiHost
+    try {
+        apiHost = (new java.net.URI(apiBaseUrl).getHost() ?: '').toLowerCase()
+    } catch (Exception error) {
+        throw new GradleException("API_BASE_URL 无法解析：${error.message}")
+    }
+    if (apiHost.isEmpty()) {
+        throw new GradleException("生产构建的 API_BASE_URL 缺少主机名：${apiBaseUrl}")
+    }
+    def privateHost = apiHost == 'localhost'
+        || apiHost == '0.0.0.0'
+        || apiHost == '::1'
+        || apiHost == '[::1]'
+        || apiHost.startsWith('127.')
+        || apiHost.startsWith('10.')
+        || apiHost.startsWith('192.168.')
+        || apiHost ==~ '172\\.(1[6-9]|2\\d|3[01])\\..*'
+    if (privateHost) {
+        throw new GradleException("生产构建不能指向内网或回环地址：${apiBaseUrl}")
+    }
+}
 
 /**
  * This is the configuration block to customize your React Native Android app.
@@ -108,8 +184,8 @@ android {
         applicationId "com.campusledger"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode appVersionCode.toInteger()
+        versionName appVersionName
     }
     signingConfigs {
         debug {
@@ -118,15 +194,23 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        if (canSignRelease) {
+            release {
+                storeFile file(signingKeystore)
+                storePassword signingStorePassword
+                keyAlias signingKeyAlias
+                keyPassword signingKeyPassword
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            // 有正式密钥就用它；没有时回落到开发签名，产物只用于 CI 验证与内测，
+            // 不是可分发版本。生产构建由 CAMPUS_LEDGER_PRODUCTION 强制要求密钥。
+            signingConfig canSignRelease ? signingConfigs.release : signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }
