@@ -10,7 +10,7 @@ export type ImportBatch = {
 };
 
 export const PREVIEW_PAGE_SIZE = 20;
-export type PreviewFilter = 'all' | 'review';
+export type PreviewFilter = 'all' | 'review' | 'auto';
 
 export type ImportDecision = 'include' | 'skip';
 export type RowCorrections = {
@@ -54,6 +54,9 @@ export type ImportRow = {
     } | null;
     decision: ImportDecision;
     explicit: boolean;
+    /** Who wrote the decision: 'auto' is the batch default pass (#94); rows decided before it read 'user'. */
+    decisionSource?: 'auto' | 'user' | null;
+    auto?: boolean;
     duplicateOverride: boolean;
     merchantAlias?: { merchant: string; version: number } | null;
     eligible: boolean;
@@ -83,6 +86,12 @@ export type Preview = ImportBatch & {
       pendingInvalid: number;
       pendingConfirmation: number;
       pendingDuplicate: number;
+      /** Decisions the batch default pass made, and the ones the user made (#94). */
+      autoInclude?: number;
+      userInclude?: number;
+      /** Rows the default pass may still decide, and rows the user edited but never decided (#94). */
+      pendingAuto?: number;
+      pendingEdited?: number;
     };
   } | null;
   pagination: {
@@ -162,6 +171,19 @@ export function updateImportRow(
   }>(
     `/imports/${batch.id}/rows/${row.ordinal}`,
     { version: batch.version, source: row.source, ...choice },
+    { signal, headers: { 'Idempotency-Key': key } },
+  );
+}
+
+export function applyDefaultDecisions(
+  client: ApiClient,
+  batch: Pick<ImportBatch, 'id' | 'version'>,
+  key: string,
+  signal: AbortSignal,
+) {
+  return client.post<{ id: string; version: number; applied: number }>(
+    `/imports/${batch.id}/apply-defaults`,
+    { version: batch.version },
     { signal, headers: { 'Idempotency-Key': key } },
   );
 }

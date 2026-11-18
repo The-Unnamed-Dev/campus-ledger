@@ -16,6 +16,7 @@ import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { colors, radius, spacing, typography } from '../../theme/tokens';
 import type { ImportRow, PreviewFilter } from './importApi';
 import { readConfirmedCount } from './importApi';
+import { reviewProgress, type ReviewCounts } from './importProgress';
 import { useImportPreview } from './useImportPreview';
 import { ImportRowEditor } from './ImportRowEditor';
 import { ImportConfirmationPanel } from './ImportConfirmationPanel';
@@ -148,11 +149,15 @@ function PreviewRow({ row }: { row: ImportRow }) {
           · {row.review?.effective.categoryId ? '已分类' : '未分类'}
         </Text>
         {duplicate ? <Chip tone="red" text="疑似重复" /> : null}
-        {review?.explicit && review.decision === 'skip' ? (
-          <Chip text="已跳过" />
-        ) : review?.explicit && review.eligible ? (
-          <Chip tone="green" text="已选入账" />
-        ) : (
+        {review?.auto ? (
+          <Chip tone="gold" text="已自动确认" />
+        ) : review?.explicit && review.decision === 'skip' ? (
+          <Chip text="你已跳过" />
+        ) : review?.explicit && review.decision === 'include' ? (
+          <Chip tone="green" text="你已选入账" />
+        ) : !duplicate && review?.decision === 'include' ? (
+          <Chip tone="gold" text="将入账" />
+        ) : duplicate ? null : (
           <Chip tone="gold" text="待核对" />
         )}
       </View>
@@ -175,6 +180,69 @@ function PreviewRow({ row }: { row: ImportRow }) {
           {reason}
         </Text>
       ))}
+    </View>
+  );
+}
+
+function ReviewSummary({
+  review,
+  busy,
+  onApplyDefaults,
+}: {
+  review: ReviewCounts;
+  busy: boolean;
+  onApplyDefaults: () => void;
+}) {
+  const progress = reviewProgress(review);
+  const pending = [
+    { label: '疑似重复', count: review.pendingDuplicate },
+    { label: '需补确认', count: review.pendingConfirmation },
+    { label: '无法解析', count: review.pendingInvalid },
+  ].filter(part => part.count > 0);
+  const breakdown = [
+    progress.auto > 0 ? `系统自动确认 ${progress.auto} 行` : '',
+    progress.manual > 0 ? `你确认 ${progress.manual} 行` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return (
+    <View style={styles.summary}>
+      <Text style={styles.summaryTitle}>{progress.expected} 行将入账</Text>
+      {breakdown ? <Text style={styles.detail}>{breakdown}</Text> : null}
+      {progress.remaining > 0 ? (
+        <Text style={styles.summaryPending} accessibilityLiveRegion="polite">
+          {progress.remaining} 行待你处理
+          {pending.length
+            ? ` · ${pending
+                .map(part => `${part.label} ${part.count}`)
+                .join(' · ')}`
+            : ''}
+          {progress.pendingEdited > 0
+            ? ` · 你改过但没选入账 ${progress.pendingEdited}`
+            : ''}
+        </Text>
+      ) : null}
+      {progress.skipped > 0 ? (
+        <Text style={styles.detail}>已跳过 {progress.skipped} 行</Text>
+      ) : null}
+      {progress.pendingAuto > 0 ? (
+        <>
+          <Text style={styles.detail}>
+            其余 {progress.pendingAuto} 行没有异常，可一次按默认规则确认
+          </Text>
+          <Button
+            title={`自动确认这 ${progress.pendingAuto} 行`}
+            onPress={onApplyDefaults}
+            disabled={busy}
+            secondary
+          />
+        </>
+      ) : null}
+      {progress.pendingEdited > 0 ? (
+        <Text style={styles.detail}>
+          你改过的行不会被自动确认，请到「全部」里逐行选定
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -228,6 +296,8 @@ export function ImportScreen({ navigation }: Props) {
     state.retry === 'row' ||
     state.retry === 'read';
   const review = preview?.summary?.review;
+  // #94: confirmation needs an explicit decision on every row, so anything undecided blocks it.
+  const pendingTotal = review ? reviewProgress(review).remaining : 0;
 
   return (
     <LinearGradient
@@ -305,6 +375,10 @@ export function ImportScreen({ navigation }: Props) {
                           value: 'review',
                           label: `待核对 (${preview.pagination.reviewRows})`,
                         },
+                        {
+                          value: 'auto',
+                          label: `自动 (${review?.autoInclude ?? 0})`,
+                        },
                       ]}
                       value={filter}
                       onChange={flow.setFilter}
@@ -314,7 +388,7 @@ export function ImportScreen({ navigation }: Props) {
                     {preview.duplicateDetection === 'unavailable' ? (
                       <Feedback text="暂时无法核对疑似重复记录" />
                     ) : null}
-                    {preview.selection ? (
+                    {preview.selection && preview.selection.count > 0 ? (
                       <Text
                         style={styles.detail}
                         accessibilityLiveRegion="polite"
@@ -323,10 +397,13 @@ export function ImportScreen({ navigation }: Props) {
                         {preview.selection.income} · 支出 ¥
                         {preview.selection.expense}
                       </Text>
-                    ) : review ? (
-                      <Text style={styles.detail}>
-                        候选 {review.include} 行 · 已跳过 {review.skip} 行
-                      </Text>
+                    ) : null}
+                    {review ? (
+                      <ReviewSummary
+                        review={review}
+                        busy={busy}
+                        onApplyDefaults={flow.applyDefaults}
+                      />
                     ) : null}
                     {state.aliasNotice ? (
                       <Feedback text={state.aliasNotice} />
@@ -436,6 +513,8 @@ export function ImportScreen({ navigation }: Props) {
                         text={
                           filter === 'review'
                             ? '没有待核对记录'
+                            : filter === 'auto'
+                            ? '还没有自动确认的行'
                             : '该账单没有可预览的记录'
                         }
                       />
@@ -527,7 +606,11 @@ export function ImportScreen({ navigation }: Props) {
                 <>
                   {preview.confirmationAvailable ? (
                     <Button
-                      title="确认入账"
+                      title={
+                        pendingTotal > 0
+                          ? `确认入账 · 还有 ${pendingTotal} 行未决定`
+                          : '确认入账'
+                      }
                       onPress={() =>
                         confirmation.prepare(preview, () =>
                           flow.refresh({
@@ -536,7 +619,7 @@ export function ImportScreen({ navigation }: Props) {
                           }),
                         )
                       }
-                      disabled={editingDisabled}
+                      disabled={editingDisabled || pendingTotal > 0}
                     />
                   ) : (
                     <Feedback text="当前环境暂未开放确认入账" />
@@ -627,6 +710,18 @@ const styles = StyleSheet.create({
   },
   guidanceText: { flexShrink: 1 },
   previewActions: { flexDirection: 'row', gap: spacing.sm },
+  summary: {
+    backgroundColor: colors.backgroundDeep,
+    borderRadius: radius.md,
+    padding: spacing.sm,
+    gap: spacing.xs,
+  },
+  summaryTitle: {
+    color: colors.primary,
+    fontSize: typography.caption,
+    fontWeight: '700',
+  },
+  summaryPending: { color: colors.dangerText, fontSize: typography.caption },
   pageSummary: {
     color: colors.textSecondary,
     fontSize: typography.caption,
