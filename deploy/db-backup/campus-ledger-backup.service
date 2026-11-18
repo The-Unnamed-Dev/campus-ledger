@@ -1,0 +1,14 @@
+[Unit]
+Description=Encrypted Campus Ledger database and avatar backup
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+EnvironmentFile=/etc/campus-ledger-backup/backup.env
+ExecStart=/bin/bash /opt/campus-ledger-backup/backup.sh
+PrivateTmp=true
+TimeoutStartSec=12min
+TimeoutStopSec=60s

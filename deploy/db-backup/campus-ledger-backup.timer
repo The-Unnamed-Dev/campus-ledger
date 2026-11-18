@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily encrypted Campus Ledger backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Unit=campus-ledger-backup.service
+
+[Install]
+WantedBy=timers.target
