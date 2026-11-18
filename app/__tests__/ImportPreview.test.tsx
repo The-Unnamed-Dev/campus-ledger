@@ -358,15 +358,15 @@ it('上传后先落在待核对页，切到全部后照常翻页', async () => {
     view.result.current.state.preview?.rows.map(row => row.ordinal),
   ).toEqual([21, 23]);
 
-  await act(() => view.result.current.setFilter('all'));
+  await act(() => view.result.current.setFilter('auto'));
   expect(http.mock.calls[2][0]).toContain(
-    'version=1&page=1&limit=20&filter=all',
+    'version=1&page=1&limit=20&filter=auto',
   );
-  expect(view.result.current.filter).toBe('all');
+  expect(view.result.current.filter).toBe('auto');
 
   await act(() => view.result.current.goToPage(2));
   expect(http.mock.calls[3][0]).toContain(
-    'version=1&page=2&limit=20&filter=all',
+    'version=1&page=2&limit=20&filter=auto',
   );
   expect(
     view.result.current.state.preview?.rows.map(row => row.ordinal),
@@ -422,17 +422,21 @@ it('skips the whole review list in one request and reloads the new version', asy
   http
     .mockResolvedValueOnce(response(batch))
     .mockResolvedValueOnce(response(page))
-    .mockResolvedValueOnce(response({ id: batch.id, version: 2, skipped: 106 }))
+    .mockResolvedValueOnce(response({ id: batch.id, version: 2, applied: 106, blocked: 0 }))
     .mockResolvedValueOnce(response({ ...page, version: 2 }));
   await act(() => view.result.current.choose());
-  await act(() => view.result.current.skipMany({}));
+  await act(() => view.result.current.decideMany('skip', { scope: 'review' }));
   const [url, request] = http.mock.calls[2];
   expect(url).toBe(
-    `https://api.example.com/imports/${batch.id}/rows/bulk-skip`,
+    `https://api.example.com/imports/${batch.id}/rows/bulk-decide`,
   );
   expect(request?.method).toBe('POST');
-  // 不传 ordinals 表示“整份待处理列表”，服务端按待核对范围处理。
-  expect(JSON.parse(String(request?.body))).toEqual({ version: 1 });
+  // 只给 scope、不给 ordinals 表示“整个页签”，服务端按该范围处理。
+  expect(JSON.parse(String(request?.body))).toEqual({
+    version: 1,
+    decision: 'skip',
+    scope: 'review',
+  });
   expect(new Headers(request?.headers).get('Idempotency-Key')).toBe(key);
   expect(http.mock.calls[3][0]).toContain('version=2&page=1');
   expect(view.result.current.state.preview?.version).toBe(2);
@@ -444,14 +448,33 @@ it('sends only the ticked ordinals when the user picked rows', async () => {
   http
     .mockResolvedValueOnce(response(batch))
     .mockResolvedValueOnce(response(page))
-    .mockResolvedValueOnce(response({ id: batch.id, version: 2, skipped: 2 }))
+    .mockResolvedValueOnce(response({ id: batch.id, version: 2, applied: 2, blocked: 0 }))
     .mockResolvedValueOnce(response({ ...page, version: 2 }));
   await act(() => view.result.current.choose());
-  await act(() => view.result.current.skipMany({ ordinals: [19, 21] }));
+  await act(() => view.result.current.decideMany('skip', { ordinals: [19, 21] }));
   expect(JSON.parse(String(http.mock.calls[2][1]?.body))).toEqual({
     version: 1,
+    decision: 'skip',
     ordinals: [19, 21],
   });
+});
+
+it('批量确认为勾选的行写入 include，并回报被阻断的行数', async () => {
+  const { view, http } = await setup();
+  pick.mockResolvedValue(file());
+  http
+    .mockResolvedValueOnce(response(batch))
+    .mockResolvedValueOnce(response(page))
+    .mockResolvedValueOnce(response({ id: batch.id, version: 2, applied: 2, blocked: 1 }))
+    .mockResolvedValueOnce(response({ ...page, version: 2 }));
+  await act(() => view.result.current.choose());
+  await act(() => view.result.current.decideMany('include', { ordinals: [19, 21, 23] }));
+  expect(JSON.parse(String(http.mock.calls[2][1]?.body))).toEqual({
+    version: 1,
+    decision: 'include',
+    ordinals: [19, 21, 23],
+  });
+  expect(view.result.current.state.preview?.version).toBe(2);
 });
 
 it('sends the cancelled ticks as an exclusion when select-all is on', async () => {
@@ -460,12 +483,14 @@ it('sends the cancelled ticks as an exclusion when select-all is on', async () =
   http
     .mockResolvedValueOnce(response(batch))
     .mockResolvedValueOnce(response(page))
-    .mockResolvedValueOnce(response({ id: batch.id, version: 2, skipped: 104 }))
+    .mockResolvedValueOnce(response({ id: batch.id, version: 2, applied: 104, blocked: 0 }))
     .mockResolvedValueOnce(response({ ...page, version: 2 }));
   await act(() => view.result.current.choose());
-  await act(() => view.result.current.skipMany({ except: [19, 21] }));
+  await act(() => view.result.current.decideMany('skip', { scope: 'confirmed', except: [19, 21] }));
   expect(JSON.parse(String(http.mock.calls[2][1]?.body))).toEqual({
     version: 1,
+    decision: 'skip',
+    scope: 'confirmed',
     except: [19, 21],
   });
 });

@@ -6,11 +6,12 @@ import { Category, listCategories } from '../ledger/ledgerApi';
 import { BillFile, pickBill } from './billFile';
 import {
   applyDefaultDecisions,
-  bulkSkipRows,
-  type BulkSkipScope,
+  bulkDecideRows,
+  type BulkDecisionScope,
   cancelPreview,
   ConfirmationRequest,
   ImportBatch,
+  ImportDecision,
   ImportRow,
   Preview,
   PreviewFilter,
@@ -149,7 +150,7 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
       batch: { id: request.batchId, version: request.version },
       name: '',
       page: 1,
-      filter: 'all',
+      filter: 'review',
     },
   });
 
@@ -216,13 +217,13 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
     return () => clearTimeout(timer);
   }, [expiry, reset]);
 
-  async function run(
+  async function run<T>(
     task: (
       scope: ReturnType<SessionManager['scope']>,
       signal: AbortSignal,
       current: () => boolean,
-    ) => Promise<void>,
-  ) {
+    ) => Promise<T>,
+  ): Promise<T | undefined> {
     if (operation.current) return;
     const controller = new AbortController();
     operation.current = controller;
@@ -235,7 +236,7 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
     try {
       scope = manager.scope();
       scope.signal.addEventListener('abort', abort, { once: true });
-      await task(
+      return await task(
         scope,
         controller.signal,
         () =>
@@ -542,7 +543,7 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
           batch: { id: request.batchId, version: request.version },
           name: state.preview?.id === request.batchId ? state.name ?? '' : '',
           page: 1,
-          filter: 'all',
+          filter: 'review',
           allowVersionRefresh: true,
         };
         setState({ stage: 'parse' });
@@ -674,7 +675,7 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
           throw error;
         }
       }),
-    skipMany: (bulk: BulkSkipScope = {}) =>
+    decideMany: (decision: ImportDecision, bulk: Omit<BulkDecisionScope, 'decision'> = {}) =>
       run(async (scope, signal, current) => {
         const preview = state.preview;
         if (updating.current || reading.current || !preview) return;
@@ -690,24 +691,27 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
           await read(scope, signal, current);
         };
         try {
-          const result = await bulkSkipRows(
+          const result = await bulkDecideRows(
             scope.client,
             batch,
-            bulk,
+            { ...bulk, decision },
             requestId(),
             signal,
           );
           if (!current()) return;
           if (
             result?.id !== batch.id ||
-            !Number.isInteger(result.skipped) ||
-            result.skipped < 0 ||
+            !Number.isInteger(result.applied) ||
+            !Number.isInteger(result.blocked) ||
+            result.applied < 0 ||
+            result.blocked < 0 ||
             (result.version !== batch.version &&
               result.version !== batch.version + 1)
           ) {
-            throw new ApiError('INVALID_RESPONSE', '无法核对批量跳过响应');
+            throw new ApiError('INVALID_RESPONSE', '无法核对批量操作响应');
           }
           await reload(result.version);
+          return { applied: result.applied, blocked: result.blocked };
         } catch (error) {
           if (!current()) return;
           if (

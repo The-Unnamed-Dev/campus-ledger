@@ -308,6 +308,7 @@ export function ImportScreen({ navigation }: Props) {
   const [pickAll, setPickAll] = useState(false);
   // 全选之后又取消的那几行；全选 + 排除 = “除这些之外全跳”。
   const [excluded, setExcluded] = useState<Set<number>>(() => new Set());
+  const [bulkNotice, setBulkNotice] = useState<string>();
   const previewKey = state.preview
     ? `${state.preview.id}:${state.preview.version}`
     : '';
@@ -316,6 +317,13 @@ export function ImportScreen({ navigation }: Props) {
     setExcluded(new Set());
     setPickAll(false);
   }, [previewKey]);
+  // 全选的作用范围是当前页签，换页签就清空，避免“看着没勾却被处理”。
+  useEffect(() => {
+    setPicked(new Set());
+    setExcluded(new Set());
+    setPickAll(false);
+    setBulkNotice(undefined);
+  }, [filter]);
   const preview = state.preview;
   const pagination = preview?.pagination;
   const page = pagination?.page;
@@ -340,11 +348,38 @@ export function ImportScreen({ navigation }: Props) {
   const progress = review ? reviewProgress(review) : undefined;
   const pendingTotal = progress?.remaining ?? 0;
   const action = progress ? confirmAction(progress) : 'blocked';
-  // 全选选的是“待核对里的每一行”（跨页），所以数量用服务端给的 reviewRows，不用当前页行数。
-  const pendingRows = preview?.pagination.reviewRows ?? 0;
-  const pickedCount = pickAll
-    ? Math.max(0, pendingRows - excluded.size)
-    : picked.size;
+  // 已确认 = 用户表过态的行（确认入账或被跳过），两种都能在「已确认」里改回。
+  const autoCount = review?.autoInclude ?? 0;
+  const confirmedTotal = (review?.userInclude ?? 0) + (review?.skip ?? 0);
+  // 全选覆盖的是当前页签的整份列表（跨页），数量取服务端计数，不是当前页行数。
+  const tabTotal =
+    filter === 'review'
+      ? preview?.pagination.reviewRows ?? 0
+      : filter === 'auto'
+      ? autoCount
+      : confirmedTotal;
+  const pickedCount = pickAll ? Math.max(0, tabTotal - excluded.size) : picked.size;
+  const decide = (decision: 'include' | 'skip') => {
+    setBulkNotice(undefined);
+    void flow
+      .decideMany(
+        decision,
+        pickAll
+          ? {
+              scope: filter,
+              ...(excluded.size > 0 ? { except: [...excluded] } : {}),
+            }
+          : { ordinals: [...picked] },
+      )
+      .then(result => {
+        setPicked(new Set());
+        setExcluded(new Set());
+        setPickAll(false);
+        if (result && result.blocked > 0) {
+          setBulkNotice(`有 ${result.blocked} 行还有阻断项，未按确认处理`);
+        }
+      });
+  };
 
   return (
     <LinearGradient
@@ -417,14 +452,14 @@ export function ImportScreen({ navigation }: Props) {
                     <Segmented<PreviewFilter>
                       label="预览筛选"
                       options={[
-                        { value: 'all', label: '全部' },
                         {
                           value: 'review',
                           label: `待核对 (${preview.pagination.reviewRows})`,
                         },
+                        { value: 'auto', label: `自动 (${autoCount})` },
                         {
-                          value: 'auto',
-                          label: `自动 (${review?.autoInclude ?? 0})`,
+                          value: 'confirmed',
+                          label: `已确认 (${confirmedTotal})`,
                         },
                       ]}
                       value={filter}
@@ -452,49 +487,48 @@ export function ImportScreen({ navigation }: Props) {
                         onApplyDefaults={flow.applyDefaults}
                       />
                     ) : null}
-                    {review && filter !== 'auto' && preview.rows.length ? (
+                    {review && preview.rows.length ? (
                       <View style={styles.bulk}>
                         <Text
                           style={styles.detail}
                           accessibilityLiveRegion="polite"
                         >
                           {pickedCount > 0
-                            ? `已勾选 ${pickedCount} 行${pickAll && excluded.size > 0
-                                ? `（全选 ${pendingRows} 行，已取消 ${excluded.size} 行）`
-                                : ''}`
-                            : `勾选后可一次跳过，也可以直接全选待处理 ${pendingRows} 行`}
+                            ? `已勾选 ${pickedCount} 行${
+                                pickAll && excluded.size > 0
+                                  ? `（全选 ${tabTotal} 行，已取消 ${excluded.size} 行）`
+                                  : ''
+                              }`
+                            : `逐行勾选，或全选本页签 ${tabTotal} 行`}
                         </Text>
                         <View style={styles.bulkActions}>
                           <Button
-                            title={
-                              pickAll
-                                ? '不全选'
-                                : `全选待处理 (${pendingRows})`
-                            }
+                            title={pickAll ? '不全选' : `全选 (${tabTotal})`}
                             onPress={() => {
                               setPickAll(!pickAll);
                               setPicked(new Set());
                               setExcluded(new Set());
                             }}
-                            disabled={editingDisabled || pendingRows === 0}
+                            disabled={editingDisabled || tabTotal === 0}
                             secondary
                           />
                           {pickedCount > 0 ? (
-                            <Button
-                              title={`跳过勾选的 ${pickedCount} 行`}
-                              onPress={() => {
-                                flow.skipMany(
-                                  pickAll
-                                    ? excluded.size > 0
-                                      ? { except: [...excluded] }
-                                      : {}
-                                    : { ordinals: [...picked] },
-                                );
-                              }}
-                              disabled={editingDisabled}
-                            />
+                            <>
+                              <Button
+                                title={`确认这 ${pickedCount} 行`}
+                                onPress={() => decide('include')}
+                                disabled={editingDisabled}
+                              />
+                              <Button
+                                title={`跳过这 ${pickedCount} 行`}
+                                onPress={() => decide('skip')}
+                                disabled={editingDisabled}
+                                secondary
+                              />
+                            </>
                           ) : null}
                         </View>
+                        {bulkNotice ? <Feedback text={bulkNotice} /> : null}
                       </View>
                     ) : null}
                     {state.aliasNotice ? (
@@ -512,14 +546,12 @@ export function ImportScreen({ navigation }: Props) {
                               <PreviewRow
                                 row={row}
                                 selected={
-                                  filter === 'auto'
-                                    ? undefined
-                                    : pickAll
+                                  pickAll
                                     ? !excluded.has(row.ordinal)
                                     : picked.has(row.ordinal)
                                 }
                                 onToggle={
-                                  filter === 'auto' || !selection
+                                  !selection
                                     ? undefined
                                     : () =>
                                         (pickAll ? setExcluded : setPicked)(
@@ -840,7 +872,11 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
-  bulkActions: { flexDirection: 'row', gap: spacing.sm },
+  bulkActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    flexWrap: 'wrap',
+  },
   checkbox: {
     width: 26,
     height: 26,
