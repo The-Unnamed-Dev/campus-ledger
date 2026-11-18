@@ -209,13 +209,15 @@ function ReviewSummary({
   ]
     .filter(Boolean)
     .join(' · ');
+  // Only anomalies and edited rows need the user; the untouched clean rows are one tap away.
+  const needsUser = progress.pendingAnomaly + progress.pendingEdited;
   return (
     <View style={styles.summary}>
       <Text style={styles.summaryTitle}>{progress.expected} 行将入账</Text>
       {breakdown ? <Text style={styles.detail}>{breakdown}</Text> : null}
-      {progress.remaining > 0 ? (
+      {needsUser > 0 ? (
         <Text style={styles.summaryPending} accessibilityLiveRegion="polite">
-          {progress.remaining} 行待你处理
+          {needsUser} 行待你处理
           {pending.length
             ? ` · ${pending
                 .map(part => `${part.label} ${part.count}`)
