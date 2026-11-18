@@ -24,8 +24,7 @@ export interface ReviewProgress {
   remaining: number;
 }
 
-export function reviewProgress(review: ReviewCounts): ReviewProgress {
-  const auto = Math.max(0, review.autoInclude ?? 0);
+export function reviewProgress(review: ReviewCounts): ReviewProgress {  const auto = Math.max(0, review.autoInclude ?? 0);
   const manual = Math.max(0, review.userInclude ?? 0);
   // Older preview payloads have no pending counters; the include total still tells us what is undecided.
   const pendingAuto = Math.max(
@@ -48,4 +47,15 @@ export function reviewProgress(review: ReviewCounts): ReviewProgress {
     expected: auto + manual + pendingAuto + pendingEdited,
     remaining,
   };
+}
+
+export type ConfirmAction = 'end' | 'blocked' | 'confirm';
+
+/**
+ * What the primary button should do. Confirming writes entries, so a batch with nothing to enter is
+ * ended instead: the server rejects an empty confirmation with IMPORT_NOTHING_SELECTED.
+ */
+export function confirmAction(progress: ReviewProgress): ConfirmAction {
+  if (progress.expected === 0) return 'end';
+  return progress.remaining > 0 ? 'blocked' : 'confirm';
 }

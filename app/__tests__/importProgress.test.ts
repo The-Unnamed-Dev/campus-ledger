@@ -1,4 +1,4 @@
-import { reviewProgress } from '../src/screens/imports/importProgress';
+import { confirmAction, reviewProgress } from '../src/screens/imports/importProgress';
 
 const counts = (over: Partial<Parameters<typeof reviewProgress>[0]> = {}) => ({
   include: 0,
@@ -76,5 +76,29 @@ describe('导入确认还差多少行', () => {
       pendingAuto: -2,
     });
     expect(progress).toMatchObject({ auto: 0, pendingAuto: 0, skipped: 0, remaining: 0 });
+  });
+
+  it('整份都是重复时没有可入账的行，主按钮改为结束导入而不是确认', () => {
+    const progress = reviewProgress(counts({ pendingDuplicate: 50 }));
+    expect(confirmAction(progress)).toBe('end');
+  });
+
+  it('已经决定的行全部跳过时同样结束，不会提交空确认', () => {
+    const progress = reviewProgress(counts({ skip: 50 }));
+    expect(confirmAction(progress)).toBe('end');
+  });
+
+  it('有可入账的行但还有待处理的行时阻断确认', () => {
+    const progress = reviewProgress(
+      counts({ include: 48, autoInclude: 48, pendingDuplicate: 2 }),
+    );
+    expect(confirmAction(progress)).toBe('blocked');
+  });
+
+  it('全部决定且有人账行时允许确认', () => {
+    const progress = reviewProgress(
+      counts({ include: 47, skip: 3, autoInclude: 45, userInclude: 2 }),
+    );
+    expect(confirmAction(progress)).toBe('confirm');
   });
 });

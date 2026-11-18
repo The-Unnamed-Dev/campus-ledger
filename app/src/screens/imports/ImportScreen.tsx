@@ -16,7 +16,11 @@ import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { colors, radius, spacing, typography } from '../../theme/tokens';
 import type { ImportRow, PreviewFilter } from './importApi';
 import { readConfirmedCount } from './importApi';
-import { reviewProgress, type ReviewCounts } from './importProgress';
+import {
+  confirmAction,
+  reviewProgress,
+  type ReviewCounts,
+} from './importProgress';
 import { useImportPreview } from './useImportPreview';
 import { ImportRowEditor } from './ImportRowEditor';
 import { ImportConfirmationPanel } from './ImportConfirmationPanel';
@@ -297,7 +301,9 @@ export function ImportScreen({ navigation }: Props) {
     state.retry === 'read';
   const review = preview?.summary?.review;
   // #94: confirmation needs an explicit decision on every row, so anything undecided blocks it.
-  const pendingTotal = review ? reviewProgress(review).remaining : 0;
+  const progress = review ? reviewProgress(review) : undefined;
+  const pendingTotal = progress?.remaining ?? 0;
+  const action = progress ? confirmAction(progress) : 'blocked';
 
   return (
     <LinearGradient
@@ -605,22 +611,30 @@ export function ImportScreen({ navigation }: Props) {
               {preview ? (
                 <>
                   {preview.confirmationAvailable ? (
-                    <Button
-                      title={
-                        pendingTotal > 0
-                          ? `确认入账 · 还有 ${pendingTotal} 行未决定`
-                          : '确认入账'
-                      }
-                      onPress={() =>
-                        confirmation.prepare(preview, () =>
-                          flow.refresh({
-                            batchId: preview.id,
-                            version: preview.version,
-                          }),
-                        )
-                      }
-                      disabled={editingDisabled || pendingTotal > 0}
-                    />
+                    action === 'end' ? (
+                      <Button
+                        title="没有要入账的行 · 结束本次导入"
+                        onPress={flow.cancel}
+                        disabled={editingDisabled}
+                      />
+                    ) : (
+                      <Button
+                        title={
+                          action === 'blocked'
+                            ? `确认入账 · 还有 ${pendingTotal} 行未决定`
+                            : '确认入账'
+                        }
+                        onPress={() =>
+                          confirmation.prepare(preview, () =>
+                            flow.refresh({
+                              batchId: preview.id,
+                              version: preview.version,
+                            }),
+                          )
+                        }
+                        disabled={editingDisabled || action === 'blocked'}
+                      />
+                    )
                   ) : (
                     <Feedback text="当前环境暂未开放确认入账" />
                   )}
