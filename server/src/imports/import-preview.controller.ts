@@ -61,6 +61,29 @@ export function parseBulkSkip(body: unknown): { version: number; ordinals?: numb
   if (Object.hasOwn(input, 'except')) return { version, except: parseOrdinals(input['except']) };
   return { version };
 }
+/**
+ * Bulk-decide body: one decision for the ticked rows (`ordinals`), for everything in a tab except a few
+ * removed ticks (`except` + `scope`), or for a whole tab (`scope` alone, defaults to the review list).
+ */
+export function parseBulkDecide(body: unknown): { version: number; decision: 'include' | 'skip';
+  scope: 'review' | 'auto' | 'confirmed' | 'all'; ordinals?: number[]; except?: number[] } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid();
+  const input = body as Record<string, unknown>;
+  if (Object.keys(input).some((name) => !['version', 'decision', 'scope', 'ordinals', 'except'].includes(name))) throw invalid();
+  if (Object.hasOwn(input, 'ordinals') && Object.hasOwn(input, 'except')) throw invalid();
+  const version = input['version'];
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version >= 2147483647) throw invalid();
+  const rawDecision = input['decision'];
+  if (rawDecision !== 'include' && rawDecision !== 'skip') throw invalid();
+  const decision: 'include' | 'skip' = rawDecision;
+  const rawScope = input['scope'] ?? 'review';
+  if (rawScope !== 'review' && rawScope !== 'auto' && rawScope !== 'confirmed' && rawScope !== 'all') throw invalid();
+  const parsed: { version: number; decision: 'include' | 'skip'; scope: 'review' | 'auto' | 'confirmed' | 'all' } =
+    { version, decision, scope: rawScope as 'review' | 'auto' | 'confirmed' | 'all' };
+  if (Object.hasOwn(input, 'ordinals')) return { ...parsed, ordinals: parseOrdinals(input['ordinals']) };
+  if (Object.hasOwn(input, 'except')) return { ...parsed, except: parseOrdinals(input['except']) };
+  return parsed;
+}
 function requireSingleHeader(request: IncomingMessage, name: string): void {
   let count = 0;
   for (let i = 0; i < request.rawHeaders.length; i += 2) if (request.rawHeaders[i]!.toLowerCase() === name) count++;
@@ -125,7 +148,8 @@ export class ImportPreviewController {
       selection = { offset: integer(query.offset ?? '0', 0, 10000), limit };
     } else {
       const filter = query.filter ?? 'all';
-      if (query.offset !== undefined || (filter !== 'all' && filter !== 'review' && filter !== 'auto')) throw invalid();
+      if (query.offset !== undefined
+        || (filter !== 'all' && filter !== 'review' && filter !== 'auto' && filter !== 'confirmed')) throw invalid();
       selection = { number: integer(query.page, 1, Math.ceil(10000 / limit)), limit, filter };
     }
     return this.imports.get(who(request), batchId(id), integer(query.version, 1, 2147483647), selection);
@@ -137,6 +161,16 @@ export class ImportPreviewController {
     if (request.originalUrl.includes('?')) throw invalid();
     requireSingleHeader(request, 'content-type'); requireSingleHeader(request, 'idempotency-key');
     return this.imports.updateRow(who(request), batchId(id), integer(ordinal, 0, 9999), ledgerIdempotencyKey(key), parseRowUpdate(body));
+  }
+
+  @Post(':id/rows/bulk-decide')
+  bulkDecide(@Req() request: IncomingMessage & AuthenticatedRequest & { originalUrl: string }, @Param('id') id: string,
+    @Headers('idempotency-key') key: unknown, @Body() body: unknown) {
+    if (request.originalUrl.includes('?')) throw invalid();
+    requireSingleHeader(request, 'content-type'); requireSingleHeader(request, 'idempotency-key');
+    const { version, decision, scope, ordinals, except } = parseBulkDecide(body);
+    return this.imports.bulkDecide(who(request), batchId(id), version, ledgerIdempotencyKey(key), decision,
+      { scope, ordinals, except });
   }
 
   @Post(':id/rows/bulk-skip')

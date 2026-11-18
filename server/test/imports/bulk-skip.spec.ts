@@ -29,6 +29,7 @@ function matches(row: Row, where: Where): boolean {
     const decision = where['decision'];
     if (decision === null ? row.decision !== null : row.decision !== decision) return false;
   }
+  if (where['decisionSource'] !== undefined && row.decisionSource !== where['decisionSource']) return false;
   const ordinal = where['ordinal'] as { in?: number[]; notIn?: number[] } | undefined;
   if (ordinal?.in && !ordinal.in.includes(row.ordinal)) return false;
   if (ordinal?.notIn && ordinal.notIn.includes(row.ordinal)) return false;
@@ -129,11 +130,12 @@ describe('批量跳过待处理行', () => {
     });
   });
 
-  it('传 ordinals 时只跳勾选的行，已决定的行即使被点名也不改', async () => {
+  it('传 ordinals 时按点名改判，已确认的行也能改回来', async () => {
     const { service, rows } = fixture();
-    await expect(service.bulkSkip(owner, id, 1, key, [1, 4])).resolves.toEqual({ id, version: 2, skipped: 1 });
+    await expect(service.bulkSkip(owner, id, 1, key, [1, 4])).resolves.toEqual({ id, version: 2, skipped: 2 });
     expect(rows[1]).toMatchObject({ decision: 'skip', decisionSource: 'user' });
-    expect(rows[4]).toMatchObject({ decision: 'include', decisionSource: 'auto' });
+    // 第 4 行原本是系统自动确认，被点名后改为用户跳过 —— 这正是「已确认」可以反悔的入口。
+    expect(rows[4]).toMatchObject({ decision: 'skip', decisionSource: 'user' });
     expect(rows[2]).toMatchObject({ decision: null });
   });
 
@@ -178,5 +180,25 @@ describe('批量跳过待处理行', () => {
     expect(await code(service.bulkSkip(owner, id, 1, key))).toEqual([409, 'IMPORT_REVIEW_UNAVAILABLE']);
     expect(batch.version).toBe(1);
     expect(rows.every((item) => item.decision === null || item.decision === 'include')).toBe(true);
+  });
+  it('批量确认只对能入账的行生效，其余如实回报 blocked', async () => {
+    const { service, rows } = fixture();
+    // 待核对范围是 1/2/3/5 行，其中只有第 5 行（改过但可入账）能确认，其余三行仍有阻断项。
+    await expect(service.bulkDecide(owner, id, 1, key, 'include', { scope: 'review' }))
+      .resolves.toEqual({ id, version: 2, applied: 1, blocked: 3 });
+    expect(rows[5]).toMatchObject({ decision: 'include', decisionSource: 'user' });
+    expect(rows[1]).toMatchObject({ decision: null });
+    expect(rows[2]).toMatchObject({ decision: null });
+    expect(rows[3]).toMatchObject({ decision: null });
+  });
+
+  it('已确认页签可以整批改回入账', async () => {
+    const { service, rows } = fixture();
+    await expect(service.bulkSkip(owner, id, 1, key, [5])).resolves.toEqual({ id, version: 2, skipped: 1 });
+    expect(rows[5]).toMatchObject({ decision: 'skip', decisionSource: 'user' });
+    // 已确认 = 用户表过态的行，无论当初确认还是跳过。
+    await expect(service.bulkDecide(owner, id, 2, 'j'.repeat(32), 'include', { scope: 'confirmed' }))
+      .resolves.toEqual({ id, version: 3, applied: 1, blocked: 0 });
+    expect(rows[5]).toMatchObject({ decision: 'include', decisionSource: 'user' });
   });
 });
