@@ -1,0 +1,25 @@
+[Unit]
+Description=MySQL 8.4.11 for the Campus Ledger production environment
+After=local-fs.target campus-ledger-prod-firewall.service
+Requires=campus-ledger-prod-firewall.service
+RequiresMountsFor=/var/lib/campus-ledger-prod
+AssertPathIsMountPoint=/var/lib/campus-ledger-prod
+
+[Service]
+Type=exec
+User=campus-ledger-prod-mysql
+Group=campus-ledger-prod-mysql
+Environment=LD_LIBRARY_PATH=/opt/mysql/mysql-8.4.11-linux-glibc2.28-x86_64-minimal/lib/ubuntu24-compat
+ExecStart=/opt/mysql/mysql-8.4.11-linux-glibc2.28-x86_64-minimal/bin/mysqld --defaults-file=/etc/campus-ledger-prod/mysql.cnf
+RuntimeDirectory=campus-ledger-prod-mysql
+RuntimeDirectoryMode=0750
+Restart=on-failure
+TimeoutStopSec=90
+LimitNOFILE=10000
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
