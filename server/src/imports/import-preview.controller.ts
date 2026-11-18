@@ -39,21 +39,30 @@ export function parseRowUpdate(body: unknown): RowUpdate {
     ...(Object.hasOwn(input, 'duplicateOverride') ? { duplicateOverride: input['duplicateOverride'] as boolean } : {}),
     ...(Object.hasOwn(input, 'decision') ? { decision: input['decision'] as 'include' | 'skip' } : {}) };
 }
-/** Bulk-skip body: a version, and optionally the exact rows the user ticked. Omitted = every row on the review list. */
-export function parseBulkSkip(body: unknown): { version: number; ordinals?: number[] } {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid();
-  const input = body as Record<string, unknown>, keys = Object.keys(input);
-  if (keys.some((name) => name !== 'version' && name !== 'ordinals')) throw invalid();
-  const version = input['version'];
-  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version >= 2147483647) throw invalid();
-  if (!Object.hasOwn(input, 'ordinals')) return { version };
-  const value = input['ordinals'];
+/** Ordinal lists are capped by the batch size; duplicates and non-integers are rejected outright. */
+function parseOrdinals(value: unknown): number[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > 10000) throw invalid();
   if (value.some((item) => typeof item !== 'number' || !Number.isInteger(item) || item < 0 || item > 9999)) throw invalid();
   if (new Set(value).size !== value.length) throw invalid();
-  return { version, ordinals: value as number[] };
+  return value as number[];
 }
-function requireSingleHeader(request: IncomingMessage, name: string): void {  let count = 0;
+/**
+ * Bulk-skip body: a version, plus either the exact rows the user ticked (`ordinals`) or the rows to
+ * leave alone while skipping the rest of the review list (`except`). Neither = the whole review list.
+ */
+export function parseBulkSkip(body: unknown): { version: number; ordinals?: number[]; except?: number[] } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid();
+  const input = body as Record<string, unknown>, keys = Object.keys(input);
+  if (keys.some((name) => !['version', 'ordinals', 'except'].includes(name))) throw invalid();
+  if (Object.hasOwn(input, 'ordinals') && Object.hasOwn(input, 'except')) throw invalid();
+  const version = input['version'];
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version >= 2147483647) throw invalid();
+  if (Object.hasOwn(input, 'ordinals')) return { version, ordinals: parseOrdinals(input['ordinals']) };
+  if (Object.hasOwn(input, 'except')) return { version, except: parseOrdinals(input['except']) };
+  return { version };
+}
+function requireSingleHeader(request: IncomingMessage, name: string): void {
+  let count = 0;
   for (let i = 0; i < request.rawHeaders.length; i += 2) if (request.rawHeaders[i]!.toLowerCase() === name) count++;
   if (count !== 1) throw invalid();
 }
@@ -135,8 +144,8 @@ export class ImportPreviewController {
     @Headers('idempotency-key') key: unknown, @Body() body: unknown) {
     if (request.originalUrl.includes('?')) throw invalid();
     requireSingleHeader(request, 'content-type'); requireSingleHeader(request, 'idempotency-key');
-    const { version, ordinals } = parseBulkSkip(body);
-    return this.imports.bulkSkip(who(request), batchId(id), version, ledgerIdempotencyKey(key), ordinals);
+    const { version, ordinals, except } = parseBulkSkip(body);
+    return this.imports.bulkSkip(who(request), batchId(id), version, ledgerIdempotencyKey(key), ordinals, except);
   }
 
   @Post(':id/confirm')

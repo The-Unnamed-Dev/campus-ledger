@@ -144,7 +144,7 @@ export function installLedgerIngress(app: INestApplication): void {
         next();
       } else if (isImportBulkSkip(request)) {
         if (!isJson(request)) throw invalid();
-        validateRawLedgerBody(request.rawBody, new Set(['version', 'ordinals']));
+        validateRawLedgerBody(request.rawBody, new Set(['version', 'ordinals', 'except']));
         rejectNestedDuplicates(new TextDecoder('utf-8', { fatal: true }).decode(request.rawBody));
         next();
       } else if (isImportRowUpdate(request)) {

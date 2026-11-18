@@ -29,8 +29,9 @@ function matches(row: Row, where: Where): boolean {
     const decision = where['decision'];
     if (decision === null ? row.decision !== null : row.decision !== decision) return false;
   }
-  const ordinal = where['ordinal'] as { in?: number[] } | undefined;
+  const ordinal = where['ordinal'] as { in?: number[]; notIn?: number[] } | undefined;
   if (ordinal?.in && !ordinal.in.includes(row.ordinal)) return false;
+  if (ordinal?.notIn && ordinal.notIn.includes(row.ordinal)) return false;
   if (Object.hasOwn(where, 'duplicate')) {
     const duplicate = where['duplicate'] as null | { not: null };
     if (duplicate === null ? row.duplicate !== null : row.duplicate === null) return false;
@@ -134,6 +135,14 @@ describe('批量跳过待处理行', () => {
     expect(rows[1]).toMatchObject({ decision: 'skip', decisionSource: 'user' });
     expect(rows[4]).toMatchObject({ decision: 'include', decisionSource: 'auto' });
     expect(rows[2]).toMatchObject({ decision: null });
+  });
+
+  it('全选后取消个别行：只跳过排除集之外的行', async () => {
+    const { service, rows } = fixture();
+    await expect(service.bulkSkip(owner, id, 1, key, undefined, [1, 3])).resolves.toEqual({ id, version: 2, skipped: 2 });
+    expect(rows[1]).toMatchObject({ decision: null });
+    expect(rows[3]).toMatchObject({ decision: null });
+    expect(rows.filter((item) => item.decision === 'skip').map((item) => item.ordinal)).toEqual([2, 5]);
   });
 
   it('从不写 include：批量跳过只会让行不入账', async () => {

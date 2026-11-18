@@ -143,12 +143,20 @@ describe('导入 HTTP 边界', () => {
       imports.bulkSkip.mockResolvedValueOnce({ id, version: 3, skipped: 106 });
       const response = await post('{"version":2}').expect(201);
       expect(response.body.data).toEqual({ id, version: 3, skipped: 106 });
-      expect(imports.bulkSkip).toHaveBeenCalledWith(identity, id, 2, key, undefined);
+      expect(imports.bulkSkip).toHaveBeenCalledWith(identity, id, 2, key, undefined, undefined);
     });
     it('传 ordinals 时原样交给服务层', async () => {
       imports.bulkSkip.mockResolvedValueOnce({ id, version: 3, skipped: 2 });
       await post('{"version":2,"ordinals":[1,5]}').expect(201);
-      expect(imports.bulkSkip).toHaveBeenLastCalledWith(identity, id, 2, key, [1, 5]);
+      expect(imports.bulkSkip).toHaveBeenLastCalledWith(identity, id, 2, key, [1, 5], undefined);
+    });
+    it('传 except 表示全选后取消的那几行', async () => {
+      imports.bulkSkip.mockResolvedValueOnce({ id, version: 3, skipped: 104 });
+      await post('{"version":2,"except":[19,21]}').expect(201);
+      expect(imports.bulkSkip).toHaveBeenLastCalledWith(identity, id, 2, key, undefined, [19, 21]);
+    });
+    it('ordinals 与 except 同时出现直接拒绝', async () => {
+      await post('{"version":2,"ordinals":[1],"except":[2]}').expect(400);
     });
     it.each(['{"version":2,"ordinals":[]}', '{"version":2,"ordinals":[1,1]}', '{"version":2,"ordinals":["1"]}',
       '{"version":2,"ordinals":-1}', '{"version":"2"}', '[]', '{'])('拒绝非法请求体', async (body) => {

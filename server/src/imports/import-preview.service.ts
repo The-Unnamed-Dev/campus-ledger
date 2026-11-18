@@ -361,11 +361,12 @@ export class ImportPreviewService {
 
   /**
    * #94: skip many still-undecided rows at once. The user asserts every one of them, so this writes
-   * `skip` — never `include` — and only for rows the review list actually asks about.
+   * `skip` — never `include` — and only for rows the review list actually asks about. `except` keeps
+   * the ticks the user removed while "select all" was on, so one tap can skip 106 minus 2.
    */
-  async bulkSkip(identity: Identity, id: string, version: number, key: string, ordinals?: number[]) {
+  async bulkSkip(identity: Identity, id: string, version: number, key: string, ordinals?: number[], except?: number[]) {
     const keyHash = digestIdempotencyKey(key);
-    const fingerprint = hash(JSON.stringify(['import-bulk-skip:v1', id, version, ordinals ?? null]));
+    const fingerprint = hash(JSON.stringify(['import-bulk-skip:v1', id, version, ordinals ?? null, except ?? null]));
     return this.tx(identity, 'bulk_skip', async (tx) => {
       // Serialize with cancellation, expiry cleanup, row updates and confirmation of this batch.
       await tx.$queryRaw`SELECT id FROM import_batches WHERE id = ${id} AND user_id = ${identity.userId} FOR UPDATE`;
@@ -379,7 +380,8 @@ export class ImportPreviewService {
       if (!reviewable(batch.summary)) throw conflict('IMPORT_REVIEW_UNAVAILABLE', '该批次不支持逐行审阅，请重新上传');
       if (batch.version !== version) throw conflict('IMPORT_VERSION_CONFLICT', '预览版本已变更，请重新读取');
       const where: Prisma.ImportRowWhereInput = { batchId: id, userId: identity.userId, decision: null,
-        ...(ordinals === undefined ? reviewScope : { ordinal: { in: ordinals } }) };
+        ...(ordinals !== undefined ? { ordinal: { in: ordinals } }
+          : { ...reviewScope, ...(except === undefined ? {} : { ordinal: { notIn: except } }) }) };
       const rows = await tx.importRow.findMany({ where });
       if (rows.length === 0) {
         await tx.importOperation.create({ data: { userId: identity.userId, operation: 'bulk_skip', keyHash, fingerprint,
