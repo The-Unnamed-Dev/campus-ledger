@@ -1,0 +1,22 @@
+[Unit]
+Description=Campus Ledger manual production migration for %i
+After=network.target campus-ledger-prod-mysql.service campus-ledger-prod-firewall.service
+Requires=campus-ledger-prod-firewall.service
+RequiresMountsFor=/var/lib/campus-ledger-prod
+AssertPathIsMountPoint=/var/lib/campus-ledger-prod
+
+[Service]
+Type=oneshot
+User=campus-ledger-prod-migrate
+Group=campus-ledger-prod-migrate
+WorkingDirectory=/opt/campus-ledger-prod/releases/%i/server
+EnvironmentFile=/etc/campus-ledger-prod/migrate.env
+ExecStart=/usr/local/bin/node --experimental-strip-types scripts/db/migrate.mjs deploy
+TimeoutStartSec=310s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+IPAddressDeny=any
+IPAddressAllow=localhost
