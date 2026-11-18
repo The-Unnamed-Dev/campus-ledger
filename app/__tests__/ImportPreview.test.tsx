@@ -416,6 +416,44 @@ it('applies the batch default pass and reloads the version it returns', async ()
   });
 });
 
+it('skips the whole review list in one request and reloads the new version', async () => {
+  const { view, http } = await setup();
+  pick.mockResolvedValue(file());
+  http
+    .mockResolvedValueOnce(response(batch))
+    .mockResolvedValueOnce(response(page))
+    .mockResolvedValueOnce(response({ id: batch.id, version: 2, skipped: 106 }))
+    .mockResolvedValueOnce(response({ ...page, version: 2 }));
+  await act(() => view.result.current.choose());
+  await act(() => view.result.current.skipMany(undefined));
+  const [url, request] = http.mock.calls[2];
+  expect(url).toBe(
+    `https://api.example.com/imports/${batch.id}/rows/bulk-skip`,
+  );
+  expect(request?.method).toBe('POST');
+  // 不传 ordinals 表示“整份待处理列表”，服务端按待核对范围处理。
+  expect(JSON.parse(String(request?.body))).toEqual({ version: 1 });
+  expect(new Headers(request?.headers).get('Idempotency-Key')).toBe(key);
+  expect(http.mock.calls[3][0]).toContain('version=2&page=1');
+  expect(view.result.current.state.preview?.version).toBe(2);
+});
+
+it('sends only the ticked ordinals when the user picked rows', async () => {
+  const { view, http } = await setup();
+  pick.mockResolvedValue(file());
+  http
+    .mockResolvedValueOnce(response(batch))
+    .mockResolvedValueOnce(response(page))
+    .mockResolvedValueOnce(response({ id: batch.id, version: 2, skipped: 2 }))
+    .mockResolvedValueOnce(response({ ...page, version: 2 }));
+  await act(() => view.result.current.choose());
+  await act(() => view.result.current.skipMany([19, 21]));
+  expect(JSON.parse(String(http.mock.calls[2][1]?.body))).toEqual({
+    version: 1,
+    ordinals: [19, 21],
+  });
+});
+
 it('keeps the preview when the default pass response cannot be trusted', async () => {
   const { view, http } = await setup();
   pick.mockResolvedValue(file());

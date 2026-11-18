@@ -6,7 +6,7 @@ import {
   useState,
 } from 'react';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSession } from '../../auth/context';
@@ -112,7 +112,15 @@ function amountText(row: ImportRow) {
   )}.${padded.slice(-2)}`;
 }
 
-function PreviewRow({ row }: { row: ImportRow }) {
+function PreviewRow({
+  row,
+  selected,
+  onToggle,
+}: {
+  row: ImportRow;
+  selected?: boolean;
+  onToggle?: () => void;
+}) {
   const { review } = row;
   const duplicate = review?.duplicate;
   const needsReview = row.kind !== 'ready';
@@ -135,6 +143,19 @@ function PreviewRow({ row }: { row: ImportRow }) {
       ]}
     >
       <View style={styles.rowHeading}>
+        {onToggle || selected !== undefined ? (
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: selected }}
+            accessibilityLabel={`勾选第 ${row.source.row} 行`}
+            accessibilityHint="点按勾选或取消这一行，用于批量跳过"
+            onPress={onToggle}
+            disabled={!onToggle}
+            style={[styles.checkbox, selected ? styles.checkboxOn : null]}
+          >
+            {selected ? <Text style={styles.checkMark}>✓</Text> : null}
+          </Pressable>
+        ) : null}
         <Text style={styles.merchant}>
           {review
             ? review.effective.merchant ?? '未填写交易对象'
@@ -282,6 +303,16 @@ export function ImportScreen({ navigation }: Props) {
     return () => request.abort();
   }, [manager, session.userId, justConfirmed]);
   const [editor, setEditor] = useState<{ row: ImportRow; version: number }>();
+  // #94: tick rows to skip them in one go; 全选 covers every row the review list still asks about.
+  const [picked, setPicked] = useState<Set<number>>(() => new Set());
+  const [pickAll, setPickAll] = useState(false);
+  const previewKey = state.preview
+    ? `${state.preview.id}:${state.preview.version}`
+    : '';
+  useEffect(() => {
+    setPicked(new Set());
+    setPickAll(false);
+  }, [previewKey]);
   const preview = state.preview;
   const pagination = preview?.pagination;
   const page = pagination?.page;
@@ -306,6 +337,9 @@ export function ImportScreen({ navigation }: Props) {
   const progress = review ? reviewProgress(review) : undefined;
   const pendingTotal = progress?.remaining ?? 0;
   const action = progress ? confirmAction(progress) : 'blocked';
+  // 全选选的是“待核对里的每一行”（跨页），所以数量用服务端给的 reviewRows，不用当前页行数。
+  const pendingRows = preview?.pagination.reviewRows ?? 0;
+  const pickedCount = pickAll ? pendingRows : picked.size;
 
   return (
     <LinearGradient
@@ -413,6 +447,44 @@ export function ImportScreen({ navigation }: Props) {
                         onApplyDefaults={flow.applyDefaults}
                       />
                     ) : null}
+                    {review && filter !== 'auto' && preview.rows.length ? (
+                      <View style={styles.bulk}>
+                        <Text
+                          style={styles.detail}
+                          accessibilityLiveRegion="polite"
+                        >
+                          {pickedCount > 0
+                            ? `已勾选 ${pickedCount} 行`
+                            : `勾选后可一次跳过，也可以直接全选待处理 ${pendingRows} 行`}
+                        </Text>
+                        <View style={styles.bulkActions}>
+                          <Button
+                            title={
+                              pickAll
+                                ? '不全选'
+                                : `全选待处理 (${pendingRows})`
+                            }
+                            onPress={() => {
+                              setPickAll(!pickAll);
+                              setPicked(new Set());
+                            }}
+                            disabled={editingDisabled || pendingRows === 0}
+                            secondary
+                          />
+                          {pickedCount > 0 ? (
+                            <Button
+                              title={`跳过勾选的 ${pickedCount} 行`}
+                              onPress={() => {
+                                flow.skipMany(
+                                  pickAll ? undefined : [...picked],
+                                );
+                              }}
+                              disabled={editingDisabled}
+                            />
+                          ) : null}
+                        </View>
+                      </View>
+                    ) : null}
                     {state.aliasNotice ? (
                       <Feedback text={state.aliasNotice} />
                     ) : null}
@@ -425,7 +497,28 @@ export function ImportScreen({ navigation }: Props) {
                             editor.version === preview.version;
                           return (
                             <View key={row.ordinal}>
-                              <PreviewRow row={row} />
+                              <PreviewRow
+                                row={row}
+                                selected={
+                                  filter === 'auto'
+                                    ? undefined
+                                    : pickAll || picked.has(row.ordinal)
+                                }
+                                onToggle={
+                                  filter === 'auto' || pickAll || !selection
+                                    ? undefined
+                                    : () =>
+                                        setPicked(previous => {
+                                          const next = new Set(previous);
+                                          if (next.has(row.ordinal)) {
+                                            next.delete(row.ordinal);
+                                          } else {
+                                            next.add(row.ordinal);
+                                          }
+                                          return next;
+                                        })
+                                }
+                              />
                               {selection ? (
                                 <View style={styles.rowActions}>
                                   {!editing &&
@@ -725,6 +818,25 @@ const styles = StyleSheet.create({
     transform: [{ rotate: '45deg' }],
   },
   guidanceText: { flexShrink: 1 },
+  bulk: {
+    gap: spacing.xs,
+    paddingVertical: spacing.xs,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  bulkActions: { flexDirection: 'row', gap: spacing.sm },
+  checkbox: {
+    width: 26,
+    height: 26,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: spacing.sm,
+  },
+  checkboxOn: { borderColor: colors.primary, backgroundColor: colors.primary },
+  checkMark: { color: colors.onPrimary, fontSize: 16, lineHeight: 20 },
   previewActions: { flexDirection: 'row', gap: spacing.sm },
   summary: {
     backgroundColor: colors.backgroundDeep,
