@@ -8,7 +8,7 @@ import { WechatBillParser } from './wechat-bill-parser.js';
 import type { ParsedImportRow } from './import-types.js';
 import {
   REVIEW_STAGING_VERSION, REVIEWABLE_STAGING_VERSIONS, SOURCE_TYPE, canonicalCorrections, effectiveValues, emptyCounts, markDuplicates, reviewOf, reviewView,
-  sourceKeyOf, stagedAliasKey, stagedTransactionId, type Corrections, type Decision, type DuplicateReason, type ReviewCounts,
+  sourceKeyOf, stagedAliasKey, stagedTransactionId, type Corrections, type Decision, type DecisionSource, type DuplicateReason, type ReviewCounts,
   type ReviewState, type StagedPreview,
 } from './import-review.js';
 
@@ -16,7 +16,7 @@ const TTL = 24 * 60 * 60 * 1000;
 const EVIDENCE_LOOKUP_CHUNK = 500;
 
 export type PreviewPage = { offset: number; limit: number }
-  | { number: number; limit: number; filter: 'all' | 'review' };
+  | { number: number; limit: number; filter: 'all' | 'review' | 'auto' };
 
 export interface RowUpdate {
   readonly version: number;
@@ -29,17 +29,25 @@ export interface RowUpdate {
 
 interface StoredRow {
   ordinal: number; data: unknown; sourceKey: string | null; duplicate: string | null; duplicateOf: number | null;
-  duplicateOverride: boolean; decision: string | null; corrections: unknown;
+  duplicateOverride: boolean; decision: string | null; decisionSource?: string | null; corrections: unknown;
   aliasMerchant?: string | null; aliasVersion?: number | null;
 }
 const stateOf = (row: StoredRow): ReviewState => ({ data: row.data as StagedPreview, sourceKey: row.sourceKey,
   duplicate: row.duplicate as DuplicateReason | null, duplicateOf: row.duplicateOf, duplicateOverride: row.duplicateOverride,
-  decision: row.decision as Decision | null, corrections: row.corrections as Corrections | null,
+  decision: row.decision as Decision | null, decisionSource: (row.decisionSource as DecisionSource | null) ?? null,
+  corrections: row.corrections as Corrections | null,
   alias: row.aliasMerchant != null && row.aliasVersion != null ? { merchant: row.aliasMerchant, version: row.aliasVersion } : null });
 /** Batches staged by the #65 service have no duplicate detection or review state and cannot be reviewed. */
 const reviewable = (summary: unknown) => !!summary && typeof summary === 'object'
   && REVIEWABLE_STAGING_VERSIONS.includes((summary as { stagingVersion: number }).stagingVersion);
 const conflict = (code: string, message: string) => new ConflictException({ code, message });
+/**
+ * #94: the rows the batch default pass may decide — undecided, nothing wrong with them, and not edited by the user.
+ * Shared by the count shown before the pass and the pass itself, so the number on screen is the number it writes.
+ */
+const defaultableRow = (userId: string, batchId: string): Prisma.ImportRowWhereInput => ({ batchId, userId, decision: null,
+  duplicate: null, sourceKey: { not: null }, corrections: { equals: Prisma.AnyNull },
+  data: { path: '$.kind', equals: 'ready' } });
 type SelectedTotals = { count: number; incomeMinor: bigint; expenseMinor: bigint };
 const emptySelection = (): SelectedTotals => ({ count: 0, incomeMinor: 0n, expenseMinor: 0n });
 function adjustSelection(totals: SelectedTotals, state: ReviewState, change: 1 | -1) {
@@ -76,7 +84,7 @@ export class ImportPreviewService {
   private readonly pending = new Set<string>();
   constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService) {}
 
-  private async tx<T>(identity: Identity, operation: 'upload_check' | 'upload_save' | 'preview_read' | 'cancel' | 'row_update',
+  private async tx<T>(identity: Identity, operation: 'upload_check' | 'upload_save' | 'preview_read' | 'cancel' | 'row_update' | 'apply_defaults',
     fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
     let stage: 'begin' | 'authorize' | 'operation' | 'commit' = 'begin';
     try {
@@ -224,16 +232,23 @@ export class ImportPreviewService {
       let where: Prisma.ImportRowWhereInput;
       let pagination: { page: number; limit: number; totalRows: number; reviewRows: number } | undefined;
       if ('number' in selection) {
-        const review: Prisma.ImportRowWhereInput = { ...owner, OR: [
+        // #94: "待核对" means still waiting for the user — anything undecided that is not a plain default.
+        // A decided row keeps its anomaly in the all/auto lists.
+        const review: Prisma.ImportRowWhereInput = { ...owner, decision: null, OR: [
           { duplicate: { not: null } },
+          { corrections: { not: Prisma.DbNull } },
           { data: { path: '$.kind', equals: 'invalid' } },
           { data: { path: '$.kind', equals: 'needs_confirmation' } },
         ] };
+        // #94: the rows the batch default pass decided, so the user can still find and change them.
+        const auto: Prisma.ImportRowWhereInput = { ...owner, decision: 'include', decisionSource: 'auto' };
         const reviewRows = await tx.importRow.count({ where: review });
-        const totalRows = selection.filter === 'review' ? reviewRows : await tx.importRow.count({ where: owner });
+        const totalRows = selection.filter === 'review' ? reviewRows
+          : selection.filter === 'auto' ? await tx.importRow.count({ where: auto })
+            : await tx.importRow.count({ where: owner });
         const page = Math.min(selection.number, Math.max(1, Math.ceil(totalRows / limit)));
         pagination = { page, limit, totalRows, reviewRows };
-        where = selection.filter === 'review' ? review : owner;
+        where = selection.filter === 'review' ? review : selection.filter === 'auto' ? auto : owner;
       } else {
         where = { ...owner, ordinal: { gte: selection.offset } };
       }
@@ -248,8 +263,23 @@ export class ImportPreviewService {
       const ids = [...new Set(states.map((item) => effectiveValues(item).categoryId).filter((value): value is string => value !== null))];
       const categories = new Map(ids.length ? (await tx.category.findMany({ where: { userId: identity.userId, id: { in: ids } },
         select: { id: true, direction: true } })).map((category) => [category.id, category.direction]) : []);
+      // #94: keep the decisions the default pass made apart from the ones the user made, and count what is left.
+      const bySource = await tx.importRow.groupBy({ by: ['decision', 'decisionSource'], where: owner, _count: { _all: true } });
+      let autoInclude = 0, userInclude = 0;
+      for (const group of bySource) {
+        if (group.decision !== 'include') continue;
+        if (group.decisionSource === 'auto') autoInclude += group._count._all;
+        else userInclude += group._count._all;
+      }
+      const pendingAuto = await tx.importRow.count({ where: defaultableRow(identity.userId, id) });
+      const pendingClean = await tx.importRow.count({ where: { ...owner, decision: null, duplicate: null,
+        data: { path: '$.kind', equals: 'ready' } } });
+      // Edited but undecided: the default pass never touches these, so they are the user's to settle.
+      const pendingEdited = Math.max(0, pendingClean - pendingAuto);
       const { selected: _storedSelection, ...summary } = batch.summary as Record<string, unknown>;
-      return { ...result, summary, selection: {
+      return { ...result, summary: { ...summary,
+        review: { ...(summary['review'] as ReviewCounts), autoInclude, userInclude, pendingAuto, pendingEdited } },
+        selection: {
         count: totals.count, income: yuan(totals.incomeMinor), expense: yuan(totals.expenseMinor),
       }, rows: page.map((row, index) => {
         const { categoryId, direction } = effectiveValues(states[index]!);
@@ -275,6 +305,50 @@ export class ImportPreviewService {
       await tx.importOperation.create({ data: { userId: identity.userId, operation: 'cancel', keyHash, fingerprint,
         batchId: id, resultVersion: version + 1 } });
       return { id, state: 'cancelled', version: version + 1 };
+    });
+  }
+
+  /**
+   * #94: write the default decision on rows nobody has decided and nothing is wrong with.
+   * Only "include" is ever written: duplicate, unparsable and needing-confirmation rows stay undecided,
+   * so confirmation still fails with IMPORT_DECISION_REQUIRED until the user rules on them.
+   */
+  async applyDefaults(identity: Identity, id: string, version: number, key: string) {
+    const keyHash = digestIdempotencyKey(key), fingerprint = hash(JSON.stringify(['import-apply-defaults:v1', id, version]));
+    return this.tx(identity, 'apply_defaults', async (tx) => {
+      // Serialize with cancellation, expiry cleanup, row updates and confirmation of this batch.
+      await tx.$queryRaw`SELECT id FROM import_batches WHERE id = ${id} AND user_id = ${identity.userId} FOR UPDATE`;
+      const previous = await this.previous(tx, identity.userId, 'apply_defaults', keyHash, fingerprint);
+      if (previous) {
+        return { id, version: previous.resultVersion, applied: (previous.receipt as { applied?: number } | null)?.applied ?? 0 };
+      }
+      const batch = await tx.importBatch.findFirst({ where: { id, userId: identity.userId } });
+      if (!batch) throw new NotFoundException();
+      if (batch.state !== 'preview_ready' || batch.expiresAt <= new Date()) throw conflict('IMPORT_VERSION_CONFLICT', '批次状态或版本已变更');
+      if (!reviewable(batch.summary)) throw conflict('IMPORT_REVIEW_UNAVAILABLE', '该批次不支持逐行审阅，请重新上传');
+      if (batch.version !== version) throw conflict('IMPORT_VERSION_CONFLICT', '预览版本已变更，请重新读取');
+      // Rows the user has already touched stay undecided even when they would qualify: the user is mid-edit.
+      const applied = await tx.importRow.updateMany({
+        where: defaultableRow(identity.userId, id),
+        data: { decision: 'include', decisionSource: 'auto' },
+      });
+      if (applied.count === 0) {
+        await tx.importOperation.create({ data: { userId: identity.userId, operation: 'apply_defaults', keyHash, fingerprint,
+          batchId: id, resultVersion: version, receipt: { applied: 0 } } });
+        return { id, version, applied: 0 };
+      }
+      const summary = batch.summary as Record<string, unknown>;
+      // The cached selection only covers persisted decisions, so recompute it from the stored rows.
+      const totals = await this.selectionTotals(tx, { ...batch, summary: { ...summary, selected: undefined } });
+      const updated = await tx.importBatch.updateMany({ where: { id, userId: identity.userId, state: 'preview_ready', version,
+        expiresAt: { gt: new Date() } },
+        data: { version: { increment: 1 }, summary: {
+          ...summary, selected: storeSelection(totals, version + 1),
+        } as Prisma.InputJsonValue } });
+      if (updated.count !== 1) throw conflict('IMPORT_VERSION_CONFLICT', '批次状态或版本已变更');
+      await tx.importOperation.create({ data: { userId: identity.userId, operation: 'apply_defaults', keyHash, fingerprint,
+        batchId: id, resultVersion: version + 1, receipt: { applied: applied.count } } });
+      return { id, version: version + 1, applied: applied.count };
     });
   }
 
@@ -313,7 +387,9 @@ export class ImportPreviewService {
       const corrections = update.corrections === undefined ? before.corrections
         : update.corrections === null ? null : { ...before.corrections ?? {}, ...update.corrections };
       const after: ReviewState = { ...before, corrections, duplicateOverride: update.duplicateOverride ?? before.duplicateOverride,
-        decision: update.decision ?? before.decision };
+        decision: update.decision ?? before.decision,
+        // Any decision that reaches this method was made by the user, even when it keeps the default value.
+        decisionSource: update.decision === undefined ? before.decisionSource : 'user' };
       const review = reviewOf(after);
       // Persisted state never holds an include decision on an ineligible row, whichever field the request changed.
       if (review.decision === 'include' && !review.eligible) {
@@ -341,7 +417,8 @@ export class ImportPreviewService {
       if (updated.count !== 1) throw conflict('IMPORT_VERSION_CONFLICT', '批次状态或版本已变更');
       await tx.importRow.update({ where: { batchId_ordinal: { batchId: id, ordinal } }, data: {
         corrections: after.corrections === null ? Prisma.DbNull : after.corrections as Prisma.InputJsonValue,
-        duplicateOverride: after.duplicateOverride, decision: after.decision } });
+        duplicateOverride: after.duplicateOverride, decision: after.decision,
+        decisionSource: after.decision === null ? null : after.decisionSource ?? 'user' } });
       const merchantAlias = update.saveMerchantAlias === true
         ? await this.saveAlias(tx, identity.userId, stored.aliasKey!, update.corrections!.merchant!) : null;
       await tx.importOperation.create({ data: { userId: identity.userId, operation: 'row_update', keyHash, fingerprint,

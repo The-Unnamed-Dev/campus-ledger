@@ -160,12 +160,19 @@ it('行视图返回规范金额和审阅信息，不暴露来源摘要', () => {
   const view = reviewView(7, state(ready(), { duplicate: 'in_file', duplicateOf: 2, duplicateOverride: true, decision: 'include',
     corrections: { amountMinor: '1230000', categoryId: 'c'.repeat(32) } }));
   expect(view.ordinal).toBe(7);
-  expect(view.review).toEqual({ defaultDecision: 'skip', decision: 'include', explicit: true,
+  expect(view.review).toEqual({ defaultDecision: 'skip', decision: 'include', explicit: true, decisionSource: 'user', auto: false,
     duplicate: { reason: 'in_file', firstOrdinal: 2 }, duplicateOverride: true,
     corrections: { amount: '12300.00', categoryId: 'c'.repeat(32) }, merchantAlias: null,
     effective: { amount: '12300.00', direction: 'expense', occurredOn: '2026-01-02', merchant: '示例商户', note: '午餐', categoryId: 'c'.repeat(32) },
     eligible: true, blockers: [] });
   expect(JSON.stringify(view)).not.toContain(sourceKeyOf('T-1'));
+});
+
+it('默认决策与用户决策的来源可区分，未决定的行不算自动确认', () => {
+  const auto = state(ready(), { decision: 'include', decisionSource: 'auto' });
+  expect(reviewView(0, auto).review).toMatchObject({ decision: 'include', explicit: true, auto: true, decisionSource: 'auto' });
+  expect(reviewView(0, state(ready())).review).toMatchObject({ decision: 'include', explicit: false, auto: false, decisionSource: null });
+  expect(reviewView(0, state(ready(), { decision: 'skip' })).review).toMatchObject({ explicit: true, auto: false, decisionSource: 'user' });
 });
 
 it('修正的分类在读取时已失效，行显示不可入账；未设分类或分类可用时不受影响', () => {

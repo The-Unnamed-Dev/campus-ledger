@@ -103,7 +103,7 @@ export class ImportPreviewController {
       selection = { offset: integer(query.offset ?? '0', 0, 10000), limit };
     } else {
       const filter = query.filter ?? 'all';
-      if (query.offset !== undefined || (filter !== 'all' && filter !== 'review')) throw invalid();
+      if (query.offset !== undefined || (filter !== 'all' && filter !== 'review' && filter !== 'auto')) throw invalid();
       selection = { number: integer(query.page, 1, Math.ceil(10000 / limit)), limit, filter };
     }
     return this.imports.get(who(request), batchId(id), integer(query.version, 1, 2147483647), selection);
@@ -126,6 +126,16 @@ export class ImportPreviewController {
     const version = (body as { version: unknown }).version;
     if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version >= 2147483647) throw invalid();
     return this.confirms.confirm(who(request), batchId(id), version, ledgerIdempotencyKey(key));
+  }
+  @Post(':id/apply-defaults')
+  applyDefaults(@Req() request: IncomingMessage & AuthenticatedRequest & { originalUrl: string }, @Param('id') id: string,
+    @Headers('idempotency-key') key: unknown, @Body() body: unknown) {
+    if (request.originalUrl.includes('?')) throw invalid();
+    requireSingleHeader(request, 'content-type'); requireSingleHeader(request, 'idempotency-key');
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1 || !('version' in body)) throw invalid();
+    const version = (body as { version: unknown }).version;
+    if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version >= 2147483647) throw invalid();
+    return this.imports.applyDefaults(who(request), batchId(id), version, ledgerIdempotencyKey(key));
   }
   @Post(':id/cancel')
   cancel(@Req() request: IncomingMessage & AuthenticatedRequest & { originalUrl: string }, @Param('id') id: string, @Headers('idempotency-key') key: unknown, @Body() body: unknown) {
