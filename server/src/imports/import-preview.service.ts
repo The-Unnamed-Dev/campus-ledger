@@ -16,7 +16,7 @@ const TTL = 24 * 60 * 60 * 1000;
 const EVIDENCE_LOOKUP_CHUNK = 500;
 
 export type PreviewPage = { offset: number; limit: number }
-  | { number: number; limit: number; filter: 'all' | 'review' | 'auto' };
+  | { number: number; limit: number; filter: 'all' | 'review' | 'auto' | 'confirmed' };
 
 export interface RowUpdate {
   readonly version: number;
@@ -55,6 +55,16 @@ const reviewScope: Prisma.ImportRowWhereInput = { OR: [
   { data: { path: '$.kind', equals: 'invalid' } },
   { data: { path: '$.kind', equals: 'needs_confirmation' } },
 ] };
+/** #94: which rows a bulk action covers when the user has not named them one by one. */
+export type BulkScope = 'review' | 'auto' | 'confirmed' | 'all';
+export type BulkDecision = 'include' | 'skip';
+const scopeWhere = (userId: string, batchId: string, scope: BulkScope): Prisma.ImportRowWhereInput => {
+  const owner = { batchId, userId };
+  if (scope === 'auto') return { ...owner, decision: 'include', decisionSource: 'auto' };
+  if (scope === 'confirmed') return { ...owner, decisionSource: 'user' };
+  if (scope === 'all') return owner;
+  return { ...owner, decision: null, OR: reviewScope.OR };
+};
 type SelectedTotals = { count: number; incomeMinor: bigint; expenseMinor: bigint };
 const emptySelection = (): SelectedTotals => ({ count: 0, incomeMinor: 0n, expenseMinor: 0n });
 function adjustSelection(totals: SelectedTotals, state: ReviewState, change: 1 | -1) {
@@ -91,7 +101,7 @@ export class ImportPreviewService {
   private readonly pending = new Set<string>();
   constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService) {}
 
-  private async tx<T>(identity: Identity, operation: 'upload_check' | 'upload_save' | 'preview_read' | 'cancel' | 'row_update' | 'apply_defaults' | 'bulk_skip',
+  private async tx<T>(identity: Identity, operation: 'upload_check' | 'upload_save' | 'preview_read' | 'cancel' | 'row_update' | 'apply_defaults' | 'bulk_skip' | 'bulk_decide',
     fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
     let stage: 'begin' | 'authorize' | 'operation' | 'commit' = 'begin';
     try {
@@ -249,13 +259,17 @@ export class ImportPreviewService {
         ] };
         // #94: the rows the batch default pass decided, so the user can still find and change them.
         const auto: Prisma.ImportRowWhereInput = { ...owner, decision: 'include', decisionSource: 'auto' };
+        // #94: everything the user has ruled on, whichever way, so they can revisit it.
+        const confirmed: Prisma.ImportRowWhereInput = { ...owner, decisionSource: 'user' };
         const reviewRows = await tx.importRow.count({ where: review });
         const totalRows = selection.filter === 'review' ? reviewRows
           : selection.filter === 'auto' ? await tx.importRow.count({ where: auto })
-            : await tx.importRow.count({ where: owner });
+            : selection.filter === 'confirmed' ? await tx.importRow.count({ where: confirmed })
+              : await tx.importRow.count({ where: owner });
         const page = Math.min(selection.number, Math.max(1, Math.ceil(totalRows / limit)));
         pagination = { page, limit, totalRows, reviewRows };
-        where = selection.filter === 'review' ? review : selection.filter === 'auto' ? auto : owner;
+        where = selection.filter === 'review' ? review
+          : selection.filter === 'auto' ? auto : selection.filter === 'confirmed' ? confirmed : owner;
       } else {
         where = { ...owner, ordinal: { gte: selection.offset } };
       }
@@ -360,38 +374,46 @@ export class ImportPreviewService {
   }
 
   /**
-   * #94: skip many still-undecided rows at once. The user asserts every one of them, so this writes
-   * `skip` — never `include` — and only for rows the review list actually asks about. `except` keeps
-   * the ticks the user removed while "select all" was on, so one tap can skip 106 minus 2.
+   * #94: apply one decision to many rows at once. `skip` is allowed on any row; `include` only on rows that
+   * can actually become an entry, and the rest are reported as `blocked` so the UI can explain why. Rows the
+   * user already decided can be re-decided here, which is what keeps the 「已确认」 list editable.
    */
-  async bulkSkip(identity: Identity, id: string, version: number, key: string, ordinals?: number[], except?: number[]) {
+  async bulkDecide(identity: Identity, id: string, version: number, key: string, decision: BulkDecision,
+    options: { scope?: BulkScope; ordinals?: number[]; except?: number[] } = {}) {
+    const scope = options.scope ?? 'review';
+    const { ordinals, except } = options;
     const keyHash = digestIdempotencyKey(key);
-    const fingerprint = hash(JSON.stringify(['import-bulk-skip:v1', id, version, ordinals ?? null, except ?? null]));
-    return this.tx(identity, 'bulk_skip', async (tx) => {
+    const fingerprint = hash(JSON.stringify(['import-bulk-decide:v1', id, version, decision, scope,
+      ordinals ?? null, except ?? null]));
+    return this.tx(identity, 'bulk_decide', async (tx) => {
       // Serialize with cancellation, expiry cleanup, row updates and confirmation of this batch.
       await tx.$queryRaw`SELECT id FROM import_batches WHERE id = ${id} AND user_id = ${identity.userId} FOR UPDATE`;
-      const previous = await this.previous(tx, identity.userId, 'bulk_skip', keyHash, fingerprint);
+      const previous = await this.previous(tx, identity.userId, 'bulk_decide', keyHash, fingerprint);
       if (previous) {
-        return { id, version: previous.resultVersion, skipped: (previous.receipt as { skipped?: number } | null)?.skipped ?? 0 };
+        const receipt = (previous.receipt ?? {}) as { applied?: number; blocked?: number };
+        return { id, version: previous.resultVersion, applied: receipt.applied ?? 0, blocked: receipt.blocked ?? 0 };
       }
       const batch = await tx.importBatch.findFirst({ where: { id, userId: identity.userId } });
       if (!batch) throw new NotFoundException();
       if (batch.state !== 'preview_ready' || batch.expiresAt <= new Date()) throw conflict('IMPORT_VERSION_CONFLICT', '批次状态或版本已变更');
       if (!reviewable(batch.summary)) throw conflict('IMPORT_REVIEW_UNAVAILABLE', '该批次不支持逐行审阅，请重新上传');
       if (batch.version !== version) throw conflict('IMPORT_VERSION_CONFLICT', '预览版本已变更，请重新读取');
-      const where: Prisma.ImportRowWhereInput = { batchId: id, userId: identity.userId, decision: null,
+      const where: Prisma.ImportRowWhereInput = { batchId: id, userId: identity.userId,
         ...(ordinals !== undefined ? { ordinal: { in: ordinals } }
-          : { ...reviewScope, ...(except === undefined ? {} : { ordinal: { notIn: except } }) }) };
+          : { ...scopeWhere(identity.userId, id, scope), ...(except === undefined ? {} : { ordinal: { notIn: except } }) }) };
       const rows = await tx.importRow.findMany({ where });
-      if (rows.length === 0) {
-        await tx.importOperation.create({ data: { userId: identity.userId, operation: 'bulk_skip', keyHash, fingerprint,
-          batchId: id, resultVersion: version, receipt: { skipped: 0 } } });
-        return { id, version, skipped: 0 };
+      // Including a row that still has blockers would silently drop it, so those come back as blocked.
+      const allowed = decision === 'skip' ? rows : rows.filter((row) => reviewOf(stateOf(row)).eligible);
+      const blocked = rows.length - allowed.length;
+      if (allowed.length === 0) {
+        await tx.importOperation.create({ data: { userId: identity.userId, operation: 'bulk_decide', keyHash, fingerprint,
+          batchId: id, resultVersion: version, receipt: { applied: 0, blocked } } });
+        return { id, version, applied: 0, blocked };
       }
       const summary = batch.summary as Record<string, unknown> & { review: ReviewCounts };
       const counts = { ...summary.review };
-      for (const row of rows) counts[reviewOf(stateOf(row)).bucket]--;
-      counts.skip += rows.length;
+      for (const row of allowed) counts[reviewOf(stateOf(row)).bucket]--;
+      counts[decision] += allowed.length;
       const totals = await this.selectionTotals(tx, batch);
       const updated = await tx.importBatch.updateMany({ where: { id, userId: identity.userId, state: 'preview_ready', version,
         expiresAt: { gt: new Date() } },
@@ -399,15 +421,19 @@ export class ImportPreviewService {
           ...summary, review: counts, selected: storeSelection(totals, version + 1),
         } as Prisma.InputJsonValue } });
       if (updated.count !== 1) throw conflict('IMPORT_VERSION_CONFLICT', '批次状态或版本已变更');
-      const skipped = await tx.importRow.updateMany({
-        where: { batchId: id, userId: identity.userId, decision: null,
-          ordinal: { in: rows.map((row) => row.ordinal) } },
-        data: { decision: 'skip', decisionSource: 'user' },
-      });
-      await tx.importOperation.create({ data: { userId: identity.userId, operation: 'bulk_skip', keyHash, fingerprint,
-        batchId: id, resultVersion: version + 1, receipt: { skipped: skipped.count } } });
-      return { id, version: version + 1, skipped: skipped.count };
+      const applied = await tx.importRow.updateMany({ where: { batchId: id, userId: identity.userId,
+        ordinal: { in: allowed.map((row) => row.ordinal) } },
+        data: { decision, decisionSource: 'user' } });
+      await tx.importOperation.create({ data: { userId: identity.userId, operation: 'bulk_decide', keyHash, fingerprint,
+        batchId: id, resultVersion: version + 1, receipt: { applied: applied.count, blocked } } });
+      return { id, version: version + 1, applied: applied.count, blocked };
     });
+  }
+
+  /** Kept for clients shipped before the three-tab review: identical to bulkDecide('skip', 'review'). */
+  async bulkSkip(identity: Identity, id: string, version: number, key: string, ordinals?: number[], except?: number[]) {
+    const result = await this.bulkDecide(identity, id, version, key, 'skip', { ordinals, except });
+    return { id: result.id, version: result.version, skipped: result.applied };
   }
 
   /** Persist one row's corrections, duplicate override and decision. Never writes ledger entries or evidence. */

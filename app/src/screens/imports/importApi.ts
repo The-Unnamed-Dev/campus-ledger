@@ -10,7 +10,7 @@ export type ImportBatch = {
 };
 
 export const PREVIEW_PAGE_SIZE = 20;
-export type PreviewFilter = 'all' | 'review' | 'auto';
+export type PreviewFilter = 'review' | 'auto' | 'confirmed';
 
 export type ImportDecision = 'include' | 'skip';
 export type RowCorrections = {
@@ -175,18 +175,31 @@ export function updateImportRow(
   );
 }
 
-/** #94: ticked rows (`ordinals`), or everything but a few ticks removed while select-all was on (`except`). */
-export type BulkSkipScope = { ordinals?: number[]; except?: number[] };
+/**
+ * #94: one decision for many rows — the ticked ones (`ordinals`), or a whole tab minus the ticks the user
+ * removed (`scope` + `except`). `scope` defaults to the review list on the server.
+ */
+export type BulkDecisionScope = {
+  decision: ImportDecision;
+  scope?: PreviewFilter;
+  ordinals?: number[];
+  except?: number[];
+};
 
-export function bulkSkipRows(
+export function bulkDecideRows(
   client: ApiClient,
   batch: Pick<ImportBatch, 'id' | 'version'>,
-  scope: BulkSkipScope,
+  scope: BulkDecisionScope,
   key: string,
   signal: AbortSignal,
 ) {
-  return client.post<{ id: string; version: number; skipped: number }>(
-    `/imports/${batch.id}/rows/bulk-skip`,
+  return client.post<{
+    id: string;
+    version: number;
+    applied: number;
+    blocked: number;
+  }>(
+    `/imports/${batch.id}/rows/bulk-decide`,
     { version: batch.version, ...scope },
     { signal, headers: { 'Idempotency-Key': key } },
   );
