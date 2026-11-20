@@ -1,0 +1,452 @@
+import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import App from '../App';
+import * as Keychain from 'react-native-keychain';
+import * as phoneAuth from '../src/auth/phoneAuth';
+
+test('SMS retry renews the key after confirmed unavailability and reuses it after a dropped response', async () => {
+  const mode = jest.spyOn(phoneAuth, 'phoneAuthEnabled').mockReturnValue(true);
+  const originalFetch = globalThis.fetch;
+  (globalThis as typeof globalThis & { RN$Bridgeless: boolean }).RN$Bridgeless =
+    true;
+  const now = Date.now();
+  let clock = now;
+  const date = jest.spyOn(Date, 'now').mockImplementation(() => clock);
+  const requestKeys: Array<string | null> = [];
+  globalThis.fetch = jest.fn(async (url: string, init: RequestInit) => {
+    expect(new URL(url).pathname).toBe('/auth/phone/registration/challenges');
+    requestKeys.push((init.headers as Headers).get('Idempotency-Key'));
+    if (requestKeys.length === 1) {
+      return new Response(
+        JSON.stringify({ error: { code: 'SERVICE_UNAVAILABLE', message: 'safe' } }),
+        { status: 503 },
+      );
+    }
+    if (requestKeys.length === 2) {
+      throw new Error('connection closed');
+    }
+    return new Response(
+      JSON.stringify({
+        data: {
+          challengeId: 'retry-challenge',
+          expiresAt: new Date(clock + 300_000).toISOString(),
+          retryAfterSeconds: 60,
+        },
+      }),
+      { status: 202 },
+    );
+  }) as unknown as typeof fetch;
+  try {
+    const view = await render(<App />);
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: '注册新账号' })).toBeTruthy(),
+    );
+    await fireEvent.press(view.getByRole('button', { name: '注册新账号' }));
+    await fireEvent.changeText(view.getByLabelText('账号'), 'new_account');
+    await fireEvent.changeText(view.getByLabelText('手机号'), '13900001234');
+    await fireEvent.changeText(view.getByLabelText('密码'), 'current-password');
+    await fireEvent.changeText(view.getByLabelText('确认密码'), 'current-password');
+    const requestCode = () => view.getByRole('button', { name: '获取验证码' });
+    await fireEvent.press(requestCode());
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: '60 秒后可重发' })).toBeDisabled(),
+    );
+    expect(view.queryByLabelText('验证码')).toBeNull();
+    clock = now + 61_000;
+    await waitFor(() => expect(requestCode()).toBeEnabled(), { timeout: 2500 });
+    await fireEvent.press(requestCode());
+    await waitFor(() => expect(view.getByText(/网络中断/)).toBeTruthy());
+    await fireEvent.press(requestCode());
+    await waitFor(() => expect(view.getByLabelText('验证码')).toBeTruthy());
+    expect(requestKeys).toHaveLength(3);
+    expect(requestKeys.every(Boolean)).toBe(true);
+    expect(requestKeys[1]).not.toBe(requestKeys[0]);
+    expect(requestKeys[2]).toBe(requestKeys[1]);
+  } finally {
+    date.mockRestore();
+    mode.mockRestore();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('production phone recovery resubmits the same complete request after losing its response', async () => {
+  const mode = jest.spyOn(phoneAuth, 'phoneAuthEnabled').mockReturnValue(true);
+  const originalFetch = globalThis.fetch;
+  (globalThis as typeof globalThis & { RN$Bridgeless: boolean }).RN$Bridgeless =
+    true;
+  const writes: Array<{ path: string; body: unknown; key: string | null }> = [];
+  globalThis.fetch = jest.fn(async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    writes.push({
+      path,
+      body: JSON.parse(init.body as string),
+      key: (init.headers as Headers).get('Idempotency-Key'),
+    });
+    if (writes.length === 2) {
+      throw new Error('connection closed');
+    }
+    if (path.endsWith('/challenges')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            challengeId: 'known-challenge',
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            retryAfterSeconds: 60,
+          },
+        }),
+        { status: 202 },
+      );
+    }
+    return new Response(JSON.stringify({ data: { reset: true } }), {
+      status: 200,
+    });
+  }) as unknown as typeof fetch;
+  try {
+    const view = await render(<App />);
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: '忘记密码？' })).toBeTruthy(),
+    );
+    expect(view.getByPlaceholderText('请输入注册时填写的账号')).toBeTruthy();
+    await fireEvent.press(view.getByRole('button', { name: '忘记密码？' }));
+    await fireEvent.changeText(view.getByLabelText('账号'), 'Person');
+    await fireEvent.changeText(
+      view.getByLabelText('已绑定手机号'),
+      '13800000000',
+    );
+    await fireEvent.press(view.getByRole('button', { name: '获取验证码' }));
+    await waitFor(() => expect(view.getByLabelText('验证码')).toBeTruthy());
+    await fireEvent.changeText(view.getByLabelText('验证码'), '001234');
+    await fireEvent.changeText(view.getByLabelText('新密码'), 'new-password');
+    await fireEvent.changeText(
+      view.getByLabelText('确认新密码'),
+      'new-password',
+    );
+    await fireEvent.press(view.getByRole('button', { name: '重置密码' }));
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: '确认原操作结果' })).toBeTruthy(),
+    );
+    await fireEvent.press(view.getByRole('button', { name: '确认原操作结果' }));
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: '登录' })).toBeTruthy(),
+    );
+    expect(writes[0]).toMatchObject({
+      path: '/auth/phone/password-reset/challenges',
+      body: { account: 'person', phone: '+8613800000000' },
+    });
+    expect(writes[1]).toEqual(writes[2]);
+    expect(writes[1]).toMatchObject({
+      path: '/auth/phone/password-reset/confirm',
+      body: {
+        account: 'person',
+        phone: '+8613800000000',
+        challengeId: 'known-challenge',
+        code: '001234',
+        newPassword: 'new-password',
+      },
+    });
+    expect(writes[1].key).not.toBe(writes[0].key);
+  } finally {
+    mode.mockRestore();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('the settings flow verifies the current phone before sending to the new phone', async () => {
+  const mode = jest.spyOn(phoneAuth, 'phoneAuthEnabled').mockReturnValue(true);
+  const originalFetch = globalThis.fetch;
+  const token = 'q'.repeat(43);
+  const userId = 'test-user';
+  (Keychain.getGenericPassword as jest.Mock).mockResolvedValueOnce({
+    password: JSON.stringify({
+      active: {
+        token,
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      },
+      changes: [],
+      revocations: [],
+    }),
+  });
+  (globalThis as typeof globalThis & { RN$Bridgeless: boolean }).RN$Bridgeless =
+    true;
+  const writes: Array<{
+    path: string;
+    body: unknown;
+    key: string | null;
+    auth: string | null;
+  }> = [];
+  globalThis.fetch = jest.fn(async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    if (path.startsWith('/auth/phone/rebind/')) {
+      const headers = init.headers as Headers;
+      writes.push({
+        path,
+        body: JSON.parse(init.body as string),
+        key: headers.get('Idempotency-Key'),
+        auth: headers.get('Authorization'),
+      });
+    }
+    if (path.endsWith('/old-challenges') || path.endsWith('/new-challenges')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            challengeId: path.endsWith('/old-challenges')
+              ? 'old-challenge'
+              : 'new-challenge',
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            retryAfterSeconds: 60,
+          },
+        }),
+        { status: 202 },
+      );
+    }
+    if (path.endsWith('/rebind/confirm')) {
+      return new Response(JSON.stringify({ data: { rebound: true } }));
+    }
+    if (path === '/auth/me') {
+      return new Response(
+        JSON.stringify({
+          data: {
+            userId,
+            phoneBinding: { state: 'bound', maskedPhone: '+86139****1234' },
+          },
+        }),
+      );
+    }
+    if (path === '/users/me') {
+      return new Response(
+        JSON.stringify({
+          data: {
+            userId,
+            account: 'person',
+            nickname: null,
+            school: null,
+            grade: null,
+            avatarUrl: null,
+            version: 1,
+          },
+        }),
+      );
+    }
+    if (path === '/auth/logout') {
+      return new Response(null, { status: 204 });
+    }
+    return new Response(
+      JSON.stringify({
+        error: { code: 'SERVICE_UNAVAILABLE', message: 'safe' },
+      }),
+      { status: 503 },
+    );
+  }) as unknown as typeof fetch;
+
+  try {
+    const view = await render(<App />);
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: '设置' })).toBeTruthy(),
+    );
+    await fireEvent.press(view.getByRole('button', { name: '设置' }));
+    expect(view.getByText('绑定、更换手机号或修改密码')).toBeTruthy();
+    await fireEvent.press(view.getByRole('button', { name: '手机号与安全' }));
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: '更换手机号' })).toBeTruthy(),
+    );
+    expect(view.getByText('已绑定手机号：+86139****1234')).toBeTruthy();
+    await fireEvent.press(view.getByRole('button', { name: '更换手机号' }));
+    await fireEvent.changeText(
+      view.getByLabelText('当前密码'),
+      'current-password',
+    );
+    await fireEvent.changeText(
+      view.getByLabelText('新手机号'),
+      '+8613800000000',
+    );
+    expect(view.queryByLabelText('新号验证码')).toBeNull();
+    await fireEvent.press(view.getByRole('button', { name: '获取旧号验证码' }));
+    await waitFor(() => expect(view.getByLabelText('旧号验证码')).toBeTruthy());
+    expect(view.queryByLabelText('新号验证码')).toBeNull();
+    await fireEvent.changeText(view.getByLabelText('旧号验证码'), '002345');
+    await fireEvent.press(
+      view.getByRole('button', { name: '验证旧号并向新号发码' }),
+    );
+    await waitFor(() => expect(view.getByLabelText('新号验证码')).toBeTruthy());
+    await fireEvent.changeText(view.getByLabelText('新号验证码'), '003456');
+    await fireEvent.press(view.getByRole('button', { name: '确认换绑' }));
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: '登录' })).toBeTruthy(),
+    );
+    expect(writes.map(({ path, body }) => ({ path, body }))).toEqual([
+      {
+        path: '/auth/phone/rebind/old-challenges',
+        body: { oldPassword: 'current-password', newPhone: '+8613800000000' },
+      },
+      {
+        path: '/auth/phone/rebind/new-challenges',
+        body: {
+          oldPassword: 'current-password',
+          newPhone: '+8613800000000',
+          oldChallengeId: 'old-challenge',
+          oldCode: '002345',
+        },
+      },
+      {
+        path: '/auth/phone/rebind/confirm',
+        body: {
+          oldPassword: 'current-password',
+          newPhone: '+8613800000000',
+          oldChallengeId: 'old-challenge',
+          newChallengeId: 'new-challenge',
+          newCode: '003456',
+        },
+      },
+    ]);
+    expect(new Set(writes.map(write => write.key)).size).toBe(3);
+    expect(writes.map(write => write.auth)).toEqual(
+      Array(3).fill('Bearer ' + token),
+    );
+  } finally {
+    mode.mockRestore();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test.each([
+  {
+    state: 'unbound',
+    actionLabel: '绑定手机号',
+    maskedPhone: null,
+    operation: 'binding',
+    passwordLabel: '当前密码',
+    submitLabel: '确认绑定',
+    issued: { oldPassword: 'current-password', phone: '+8613900001234' },
+    confirmation: {},
+    result: { bound: true },
+  },
+  {
+    state: 'bound',
+    actionLabel: '修改密码',
+    maskedPhone: '+86139****1234',
+    operation: 'password-change',
+    passwordLabel: '旧密码',
+    submitLabel: '确认修改密码',
+    issued: { oldPassword: 'current-password' },
+    confirmation: { newPassword: 'next-password' },
+    result: { changed: true },
+  },
+])('the profile page reaches the protected $operation flow', async scenario => {
+  const mode = jest.spyOn(phoneAuth, 'phoneAuthEnabled').mockReturnValue(true);
+  const originalFetch = globalThis.fetch;
+  const token = (scenario.state === 'unbound' ? 'b' : 'p').repeat(43);
+  const userId = 'test-user';
+  let maskedPhone = scenario.maskedPhone;
+  const writes: Array<{ path: string; body: unknown; auth: string | null }> = [];
+  (Keychain.getGenericPassword as jest.Mock).mockResolvedValueOnce({
+    password: JSON.stringify({
+      active: { token, expiresAt: new Date(Date.now() + 600_000).toISOString() },
+      changes: [],
+      revocations: [],
+    }),
+  });
+  (globalThis as typeof globalThis & { RN$Bridgeless: boolean }).RN$Bridgeless =
+    true;
+  globalThis.fetch = jest.fn(async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    if (path === '/auth/me') {
+      return new Response(JSON.stringify({
+        data: {
+          userId,
+          phoneBinding: { state: maskedPhone ? 'bound' : 'unbound', maskedPhone },
+        },
+      }));
+    }
+    if (path === '/users/me') {
+      return new Response(JSON.stringify({
+        data: {
+          userId,
+          account: 'person',
+          nickname: null,
+          school: null,
+          grade: null,
+          avatarUrl: null,
+          version: 1,
+        },
+      }));
+    }
+    if (path.startsWith('/auth/phone/')) {
+      writes.push({
+        path,
+        body: JSON.parse(init.body as string),
+        auth: (init.headers as Headers).get('Authorization'),
+      });
+      if (path.endsWith('/challenges')) {
+        return new Response(JSON.stringify({
+          data: {
+            challengeId: 'protected-challenge',
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            retryAfterSeconds: 60,
+          },
+        }), { status: 202 });
+      }
+      maskedPhone = '+86139****1234';
+      return new Response(JSON.stringify({ data: scenario.result }));
+    }
+    if (path === '/auth/logout') {
+      return new Response(null, { status: 204 });
+    }
+    return new Response(null, { status: 503 });
+  }) as unknown as typeof fetch;
+
+  try {
+    const view = await render(<App />);
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: '编辑个人资料' })).toBeTruthy(),
+    );
+    await waitFor(() => expect(view.getByText('person')).toBeTruthy());
+    await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+    expect(view.queryByRole('button', { name: '获取验证码' })).toBeNull();
+    await fireEvent.press(view.getByRole('button', { name: '手机号与安全' }));
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: scenario.actionLabel })).toBeTruthy(),
+    );
+    if (scenario.state === 'bound') {
+      expect(view.queryByRole('button', { name: '绑定手机号' })).toBeNull();
+    }
+    await fireEvent.press(view.getByRole('button', { name: scenario.actionLabel }));
+    await fireEvent.changeText(view.getByLabelText(scenario.passwordLabel), 'current-password');
+    if (scenario.state === 'unbound') {
+      await fireEvent.changeText(view.getByLabelText('手机号'), '13900001234');
+    }
+    await fireEvent.press(view.getByRole('button', { name: '获取验证码' }));
+    await waitFor(() => expect(view.getByLabelText('验证码')).toBeTruthy());
+    await fireEvent.changeText(view.getByLabelText('验证码'), '002345');
+    if (scenario.state === 'bound') {
+      await fireEvent.changeText(view.getByLabelText('新密码'), 'next-password');
+      await fireEvent.changeText(view.getByLabelText('确认新密码'), 'next-password');
+    }
+    await fireEvent.press(view.getByRole('button', { name: scenario.submitLabel }));
+    if (scenario.state === 'bound') {
+      await waitFor(() => expect(view.getByRole('button', { name: '登录' })).toBeTruthy());
+    } else {
+      await waitFor(() => expect(view.getByText('手机号已绑定')).toBeTruthy());
+      await fireEvent.press(view.getByRole('button', { name: '返回' }));
+      await waitFor(() => expect(view.getByRole('button', { name: '更换手机号' })).toBeTruthy());
+    }
+    expect(writes).toEqual([
+      {
+        path: '/auth/phone/' + scenario.operation + '/challenges',
+        body: scenario.issued,
+        auth: 'Bearer ' + token,
+      },
+      {
+        path: '/auth/phone/' + scenario.operation + '/confirm',
+        body: {
+          ...scenario.issued,
+          ...scenario.confirmation,
+          challengeId: 'protected-challenge',
+          code: '002345',
+        },
+        auth: 'Bearer ' + token,
+      },
+    ]);
+  } finally {
+    mode.mockRestore();
+    globalThis.fetch = originalFetch;
+  }
+});

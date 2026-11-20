@@ -143,6 +143,9 @@ async function setup(guest = false) {
       }),
     ).toBeTruthy(),
   );
+  if (!guest) {
+    await waitFor(() => expect(view.getByText('student')).toBeTruthy());
+  }
   return { view, http, manager, profile: () => current };
 }
 
@@ -182,7 +185,6 @@ test('点头像打开个人信息弹层，取消丢弃未提交草稿', async ()
   await waitFor(() => expect(view.getByText('个人信息')).toBeTruthy());
   expect(view.getByText('账号：student')).toBeTruthy();
   expect(view.getByLabelText('昵称').props.value).toBe('');
-  expect(view.getByRole('button', { name: '验证并绑定' })).toBeTruthy();
   await fireEvent.changeText(view.getByLabelText('昵称'), '草稿');
   await fireEvent.press(view.getByRole('button', { name: '取消' }));
   await waitFor(() => expect(view.queryByText('账号：student')).toBeNull());
@@ -220,15 +222,12 @@ test('空昵称提示填写且不发请求', async () => {
   expect(patchCalls(http)).toHaveLength(0);
 });
 
-test('手机绑定占位不发请求，也不阻塞资料保存', async () => {
+test('短信功能关闭时个人信息不提供绑号入口，仍可保存资料', async () => {
   const { view, http } = await setup();
   await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
-  await waitFor(() => expect(view.getByRole('button', { name: '获取验证码' })).toBeTruthy());
-  const before = http.mock.calls.length;
-  await fireEvent.press(view.getByRole('button', { name: '获取验证码' }));
-  await fireEvent.press(view.getByRole('button', { name: '验证并绑定' }));
-  expect(view.getByText('手机号绑定暂未接入')).toBeTruthy();
-  expect(http.mock.calls).toHaveLength(before);
+  await waitFor(() => expect(view.getByRole('button', { name: '保存资料' })).toBeTruthy());
+  expect(view.queryByRole('button', { name: '获取验证码' })).toBeNull();
+  expect(view.queryByRole('button', { name: '手机号与安全' })).toBeNull();
   await fireEvent.changeText(view.getByLabelText('昵称'), '小林');
   await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
   await waitFor(() => expect(patchCalls(http)).toHaveLength(1));

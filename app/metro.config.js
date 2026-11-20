@@ -29,6 +29,7 @@ module.exports = mergeConfig(getDefaultConfig(__dirname), {
     apiBaseUrl: process.env.API_BASE_URL ?? null,
     resetLinkUrl: process.env.AUTH_RESET_LINK_URL ?? null,
     directRegistration: process.env.AUTH_DIRECT_REGISTRATION ?? null,
+    phoneSms: process.env.AUTH_PHONE_SMS ?? null,
     nodeEnv: process.env.NODE_ENV ?? null,
   }),
 });

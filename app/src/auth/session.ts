@@ -1,5 +1,5 @@
 import { ApiClient, ApiError } from '../api/client';
-import { Credential, emptyVault, SecureStore, Vault } from './vault';
+import { Credential, emptyVault, PhoneOperationReceipt, SecureStore, Vault } from './vault';
 
 function uniqueCredentials(values: Credential[]) {
   return Array.from(
@@ -237,7 +237,7 @@ export class SessionManager {
         ? this.credentialClient(credential, epoch)
         : this.publicClient(),
       cancel: () => this.requireConfirmation(ownsCredential),
-      finish: async (outcome: 'success' | 'rejected' | 'unknown') => {
+      finish: async (outcome: 'success' | 'rejected' | 'unknown', notice = '密码已更新，请重新登录') => {
         if (finished) {
           return;
         }
@@ -247,7 +247,7 @@ export class SessionManager {
           this.invalidPasswordTokens.add(credential.token);
           // 凭据身份决定失效范围；epoch 变过但仍持有原令牌时也必须停用。
           if (ownsCredential()) {
-            await this.logout('密码已更新，请重新登录');
+            await this.logout(notice);
           }
         } else if (outcome === 'unknown') {
           this.requireConfirmation(ownsCredential);
@@ -530,6 +530,26 @@ export class SessionManager {
         notice: pending.length ? undefined : this.state.notice,
       });
     }
+  }
+  phoneReceipt(userId: string) {
+    return this.vault.phoneReceipts?.find(item => item.userId === userId);
+  }
+  async rememberPhoneReceipt(receipt: PhoneOperationReceipt, current: () => boolean) {
+    await this.save(vault => {
+      if (!current()) {
+        throw new Error('会话已改变，请重新登录后操作');
+      }
+      if (vault.phoneReceipts?.some(item => item.userId === receipt.userId)) {
+        throw new Error('上次账号安全操作结果尚未确认，请先查询原操作结果');
+      }
+      return { ...vault, phoneReceipts: [...(vault.phoneReceipts ?? []), receipt] };
+    });
+  }
+  async clearPhoneReceipt(userId: string, key: string) {
+    await this.save(vault => ({
+      ...vault,
+      phoneReceipts: vault.phoneReceipts?.filter(item => item.userId !== userId || item.key !== key),
+    }));
   }
   async rememberChange(account: string, key: string) {
     await this.save(vault => ({

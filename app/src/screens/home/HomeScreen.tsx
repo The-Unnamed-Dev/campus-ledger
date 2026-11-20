@@ -5,6 +5,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSession } from '../../auth/context';
+import { phoneAuthEnabled } from '../../auth/phoneAuth';
 import { Button, Feedback } from '../../components/AccountUI';
 import {
   AskBar,
@@ -127,6 +128,10 @@ export function HomeScreen({ navigation }: Props) {
     close();
     manager.logout();
   };
+  const openPhoneSecurity = phoneAuthEnabled() ? () => {
+    close();
+    navigation.navigate('PhoneSecurity');
+  } : undefined;
 
   return (
     <LinearGradient
@@ -199,6 +204,7 @@ export function HomeScreen({ navigation }: Props) {
             showToast(message);
           }}
           onLogout={onLogout}
+          onPhoneSecurity={openPhoneSecurity}
           profile={profile}
           revision={revision}
           load={load}
@@ -210,6 +216,7 @@ export function HomeScreen({ navigation }: Props) {
           visible
           onClose={close}
           account={account}
+          onPhoneSecurity={openPhoneSecurity}
           onChangePassword={() => {
             if (!account) {
               showToast('账号尚未读取，请稍后重试');

@@ -44,6 +44,8 @@ model User {
   securityVersion Int             @default(0) @map("security_version")
   createdAt       DateTime        @default(now()) @map("created_at") @db.DateTime(3)
   contacts        UserContact[]
+  phoneBinding    PhoneAuthBinding?
+  phoneChallenges PhoneAuthChallenge[]
   sessions        AuthSession[]
   challenges      AuthChallenge[]
   requests        AuthRequest[]
@@ -76,6 +78,40 @@ model UserContact {
   @@unique([type, contact])
   @@unique([userId, type])
   @@map("user_contacts")
+}
+
+model PhoneAuthBinding {
+  userId     String   @id @map("user_id") @db.Char(32)
+  phone      String   @unique @db.VarChar(15)
+  verifiedAt DateTime @map("verified_at") @db.DateTime(3)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("phone_auth_bindings")
+}
+
+model PhoneAuthChallenge {
+  id                 String         @id @db.Char(32)
+  purpose            String         @db.VarChar(24)
+  account            String         @db.VarChar(32)
+  phone              String         @db.VarChar(15)
+  userId             String?        @map("user_id") @db.Char(32)
+  sessionId          String?        @map("session_id") @db.Char(32)
+  securityVersion    Int?           @map("security_version")
+  newPhone           String?        @map("new_phone") @db.VarChar(15)
+  parentId           String?        @map("parent_id") @db.Char(32)
+  keyId              String         @map("key_id") @db.VarChar(32)
+  secretDigest       String         @map("secret_digest") @db.Char(64)
+  state              ChallengeState @default(pending)
+  failedAttempts     Int            @default(0) @map("failed_attempts")
+  expiresAt          DateTime       @map("expires_at") @db.DateTime(3)
+  activationDeadline DateTime       @map("activation_deadline") @db.DateTime(3)
+  consumedAt         DateTime?      @map("consumed_at") @db.DateTime(3)
+  user               User?          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([phone, purpose, state])
+  @@index([userId, state])
+  @@index([expiresAt])
+  @@map("phone_auth_challenges")
 }
 
 model AuthSession {

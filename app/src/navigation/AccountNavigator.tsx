@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Linking } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useSession } from '../auth/context';
+import { phoneAuthEnabled } from '../auth/phoneAuth';
+import type { PhoneReceiptPurpose } from '../auth/vault';
 import { parseResetLink, ResetSecret } from '../auth/resetLink';
 import { Button, Feedback, Page, Panel } from '../components/AccountUI';
 import {
@@ -15,6 +17,7 @@ import {
   ChangePasswordScreen,
   ProfileScreen,
 } from '../screens/account/AccountScreens';
+import { PhoneSecurityScreen, ProtectedPhoneOperationScreen } from '../screens/account/PhoneSecurityScreen';
 import { HomeScreen } from '../screens/home/HomeScreen';
 import { ImportScreen } from '../screens/imports/ImportScreen';
 import { LedgerScreen } from '../screens/ledger/LedgerScreen';
@@ -34,13 +37,19 @@ export type RootStackParamList = {
   Account: undefined;
   Profile: undefined;
   ChangePassword: { account: string };
+  PhoneSecurity: undefined;
+  PhoneOperation: { purpose: PhoneReceiptPurpose; maskedPhone?: string };
 };
 const Stack = createNativeStackNavigator<RootStackParamList>();
 export function RootNavigator() {
   const { manager, state } = useSession();
+  const phoneMode = phoneAuthEnabled();
   const [reset, setReset] = useState<ResetSecret>();
   const [linkError, setLinkError] = useState(false);
   useEffect(() => {
+    if (phoneMode) {
+      return;
+    }
     let live = true;
     const receive = (url: string) => {
       if (!live) {
@@ -68,7 +77,7 @@ export function RootNavigator() {
       live = false;
       subscription.remove();
     };
-  }, []);
+  }, [phoneMode]);
   if (state.status === 'restoring') {
     return (
       <Page title="正在恢复账户">
@@ -154,16 +163,27 @@ export function RootNavigator() {
             component={ProfileScreen}
             options={{ title: '个人资料' }}
           />
-          <Stack.Screen
-            name="ChangePassword"
-            component={ChangePasswordScreen}
-            options={{
-              title: '修改密码',
-              headerShown: true,
-              headerStyle: { backgroundColor: colors.backgroundDeep },
-              headerTintColor: colors.text,
-            }}
-          />
+          {phoneMode ? (
+            <>
+              <Stack.Screen
+                name="PhoneSecurity"
+                component={PhoneSecurityScreen}
+                options={{ title: '手机号与安全' }}
+              />
+              <Stack.Screen name="PhoneOperation" component={ProtectedPhoneOperationScreen} />
+            </>
+          ) : (
+            <Stack.Screen
+              name="ChangePassword"
+              component={ChangePasswordScreen}
+              options={{
+                title: '修改密码',
+                headerShown: true,
+                headerStyle: { backgroundColor: colors.backgroundDeep },
+                headerTintColor: colors.text,
+              }}
+            />
+          )}
         </>
       ) : (
         <>

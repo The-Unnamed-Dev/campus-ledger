@@ -50,6 +50,7 @@ export function ProfileSheet({
   onClose,
   onSaved,
   onLogout,
+  onPhoneSecurity,
   profile,
   revision,
   load,
@@ -59,6 +60,7 @@ export function ProfileSheet({
   onClose: () => void;
   onSaved: (message: string) => void;
   onLogout: () => void;
+  onPhoneSecurity?: () => void;
   profile: HomeProfile;
   revision: number;
   load: () => Promise<HomeProfile | undefined>;
@@ -68,12 +70,9 @@ export function ProfileSheet({
   const [nickname, setNickname] = useState(profile.nickname ?? '');
   const [school, setSchool] = useState(profile.school ?? '');
   const [grade, setGrade] = useState(profile.grade ?? '');
-  const [phone, setPhone] = useState('');
-  const [code, setCode] = useState('');
   const [selected, setSelected] = useState<Selected>();
   const [preview, setPreview] = useState<string>();
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
@@ -224,7 +223,6 @@ export function ProfileSheet({
       return;
     }
     setError('');
-    setNotice('');
     setConflict(null);
     setBusy(true);
     let scope: ReturnType<typeof manager.scope> | undefined;
@@ -387,6 +385,14 @@ export function ProfileSheet({
         />
         <Button title="上传头像" secondary onPress={chooseAvatar} busy={choosing} />
       </View>
+      {onPhoneSecurity ? (
+        <Button
+          title="手机号与安全"
+          secondary
+          onPress={onPhoneSecurity}
+          disabled={busy || choosing}
+        />
+      ) : null}
       <Field
         label="昵称"
         value={nickname}
@@ -412,44 +418,7 @@ export function ProfileSheet({
         editable={!busy}
         placeholder="填写年级"
       />
-      <View style={styles.section}>
-        <Text accessibilityRole="header" style={styles.sectionTitle}>
-          绑定手机
-        </Text>
-        <Text style={styles.muted}>尚未绑定手机号</Text>
-        <Field
-          label="手机号"
-          value={phone}
-          onChangeText={setPhone}
-          keyboardType="phone-pad"
-          maxLength={11}
-          placeholder="请输入手机号"
-        />
-        <View style={styles.codeRow}>
-          <View style={styles.codeField}>
-            <Field
-              label="验证码"
-              value={code}
-              onChangeText={setCode}
-              keyboardType="number-pad"
-              maxLength={6}
-              placeholder="6 位验证码"
-            />
-          </View>
-          <Button
-            title="获取验证码"
-            secondary
-            onPress={() => setNotice('手机号绑定暂未接入')}
-          />
-        </View>
-        <Button
-          title="验证并绑定"
-          secondary
-          onPress={() => setNotice('手机号绑定暂未接入')}
-        />
-      </View>
       <Feedback text={error} error />
-      <Feedback text={notice} />
       {conflict ? (
         <View style={styles.conflict}>
           <Text style={styles.muted}>
@@ -511,11 +480,7 @@ export function ProfileSheet({
 const styles = StyleSheet.create({
   account: { color: colors.muted, fontSize: typography.small + 1 },
   avatarRow: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-  section: { gap: 8, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 8 },
-  sectionTitle: { color: colors.text, fontSize: typography.body, fontWeight: '700' },
   muted: { color: colors.muted, fontSize: typography.small + 1 },
-  codeRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
-  codeField: { flex: 1 },
   conflict: { gap: 8, padding: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.borderHigh },
   rowButtons: { flexDirection: 'row', gap: 10 },
 });

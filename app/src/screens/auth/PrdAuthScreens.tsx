@@ -24,6 +24,8 @@ import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { colors, typography } from '../../theme/tokens';
 import { useAction } from './useAction';
 import { ChallengeRegisterScreen } from './AuthScreens';
+import { phoneAuthEnabled } from '../../auth/phoneAuth';
+import { PhoneOperationScreen } from './PhoneOperationScreen';
 
 type Props<T extends keyof RootStackParamList> = NativeStackScreenProps<
   RootStackParamList,
@@ -60,6 +62,7 @@ export function LoginScreen({ navigation, route }: Props<'Login'>) {
           onChangeText={setAccount}
           error={errors.account}
           autoComplete="username"
+          placeholder={phoneAuthEnabled() ? '请输入注册时填写的账号' : undefined}
           editable={!action.busy}
         />
         <Field
@@ -115,6 +118,15 @@ export function LoginScreen({ navigation, route }: Props<'Login'>) {
 }
 
 export function RegisterScreen(props: Props<'Register'>) {
+  if (phoneAuthEnabled()) {
+    return (
+      <PhoneOperationScreen
+        purpose="registration"
+        onBack={() => props.navigation.goBack()}
+        onComplete={(account, notice) => props.navigation.popTo('Login', { account, notice })}
+      />
+    );
+  }
   return directRegistrationEnabled() ? (
     <PrdRegisterScreen navigation={props.navigation} />
   ) : (
@@ -268,7 +280,20 @@ export function PrdRegisterScreen({
 }
 
 // 新版 PRD §7 找回界面：验证码找回的后端能力尚未交付，本页不发请求、不模拟结果。
-export function ForgotScreen({ navigation }: Props<'Forgot'>) {
+export function ForgotScreen(props: Props<'Forgot'>) {
+  if (phoneAuthEnabled()) {
+    return (
+      <PhoneOperationScreen
+        purpose="password-reset"
+        onBack={() => props.navigation.goBack()}
+        onComplete={(account, notice) => props.navigation.popTo('Login', { account, notice })}
+      />
+    );
+  }
+  return <LegacyForgotScreen {...props} />;
+}
+
+function LegacyForgotScreen({ navigation }: Props<'Forgot'>) {
   const [account, setAccount] = useState('');
   const [kind, setKind] = useState<'phone' | 'email'>('phone');
   const [contact, setContact] = useState('');

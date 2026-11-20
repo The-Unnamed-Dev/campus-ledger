@@ -10,6 +10,7 @@ export class ApiError extends Error {
   readonly status?: number;
   readonly details?: unknown;
   readonly unauthorizedCallbackError?: ApiError;
+  readonly retryAfterSeconds?: number;
 
   constructor(
     code: string,
@@ -17,6 +18,7 @@ export class ApiError extends Error {
     status?: number,
     details?: unknown,
     unauthorizedCallbackError?: ApiError,
+    retryAfterSeconds?: number,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -24,6 +26,7 @@ export class ApiError extends Error {
     this.status = status;
     this.details = details;
     this.unauthorizedCallbackError = unauthorizedCallbackError;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -346,6 +349,8 @@ export class ApiClient {
       );
     }
 
+    const retryAfter = response.status === 429 ? response.headers?.get('Retry-After') : null;
+    const seconds = retryAfter && /^[0-9]+$/.test(retryAfter) ? Number(retryAfter) : undefined;
     const errorBody = isRecord(parsed) ? parsed.error : undefined;
     if (
       isRecord(errorBody) &&
@@ -360,6 +365,7 @@ export class ApiClient {
         response.status,
         errorBody.details,
         unauthorizedCallbackError,
+        seconds !== undefined && Number.isSafeInteger(seconds) ? seconds : undefined,
       );
     }
     throw new ApiError(

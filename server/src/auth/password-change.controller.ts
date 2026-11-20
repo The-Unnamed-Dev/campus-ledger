@@ -4,6 +4,8 @@ import { LoginIngressGuard } from './session.controller.js';
 import { requestKey } from './registration.dto.js';
 import type { AuthenticatedRequest } from './session.guard.js';
 import { unavailable } from './auth-error.js';
+import { AUTH_CONFIG, type AuthConfig } from './auth-config.js';
+import { Inject } from '@nestjs/common';
 import { PasswordChangeService } from './password-change.service.js';
 
 const validFormat = (value: unknown) => typeof value === 'string' &&
@@ -22,13 +24,15 @@ export class PasswordChangeDto {
 @Controller('auth/password')
 @UseGuards(LoginIngressGuard)
 export class PasswordChangeController {
-  constructor(private readonly changes: PasswordChangeService) {}
+  constructor(private readonly changes: PasswordChangeService,
+    @Inject(AUTH_CONFIG) private readonly config: AuthConfig) {}
 
   @Post('change')
   @HttpCode(200)
   change(@Req() request: AuthenticatedRequest, @Body() body: PasswordChangeDto,
     @Headers('idempotency-key') key: unknown) {
     if (!request.identity) throw unavailable();
+    if (this.config.legacyPhoneWritesDisabled) throw unavailable();
     return this.changes.change(request.identity, body.oldPassword, body.newPassword, requestKey(key));
   }
 

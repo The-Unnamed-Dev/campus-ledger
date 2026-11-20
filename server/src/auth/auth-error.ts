@@ -8,6 +8,9 @@ export const AUTH_PROBLEMS = {
   IDEMPOTENCY_CONFLICT: [409, '请求标识与原操作不一致'],
   REQUEST_IN_PROGRESS: [409, '原请求尚未确认，请使用原请求重试'],
   REGISTRATION_UNAVAILABLE: [409, '无法完成注册，请检查信息或尝试登录'],
+  CURRENT_PASSWORD_INVALID: [409, '当前密码不正确'],
+  PHONE_BINDING_REQUIRED: [409, '请先验证并绑定手机号'],
+  PHONE_BINDING_UNAVAILABLE: [409, '无法绑定此手机号，请检查后重试'],
   RATE_LIMITED: [429, '请求过于频繁，请稍后重试'],
   SERVICE_UNAVAILABLE: [503, '服务暂时不可用'],
 } as const;

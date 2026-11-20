@@ -6,6 +6,9 @@ import { Inject, Injectable } from '@nestjs/common';
 export const AUTH_CONFIG = Symbol('AUTH_CONFIG');
 export interface AuthConfig {
   readonly mode: 'disabled' | 'test';
+  readonly phoneMode?: 'disabled' | 'test' | 'aliyun';
+  readonly legacyPhoneWritesDisabled?: boolean;
+  readonly phoneTestRecipient?: string;
   // 缺省即关闭；可选字段使既有注入夹具不受本次环境例外影响。
   readonly directRegistration?: boolean;
   readonly activeKeyId: string;
@@ -14,19 +17,32 @@ export interface AuthConfig {
 
 export function loadAuthConfig(source: NodeJS.ProcessEnv = process.env): AuthConfig {
   const mode = source['AUTH_DELIVERY_MODE'] ?? 'disabled';
+  const phoneMode = source['AUTH_PHONE_MODE'] ?? 'disabled';
+  const legacy = source['AUTH_PHONE_LEGACY_WRITES'] ?? 'enabled';
   const direct = source['AUTH_DIRECT_REGISTRATION'] ?? 'disabled';
   const invalid = (): never => { throw new ConfigValidationError(['认证配置无效：检查投递模式、环境例外及 HMAC 密钥环']); };
   if ((mode !== 'disabled' && mode !== 'test') || (direct !== 'disabled' && direct !== 'enabled')) return invalid();
   const environment = source['NODE_ENV'] ?? '';
+  const phoneTestRecipient = source['AUTH_PHONE_TEST_RECIPIENT'];
+  if (phoneTestRecipient !== undefined && (environment !== 'test' || phoneMode !== 'aliyun' ||
+    !/^\+861[3-9][0-9]{9}$/.test(phoneTestRecipient))) return invalid();
+  if (environment === 'test' && phoneMode === 'aliyun' && phoneTestRecipient === undefined) return invalid();
   const development = ['development', 'test'].includes(environment);
   if (mode === 'test' && !development) return invalid();
   if (direct === 'enabled' && !development) return invalid();
+  if (phoneMode !== 'disabled' && phoneMode !== 'test' && phoneMode !== 'aliyun') return invalid();
+  if (legacy !== 'enabled' && legacy !== 'disabled') return invalid();
+  if (phoneMode === 'test' && !development) return invalid();
+  const legacyPhoneWritesDisabled = phoneMode !== 'disabled' || legacy === 'disabled';
+  if (legacyPhoneWritesDisabled && direct === 'enabled') return invalid();
+  if (phoneMode === 'aliyun' && (!/^[A-Za-z0-9]{8,128}$/.test(source['ALIBABA_CLOUD_ACCESS_KEY_ID'] ?? '') ||
+    !/^[A-Za-z0-9_./+=-]{8,128}$/.test(source['ALIBABA_CLOUD_ACCESS_KEY_SECRET'] ?? ''))) return invalid();
   const directRegistration = direct === 'enabled';
   const activeKeyId = source['AUTH_HMAC_ACTIVE_KEY_ID'] ?? '';
   const raw = source['AUTH_HMAC_KEYS'];
   // 开启环境例外时必须有密钥环：限流桶和幂等指纹不能退化为无保护。
-  if (!directRegistration && mode === 'disabled' && raw === undefined && activeKeyId === '') {
-    return { mode, directRegistration, activeKeyId, keys: new Map() };
+  if (!directRegistration && mode === 'disabled' && phoneMode === 'disabled' && raw === undefined && activeKeyId === '') {
+    return { mode, phoneMode, legacyPhoneWritesDisabled, directRegistration, activeKeyId, keys: new Map() };
   }
   try {
     const entries: unknown = JSON.parse(raw ?? '');
@@ -40,7 +56,8 @@ export function loadAuthConfig(source: NodeJS.ProcessEnv = process.env): AuthCon
     }
     if (!keys.has(activeKeyId) || keys.size > 8 ||
       new Set([...keys.values()].map((key) => key.toString('hex'))).size !== keys.size) return invalid();
-    return { mode, directRegistration, activeKeyId, keys };
+    return { mode, phoneMode, legacyPhoneWritesDisabled, directRegistration, activeKeyId, keys,
+      ...(phoneTestRecipient === undefined ? {} : { phoneTestRecipient }) };
   } catch { return invalid(); }
 }
 

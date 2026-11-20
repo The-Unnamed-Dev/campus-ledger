@@ -11,6 +11,11 @@ export interface AuthOutcome {
   problem?: AuthProblemCode;
   retryAfterSeconds?: number;
 }
+type PhoneWrite = 'register' | 'reset' | 'change' | 'bind' | 'rebind';
+export type AuthOperation = 'issue_registration' | 'register' | 'register_direct' | 'change_password' | 'issue_reset' | 'reset_password'
+  | `issue_phone_${'register' | 'reset' | 'change' | 'bind' | 'rebind_old' | 'rebind_new'}`
+  | `phone_${PhoneWrite}`;
+
 export interface OwnedRequest { row: AuthRequest; owner: string; fresh: boolean }
 export type RequestClaim = { owned: OwnedRequest } | { replay: AuthOutcome };
 
@@ -18,12 +23,13 @@ export type RequestClaim = { owned: OwnedRequest } | { replay: AuthOutcome };
 export class AuthRequests {
   constructor(private readonly keys: AuthKeys) {}
 
-  async claim(tx: AuthTransaction, key: string, operation: 'issue_registration' | 'register' | 'register_direct' | 'change_password' | 'issue_reset' | 'reset_password',
+  async claim(tx: AuthTransaction, key: string, operation: AuthOperation,
     semantic: readonly unknown[], now: Date): Promise<RequestClaim> {
     const id = authId(), owner = authId(), keyHash = sha256(key);
     const keyId = this.keys.config.activeKeyId;
     const fingerprint = this.keys.digest(keyId, 'request', [operation, ...semantic]);
-    const leaseUntil = new Date(now.getTime() + ((operation === 'issue_registration' || operation === 'issue_reset') ? 10000 : 30000));
+    const phoneIssue = operation.startsWith('issue_phone_');
+    const leaseUntil = new Date(now.getTime() + (operation.startsWith('issue_') ? 10000 : 30000));
     await tx.$executeRaw`INSERT INTO auth_requests
       (id, key_hash, operation, key_id, fingerprint, owner_token, lease_until, created_at, expires_at)
       VALUES (${id}, ${keyHash}, ${operation}, ${keyId}, ${fingerprint}, ${owner}, ${leaseUntil}, ${now}, ${new Date(now.getTime() + RECEIPT_MS)})
@@ -41,9 +47,23 @@ export class AuthRequests {
       if (version.fingerprint !== this.keys.keyFingerprint(row.keyId) || version.retainUntil.getTime() < row.expiresAt.getTime()) throw unavailable();
       return { owned: { row, owner, fresh: true } };
     }
+    if (operation === 'issue_phone_reset') {
+      const replay = this.challengeOutcome(row);
+      if (row.leaseUntil <= now) {
+        if (row.challengeId) await tx.phoneAuthChallenge.updateMany({ where: { id: row.challengeId, state: 'pending' }, data: { state: 'failed' } });
+        await this.finish(tx, { row, owner: row.ownerToken, fresh: false }, replay);
+      }
+      return { replay };
+    }
     if (row.leaseUntil.getTime() > now.getTime()) {
       if (operation === 'issue_reset') return { replay: { status: 202, data: { accepted: true } } };
       throw new AuthProblem('REQUEST_IN_PROGRESS', 1);
+    }
+    if (phoneIssue) {
+      if (row.challengeId) await tx.phoneAuthChallenge.updateMany({ where: { id: row.challengeId, state: 'pending' }, data: { state: 'failed' } });
+      const replay: AuthOutcome = { status: 503, problem: 'SERVICE_UNAVAILABLE' };
+      await this.finish(tx, { row, owner: row.ownerToken, fresh: false }, replay);
+      return { replay };
     }
     if (operation === 'issue_registration' || operation === 'issue_reset') {
       if (operation === 'issue_registration' && row.challengeId) await tx.authChallenge.updateMany({ where: { id: row.challengeId, state: 'pending' }, data: { state: 'failed' } });
@@ -79,10 +99,16 @@ export class AuthRequests {
       return { status: AUTH_PROBLEMS[row.resultCode as AuthProblemCode][0], problem: row.resultCode as AuthProblemCode,
         ...(typeof seconds === 'number' && Number.isInteger(seconds) && seconds > 0 && seconds <= 86400 ? { retryAfterSeconds: seconds } : {}) };
     }
-    if (row.operation === 'register' || row.operation === 'register_direct') return { status: 201, data: { registered: true } };
-    if (row.operation === 'change_password') return { status: 200, data: { changed: true } };
+    if (row.operation === 'register' || row.operation === 'register_direct' || row.operation === 'phone_register') return { status: 201, data: { registered: true } };
+    if (row.operation === 'change_password' || row.operation === 'phone_change') return { status: 200, data: { changed: true } };
     if (row.operation === 'issue_reset') return { status: 202, data: { accepted: true } };
-    if (row.operation === 'reset_password') return { status: 200, data: { reset: true } };
+    if (row.operation === 'reset_password' || row.operation === 'phone_reset') return { status: 200, data: { reset: true } };
+    if (row.operation === 'phone_bind') return { status: 200, data: { bound: true } };
+    if (row.operation === 'phone_rebind') return { status: 200, data: { rebound: true } };
+    return this.challengeOutcome(row);
+  }
+
+  private challengeOutcome(row: AuthRequest): AuthOutcome {
     const result = row.result as { challengeId?: unknown; expiresAt?: unknown } | null;
     if (!result || typeof result.challengeId !== 'string' || !/^[a-f0-9]{32}$/.test(result.challengeId) ||
       typeof result.expiresAt !== 'string' || !Number.isFinite(Date.parse(result.expiresAt))) throw unavailable();
