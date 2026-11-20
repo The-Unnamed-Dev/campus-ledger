@@ -157,7 +157,10 @@ export async function importReviewChecks({ root, instance, check }) {
       const data = await read(batch);
       assert.equal(data.summary.stagingVersion, 3);
       assert.deepEqual(data.summary.duplicates, { inFile: 1, history: 0 });
-      assert.deepEqual(data.summary.review, { include: 2, skip: 0, pendingInvalid: 2, pendingConfirmation: 2, pendingDuplicate: 1 });
+      assert.deepEqual(data.summary.review, {
+        include: 2, skip: 0, pendingInvalid: 2, pendingConfirmation: 2, pendingDuplicate: 1,
+        autoInclude: 0, userInclude: 0, pendingAuto: 2, pendingEdited: 0,
+      });
       const rows = data.rows;
       assert.deepEqual(rows.map((item) => [item.ordinal, item.kind, item.review.defaultDecision, item.review.eligible]), [
         [0, 'ready', 'include', true], [1, 'ready', 'skip', false], [2, 'needs_confirmation', 'skip', false],
@@ -190,7 +193,10 @@ export async function importReviewChecks({ root, instance, check }) {
       const data = await read(batch);
       assert.equal(data.version, 5);
       assert.deepEqual(data.selection, { count: 3, income: '17.30', expense: '0.01' });
-      assert.deepEqual(data.summary.review, { include: 4, skip: 1, pendingInvalid: 1, pendingConfirmation: 0, pendingDuplicate: 1 });
+      assert.deepEqual(data.summary.review, {
+        include: 4, skip: 1, pendingInvalid: 1, pendingConfirmation: 0, pendingDuplicate: 1,
+        autoInclude: 0, userInclude: 3, pendingAuto: 1, pendingEdited: 0,
+      });
       assert.deepEqual(at(data.rows, 2).review.effective, { amount: '12.30', direction: 'income', occurredOn: '2026-01-02',
         merchant: '示例商户', note: '午餐', categoryId: categories.income });
       assert.equal(at(data.rows, 3).review.effective.amount, '5.00');
@@ -354,7 +360,10 @@ export async function importReviewChecks({ root, instance, check }) {
       await patch(id, 0, { version: 1, source: { sheet: '微信明细', row: 2 }, decision: 'skip' }).expect(200);
       await patch(id, 1, { version: 2, source: { sheet: '微信明细', row: 3 }, decision: 'skip' }).expect(200);
       const data = await read(id);
-      assert.deepEqual(data.summary.review, { include: 0, skip: 2, pendingInvalid: 0, pendingConfirmation: 0, pendingDuplicate: 0 });
+      assert.deepEqual(data.summary.review, {
+        include: 0, skip: 2, pendingInvalid: 0, pendingConfirmation: 0, pendingDuplicate: 0,
+        autoInclude: 0, userInclude: 0, pendingAuto: 0, pendingEdited: 0,
+      });
       assert.equal(data.confirmationAvailable, false);
     });
 
