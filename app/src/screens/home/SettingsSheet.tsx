@@ -10,6 +10,7 @@ export function SettingsSheet({
   onClose,
   account,
   onChangePassword,
+  onPhoneSecurity,
   onLogout,
   returnFocus,
 }: {
@@ -17,6 +18,7 @@ export function SettingsSheet({
   onClose: () => void;
   account: string;
   onChangePassword: () => void;
+  onPhoneSecurity?: () => void;
   onLogout: () => void;
   returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
 }) {
@@ -29,7 +31,14 @@ export function SettingsSheet({
       returnFocus={returnFocus}
     >
       <Text style={styles.account}>当前账号：{account}</Text>
-      <Button title="修改密码" secondary onPress={onChangePassword} />
+      {onPhoneSecurity ? (
+        <>
+          <Button title="手机号与安全" secondary onPress={onPhoneSecurity} />
+          <Text style={styles.account}>绑定、更换手机号或修改密码</Text>
+        </>
+      ) : (
+        <Button title="修改密码" secondary onPress={onChangePassword} />
+      )}
       {confirmLogout ? (
         <LogoutConfirm
           onCancel={() => setConfirmLogout(false)}

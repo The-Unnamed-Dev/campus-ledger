@@ -7,10 +7,17 @@ export interface Receipt {
   account: string;
   key: string;
 }
+export type PhoneReceiptPurpose = 'password-change' | 'binding' | 'rebind';
+export interface PhoneOperationReceipt {
+  userId: string;
+  purpose: PhoneReceiptPurpose;
+  key: string;
+}
 export interface Vault {
   active?: Credential;
   revocations: Credential[];
   changes: Receipt[];
+  phoneReceipts?: PhoneOperationReceipt[];
 }
 export interface SecureStore {
   read(): Promise<Vault>;
@@ -42,6 +49,15 @@ export function parseVault(text: string): Vault {
     !Array.isArray(data.revocations) ||
     !data.revocations.every(credential) ||
     (data.active !== undefined && !credential(data.active)) ||
+    (data.phoneReceipts !== undefined &&
+      (!Array.isArray(data.phoneReceipts) ||
+        !data.phoneReceipts.every(item =>
+          !!item &&
+          typeof item.userId === 'string' &&
+          ['password-change', 'binding', 'rebind'].includes(item.purpose) &&
+          typeof item.key === 'string' &&
+          /^[A-Za-z0-9_-]{22,128}$/.test(item.key),
+        ))) ||
     !Array.isArray(data.changes) ||
     !data.changes.every(
       item =>

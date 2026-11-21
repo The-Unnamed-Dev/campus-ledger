@@ -14,6 +14,11 @@ export function installAuthIngress(app: INestApplication): void {
     let path: string;
     try { path = new URL(req.url, 'http://internal.invalid').pathname; }
     catch { next(); return; }
+    if (/^\/auth\/phone\//i.test(path)) {
+      res.setHeader('Cache-Control', 'no-store');
+      next();
+      return;
+    }
     if (!/^\/auth\/(?:registration-challenges|register|dev-registration|password-reset-requests|password-resets|login|password\/change(?:-receipts\/[^/]+)?)\/?$/i.test(path)) { next(); return; }
     res.setHeader('Cache-Control', 'no-store');
     const selected = /^\/auth\/(?:login|password\/change(?:-receipts\/[^/]+)?)\/?$/i.test(path) ? loginGuard : guard;

@@ -9,6 +9,7 @@ declare global {
     AUTH_RESET_LINK_URL?: string;
     API_BASE_URL?: string;
     AUTH_DIRECT_REGISTRATION?: string;
+    AUTH_PHONE_SMS?: string;
     NODE_ENV?: 'development' | 'production' | 'test';
   }
   var crypto: { getRandomValues<T extends ArrayBufferView>(value: T): T };

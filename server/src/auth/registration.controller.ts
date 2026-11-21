@@ -36,7 +36,7 @@ export class RegistrationGuard implements CanActivate {
   }
   async checkRequest(request: AuthHttpRequest, allowDisabledDelivery = false): Promise<boolean> {
     if (request[SOURCE_CHECKED]) return true;
-    if (this.config.mode === 'disabled' && !allowDisabledDelivery) throw unavailable();
+    if ((this.config.mode === 'disabled' || this.config.legacyPhoneWritesDisabled) && !allowDisabledDelivery) throw unavailable();
     let ip = request.socket.remoteAddress;
     if (ip?.startsWith('::ffff:') && isIP(ip.slice(7)) === 4) ip = ip.slice(7);
     if (!ip || !isIP(ip)) throw unavailable();
@@ -48,7 +48,7 @@ export class RegistrationGuard implements CanActivate {
   // 未启用即失败关闭：不触碰限流存储，也不依赖密钥环或数据库可用性。
   // 启用后才计入与其余认证路径一致的来源预算；是否跳过验证只由服务端开关决定。
   async checkDirectRequest(request: AuthHttpRequest): Promise<boolean> {
-    if (this.config.directRegistration !== true) throw new AuthProblem('NOT_FOUND');
+    if (this.config.directRegistration !== true || this.config.legacyPhoneWritesDisabled) throw new AuthProblem('NOT_FOUND');
     await this.checkRequest(request, true);
     return true;
   }

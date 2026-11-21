@@ -12,6 +12,7 @@ import {
   ui,
 } from '../../components/AccountUI';
 import { useSession } from '../../auth/context';
+import { phoneAuthEnabled } from '../../auth/phoneAuth';
 import { ApiError } from '../../api/client';
 import { FormOperation, passwordError, requestId } from '../../auth/operations';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
@@ -158,6 +159,7 @@ function Avatar({ profile, revision }: { profile: Profile; revision: number }) {
 export function AccountScreen({ navigation }: Props<'Account'>) {
   const { manager, state } = useSession();
   const { profile, load, action, revision, loadFailed } = useProfile();
+  const phoneMode = phoneAuthEnabled();
   const receipt = profile && manager.changeReceipt(profile.account);
   return (
     <Page title="我的账户">
@@ -174,15 +176,19 @@ export function AccountScreen({ navigation }: Props<'Account'>) {
               title="编辑个人资料"
               onPress={() => navigation.navigate('Profile')}
             />
-            <Button
-              title="修改密码"
-              secondary
-              onPress={() =>
-                navigation.navigate('ChangePassword', {
-                  account: profile.account,
-                })
-              }
-            />
+            {phoneMode ? (
+              <Button title="手机号与安全" secondary onPress={() => navigation.navigate('PhoneSecurity')} />
+            ) : (
+              <Button
+                title="修改密码"
+                secondary
+                onPress={() =>
+                  navigation.navigate('ChangePassword', {
+                    account: profile.account,
+                  })
+                }
+              />
+            )}
           </>
         ) : (
           <Feedback

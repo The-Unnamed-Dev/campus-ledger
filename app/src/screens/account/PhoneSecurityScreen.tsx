@@ -1,0 +1,215 @@
+import { useCallback, useState } from 'react';
+import { Alert, Text } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useSession } from '../../auth/context';
+import { phoneAuth, PhoneBinding } from '../../auth/phoneAuth';
+import type { PhoneReceiptPurpose } from '../../auth/vault';
+import {
+  Button,
+  Feedback,
+  Link,
+  Page,
+  Panel,
+  ui,
+} from '../../components/AccountUI';
+import type { RootStackParamList } from '../../navigation/RootNavigator';
+import { PhoneOperationScreen } from '../auth/PhoneOperationScreen';
+import { useAction } from '../auth/useAction';
+
+const receiptText: Record<PhoneReceiptPurpose, string> = {
+  'password-change': '上次密码修改已确认成功',
+  binding: '上次手机号绑定已确认成功',
+  rebind: '上次手机号换绑已确认成功',
+};
+
+export function PhoneSecurityScreen({
+  navigation,
+}: NativeStackScreenProps<RootStackParamList, 'PhoneSecurity'>) {
+  const { manager, state } = useSession();
+  const action = useAction();
+  const { run } = action;
+  const [binding, setBinding] = useState<PhoneBinding>();
+  const [status, setStatus] = useState<'loading' | 'ready' | 'unavailable'>(
+    'loading',
+  );
+  const userId = state.userId;
+  const receipt = userId ? manager.phoneReceipt(userId) : undefined;
+
+  const readBinding = useCallback(
+    async (current: () => boolean = () => true) => {
+      const scope = manager.scope();
+      setStatus('loading');
+      try {
+        const data = await scope.client.get<{
+          userId: string;
+          phoneBinding?: PhoneBinding;
+        }>('/auth/me', { signal: scope.signal });
+        if (!scope.current() || !current()) {
+          return;
+        }
+        const result = data?.phoneBinding;
+        if (
+          result?.state === 'bound' &&
+          typeof result.maskedPhone === 'string' &&
+          result.maskedPhone.includes('*') &&
+          !/[0-9]{11}/.test(result.maskedPhone)
+        ) {
+          setBinding(result);
+        } else if (result?.state === 'unbound') {
+          setBinding({ state: 'unbound', maskedPhone: null });
+        } else {
+          setStatus('unavailable');
+          return;
+        }
+        setStatus('ready');
+      } catch (error) {
+        if (scope.current() && current()) {
+          setStatus('unavailable');
+          throw error;
+        }
+      }
+    },
+    [manager],
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      run(() => readBinding(() => active));
+      return () => {
+        active = false;
+      };
+    }, [readBinding, run]),
+  );
+
+  const open = (purpose: PhoneReceiptPurpose) => {
+    navigation.navigate('PhoneOperation', {
+      purpose,
+      maskedPhone: binding?.maskedPhone ?? undefined,
+    });
+  };
+
+  return (
+    <Page title="手机号与安全">
+      <Link title="返回" onPress={navigation.goBack} />
+      <Panel>
+        {status === 'ready' ? (
+          binding?.state === 'bound' ? (
+            <>
+              <Text style={ui.caption}>
+                已绑定手机号：{binding.maskedPhone}
+              </Text>
+              <Button
+                title="修改密码"
+                disabled={!!receipt || action.busy}
+                onPress={() => open('password-change')}
+              />
+              <Button
+                title="更换手机号"
+                secondary
+                disabled={!!receipt || action.busy}
+                onPress={() => open('rebind')}
+              />
+            </>
+          ) : (
+            <>
+              <Text style={ui.caption}>
+                尚未绑定手机号。绑定后可修改或找回密码。
+              </Text>
+              <Button
+                title="绑定手机号"
+                disabled={!!receipt || action.busy}
+                onPress={() => open('binding')}
+              />
+            </>
+          )
+        ) : (
+          <Feedback
+            text={
+              status === 'loading'
+                ? '正在读取手机号绑定状态…'
+                : '暂时无法读取手机号绑定状态'
+            }
+            error={status === 'unavailable'}
+          />
+        )}
+        {status === 'unavailable' ? (
+          <Button
+            title="重试读取"
+            secondary
+            busy={action.busy}
+            onPress={() => run(() => readBinding())}
+          />
+        ) : null}
+        {receipt ? (
+          <>
+            <Feedback text="上次账号安全操作结果尚未确认，可查询原操作结果。" />
+            <Button
+              title="查询上次操作"
+              secondary
+              busy={action.busy}
+              onPress={() =>
+                run(async () => {
+                  const scope = manager.scope();
+                  await phoneAuth.receipt(
+                    scope.client,
+                    receipt.purpose,
+                    receipt.key,
+                    { signal: scope.signal },
+                  );
+                  if (!scope.current()) {
+                    return;
+                  }
+                  await manager.clearPhoneReceipt(receipt.userId, receipt.key);
+                  await readBinding().catch(() => undefined);
+                  return receiptText[receipt.purpose];
+                })
+              }
+            />
+            <Button
+              title="结束原操作确认"
+              secondary
+              disabled={action.busy}
+              onPress={() =>
+                Alert.alert(
+                  '结束原操作确认',
+                  '原操作结果仍可能未知。结束确认后，可由你重新发起一次操作。',
+                  [
+                    { text: '继续查询', style: 'cancel' },
+                    {
+                      text: '结束确认',
+                      onPress: () =>
+                        run(async () => {
+                          await manager.clearPhoneReceipt(
+                            receipt.userId,
+                            receipt.key,
+                          );
+                          return '已结束原操作确认';
+                        }),
+                    },
+                  ],
+                )
+              }
+            />
+          </>
+        ) : null}
+        <Feedback text={action.message} error={action.failed} />
+      </Panel>
+    </Page>
+  );
+}
+
+export function ProtectedPhoneOperationScreen({
+  route,
+  navigation,
+}: NativeStackScreenProps<RootStackParamList, 'PhoneOperation'>) {
+  return (
+    <PhoneOperationScreen
+      purpose={route.params.purpose}
+      maskedPhone={route.params.maskedPhone}
+      onBack={navigation.goBack}
+      onComplete={navigation.goBack}
+    />
+  );
+}

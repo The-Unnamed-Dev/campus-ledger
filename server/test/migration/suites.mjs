@@ -29,6 +29,7 @@ export const httpStages = [
   ['accounts', '直接注册', async (ctx) => (await import('./direct-registration.mjs')).directRegistrationChecks(ctx)],
   ['accounts', '会话', async (ctx) => (await import('./session.mjs')).sessionChecks(ctx)],
   ['accounts', '密码安全', async (ctx) => (await import('./password-security.mjs')).passwordSecurityChecks(ctx)],
+  ['accounts', '手机号验证码', async (ctx) => (await import('./phone-auth.mjs')).phoneAuthChecks(ctx)],
   ['accounts', '个人资料', async (ctx) => (await import('./profile.mjs')).profileChecks(ctx)],
   ['accounts', '资料密钥轮换', async (ctx) => (await import('./profile-rotation.mjs')).profileRotationChecks(ctx)],
   ['ledger', '分类', async (ctx) => (await import('./categories.mjs')).categoryChecks(ctx)],

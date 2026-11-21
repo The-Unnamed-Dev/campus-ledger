@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, HttpCode, Inject, Injectable, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Inject, Injectable, Optional, Post, Req, UseGuards } from '@nestjs/common';
 import { Transform } from 'class-transformer';
 import { IsString, Matches, ValidateBy } from 'class-validator';
 import { AUTH_CONFIG, type AuthConfig } from './auth-config.js';
@@ -8,6 +8,7 @@ import { RegistrationGuard, type AuthHttpRequest } from './registration.controll
 import { requestKey } from './registration.dto.js';
 import { bearer, Public, type AuthenticatedRequest } from './session.guard.js';
 import { SessionService } from './session.service.js';
+import { PhoneAuthService } from './phone-auth.service.js';
 
 export class LoginDto {
   @Transform(({ value }: { value: unknown }) => typeof value === 'string'
@@ -34,7 +35,7 @@ export class LoginIngressGuard extends RegistrationGuard {
 
 @Controller('auth')
 export class SessionController {
-  constructor(private readonly sessions: SessionService) {}
+  constructor(private readonly sessions: SessionService, @Optional() private readonly phones?: PhoneAuthService) {}
 
   @Public()
   @UseGuards(LoginIngressGuard)
@@ -54,6 +55,6 @@ export class SessionController {
   @Get('me')
   me(@Req() request: AuthenticatedRequest) {
     if (!request.identity) throw unavailable();
-    return { userId: request.identity.userId };
+    return this.phones?.me(request.identity) ?? { userId: request.identity.userId };
   }
 }

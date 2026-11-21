@@ -1,0 +1,7 @@
+# Include inside the existing TLS server once the environment cuts over to /auth/phone.
+# Keep this include active when rolling back the Node service.
+location ~* "^/auth/(?:registration-challenges|register|dev-registration|password-reset-requests|password-resets|password/change)/?$" {
+    default_type application/json;
+    add_header Cache-Control "no-store" always;
+    return 503 '{"success":false,"error":{"code":"PHONE_AUTH_UPGRADE_REQUIRED","message":"请升级至支持手机号验证码的版本"},"requestId":"$request_id"}';
+}
