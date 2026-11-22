@@ -31,7 +31,7 @@ describe('账单查询服务', () => {
       .mockResolvedValueOnce([{ incomeMinor: '1', expenseMinor: '900719925474099301' }])
       .mockResolvedValueOnce([{ total: 2n }]);
     const page = await service.list(identity, { limit: 1 });
-    expect(page.items[0]).toEqual({ ...row, amountMinor: undefined, amount: '12.30', version: 1,
+    expect(page.items[0]).toEqual({ ...row, amountMinor: undefined, amount: '12.30', version: 1, installment: null,
       createdAt: '2026-11-04T12:00:00.123Z', updatedAt: '2026-11-04T12:00:00.123Z' });
     expect(page.totals).toEqual({ income: '0.01', expense: '9007199254740993.01', balance: '-9007199254740993.00' });
     expect(page.totalCount).toBe(2);

@@ -1,8 +1,9 @@
 import type { INestApplication } from '@nestjs/common';
 import { BUDGET_WRITE_FIELDS, invalidBudget } from '../budgets/budget-input.js';
 import { LedgerProblem } from './ledger-problem.js';
+import { INSTALLMENT_FIELDS } from './installment.js';
 
-interface LedgerHttpRequest {
+export interface LedgerHttpRequest {
   method?: string;
   url?: string;
   headers: { 'content-type'?: string; 'content-length'?: string; 'transfer-encoding'?: string };
@@ -14,6 +15,8 @@ const EDIT_FIELDS = new Set(['version', 'amount', 'direction', 'categoryId', 'oc
 const invalid = () => new LedgerProblem('INVALID_REQUEST');
 const isCreate = (request: LedgerHttpRequest): boolean =>
   request.method === 'POST' && /^\/ledger\/entries\/?(?:\?|$)/i.test(request.url ?? '');
+const isInstallment = (request: LedgerHttpRequest): boolean =>
+  request.method === 'POST' && /^\/ledger\/installments\/?(?:\?|$)/i.test(request.url ?? '');
 const isEdit = (request: LedgerHttpRequest): boolean =>
   request.method === 'PATCH' && /^\/ledger\/entries\/[^/?]+\/?(?:\?|$)/i.test(request.url ?? '');
 const isDelete = (request: LedgerHttpRequest): boolean =>
@@ -101,6 +104,11 @@ export function validateRawDeleteBody(
   if (rawBody && rawBody.length > 0) throw invalid();
 }
 
+export function validateRawInstallment(request: LedgerHttpRequest & { originalUrl: string }): void {
+  if (!isJson(request) || request.originalUrl.includes('?')) throw invalid();
+  validateRawLedgerBody(request.rawBody, INSTALLMENT_FIELDS);
+}
+
 export function installLedgerIngress(app: INestApplication): void {
   app.use((request: LedgerHttpRequest, response: { setHeader(name: string, value: string): void }, next: () => void) => {
     if (isCreate(request) || isEdit(request) || isDelete(request) || isBudget(request)) response.setHeader('Cache-Control', 'no-store');
@@ -112,14 +120,14 @@ export function installLedgerIngress(app: INestApplication): void {
   if (!adapter.useBodyParser) throw new Error('记账接口需要支持原始 JSON 校验的 HTTP 适配器');
   adapter.useBodyParser('json', false, {
     verify: (request: LedgerHttpRequest, _response: unknown, buffer: Buffer) => {
-      if (isCreate(request) || isEdit(request) || isDelete(request) || isBudgetWrite(request) || isImportCancel(request)
+      if (isCreate(request) || isInstallment(request) || isEdit(request) || isDelete(request) || isBudgetWrite(request) || isImportCancel(request)
         || isImportRowUpdate(request) || isImportConfirm(request) || isImportApplyDefaults(request)
         || isImportBulkSkip(request) || isImportBulkDecide(request)) request.rawBody = buffer;
     },
   });
   app.use((error: unknown, request: LedgerHttpRequest, _response: unknown, next: (error?: unknown) => void) => {
     const status = typeof error === 'object' && error !== null && 'status' in error ? error.status : undefined;
-    const isLedger = isCreate(request) || isEdit(request) || isDelete(request);
+    const isLedger = isCreate(request) || isInstallment(request) || isEdit(request) || isDelete(request);
     if (typeof status === 'number' && status >= 400 && status < 500) {
       if (isBudgetWrite(request)) { next(invalidBudget()); return; }
       if (isLedger) { next(invalid()); return; }

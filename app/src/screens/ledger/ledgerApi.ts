@@ -3,6 +3,11 @@ import type { CreateEntryBody } from './addEntry';
 import type { Direction, Scene } from './ledgerFormat';
 
 export type LedgerSource = 'manual' | 'wechat';
+export interface InstallmentPeriod {
+  batchId: string;
+  periodIndex: number;
+  periodCount: number;
+}
 
 export interface LedgerEntry {
   id: string;
@@ -17,6 +22,30 @@ export interface LedgerEntry {
   version: number;
   createdAt: string;
   updatedAt: string;
+  installment?: InstallmentPeriod | null;
+}
+
+export interface InstallmentBody {
+  totalAmount: string;
+  periodCount: number;
+  firstOccurredOn: string;
+  categoryId: string | null;
+  note: string | null;
+}
+
+export interface InstallmentResult {
+  batchId: string;
+  totalAmount: string;
+  periodCount: number;
+  entries: Array<LedgerEntry & { installment: InstallmentPeriod }>;
+}
+
+export function createInstallment(
+  client: ApiClient, body: InstallmentBody, key: string, signal?: AbortSignal,
+) {
+  return client.post<InstallmentResult>('/ledger/installments', body, {
+    headers: { 'Idempotency-Key': key }, signal, expectedStatus: 201,
+  });
 }
 
 export interface LedgerPage {

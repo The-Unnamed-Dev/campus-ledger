@@ -1,9 +1,9 @@
 import { ComponentRef, RefObject, useEffect, useRef, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
-import { Button, Feedback, Field } from '../../components/AccountUI';
+import { Button, Feedback, Field, Panel } from '../../components/AccountUI';
 import { Toast } from '../../components/HomeParts';
 import { Icon } from '../../components/Icon';
 import { PickerOption } from '../../components/PickerOption';
@@ -14,7 +14,9 @@ import {
   SCENE_LABELS, WEEK_HEADERS, calendarCells, dateTitle, monthTitle, shiftMonth, shiftYear,
   localDate, validateAmount, sourceDetailText, type Direction, type Scene,
 } from './ledgerFormat';
-import type { Category, CategoryIcon } from './ledgerApi';
+import type { Category, CategoryIcon, InstallmentPeriod } from './ledgerApi';
+import { installmentsEnabled, validateInstallmentAmount } from './installment';
+import { useInstallment } from './useInstallment';
 import {
   CATEGORY_NAME_MAX, CUSTOM_ICONS, categoryName, categoryNameError, type CategoryEditorActions,
 } from './customCategory';
@@ -274,20 +276,24 @@ export function DatePickerSheet({
 }
 
 export function CategoryPickerSheet({
-  visible, categories, value, onPick, onClose,
+  visible, categories, value, onPick, onClose, forEntry = false, returnFocus,
 }: {
   visible: boolean;
   categories: Category[];
   value: string | null | undefined;
   onPick: (id: string | null | undefined) => void;
   onClose: () => void;
+  forEntry?: boolean;
+  returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
 }) {
   const list = Array.isArray(categories) ? categories : [];
   return (
-    <Sheet visible={visible} title="选择分类" onClose={onClose}>
+    <Sheet visible={visible} title="选择分类" onClose={onClose} returnFocus={returnFocus}>
       <View style={styles.optList}>
-        <PickerOption label="全部分类" hint="清除分类筛选" selected={value === undefined}
-          onPress={() => { onPick(undefined); onClose(); }}
+        <PickerOption label={forEntry ? '未分类' : '全部分类'}
+          hint={forEntry ? '清除所选分类' : '清除分类筛选'}
+          selected={value === (forEntry ? null : undefined)}
+          onPress={() => { onPick(forEntry ? null : undefined); onClose(); }}
           leading={<View style={styles.optAllIcon}>
             <Icon name="search" size={18} color={colors.textSecondary} />
           </View>} />
@@ -322,6 +328,7 @@ export function EntryDetailSheet({
     id: string; direction: Direction; amount: string; occurredOn: string;
     categoryId: string | null; scene: Scene | null; merchant: string | null;
     note: string | null; version: number; source: 'manual' | 'wechat';
+    installment?: InstallmentPeriod | null;
   };
   categories: Category[];
   busy?: boolean;
@@ -373,6 +380,7 @@ export function EntryDetailSheet({
     <Sheet visible={visible} title="账目详情" onClose={onClose}>
       <Text style={styles.detailSub}>
         {entry.direction === 'expense' ? '支出' : '收入'} · {sourceDetailText(entry.source)}
+        {entry.installment ? ` · 第 ${entry.installment.periodIndex}/${entry.installment.periodCount} 期` : ''}
       </Text>
       <Text style={styles.fieldLabel}>金额（元）</Text>
       <View style={styles.amtEdit}>
@@ -692,7 +700,7 @@ export function DeleteCategorySheet({ category, actions, onClose, onDeleted }: {
 
 export function AddEntrySheet({
   visible, categories, categoryStatus = 'ready', onRetryCategories, busy = false, error = '',
-  pending, onClose, onSave, onRetry, onAbandon, categoryActions,
+  pending, onClose, onSave, onRetry, onAbandon, categoryActions, onInstallmentSaved,
 }: {
   visible: boolean;
   categories: Category[];
@@ -708,6 +716,7 @@ export function AddEntrySheet({
   onAbandon?: () => void;
   /** 自定义分类新建/删除（PRD §10）；未提供时“自定义”只提示尚未接入。 */
   categoryActions?: CategoryEditorActions;
+  onInstallmentSaved?: () => void;
 }) {
   const [direction, setDirection] = useState<Direction>('expense');
   const [amount, setAmount] = useState('');
@@ -719,6 +728,8 @@ export function AddEntrySheet({
   const [notice, setNotice] = useState('');
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<Category | null>(null);
+  const [installmentOpen, setInstallmentOpen] = useState(false);
+  const installmentOpener = useRef<ComponentRef<typeof Pressable>>(null);
   const [rowHeight, setRowHeight] = useState(0);
   const gridRef = useRef<ComponentRef<typeof ScrollView>>(null);
   // 新建后新分类排在“自定义”之前、即分类区末尾：内容高度更新后滚到底，使其可见（PRD §10）。
@@ -733,7 +744,10 @@ export function AddEntrySheet({
   const lockedPayload = pending?.payload;
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      setInstallmentOpen(false);
+      return;
+    }
     setDirection(lockedPayload?.direction ?? 'expense');
     setAmount(lockedPayload?.amount ?? '');
     setCategoryId(lockedPayload?.categoryId ?? null);
@@ -857,6 +871,10 @@ export function AddEntrySheet({
                 );
               })}
             </View>
+            {direction === 'expense' && onInstallmentSaved && installmentsEnabled() && !locked ? (
+              <Button title="分期记账" ref={installmentOpener} secondary
+                onPress={() => setInstallmentOpen(true)} disabled={busy} />
+            ) : null}
             <View>
               <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.wallet}>
                 <Text style={styles.walletLabel}>本月账本</Text>
@@ -1028,11 +1046,158 @@ export function AddEntrySheet({
           />
         </>
       ) : null}
+      {visible && installmentOpen && onInstallmentSaved ? (
+        <InstallmentSheet
+          amount={amount}
+          categoryId={categoryId}
+          note={note}
+          categories={options}
+          categoryStatus={categoryStatus}
+          onRetryCategories={onRetryCategories}
+          returnFocus={installmentOpener}
+          onClose={() => setInstallmentOpen(false)}
+          onFinish={() => { setInstallmentOpen(false); onClose(); }}
+          onSaved={onInstallmentSaved}
+        />
+      ) : null}
     </Modal>
   );
 }
 
+function InstallmentSheet({
+  amount, categoryId, note, categories, categoryStatus, onRetryCategories, onClose, onFinish, onSaved, returnFocus,
+}: {
+  amount: string;
+  categoryId: string | null;
+  note: string;
+  categories: Category[];
+  categoryStatus: 'loading' | 'ready' | 'error';
+  onRetryCategories?: () => void;
+  onClose: () => void;
+  onFinish: () => void;
+  onSaved: () => void;
+  returnFocus: RefObject<ComponentRef<typeof Pressable> | null>;
+}) {
+  const operation = useInstallment(onSaved);
+  const [total, setTotal] = useState(amount);
+  const [periods, setPeriods] = useState('3');
+  const [date, setDate] = useState(localDate);
+  const [category, setCategory] = useState(categoryId);
+  const [remark, setRemark] = useState(note);
+  const [message, setMessage] = useState('');
+  const [picker, setPicker] = useState<'date' | 'category'>();
+  const dateOpener = useRef<ComponentRef<typeof Pressable>>(null);
+  const categoryOpener = useRef<ComponentRef<typeof Pressable>>(null);
+  const locked = !operation.ready || operation.busy || Boolean(operation.pending);
+  const original = operation.pending?.body;
+  const closePicker = () => setPicker(undefined);
+  const dateLabel = dateTitle(original?.firstOccurredOn ?? date, '');
+  const selectedCategory = original ? original.categoryId : category;
+  const selectedCategoryName = categories.find(item => item.id === selectedCategory)?.name
+    ?? (selectedCategory ? '已选分类' : '未分类');
+  const showPicker = (value: 'date' | 'category') => {
+    Keyboard.dismiss();
+    setPicker(value);
+  };
+  const submit = () => {
+    if (locked) return;
+    const checked = validateInstallmentAmount(total, periods);
+    if (!checked.amount || checked.periodCount === undefined) {
+      setMessage(checked.error ?? '请检查分期内容');
+      return;
+    }
+    setMessage('');
+    Keyboard.dismiss();
+    operation.run({ totalAmount: checked.amount, periodCount: checked.periodCount,
+      firstOccurredOn: date, categoryId: category, note: remark.trim() || null }).catch(() => undefined);
+  };
+  const abandon = () => Alert.alert(
+    '结束原分期确认',
+    '原分期可能已经入账。请先到账单核对，重新提交可能重复记账。',
+    [
+      { text: '继续保留', style: 'cancel' },
+      { text: '结束并核对', onPress: () => { operation.abandon().then(done => { if (done) onFinish(); }).catch(() => undefined); } },
+    ],
+  );
+
+  return (
+    <>
+      <Sheet visible title={operation.result ? '分期已入账' : '分期记账'}
+        onClose={operation.result ? onFinish : onClose} closable={!operation.busy} returnFocus={returnFocus}>
+        {operation.result ? (
+          <>
+            <Panel>
+              <Text style={styles.installmentTotal}>{formatYuan(operation.result.totalAmount)}</Text>
+              <Text style={styles.hint}>已生成 {operation.result.periodCount} 条支出账目</Text>
+            </Panel>
+            {operation.result.entries.map(entry => (
+              <View key={entry.id} style={styles.installmentRow}>
+                <View>
+                  <Text style={styles.installmentStrong}>第 {entry.installment.periodIndex} 期</Text>
+                  <Text style={styles.hint}>{entry.occurredOn}</Text>
+                </View>
+                <Text style={styles.installmentStrong}>{formatYuan(entry.amount)}</Text>
+              </View>
+            ))}
+            <Feedback text={operation.error} error={Boolean(operation.error)} />
+            <Button title="完成" onPress={onFinish} />
+          </>
+        ) : (
+          <>
+            <View style={styles.twoCols}>
+              <View style={styles.flexField}>
+                <Field label="总金额（元）" value={original?.totalAmount ?? total} onChangeText={setTotal}
+                  editable={!locked} keyboardType="decimal-pad" maxLength={13} placeholder="0.00" />
+              </View>
+              <View style={styles.flexField}>
+                <Field label="期数" value={original ? String(original.periodCount) : periods} onChangeText={setPeriods}
+                  editable={!locked} keyboardType="number-pad" maxLength={2} placeholder="2～36" />
+              </View>
+            </View>
+            <Button title={`首期日期 · ${dateLabel}`} ref={dateOpener} secondary
+              disabled={locked} onPress={() => showPicker('date')} />
+            <Button title={`分类 · ${selectedCategoryName}`} ref={categoryOpener} secondary
+              disabled={locked} onPress={() => showPicker('category')} />
+            {categoryStatus === 'loading' && !original ? <Text style={styles.hint}>分类加载中…</Text> : null}
+            {categoryStatus === 'error' && !original ? (
+              <Button title="分类读取失败，重试" secondary disabled={locked} onPress={() => onRetryCategories?.()} />
+            ) : null}
+            <Field label="备注（可选）" value={original ? original.note ?? '' : remark}
+              editable={!locked} onChangeText={setRemark} maxLength={200} />
+            <Text style={styles.hint}>首期按所选日期记账，尾差计入首期。之后每月 1 日记一笔。生成后可逐期编辑或删除。</Text>
+            {!operation.ready && !operation.error ? <Text style={styles.hint}>正在读取本机分期请求…</Text> : null}
+            <Feedback text={message || operation.error} error={Boolean(message || operation.error)} />
+            {original ? (
+              <>
+                {!operation.conflict ? <Button title="重试原操作" busy={operation.busy}
+                  onPress={() => { operation.run().catch(() => undefined); }} /> : null}
+                <Button title="结束确认，到账单核对" secondary disabled={operation.busy} onPress={abandon} />
+              </>
+            ) : !operation.ready && operation.error ? (
+              <Button title="重新检查本机请求" onPress={operation.reload} />
+            ) : (
+              <Button title="确认生成分期" onPress={submit} disabled={!operation.ready} busy={operation.busy} />
+            )}
+          </>
+        )}
+      </Sheet>
+      {picker === 'date' ? (
+        <DatePickerSheet visible title="选择首期日期" value={date} onClose={closePicker} returnFocus={dateOpener}
+          onPick={value => { if (value) setDate(value); }} />
+      ) : null}
+      {picker === 'category' ? (
+        <CategoryPickerSheet visible forEntry categories={categories} value={category} returnFocus={categoryOpener}
+          onPick={value => setCategory(value ?? null)} onClose={closePicker} />
+      ) : null}
+    </>
+  );
+}
+
 const styles = StyleSheet.create({
+  installmentTotal: { color: colors.text, fontSize: typography.heading, fontFamily: font, fontWeight: '700' },
+  installmentStrong: { color: colors.text, fontSize: typography.body, fontWeight: '700' },
+  installmentRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    paddingVertical: spacing.sm, borderBottomWidth: 1, borderColor: colors.border },
   flex: { flex: 1 },
   recorder: { flex: 1 },
   catStatus: { gap: 6 },

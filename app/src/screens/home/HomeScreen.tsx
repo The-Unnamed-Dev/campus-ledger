@@ -256,6 +256,7 @@ export function HomeScreen({ navigation }: Props) {
         onSave={recorder.save}
         onRetry={recorder.retry}
         onAbandon={recorder.abandon}
+        onInstallmentSaved={recorder.onInstallmentSaved}
       />
       <Toast text={toast} />
     </LinearGradient>

@@ -27,7 +27,7 @@ export async function oldLedgerMigrations(root, scratch) {
     await cp(join(source, name), join(scratch, 'migrations', name), { recursive: true });
   }
   await cp(join(source, 'migration_lock.toml'), join(scratch, 'migrations/migration_lock.toml'));
-  return names.filter((name) => name.includes('_ledger_'));
+  return names.filter((name) => /_ledger_(foundation|fk_no_cascade|mutations)$/.test(name));
 }
 
 export async function seedLedgerHistory(instance, database) {

@@ -220,5 +220,6 @@ export function useAddEntry(onSaved: () => void) {
   return {
     open, show, close, busy, error, categories, categoryStatus,
     reloadCategories: loadCategories, pending, save, retry, abandon, categoryActions,
+    onInstallmentSaved: onSaved,
   };
 }

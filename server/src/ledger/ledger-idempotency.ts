@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { CreateEntryMode, LedgerScene, NormalizedCreateEntry } from './create-entry.dto.js';
+import { INSTALLMENT_OPERATION, type InstallmentPlan } from './installment.js';
 
 export const CREATE_ENTRY_OPERATION = 'create_ledger_entry' as const;
 export const EDIT_ENTRY_OPERATION = 'edit_ledger_entry' as const;
@@ -110,6 +111,20 @@ export function fingerprintDeleteEntry(entryId: string, clientVersion: number): 
     DELETE_ENTRY_OPERATION,
     entryId,
     clientVersion.toString(),
+  ];
+  return sha256(semantic.map(framed).join(''));
+}
+
+export function fingerprintInstallment({ algorithmVersion, original, periods }: InstallmentPlan): string {
+  const semantic = [
+    `ledger-installment:v${algorithmVersion}`,
+    INSTALLMENT_OPERATION,
+    original.amountMinor.toString(),
+    String(periods.length),
+    original.occurredOn,
+    original.categoryId ?? '',
+    original.note === null ? 'note:none' : 'note:value',
+    original.note ?? '',
   ];
   return sha256(semantic.map(framed).join(''));
 }

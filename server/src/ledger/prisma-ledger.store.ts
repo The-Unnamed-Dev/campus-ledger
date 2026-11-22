@@ -1,6 +1,6 @@
 import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
-import { SessionService } from '../auth/session.service.js';
+import { SessionService, type Identity } from '../auth/session.service.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { businessDateAt } from './business-date.js';
@@ -17,9 +17,10 @@ import type {
   LedgerTransaction,
 } from './ledger-store.js';
 import { LedgerStore } from './ledger-store.js';
-import { fingerprintCreateEntry, fingerprintCreateEntryV2, EDIT_ENTRY_OPERATION, DELETE_ENTRY_OPERATION } from './ledger-idempotency.js';
+import { fingerprintCreateEntry, fingerprintCreateEntryV2, fingerprintInstallment, EDIT_ENTRY_OPERATION, DELETE_ENTRY_OPERATION } from './ledger-idempotency.js';
 import type { NormalizedEditEntry } from './edit-entry.dto.js';
 import { LEDGER_SCENES, LEDGER_SOURCES, type LedgerScene, type LedgerSource } from './create-entry.dto.js';
+import { INSTALLMENT_OPERATION, legacyInstallmentPlan, type InstallmentPlan, type InstallmentResult } from './installment.js';
 
 // 回执可能因旧版本或人工修数写入非法枚举；损坏回执不能当成成功结果重放。
 export function validLedgerReceiptFields(scene: unknown, source: unknown): boolean {
@@ -28,6 +29,41 @@ export function validLedgerReceiptFields(scene: unknown, source: unknown): boole
 }
 
 const id = (): string => randomBytes(16).toString('hex');
+
+interface InstallmentWrite {
+  keyDigest: string;
+  fingerprint: string;
+  plan: InstallmentPlan;
+  now: Date;
+}
+
+function entryData(record: CreateLedgerEntryRecord) {
+  return {
+    id: record.id,
+    userId: record.ownerId,
+    amountMinor: record.amountMinor,
+    direction: record.direction,
+    categoryId: record.categoryId,
+    scene: record.scene,
+    source: 'manual',
+    occurredOn: new Date(`${record.occurredOn}T00:00:00.000Z`),
+    merchant: record.merchant,
+    note: record.note,
+    version: 1,
+    createdAt: record.now,
+    updatedAt: record.now,
+  };
+}
+
+function presentInstallment(batchId: string, plan: InstallmentPlan, entries: LedgerEntryResult[]): InstallmentResult {
+  const periodCount = entries.length;
+  return {
+    batchId, totalAmount: formatMinorAmount(plan.original.amountMinor), periodCount,
+    entries: entries.map((entry, index) => ({
+      ...entry, installment: { batchId, periodIndex: index + 1, periodCount },
+    })),
+  };
+}
 
 export function present(row: {
   id: string; amountMinor: bigint; direction: 'income' | 'expense'; categoryId: string | null;
@@ -91,7 +127,7 @@ class PrismaLedgerTransaction implements LedgerTransaction {
     return this.sessions.authorizeWrite(this.tx, identity);
   }
 
-  async claimCreateEntry(request: ClaimCreateEntryRequest): Promise<IdempotencyClaim> {
+  private async lockRequest(request: ClaimCreateEntryRequest) {
     const requestId = id();
     const ownerToken = id();
     const leaseUntil = new Date(request.now.getTime() + 30_000);
@@ -104,6 +140,23 @@ class PrismaLedgerTransaction implements LedgerTransaction {
       userId: request.ownerId, operation: request.operation, keyHash: request.keyDigest,
     } };
     const row = await this.tx.ledgerRequest.findUniqueOrThrow({ where });
+    return { row, ownerToken, leaseUntil };
+  }
+
+  private async claimPending(
+    row: Awaited<ReturnType<typeof this.lockRequest>>['row'], ownerToken: string, leaseUntil: Date, now: Date,
+  ): Promise<Extract<IdempotencyClaim, { kind: 'owned' | 'in_progress' }>> {
+    if (row.ownerToken === ownerToken) return { kind: 'owned', requestId: row.id, ownerToken };
+    if (row.leaseUntil > now) return { kind: 'in_progress' };
+    const takeover = await this.tx.ledgerRequest.updateMany({
+      where: { id: row.id, state: 'pending', ownerToken: row.ownerToken, leaseUntil: row.leaseUntil },
+      data: { ownerToken, leaseUntil },
+    });
+    return takeover.count === 1 ? { kind: 'owned', requestId: row.id, ownerToken } : { kind: 'in_progress' };
+  }
+
+  async claimCreateEntry(request: ClaimCreateEntryRequest): Promise<IdempotencyClaim> {
+    const { row, ownerToken, leaseUntil } = await this.lockRequest(request);
     // §7.1.9: accept v1 fingerprint for existing records when gate just opened and merchant is null
     const fingerprintMatch = row.fingerprint === request.fingerprint ||
       (request.fingerprintFallback !== undefined && row.fingerprint === request.fingerprintFallback);
@@ -149,13 +202,82 @@ class PrismaLedgerTransaction implements LedgerTransaction {
       }
       return { kind: 'result_unavailable' };
     }
-    if (row.ownerToken === ownerToken) return { kind: 'owned', requestId: row.id, ownerToken };
-    if (row.leaseUntil > request.now) return { kind: 'in_progress' };
-    const takeover = await this.tx.ledgerRequest.updateMany({
-      where: { id: row.id, state: 'pending', ownerToken: row.ownerToken, leaseUntil: row.leaseUntil },
-      data: { ownerToken, leaseUntil },
+    return this.claimPending(row, ownerToken, leaseUntil, request.now);
+  }
+
+  async writeInstallment(identity: Identity, input: InstallmentWrite): Promise<InstallmentResult> {
+    await this.authorizeWrite(identity);
+    const { userId } = identity;
+    const { now } = input;
+    const claim = await this.lockRequest({ ...input, ownerId: userId, operation: INSTALLMENT_OPERATION });
+    let plan = input.plan;
+    if (claim.row.fingerprint !== input.fingerprint) {
+      plan = legacyInstallmentPlan(input.plan);
+      if (claim.row.fingerprint !== fingerprintInstallment(plan)) throw new LedgerProblem('IDEMPOTENCY_CONFLICT');
+    }
+    if (claim.row.state === 'succeeded') return this.replayInstallment(userId, claim.row.id, plan);
+    const owner = await this.claimPending(claim.row, claim.ownerToken, claim.leaseUntil, now);
+    if (owner.kind === 'in_progress') throw new LedgerProblem('REQUEST_IN_PROGRESS');
+    if (plan.original.categoryId !== null &&
+      !await this.assertCategoryAvailable(userId, plan.original.categoryId, 'expense')) {
+      throw new LedgerProblem('CATEGORY_UNAVAILABLE');
+    }
+
+    const batchId = id();
+    const periodCount = plan.periods.length;
+    const data = plan.periods.map(period => entryData({ ...period, id: id(), ownerId: userId, now }));
+    await this.tx.ledgerInstallmentBatch.create({ data: {
+      id: batchId, userId, requestId: owner.requestId, periodCount,
+      algorithmVersion: plan.algorithmVersion, createdAt: now,
+    } });
+    await this.tx.ledgerEntry.createMany({ data });
+    await this.tx.ledgerInstallmentPeriod.createMany({ data: data.map((entry, index) => ({
+      batchId, userId, periodIndex: index + 1, periodCount, originalEntryId: entry.id,
+    })) });
+    await this.tx.ledgerAudit.createMany({ data: data.map(entry => ({
+      id: id(), entryId: entry.id, userId, operation: 'create', source: 'installment', createdAt: now,
+    })) });
+    const completed = await this.tx.ledgerRequest.updateMany({
+      where: { id: owner.requestId, userId, state: 'pending', ownerToken: owner.ownerToken },
+      data: { state: 'succeeded' },
     });
-    return takeover.count === 1 ? { kind: 'owned', requestId: row.id, ownerToken } : { kind: 'in_progress' };
+    if (completed.count !== 1) throw new LedgerProblem('REQUEST_IN_PROGRESS');
+    return presentInstallment(batchId, plan, data.map(present));
+  }
+
+  private async replayInstallment(userId: string, requestId: string, plan: InstallmentPlan): Promise<InstallmentResult> {
+    // authorizeWrite holds the same user lock as edit/delete throughout reconstruction.
+    const batch = await this.tx.ledgerInstallmentBatch.findUnique({
+      where: { requestId }, include: { periods: { orderBy: { periodIndex: 'asc' } } },
+    });
+    const unavailable = () => new LedgerProblem('IDEMPOTENCY_RESULT_UNAVAILABLE');
+    if (!batch || batch.userId !== userId || batch.periodCount !== plan.periods.length ||
+      batch.algorithmVersion !== plan.algorithmVersion || batch.periods.length !== batch.periodCount) {
+      throw unavailable();
+    }
+    const rows = await this.tx.ledgerEntry.findMany({
+      where: { userId, id: { in: batch.periods.map(period => period.originalEntryId) } },
+      include: { audits: {
+        where: { userId, operation: 'create', source: 'installment' }, select: { createdAt: true },
+      } },
+    });
+    const byId = new Map(rows.map(row => [row.id, row]));
+    const originalTime = batch.createdAt.getTime();
+    const entries = batch.periods.map((period, index) => {
+      const row = byId.get(period.originalEntryId);
+      const expected = plan.periods[index];
+      if (!row || !expected || period.userId !== userId || period.periodIndex !== index + 1 ||
+        period.periodCount !== batch.periodCount || row.version !== 1 || row.createdAt.getTime() !== originalTime ||
+        row.updatedAt.getTime() !== originalTime || row.audits.length !== 1 ||
+        row.audits[0]?.createdAt.getTime() !== originalTime || row.amountMinor !== expected.amountMinor ||
+        row.occurredOn.toISOString().slice(0, 10) !== expected.occurredOn || row.direction !== 'expense' ||
+        row.categoryId !== expected.categoryId || row.merchant !== null || row.note !== expected.note ||
+        row.scene !== null || row.source !== 'manual') {
+        throw unavailable();
+      }
+      return present(row);
+    });
+    return presentInstallment(batch.id, plan, entries);
   }
 
   async claimEditEntry(request: ClaimEditDeleteRequest): Promise<IdempotencyClaim> {
@@ -242,20 +364,7 @@ class PrismaLedgerTransaction implements LedgerTransaction {
   }
 
   async createEntry(record: CreateLedgerEntryRecord): Promise<LedgerEntryResult> {
-    const row = await this.tx.ledgerEntry.create({ data: {
-      id: record.id,
-      userId: record.ownerId,
-      amountMinor: record.amountMinor,
-      direction: record.direction,
-      categoryId: record.categoryId,
-      scene: record.scene,
-      source: 'manual',
-      occurredOn: new Date(`${record.occurredOn}T00:00:00.000Z`),
-      merchant: record.merchant,
-      note: record.note,
-      createdAt: record.now,
-      updatedAt: record.now,
-    } });
+    const row = await this.tx.ledgerEntry.create({ data: entryData(record) });
     return present(row);
   }
 
@@ -415,6 +524,14 @@ export class PrismaLedgerStore extends LedgerStore {
   constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService) { super(); }
 
   async transaction<T>(work: (tx: LedgerTransaction) => Promise<T>): Promise<T> {
+    return this.runTransaction(work);
+  }
+
+  createInstallment(identity: Identity, input: InstallmentWrite): Promise<InstallmentResult> {
+    return this.runTransaction(tx => tx.writeInstallment(identity, input));
+  }
+
+  private async runTransaction<T>(work: (tx: PrismaLedgerTransaction) => Promise<T>): Promise<T> {
     let callbackCompleted = false;
     try {
       return await this.prisma.$transaction(

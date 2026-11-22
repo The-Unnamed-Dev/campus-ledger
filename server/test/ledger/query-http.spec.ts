@@ -16,7 +16,7 @@ describe('账单查询 HTTP 契约', () => {
   const token = randomBytes(32).toString('base64url'), id = 'a'.repeat(32);
   const identity = { userId: 'trusted-owner', sessionId: 'trusted-session' };
   const entry = { id, amount: '12.30', direction: 'expense' as const, categoryId: null,
-    scene: null, source: 'manual' as const,
+    scene: null, source: 'manual' as const, installment: null,
     occurredOn: '2026-11-04', merchant: null, note: '午餐', version: 1,
     createdAt: '2026-11-04T00:00:00.000Z', updatedAt: '2026-11-04T00:00:00.000Z' };
   const page = { items: [entry], nextCursor: null, totalCount: 1,
@@ -40,7 +40,7 @@ describe('账单查询 HTTP 契约', () => {
     const response = await get('?from=2026-11-01&to=2026-12-01&direction=expense&categoryId=uncategorized&limit=2').expect(200);
     expect(response.body).toEqual({ data: page }); expect(response.headers['cache-control']).toBe('no-store');
     expect(response.body.data.totalCount).toBe(1);
-    expect(response.body.data.items[0]).toMatchObject({ scene: null, source: 'manual' });
+    expect(response.body.data.items[0]).toMatchObject({ scene: null, source: 'manual', installment: null });
     expect(ledger.list).toHaveBeenCalledWith(identity, { from: '2026-11-01', to: '2026-12-01', direction: 'expense', categoryId: null, limit: 2 });
     expect((await get(`/${id}`).expect(200)).body).toEqual({ data: entry });
     expect(ledger.detail).toHaveBeenCalledWith(identity, id);
