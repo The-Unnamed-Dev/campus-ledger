@@ -151,8 +151,13 @@ export class ImportPreviewService {
     const history = new Set<string>();
     for (let start = 0; start < unique.length; start += EVIDENCE_LOOKUP_CHUNK) {
       const found = await tx.importSourceEvidence.findMany({ where: { userId, sourceType: SOURCE_TYPE,
-        sourceKey: { in: unique.slice(start, start + EVIDENCE_LOOKUP_CHUNK) } }, select: { sourceKey: true } });
-      for (const { sourceKey } of found) history.add(sourceKey);
+        sourceKey: { in: unique.slice(start, start + EVIDENCE_LOOKUP_CHUNK) } }, select: { sourceKey: true, entryId: true } });
+      if (found.length === 0) continue;
+      // #118: 判重复的依据是「这个来源还有没有活着的账目」，不是「有没有证据」。
+      // 证据故意保留（供审计），所以同一来源的账目全部删除后，证据仍在——若只看证据，
+      // 用户删干净了也永远补不回来；只看链尾删除，结果又取决于先删哪一条。
+      const alive = await this.aliveEntries(tx, userId, found.map((row) => row.entryId));
+      for (const row of found) if (alive.has(row.entryId)) history.add(row.sourceKey);
     }
     const marks = markDuplicates(keys, history), counts = emptyCounts();
     rows.forEach((data, ordinal) => {
@@ -160,6 +165,18 @@ export class ImportPreviewService {
     });
     return { keys, marks, counts, duplicates: { inFile: marks.filter((mark) => mark.duplicate === 'in_file').length,
       history: marks.filter((mark) => mark.duplicate === 'history').length } };
+  }
+
+  /** 这些来源证据里，哪些对应的账目还活在账本上。 */
+  private async aliveEntries(tx: Prisma.TransactionClient, userId: string, entryIds: readonly string[]) {
+    const alive = new Set<string>();
+    const unique = [...new Set(entryIds)];
+    for (let start = 0; start < unique.length; start += EVIDENCE_LOOKUP_CHUNK) {
+      const found = await tx.ledgerEntry.findMany({ where: { userId,
+        id: { in: unique.slice(start, start + EVIDENCE_LOOKUP_CHUNK) } }, select: { id: true } });
+      for (const row of found) alive.add(row.id);
+    }
+    return alive;
   }
 
   async upload(identity: Identity, key: string, bytes: Buffer, signal?: AbortSignal) {

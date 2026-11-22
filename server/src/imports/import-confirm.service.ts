@@ -87,11 +87,27 @@ export class ImportConfirmService {
           throw conflict('CATEGORY_UNAVAILABLE', '分类不可用');
         }
         const sourceKeys = [...new Set(selected.map(({ item }) => item.sourceKey))].sort();
+        // #118: 同一来源可以有多条证据（用户「保留并计入」过），判重复看的是账目还在不在。
+        // 账目已删的证据等于已释放的槽位：确认时复用它（occurrence=0），而不是新插一条，
+        // 否则会撞 (user, source_type, source_key, occurrence) 唯一键。
         const latest = new Map<string, number>();
+        const released = new Map<string, string>();
         for (let start = 0; start < sourceKeys.length; start += 500) {
-          const groups = await tx.importSourceEvidence.groupBy({ by: ['sourceKey'], where: { userId: identity.userId,
-            sourceType: SOURCE_TYPE, sourceKey: { in: sourceKeys.slice(start, start + 500) } }, _max: { occurrence: true } });
-          for (const group of groups) if (group._max.occurrence !== null) latest.set(group.sourceKey, group._max.occurrence);
+          const found = await tx.importSourceEvidence.findMany({ where: { userId: identity.userId,
+            sourceType: SOURCE_TYPE, sourceKey: { in: sourceKeys.slice(start, start + 500) } },
+            orderBy: { occurrence: 'asc' }, select: { id: true, sourceKey: true, occurrence: true, entryId: true } });
+          if (found.length === 0) continue;
+          const entryIds = [...new Set(found.map((row) => row.entryId))];
+          const alive = new Set<string>();
+          for (let at = 0; at < entryIds.length; at += 500) {
+            const rows = await tx.ledgerEntry.findMany({ where: { userId: identity.userId,
+              id: { in: entryIds.slice(at, at + 500) } }, select: { id: true } });
+            for (const row of rows) alive.add(row.id);
+          }
+          for (const row of found) {
+            if (alive.has(row.entryId)) latest.set(row.sourceKey, Math.max(latest.get(row.sourceKey) ?? -1, row.occurrence));
+            else if (row.occurrence === 0 && !released.has(row.sourceKey)) released.set(row.sourceKey, row.id);
+          }
         }
         const now = new Date();
         const entries: Prisma.LedgerEntryCreateManyInput[] = [];
@@ -100,21 +116,32 @@ export class ImportConfirmService {
         const receipt: { ordinal: number; entryId: string; evidenceId: string; override: boolean }[] = [];
         // Stable source order avoids locking the same set of sources in opposite orders.
         selected.sort((a, b) => (a.item.sourceKey < b.item.sourceKey ? -1 : a.item.sourceKey > b.item.sourceKey ? 1 : 0) || a.ordinal - b.ordinal);
+        const reuseUpdates: { id: string; entryId: string }[] = [];
         for (const { ordinal, item } of selected) {
           const previous = latest.get(item.sourceKey);
           if (previous !== undefined && !item.override) throw conflict('IMPORT_SOURCE_CONFLICT', '来源已存在，请重新审阅');
-          const occurrence = previous === undefined ? 0 : previous + 1, entryId = id(), evidenceId = id();
+          const reuseId = previous === undefined ? released.get(item.sourceKey) : undefined;
+          const occurrence = previous === undefined ? 0 : previous + 1, entryId = id(), evidenceId = reuseId ?? id();
+          if (reuseId !== undefined) released.delete(item.sourceKey);
           latest.set(item.sourceKey, occurrence);
           entries.push({ id: entryId, userId: identity.userId, amountMinor: item.amountMinor, direction: item.direction,
             categoryId: item.categoryId, occurredOn: new Date(`${item.occurredOn}T00:00:00.000Z`), merchant: item.merchant,
             note: item.note, source: 'wechat', createdAt: now, updatedAt: now });
           audits.push({ id: id(), entryId, userId: identity.userId, operation: 'create', source: 'wechat', createdAt: now });
-          evidence.push({ id: evidenceId, userId: identity.userId, sourceType: SOURCE_TYPE, sourceKey: item.sourceKey,
-            occurrence, previousOccurrence: occurrence ? occurrence - 1 : null, entryId, batchId, override: item.override, createdAt: now });
+          if (reuseId === undefined) {
+            evidence.push({ id: evidenceId, userId: identity.userId, sourceType: SOURCE_TYPE, sourceKey: item.sourceKey,
+              occurrence, previousOccurrence: occurrence ? occurrence - 1 : null, entryId, batchId, override: item.override, createdAt: now });
+          } else {
+            reuseUpdates.push({ id: reuseId, entryId });
+          }
           receipt.push({ ordinal, entryId, evidenceId, override: item.override });
         }
         for (let start = 0; start < entries.length; start += 100) await tx.ledgerEntry.createMany({ data: entries.slice(start, start + 100) });
         for (let start = 0; start < audits.length; start += 100) await tx.ledgerAudit.createMany({ data: audits.slice(start, start + 100) });
+        // 复用已释放的 occurrence=0 槽位：只改指向，occurrence 与 previous_occurrence 都不动，
+        // 证据链的自引用外键与 CHECK 约束因此保持成立。
+        for (const row of reuseUpdates) await tx.importSourceEvidence.update({ where: { id: row.id },
+          data: { entryId: row.entryId, batchId, override: false, createdAt: now } });
         // Insert in source/occurrence order, preserving the evidence chain's self foreign key.
         for (let start = 0; start < evidence.length; start += 100) await tx.importSourceEvidence.createMany({ data: evidence.slice(start, start + 100) });
         receipt.sort((a, b) => a.ordinal - b.ordinal);
