@@ -1,6 +1,8 @@
 import { HttpException } from '@nestjs/common';
 
 export const AUTH_PROBLEMS = {
+  ADMIN_REQUIRED: [403, '需要管理员权限'],
+  ANNOUNCEMENT_INVALID: [400, '请检查公告内容、目标账号或分页参数'],
   VALIDATION_ERROR: [400, '请求参数校验失败'],
   NOT_FOUND: [404, '请求的资源不存在'],
   AUTHENTICATION_FAILED: [401, '身份验证失败'],

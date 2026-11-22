@@ -45,6 +45,6 @@ import { PasswordResetService, RESET_LINK, resetLinkConfig } from './password-re
     AuthKeys, AuthKeyRing, AuthStore, AuthRateLimiter, AuthRequests, PasswordHasher, RegistrationService, RegistrationGuard, DirectRegistrationGuard,
     SessionService, PasswordChangeService, SecurityNotification, PasswordResetService, { provide: RESET_LINK, useFactory: resetLinkConfig }, LoginIngressGuard, { provide: APP_GUARD, useClass: SessionGuard },
   ],
-  exports: [AuthKeys, AuthKeyRing, PasswordHasher, SessionService, AUTH_CONFIG],
+  exports: [AuthStore, AuthKeys, AuthKeyRing, PasswordHasher, SessionService, AUTH_CONFIG],
 })
 export class AuthModule {}

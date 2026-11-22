@@ -10,12 +10,14 @@ import { BudgetsModule } from './budgets/budgets.module.js';
 import { ImportsModule } from './imports/imports.module.js';
 import { ReportsModule } from './reports/reports.module.js';
 
+import { AnnouncementsModule } from './announcements/announcements.js';
+
 /**
  * 应用根模块。
  *
  * 配置、Prisma、健康检查各自是独立模块；业务模块后续挂到这里。
  */
 @Module({
-  imports: [AppConfigModule, PrismaModule, HealthModule, AuthModule, UsersModule, CategoriesModule, LedgerModule, BudgetsModule, ImportsModule, ReportsModule],
+  imports: [AppConfigModule, PrismaModule, HealthModule, AuthModule, AnnouncementsModule, UsersModule, CategoriesModule, LedgerModule, BudgetsModule, ImportsModule, ReportsModule],
 })
 export class AppModule {}
