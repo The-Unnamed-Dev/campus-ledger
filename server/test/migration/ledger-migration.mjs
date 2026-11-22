@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
 import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -73,7 +74,7 @@ export async function ledgerMigrationChecks({ root, base, instance, check }) {
           const failed = await instance.query(db, 'SELECT finished_at,rolled_back_at FROM _prisma_migrations WHERE migration_name=?', [name]);
           assert.equal(failed.length, 1); assert.equal(failed[0].finished_at, null); assert.equal(failed[0].rolled_back_at, null);
           assert.equal(await snapshotLedgerHistory(instance, db), before);
-          const retry = await run(db); assert.notEqual(retry.code, 0); assert.ok(retry.output.includes('P3009'));
+          await assertFailedHistoryBlocksDeploy(instance, db, () => run(db));
           if (name.endsWith('_ledger_fk_no_cascade')) {
             const foreignKeys = await instance.query(db, "SELECT CONSTRAINT_NAME,UPDATE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=? AND TABLE_NAME IN ('ledger_entries','ledger_requests','ledger_audits')", [db]);
             assert.equal(foreignKeys.length, 6);

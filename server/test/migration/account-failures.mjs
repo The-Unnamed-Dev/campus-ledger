@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { migrate } from '../../scripts/db/command.mjs';
@@ -40,8 +41,7 @@ export async function accountFailureChecks({ root, base, instance, check }) {
         assert.equal((await instance.query(database, 'SELECT value FROM account_before_probe'))[0].value, '既有人工数据');
         const history = (await instance.query(database, 'SELECT finished_at, rolled_back_at FROM _prisma_migrations WHERE migration_name=?', [first]))[0];
         assert.equal(history.finished_at, null); assert.equal(history.rolled_back_at, null);
-        const repeated = await run();
-        assert.notEqual(repeated.code, 0); assert.ok(repeated.output.includes('P3009'), repeated.output);
+        await assertFailedHistoryBlocksDeploy(instance, database, run);
         // 本任务拥有且确认没有业务用户的可丢弃库，按 Spec 01 显式恢复，不自动 down/resolve。
         assert.equal(Number((await instance.query(database, 'SELECT COUNT(*) AS n FROM users'))[0].n), 0);
         await instance.rebuild(database);

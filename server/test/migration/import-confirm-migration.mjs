@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { command, migrate } from '../../scripts/db/command.mjs';
@@ -37,7 +38,7 @@ export async function importConfirmMigrationChecks({ root, base, instance, check
         const first = await run();
         if (failAfterDdl) {
           assert.notEqual(first.code, 0);
-          assert.match((await run()).output, /P3009/);
+          await assertFailedHistoryBlocksDeploy(instance, db, run);
           const columns = await instance.query(db, "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME='import_operations' AND COLUMN_NAME IN ('receipt','request_fingerprint','receipt_expires_at')", [db]);
           assert.equal(columns.length, 3);
           await writeFile(candidate, sql);
