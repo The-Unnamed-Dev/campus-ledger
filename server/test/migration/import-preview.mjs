@@ -46,43 +46,49 @@ export async function importPreviewChecks({ root, instance, check }) {
     const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
     const upload = (key, token = tokens[0], target = app, file = bytes) => request(target.getHttpServer()).post('/imports')
       .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).set('Content-Type', mime).send(file);
-    const get = (id, token = tokens[0], extra = '') => request(app.getHttpServer())
-      .get(`/imports/${id}?version=1&limit=100${extra}`).set('Authorization', `Bearer ${token}`);
-    const cancel = (id, key, token = tokens[0], target = app) => request(target.getHttpServer()).post(`/imports/${id}/cancel`)
-      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send({ version: 1 });
-    let id; const uploadKey = ledgerKey();
+    const get = ({ id, version }, token = tokens[0], extra = '') => request(app.getHttpServer())
+      .get(`/imports/${id}?version=${version}&limit=100${extra}`).set('Authorization', `Bearer ${token}`);
+    const cancel = ({ id, version }, key, token = tokens[0], target = app) => request(target.getHttpServer()).post(`/imports/${id}/cancel`)
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send({ version });
+    let batch; const uploadKey = ledgerKey();
     await check('导入真实 HTTP/MySQL：上传、本人预览、归属和不写账', async () => {
-      const first = await upload(uploadKey).expect(201); id = first.body.data.id;
-      assert.equal(first.body.data.confirmationAvailable, false); assert.equal(first.body.data.duplicateDetection, 'complete');
-      const preview = (await get(id).expect(200)).body.data;
+      batch = (await upload(uploadKey).expect(201)).body.data;
+      assert.equal(batch.confirmationAvailable, false); assert.equal(batch.duplicateDetection, 'complete');
+      assert.equal(batch.version, 2);
+      await get({ ...batch, version: 1 }).expect(409).expect((res) => {
+        assert.equal(res.body.error.code, 'IMPORT_VERSION_CONFLICT');
+        assert.equal(res.body.error.details.currentVersion, batch.version);
+      });
+      const preview = (await get(batch).expect(200)).body.data;
       assert.equal(preview.summary.total, 151); assert.equal(preview.rows.length, 100); assert.equal(preview.nextOffset, 100);
-      assert.equal((await get(id, tokens[0], '&offset=100').expect(200)).body.data.rows.length, 51);
-      await get(id, tokens[1]).expect(404);
+      assert.equal((await get(batch, tokens[0], '&offset=100').expect(200)).body.data.rows.length, 51);
+      await get(batch, tokens[1]).expect(404);
       assert.equal(await prisma.ledgerEntry.count(), 0);
-      const saved = await prisma.importRow.findMany({ where: { batchId: id } });
+      const saved = await prisma.importRow.findMany({ where: { batchId: batch.id } });
       assert.equal(saved.length, 151); assert.ok(saved.every((row) => !('raw' in row.data)));
     });
     await check('导入幂等：跨实例重放、异文件冲突及用户隔离', async () => {
-      assert.equal((await upload(uploadKey, tokens[0], peer).expect(201)).body.data.id, id);
+      const replay = (await upload(uploadKey, tokens[0], peer).expect(201)).body.data;
+      assert.equal(replay.id, batch.id); assert.equal(replay.version, batch.version);
       await upload(uploadKey, tokens[0], app, Buffer.from('different file')).expect(409);
-      const other = await upload(uploadKey, tokens[1]).expect(201); assert.notEqual(other.body.data.id, id);
+      const other = await upload(uploadKey, tokens[1]).expect(201); assert.notEqual(other.body.data.id, batch.id);
       assert.equal(await prisma.ledgerEntry.count(), 0);
     });
     await check('导入取消与清理：重放、越权、终态无预览及证据保留', async () => {
-      const key = ledgerKey(); await cancel(id, ledgerKey(), tokens[1]).expect(404);
-      assert.equal((await cancel(id, key).expect(201)).body.data.state, 'cancelled');
-      assert.equal((await cancel(id, key).expect(201)).body.data.state, 'cancelled');
-      assert.equal((await get(id).expect(200)).body.data.rows.length, 0);
+      const key = ledgerKey(); await cancel(batch, ledgerKey(), tokens[1]).expect(404);
+      assert.equal((await cancel(batch, key).expect(201)).body.data.state, 'cancelled');
+      assert.equal((await cancel(batch, key).expect(201)).body.data.state, 'cancelled');
+      assert.equal((await get(batch).expect(200)).body.data.rows.length, 0);
       await app.get(ImportCleanupService).run();
-      assert.equal(await prisma.importRow.count({ where: { batchId: id } }), 0);
-      assert.equal((await prisma.importBatch.findUnique({ where: { id } })).summary, null);
+      assert.equal(await prisma.importRow.count({ where: { batchId: batch.id } }), 0);
+      assert.equal((await prisma.importBatch.findUnique({ where: { id: batch.id } })).summary, null);
       assert.equal((await upload(uploadKey).expect(201)).body.data.state, 'cancelled');
-      assert.equal(await prisma.importOperation.count({ where: { batchId: id } }), 2);
+      assert.equal(await prisma.importOperation.count({ where: { batchId: batch.id } }), 2);
     });
     await check('导入到期读取与清理不恢复暂存', async () => {
       const key = ledgerKey(), batch = (await upload(key).expect(201)).body.data;
       await prisma.importBatch.update({ where: { id: batch.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
-      assert.equal((await get(batch.id).expect(200)).body.data.state, 'expired');
+      assert.equal((await get(batch).expect(200)).body.data.state, 'expired');
       await app.get(ImportCleanupService).run();
       assert.equal(await prisma.importRow.count({ where: { batchId: batch.id } }), 0);
       assert.equal((await upload(key).expect(201)).body.data.state, 'expired');
@@ -102,7 +108,7 @@ export async function importPreviewChecks({ root, instance, check }) {
       }, options);
       let reading;
       try {
-        reading = get(batch.id).expect(200).then((response) => response);
+        reading = get(batch).expect(200).then((response) => response);
         await Promise.race([entered, new Promise((_, reject) => setTimeout(() => reject(new Error('preview did not reach row query')), 10000))]);
         await new Promise((resolve) => setTimeout(resolve, 3200));
         const cleanup = peer.get(ImportCleanupService).run();
@@ -113,7 +119,7 @@ export async function importPreviewChecks({ root, instance, check }) {
         assert.equal(response.body.data.state, 'preview_ready');
         assert.equal(response.body.data.rows.length, 100);
         await cleanup;
-        assert.equal((await get(batch.id).expect(200)).body.data.state, 'expired');
+        assert.equal((await get(batch).expect(200)).body.data.state, 'expired');
         assert.equal(await prisma.importRow.count({ where: { batchId: batch.id } }), 0);
       } finally { release?.(); prisma.$transaction = original; }
     });
@@ -158,12 +164,11 @@ export async function importPreviewChecks({ root, instance, check }) {
     });
     await check('跨实例同键取消只提交一次，异版本载荷冲突', async () => {
       const batch = (await upload(ledgerKey()).expect(201)).body.data, key = ledgerKey();
-      const [first, second] = await Promise.all([cancel(batch.id, key), cancel(batch.id, key, tokens[0], peer)]);
+      const [first, second] = await Promise.all([cancel(batch, key), cancel(batch, key, tokens[0], peer)]);
       assert.equal(first.status, 201); assert.equal(second.status, 201);
       assert.deepEqual(first.body.data, second.body.data);
       assert.equal(await prisma.importOperation.count({ where: { batchId: batch.id, operation: 'cancel' } }), 1);
-      const changed = await request(app.getHttpServer()).post(`/imports/${batch.id}/cancel`)
-        .set('Authorization', `Bearer ${tokens[0]}`).set('Idempotency-Key', key).send({ version: 2 }).expect(409);
+      const changed = await cancel({ ...batch, version: batch.version + 1 }, key).expect(409);
       assert.equal(changed.body.error.code, 'IDEMPOTENCY_CONFLICT');
       assert.equal(await prisma.ledgerEntry.count(), 0);
     });
@@ -171,16 +176,16 @@ export async function importPreviewChecks({ root, instance, check }) {
       const batch = (await upload(ledgerKey()).expect(201)).body.data, key = ledgerKey();
       await instance.query(database, "CREATE TRIGGER import_cancel_failure BEFORE INSERT ON import_operations FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected cancel failure'");
       try {
-        await cancel(batch.id, key).expect(503);
+        await cancel(batch, key).expect(503);
         assert.equal((await prisma.importBatch.findUnique({ where: { id: batch.id } })).state, 'preview_ready');
         assert.equal(await prisma.importRow.count({ where: { batchId: batch.id } }), 151);
       } finally { await instance.query(database, 'DROP TRIGGER import_cancel_failure'); }
-      assert.equal((await cancel(batch.id, key).expect(201)).body.data.version, 2);
-      assert.equal((await cancel(batch.id, key).expect(201)).body.data.version, 2);
+      assert.equal((await cancel(batch, key).expect(201)).body.data.version, batch.version + 1);
+      assert.equal((await cancel(batch, key).expect(201)).body.data.version, batch.version + 1);
     });
     await check('清理失败事务回滚，解除故障后可重试并保留证据', async () => {
       const key = ledgerKey(), batch = (await upload(key).expect(201)).body.data;
-      await cancel(batch.id, ledgerKey()).expect(201);
+      await cancel(batch, ledgerKey()).expect(201);
       await instance.query(database, "CREATE TRIGGER import_cleanup_failure BEFORE DELETE ON import_rows FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected cleanup failure'");
       try {
         await assert.rejects(app.get(ImportCleanupService).run());
@@ -193,16 +198,16 @@ export async function importPreviewChecks({ root, instance, check }) {
     });
     await check('独立清理入口可运行并清除已取消批次', async () => {
       const batch = (await upload(ledgerKey()).expect(201)).body.data;
-      await cancel(batch.id, ledgerKey()).expect(201);
+      await cancel(batch, ledgerKey()).expect(201);
       const cli = await command(process.execPath, [resolve(root, 'scripts/db/import-cleanup.mjs')],
         { cwd: root, env: { ...process.env }, timeout: 30000, secrets: [process.env.DATABASE_URL] });
       assert.equal(cli.code, 0, cli.output);
       assert.equal(await prisma.importRow.count({ where: { batchId: batch.id } }), 0);
     });
     await check('服务重启后原键恢复同一批次和预览', async () => {
-      const key = ledgerKey(), first = (await upload(key).expect(201)).body.data.id;
+      const key = ledgerKey(), first = (await upload(key).expect(201)).body.data;
       await peer.close(); peer = await open();
-      assert.equal((await upload(key, tokens[0], peer).expect(201)).body.data.id, first);
+      assert.deepEqual((await upload(key, tokens[0], peer).expect(201)).body.data, first);
       assert.equal((await get(first).expect(200)).body.data.summary.total, 151);
       assert.equal(await prisma.ledgerEntry.count(), 0);
     });
@@ -211,7 +216,8 @@ export async function importPreviewChecks({ root, instance, check }) {
       const row = ROW.map((value, i) => i === 5 ? { value: '0.001', type: 'n' } : value);
       const file = zip(workbook({ headers: [...HEADERS, '额外列'], rows: [[...row, 'do-not-save-extra']] }));
       const batch = (await upload(ledgerKey(), tokens[0], app, file).expect(201)).body.data;
-      const result = (await get(batch.id).expect(200)).body.data;
+      assert.equal(batch.version, 1);
+      const result = (await get(batch).expect(200)).body.data;
       assert.equal(result.summary.invalid, 1); assert.equal(result.summary.sourceFormat, 'wechat-detail-v1');
       assert.equal(result.summary.stagingVersion, 3);
       assert.equal(result.rows[0].sourceFields.amount, '0.001');
@@ -225,7 +231,7 @@ export async function importPreviewChecks({ root, instance, check }) {
       const file = zip(workbook({ rows: Array(10000).fill(ROW) }));
       const batch = (await upload(ledgerKey(), tokens[0], app, file).expect(201)).body.data;
       assert.equal(await prisma.importRow.count({ where: { batchId: batch.id } }), 10000);
-      const last = (await get(batch.id, tokens[0], '&offset=9900').expect(200)).body.data;
+      const last = (await get(batch, tokens[0], '&offset=9900').expect(200)).body.data;
       assert.equal(last.summary.total, 10000); assert.equal(last.rows.length, 100); assert.equal(last.nextOffset, null);
       assert.equal(await prisma.ledgerEntry.count(), 0);
     });
@@ -251,7 +257,7 @@ export async function importPreviewChecks({ root, instance, check }) {
       const key = ledgerKey(), batch = (await upload(key).expect(201)).body.data;
       const before = await prisma.importBatch.count();
       await prisma.authSession.updateMany({ where: { userId: users[0].id }, data: { revokedAt: new Date() } });
-      await upload(ledgerKey()).expect(401); await get(batch.id).expect(401);
+      await upload(ledgerKey()).expect(401); await get(batch).expect(401);
       assert.equal(await prisma.importBatch.count(), before);
       assert.equal((await prisma.importBatch.findUnique({ where: { id: batch.id } })).state, 'preview_ready');
     });
