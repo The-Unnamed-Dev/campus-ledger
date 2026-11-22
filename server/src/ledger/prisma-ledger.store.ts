@@ -120,7 +120,7 @@ function replayDelete(value: Prisma.JsonValue | null): LedgerDeleteResult | null
   return result as unknown as LedgerDeleteResult;
 }
 
-class PrismaLedgerTransaction implements LedgerTransaction {
+export class PrismaLedgerTransaction implements LedgerTransaction {
   constructor(private readonly tx: Prisma.TransactionClient, private readonly sessions: SessionService) {}
 
   authorizeWrite(identity: Parameters<SessionService['authorizeWrite']>[1]): Promise<void> {
@@ -429,13 +429,23 @@ class PrismaLedgerTransaction implements LedgerTransaction {
     // Imported entries retain their source identity after deletion, but any complete batch
     // receipt or unexpectedly retained staged rows must be removed in the same transaction.
     const evidence = await this.tx.importSourceEvidence.findUnique({ where: { entryId: entry.entryId },
-      select: { userId: true, batchId: true } });
+      select: { userId: true, batchId: true, sourceType: true, sourceKey: true, occurrence: true } });
     if (evidence && evidence.userId !== ownerId) throw new Error('导入来源归属不一致');
     if (evidence) {
       await this.tx.$queryRaw`SELECT id FROM import_batches WHERE id = ${evidence.batchId} AND user_id = ${ownerId} FOR UPDATE`;
       await this.tx.importRow.deleteMany({ where: { batchId: evidence.batchId, userId: ownerId } });
       await this.tx.importOperation.updateMany({ where: { batchId: evidence.batchId, userId: ownerId },
         data: { receipt: Prisma.DbNull, receiptExpiresAt: null } });
+      // 账目删除即释放来源：这笔交易的「已入账」证据随账目一起消失，否则用户误删账本后
+      // 永远无法重新导入同一笔账单（重复判定查的是证据，不是账本）。
+      // 只删链尾：若仍有更高 occurrence 挂在这条上，删除会破坏 #66 证据链的自引用外键，
+      // 那种情形保留证据，让用户逐行「保留并计入」处理。
+      const chained = await this.tx.importSourceEvidence.findFirst({
+        where: { userId: ownerId, sourceType: evidence.sourceType, sourceKey: evidence.sourceKey,
+          previousOccurrence: evidence.occurrence },
+        select: { id: true },
+      });
+      if (!chained) await this.tx.importSourceEvidence.delete({ where: { entryId: entry.entryId } });
     }
     const tombstoneId = id();
 

@@ -557,7 +557,8 @@ model ImportOperation {
 
 // #66: durable source evidence for confirmed imports (written by the confirmation transaction).
 // Holds only the versioned source digest; no amount, note or bill copy. entryId has no foreign key so
-// deleting the entry neither cascades nor is blocked, and later imports of the same source stay duplicates.
+// deleting the entry is never blocked by it; the delete path releases the evidence itself (only the
+// chain tail), so a deleted entry can be imported again instead of staying a permanent duplicate.
 // occurrence 0 is the only slot a non-override write may take (CHECK in migration), so a second write of
 // the same source without an explicit user override is rejected by the unique key.
 model ImportSourceEvidence {
