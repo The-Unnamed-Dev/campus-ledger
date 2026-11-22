@@ -68,7 +68,9 @@ export async function ledgerQueryChecks({ root, instance, check, record = () => 
     for (const [amount, direction, occurredOn, categoryId] of samples) {
       const response = await request(app.getHttpServer()).post('/ledger/entries').set('Authorization', `Bearer ${tokens[0]}`)
         .set('Idempotency-Key', key()).send({ amount, direction, occurredOn, categoryId, note: '查询测试夹具' });
-      assert.equal(response.status, 201); entries.push(response.body.data);
+      assert.equal(response.status, 201);
+      // List and detail include installment metadata, even for ordinary entries.
+      entries.push({ ...response.body.data, installment: null });
     }
     const other = await request(app.getHttpServer()).post('/ledger/entries').set('Authorization', `Bearer ${tokens[1]}`)
       .set('Idempotency-Key', key()).send({ amount: '500.00', direction: 'expense', occurredOn: '2026-12-31', categoryId: categories[2].id });
@@ -170,7 +172,7 @@ export async function ledgerQueryChecks({ root, instance, check, record = () => 
         if (property !== '$queryRaw') return Reflect.get(target, property);
         return async (...args) => {
           const result = await target.$queryRaw(...args);
-          if (!committed && args[0]?.sql?.includes('ORDER BY occurred_on DESC')) {
+          if (!committed && args[0]?.sql?.includes('ORDER BY e.occurred_on DESC')) {
             await instance.query(database, 'UPDATE ledger_entries SET amount_minor = amount_minor + 100 WHERE id = ?', [entries[1].id]);
             committed = true;
           }
