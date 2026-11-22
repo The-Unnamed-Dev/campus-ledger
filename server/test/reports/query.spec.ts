@@ -83,4 +83,43 @@ describe('报表导出查询解析', () => {
     expect(codeOf('/reports/statistics')).toBe('INVALID_REQUEST');
     expect(codeOf('/reports/statistics?')).toBe('INVALID_REQUEST');
   });
+
+  it('按 from/to 导出任意区间：不超过一个季度按日分桶', () => {
+    const query = parseReportQuery('/reports/statistics?format=xlsx&from=2026-01-01&to=2026-03-31');
+    expect(query).toMatchObject({
+      period: 'range', granularity: 'day', start: '2026-01-01', endInclusive: '2026-03-31',
+    });
+    expect(query.buckets).toHaveLength(90);
+    expect(query.buckets[0]).toBe('2026-01-01');
+    expect(query.buckets[89]).toBe('2026-03-31');
+    expect(query).not.toHaveProperty('year');
+  });
+
+  it('跨年区间仍按业务日连续分桶', () => {
+    const query = parseReportQuery('/reports/statistics?format=pdf&from=2025-12-30&to=2026-01-02');
+    expect(query.buckets).toEqual(['2025-12-30', '2025-12-31', '2026-01-01', '2026-01-02']);
+  });
+
+  it('长区间按月分桶，覆盖起止月', () => {
+    const query = parseReportQuery('/reports/statistics?format=xlsx&from=2025-06-15&to=2026-05-20');
+    expect(query.granularity).toBe('month');
+    expect(query.start).toBe('2025-06-15');
+    expect(query.endInclusive).toBe('2026-05-20');
+    expect(query.buckets[0]).toBe('2025-06');
+    expect(query.buckets[query.buckets.length - 1]).toBe('2026-05');
+    expect(query.buckets).toHaveLength(12);
+  });
+
+  it('区间参数必须成对出现，且不能与 period/year/month 混用', () => {
+    expect(codeOf('/reports/statistics?format=xlsx&from=2026-01-01')).toBe('INVALID_REQUEST');
+    expect(codeOf('/reports/statistics?format=xlsx&to=2026-01-01')).toBe('INVALID_REQUEST');
+    expect(codeOf('/reports/statistics?format=xlsx&from=2026-01-01&to=2026-02-01&period=month'))
+      .toBe('INVALID_REQUEST');
+  });
+
+  it('拒绝倒序、非法日期与超长区间', () => {
+    expect(codeOf('/reports/statistics?format=xlsx&from=2026-03-01&to=2026-01-01')).toBe('INVALID_REQUEST');
+    expect(codeOf('/reports/statistics?format=xlsx&from=2026-02-30&to=2026-03-01')).toBe('INVALID_REQUEST');
+    expect(codeOf('/reports/statistics?format=xlsx&from=2020-01-01&to=2026-01-01')).toBe('REPORT_LIMIT_EXCEEDED');
+  });
 });

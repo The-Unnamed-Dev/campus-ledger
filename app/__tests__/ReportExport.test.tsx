@@ -5,7 +5,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SessionProvider } from '../src/auth/context';
 import type { SessionManager } from '../src/auth/session';
 import { ReportExport } from '../src/screens/ledger/ReportExport';
-import { localDate } from '../src/screens/ledger/ledgerFormat';
+import { dateTitle, localDate } from '../src/screens/ledger/ledgerFormat';
 
 jest.mock('@react-navigation/native', () => ({
   useFocusEffect: (effect: () => void) => jest.requireActual('react').useEffect(effect, [effect]),
@@ -19,8 +19,10 @@ const documents = {
   share: jest.fn(),
 };
 const blob = { data: { blobId: 'mock-blob', offset: 0, size: 50 }, close: jest.fn() };
-const todayYear = Number(localDate().slice(0, 4));
-const selectedYear = todayYear % 10 === 0 ? todayYear + 1 : todayYear - 1;
+
+const today = localDate();
+const [todayYear, todayMonth] = today.split('-').map(Number);
+const monthStart = `${todayYear}-${String(todayMonth).padStart(2, '0')}-01`;
 
 beforeEach(() => {
   jest.resetAllMocks();
@@ -56,40 +58,33 @@ async function setup() {
   return { view, client, press, session };
 }
 
-test('两个周期可选年份，切换保留年份，年度请求省略月份', async () => {
+test('默认本月区间，选格式后按起止日期请求', async () => {
   const { view, client, press } = await setup();
   expect(view.getByRole('button', { name: '下载报表' })).toBeDisabled();
-  await press(/^年份：/);
-  await press(`${selectedYear} 年`);
-  await press(/^月份：/);
-  await press('2 月');
-  await press('报表周期：年度');
-  expect(view.queryByRole('button', { name: /^月份：/ })).toBeNull();
-  expect(view.getByRole('button', { name: `年份：${selectedYear}年` })).toBeVisible();
-  await press(/^年份：/);
-  await press(`${todayYear} 年`);
   await press('文件格式：PDF .pdf');
   await press('下载报表');
   await waitFor(() => expect(view.getByText('报表已下载')).toBeVisible());
-  expect(client.getFile).toHaveBeenCalledWith(`/reports/statistics?format=pdf&period=year&year=${todayYear}`,
-    expect.objectContaining({ mime: 'application/pdf' }), expect.objectContaining({ signal: expect.anything() }));
+  expect(client.getFile).toHaveBeenCalledWith(
+    `/reports/statistics?format=pdf&from=${monthStart}&to=${today}`,
+    expect.objectContaining({ mime: 'application/pdf' }),
+    expect.objectContaining({ signal: expect.anything() }),
+  );
+  expect(view.getByText(`campus-ledger-report-${monthStart}_${today}.pdf`)).toBeVisible();
   await press('保存到手机');
   await waitFor(() => expect(view.getByText('已取消保存')).toBeVisible());
   expect(documents.drop).toHaveBeenCalledWith('report');
 });
 
-test('月度 Excel 传递自选年月并区分分享面板反馈', async () => {
+test('改起始日期后按新区间请求', async () => {
   const { view, client, press } = await setup();
-  await press(/^年份：/);
-  await press(`${selectedYear} 年`);
-  await press(/^月份：/);
-  await press('2 月');
+  await press(`起始日期 ${monthStart}`);
+  await press(dateTitle(today));
   await press('文件格式：Excel .xlsx');
   await press('下载报表');
   await waitFor(() => expect(view.getByText('报表已下载')).toBeVisible());
-  expect(client.getFile.mock.calls[0][0]).toBe(`/reports/statistics?format=xlsx&period=month&year=${selectedYear}&month=2`);
-  await press('分享');
-  await waitFor(() => expect(view.getByText('已打开系统分享面板')).toBeVisible());
+  expect(client.getFile.mock.calls[0][0]).toBe(
+    `/reports/statistics?format=xlsx&from=${today}&to=${today}`,
+  );
 });
 
 test('换号后清理迟到的原生临时文件', async () => {

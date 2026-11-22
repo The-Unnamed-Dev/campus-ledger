@@ -7,7 +7,7 @@ const zero = { income: '0.00', expense: '0.00', balance: '0.00' };
 
 function monthReport(overrides = {}) {
   return {
-    period: 'month', year: 2026, month: 12,
+    period: 'month', year: 2026, month: 12, granularity: 'day',
     start: '2026-12-01', endInclusive: '2026-12-31',
     generatedAt: '2026-12-31T12:00:00.000Z',
     totals: { income: '1000.00', expense: '26.00', balance: '974.00' },
@@ -28,7 +28,7 @@ function monthReport(overrides = {}) {
 
 function yearReport(overrides = {}) {
   return monthReport({
-    period: 'year', year: 2026, month: undefined,
+    period: 'year', year: 2026, month: undefined, granularity: 'month',
     start: '2026-01-01', endInclusive: '2026-12-31',
     trend: Array.from({ length: 12 }, (_, index) => ({ bucket: `2026-${String(index + 1).padStart(2, '0')}`, ...zero })),
     ...overrides,

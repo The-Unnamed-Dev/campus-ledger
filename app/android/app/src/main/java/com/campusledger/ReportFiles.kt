@@ -19,7 +19,15 @@ internal object ReportFiles {
   const val MAX_BYTES = 2 * 1024 * 1024
   private const val SOURCE_TTL = 30 * 60 * 1000L
   private const val SHARE_TTL = 24 * 60 * 60 * 1000L
-  private val fileName = Regex("""campus-ledger-report-[1-9]\d{3}(?:-(?:0[1-9]|1[0-2]))?\.(xlsx|pdf)""")
+  // 三种命名都要接受：
+  //   旧  campus-ledger-report-2026.xlsx            （年度）
+  //   旧  campus-ledger-report-2026-11.xlsx         （月度）
+  //   新  campus-ledger-report-2026-11-01_2026-11-22.xlsx  （任意区间，服务端现在的唯一格式）
+  // 漏掉新区间会让 stage() 抛 INVALID_FILE，前端只能显示「报表文件无效」。
+  private val fileName = Regex(
+    """campus-ledger-report-(?:[1-9]\d{3}(?:-(?:0[1-9]|1[0-2]))?""" +
+      """|[1-9]\d{3}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])_[1-9]\d{3}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))\.(xlsx|pdf)""",
+  )
   private val idPattern = Regex("[a-f0-9-]{36}")
   private val sources = mutableMapOf<String, Record>()
   private val revokedShares = mutableSetOf<String>()

@@ -4,13 +4,29 @@ import { formatLedgerTotals, type LedgerMinorSums } from './ledger-totals.js';
 
 type StatisticsSelection =
   | { period: 'month'; year: number; month: number; granularity: 'day' }
-  | { period: 'year'; year: number; granularity: 'month' };
+  | { period: 'year'; year: number; granularity: 'month' }
+  // 报表导出支持任意业务日区间；统计接口（#74/#75）仍然只用 month/year。
+  | { period: 'range'; granularity: 'day' | 'month' };
 
 export type StatisticsPeriod = StatisticsSelection & {
   start: string;
   endInclusive: string;
   buckets: string[];
 };
+
+/**
+ * 日历周期（月度/年度）的解析结果。`range` 不在此列，所以调用方可以放心访问 `year`/`month`；
+ * 只有报表导出的自定义区间会用到 `period: 'range'`。
+ */
+export type CalendarStatisticsPeriod =
+  | {
+      period: 'month'; year: number; month: number; granularity: 'day';
+      start: string; endInclusive: string; buckets: string[];
+    }
+  | {
+      period: 'year'; year: number; granularity: 'month';
+      start: string; endInclusive: string; buckets: string[];
+    };
 
 export interface StatisticsRow extends LedgerMinorSums { bucket: string }
 
@@ -40,7 +56,7 @@ export function parseStatisticsQuery(url: string, now = new Date()): StatisticsP
  * different windows under the same query string.
  */
 export function resolveStatisticsPeriod(period: 'month' | 'year', yearValue: string | undefined,
-  monthValue: string | undefined, now = new Date()): StatisticsPeriod {
+  monthValue: string | undefined, now = new Date()): CalendarStatisticsPeriod {
   let year = yearValue;
   let month = monthValue;
   if (period === 'year' && month !== undefined) throw invalid();

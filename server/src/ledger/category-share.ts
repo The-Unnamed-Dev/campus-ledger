@@ -5,8 +5,9 @@ import { resolveStatisticsPeriod } from './ledger-statistics.js';
 export type CategoryDirection = 'income' | 'expense';
 
 export interface CategoryShareQuery {
-  period: 'month' | 'year';
-  year: number;
+  // 报表导出支持任意区间（period='range'，此时没有 year/month）；分类接口 #75 仍只用 month/year。
+  period: 'month' | 'year' | 'range';
+  year?: number;
   month?: number;
   start: string;
   endInclusive: string;

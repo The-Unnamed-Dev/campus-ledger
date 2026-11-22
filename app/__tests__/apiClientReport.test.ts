@@ -1,8 +1,8 @@
 import { ApiClient } from '../src/api/client';
 import { reportRequest } from '../src/reports/reportDocuments';
 
-const pdf = reportRequest('year', 2025, 11, 'pdf');
-const xlsx = reportRequest('month', 2024, 2, 'xlsx');
+const pdf = reportRequest('2025-01-01', '2025-12-31', 'pdf');
+const xlsx = reportRequest('2024-02-01', '2024-02-29', 'xlsx');
 
 function response(report: typeof pdf, options: { headers?: Record<string, string>; size?: number; status?: number } = {}) {
   const status = options.status ?? 200;
@@ -47,11 +47,11 @@ test.each([pdf, xlsx])('验证二进制响应及会话请求 $name', async repor
   await expect(client.get('/ledger/entries')).resolves.toBe('json still works');
 });
 
-test('月度带年月，年度只带年份', () => {
-  expect(xlsx.path).toBe('/reports/statistics?format=xlsx&period=month&year=2024&month=2');
-  expect(xlsx.name).toBe('campus-ledger-report-2024-02.xlsx');
-  expect(pdf.path).toBe('/reports/statistics?format=pdf&period=year&year=2025');
-  expect(pdf.name).toBe('campus-ledger-report-2025.pdf');
+test('按起止日期构造请求，文件名带区间', () => {
+  expect(xlsx.path).toBe('/reports/statistics?format=xlsx&from=2024-02-01&to=2024-02-29');
+  expect(xlsx.name).toBe('campus-ledger-report-2024-02-01_2024-02-29.xlsx');
+  expect(pdf.path).toBe('/reports/statistics?format=pdf&from=2025-01-01&to=2025-12-31');
+  expect(pdf.name).toBe('campus-ledger-report-2025-01-01_2025-12-31.pdf');
 });
 
 const invalidHeaders: Record<string, string>[] = [

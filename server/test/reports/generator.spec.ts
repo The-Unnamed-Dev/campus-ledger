@@ -9,7 +9,7 @@ const zero = { income: '0.00', expense: '0.00', balance: '0.00' };
 
 function model(overrides: Partial<ReportModel> = {}): ReportModel {
   return {
-    period: 'month', year: 2026, month: 12,
+    period: 'month', year: 2026, month: 12, granularity: 'day',
     start: '2026-12-01', endInclusive: '2026-12-31',
     generatedAt: '2026-12-31T12:00:00.000Z',
     totals: zero,

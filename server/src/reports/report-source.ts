@@ -74,13 +74,18 @@ export class ReportSource {
 
         const period: StatisticsPeriod = query.period === 'month'
           ? {
-              period: 'month', year: query.year, month: query.month!, granularity: 'day',
+              period: 'month', year: query.year!, month: query.month!, granularity: 'day',
               start: query.start, endInclusive: query.endInclusive, buckets: query.buckets,
             }
-          : {
-              period: 'year', year: query.year, granularity: 'month',
-              start: query.start, endInclusive: query.endInclusive, buckets: query.buckets,
-            };
+          : query.period === 'year'
+            ? {
+                period: 'year', year: query.year!, granularity: 'month',
+                start: query.start, endInclusive: query.endInclusive, buckets: query.buckets,
+              }
+            : {
+                period: 'range', granularity: query.granularity,
+                start: query.start, endInclusive: query.endInclusive, buckets: query.buckets,
+              };
         const statistics = presentStatistics(period, trendRows);
         const sections = this.sections(query, categoryRows);
         return buildReportModel(query, generatedAt, statistics, sections);
