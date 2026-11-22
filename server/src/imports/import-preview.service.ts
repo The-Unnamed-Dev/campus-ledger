@@ -202,9 +202,26 @@ export class ImportPreviewService {
               aliasKey, aliasMerchant: alias?.merchant ?? null, aliasVersion: alias?.version ?? null };
           }) });
         }
+        // 上传即套用一次默认决策：没有异常的行直接落成「自动」，用户不用再手动点「自动确认这 N 行」。
+        // 判据与 applyDefaults 完全一致（defaultableRow），重复、待确认、无法解析的行一律保持原样。
+        const applied = await tx.importRow.updateMany({
+          where: defaultableRow(identity.userId, batch.id),
+          data: { decision: 'include', decisionSource: 'auto' },
+        });
+        let version = 1;
+        let summary = batch.summary as Record<string, unknown>;
+        if (applied.count > 0) {
+          version = 2;
+          const totals = await this.selectionTotals(tx, { ...batch, summary: { ...summary, selected: undefined } });
+          summary = { ...summary, selected: storeSelection(totals, version) };
+          await tx.importBatch.update({
+            where: { id: batch.id },
+            data: { version, summary: summary as Prisma.InputJsonValue },
+          });
+        }
         await tx.importOperation.create({ data: { userId: identity.userId, operation: 'upload', keyHash, fingerprint,
-          batchId: batch.id, resultVersion: 1 } });
-        return this.state(batch);
+          batchId: batch.id, resultVersion: version } });
+        return this.state({ ...batch, version, summary });
       });
     } finally { this.pending.delete(pendingKey); }
   }

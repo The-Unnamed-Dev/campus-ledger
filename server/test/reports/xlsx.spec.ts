@@ -9,6 +9,7 @@ function model(overrides: Partial<ReportModel> = {}): ReportModel {
     period: 'month',
     year: 2026,
     month: 12,
+    granularity: 'day',
     start: '2026-12-01',
     endInclusive: '2026-12-31',
     generatedAt: '2026-12-31T12:00:00.000Z',

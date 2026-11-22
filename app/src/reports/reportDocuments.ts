@@ -2,9 +2,6 @@ import { NativeModules } from 'react-native';
 import { ApiError, type ApiClient } from '../api/client';
 
 export type ReportFormat = 'xlsx' | 'pdf';
-export type ReportPeriod = 'month' | 'year';
-export const FIRST_REPORT_YEAR = 1000;
-export const LAST_REPORT_YEAR = 9999;
 
 type NativeBlob = Pick<Blob, 'size'> & {
   data: { blobId: string; offset: number; size: number };
@@ -35,11 +32,14 @@ export async function sweepReportDocuments() {
   await (NativeModules.ReportDocuments as ReportDocuments | undefined)?.sweep();
 }
 
-export function reportRequest(period: ReportPeriod, year: number, month: number, format: ReportFormat) {
-  const query = `format=${format}&period=${period}&year=${year}`;
+/**
+ * 报表按任意业务日区间导出：`from`/`to` 都是含端点的 YYYY-MM-DD。
+ * 服务端负责校验区间合法性与长度上限（三年），并按区间长短自动切日/月分桶。
+ */
+export function reportRequest(from: string, to: string, format: ReportFormat) {
   return {
-    path: `/reports/statistics?${query}${period === 'month' ? `&month=${month}` : ''}`,
-    name: `campus-ledger-report-${year}${period === 'month' ? `-${String(month).padStart(2, '0')}` : ''}.${format}`,
+    path: `/reports/statistics?format=${format}&from=${from}&to=${to}`,
+    name: `campus-ledger-report-${from}_${to}.${format}`,
     mime: format === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     maxBytes: 2 * 1024 * 1024,
   };

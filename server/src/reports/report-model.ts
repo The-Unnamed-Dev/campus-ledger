@@ -53,9 +53,11 @@ export interface ReportCategoryRow {
 }
 
 export interface ReportModel {
-  period: 'month' | 'year';
-  year: number;
+  period: 'month' | 'year' | 'range';
+  year?: number;
   month?: number;
+  // 区间导出按日或按月分桶，表头与校验都以它为准。
+  granularity: 'day' | 'month';
   start: string;
   endInclusive: string;
   generatedAt: string;
@@ -77,8 +79,8 @@ export interface ReportCategorySection {
 }
 
 interface StatisticsSnapshot {
-  period: 'month' | 'year';
-  year: number;
+  period: 'month' | 'year' | 'range';
+  year?: number;
   month?: number;
   start: string;
   endInclusive: string;
@@ -93,9 +95,11 @@ const DIRECTIONS: readonly ReportDirection[] = ['income', 'expense'];
 
 /** Filenames are server-generated from the resolved period and the format only. */
 export function reportFilename(query: ReportQuery): string {
-  const stem = query.period === 'month'
-    ? `campus-ledger-report-${query.year}-${String(query.month).padStart(2, '0')}`
-    : `campus-ledger-report-${query.year}`;
+  const stem = query.period === 'range'
+    ? `campus-ledger-report-${query.start}_${query.endInclusive}`
+    : query.period === 'month'
+      ? `campus-ledger-report-${query.year}-${String(query.month).padStart(2, '0')}`
+      : `campus-ledger-report-${query.year}`;
   return `${stem}.${query.format}`;
 }
 
@@ -166,6 +170,7 @@ export function buildReportModel(
     period: query.period,
     year: query.year,
     ...(query.period === 'month' ? { month: query.month } : {}),
+    granularity: query.granularity,
     start: query.start,
     endInclusive: query.endInclusive,
     generatedAt,

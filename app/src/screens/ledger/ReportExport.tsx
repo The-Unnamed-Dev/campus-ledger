@@ -1,26 +1,23 @@
 import { useFocusEffect } from '@react-navigation/native';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, findNodeHandle, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { ApiError } from '../../api/client';
 import { useSession } from '../../auth/context';
 import { Button, Feedback } from '../../components/AccountUI';
 import { Segmented } from '../../components/HomeParts';
 import { Icon } from '../../components/Icon';
-import { PickerOption } from '../../components/PickerOption';
 import { Sheet } from '../../components/Sheet';
 import {
-  FIRST_REPORT_YEAR, LAST_REPORT_YEAR, reportDocuments, reportRequest, stageReport,
-  type ReportFormat, type ReportPeriod,
+  reportDocuments, reportRequest, stageReport,
+  type ReportFormat,
 } from '../../reports/reportDocuments';
 import { colors, font, radius, spacing, typography } from '../../theme/tokens';
 import { localDate } from './ledgerFormat';
+import { DatePickerSheet } from './LedgerSheets';
 
-const periods = [{ value: 'month', label: '月度' }, { value: 'year', label: '年度' }] satisfies
-  { value: ReportPeriod; label: string }[];
 const formats = [{ value: 'xlsx', label: 'Excel .xlsx' }, { value: 'pdf', label: 'PDF .pdf' }] satisfies
   { value: ReportFormat; label: string }[];
-const months = Array.from({ length: 12 }, (_, index) => index + 1);
 
 type Operation = {
   abort: AbortController;
@@ -36,10 +33,10 @@ function reportError(error: unknown) {
     case 'TIMEOUT': return '下载超时，请重试';
     case 'NETWORK_ERROR': return '网络连接中断，请重试';
     case 'RATE_LIMITED': return '报表导出繁忙，请稍后重试';
-    case 'REPORT_LIMIT_EXCEEDED': return '报表超过导出上限，请选择月度或其他周期';
+    case 'REPORT_LIMIT_EXCEEDED': return '时间段太长，请缩短到三年以内再导出';
     case 'INVALID_FILE': return '报表文件无效或下载不完整，请重试';
     case 'SESSION_UNCONFIRMED': return '请先确认登录状态';
-    case 'INVALID_REQUEST': return '当前服务暂不支持所选报表格式或周期';
+    case 'INVALID_REQUEST': return '所选时间段或文件格式暂不支持';
     case 'REPORT_CLEANUP': return '无法清理报表临时文件，请重试退出';
     case 'REPORT_UNAVAILABLE': return '当前设备暂时无法导出报表';
     default: return '无法下载报表，请重试';
@@ -49,20 +46,16 @@ function reportError(error: unknown) {
 export function ReportExport() {
   const { manager, state } = useSession();
   const trigger = useRef<React.ComponentRef<typeof Pressable>>(null);
-  const yearField = useRef<React.ComponentRef<typeof Pressable>>(null);
-  const monthField = useRef<React.ComponentRef<typeof Pressable>>(null);
-  const returnTo = useRef<'year' | 'month' | null>(null);
   const active = useRef<Operation | null>(null);
   const [open, setOpen] = useState(false);
-  const [period, setPeriod] = useState<ReportPeriod>('month');
-  const [year, setYear] = useState(FIRST_REPORT_YEAR);
-  const [month, setMonth] = useState(1);
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
   const [format, setFormat] = useState<ReportFormat | ''>('');
-  const [picker, setPicker] = useState<'year' | 'month' | null>(null);
-  const [decade, setDecade] = useState(FIRST_REPORT_YEAR);
+  const [picking, setPicking] = useState<'from' | 'to' | null>(null);
   const [phase, setPhase] = useState<'form' | 'downloading' | 'ready' | 'saving' | 'sharing'>('form');
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
-  const request = format ? reportRequest(period, year, month, format) : undefined;
+  const validRange = from !== '' && to !== '' && from <= to;
+  const request = format && validRange ? reportRequest(from, to, format) : undefined;
 
   const release = useCallback(() => {
     const operation = active.current;
@@ -74,8 +67,7 @@ export function ReportExport() {
 
   const close = useCallback(() => {
     release();
-    returnTo.current = null;
-    setPicker(null);
+    setPicking(null);
     setOpen(false);
   }, [release]);
 
@@ -85,22 +77,12 @@ export function ReportExport() {
     if (state.status !== 'authenticated') close();
   }, [close, state.status]);
 
-  useEffect(() => {
-    if (picker || !open || !returnTo.current) return;
-    const field = returnTo.current === 'year' ? yearField : monthField;
-    returnTo.current = null;
-    const frame = requestAnimationFrame(() => {
-      const handle = findNodeHandle(field.current);
-      if (handle) AccessibilityInfo.setAccessibilityFocus(handle);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [open, picker]);
-
   const show = () => {
-    const [thisYear, thisMonth] = localDate().split('-').map(Number);
-    setYear(thisYear);
-    setMonth(thisMonth);
-    setPeriod('month');
+    const today = localDate();
+    const [year, month] = today.split('-').map(Number);
+    // 默认本月：月初到今天，跟原来「月度」的直觉一致，用户可以直接改起止日。
+    setFrom(`${year}-${String(month).padStart(2, '0')}-01`);
+    setTo(today);
     setFormat('');
     setFeedback(undefined);
     setPhase('form');
@@ -173,75 +155,45 @@ export function ReportExport() {
     }
   };
 
-  const exitPicker = () => {
-    returnTo.current = picker;
-    setPicker(null);
-  };
-  const choosingYear = picker === 'year';
   const destinationBusy = phase === 'saving' || phase === 'sharing';
-  const optionValues = choosingYear ? Array.from({ length: 10 }, (_, index) => decade + index) : months;
 
   return (
     <>
       <Pressable ref={trigger} accessibilityRole="button" accessibilityLabel="导出报表"
-        accessibilityHint="选择报表周期和文件格式" onPress={show}
+        accessibilityHint="选择日期区间和文件格式" onPress={show}
         style={({ pressed }) => [styles.iconButton, pressed && styles.iconPressed]}>
         <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.iconContent}>
           <Icon name="download" size={24} />
         </LinearGradient>
       </Pressable>
       {open ? (
-        <Sheet visible title={picker ? (choosingYear ? '选择年份' : '选择月份') : '导出统计报表'}
-          onClose={picker ? exitPicker : close} closable={!destinationBusy} returnFocus={trigger}>
-          {picker ? (
-            <View style={styles.options}>
-              {choosingYear ? (
-                <View style={styles.yearNavigation}>
-                  <Button title="上一组" secondary disabled={decade === FIRST_REPORT_YEAR}
-                    onPress={() => setDecade(decade - 10)} />
-                  <Text style={styles.caption}>{decade}–{decade + 9}年</Text>
-                  <Button title="下一组" secondary disabled={decade + 9 === LAST_REPORT_YEAR}
-                    onPress={() => setDecade(decade + 10)} />
-                </View>
-              ) : null}
-              {optionValues.map(value => (
-                <PickerOption key={value} label={`${value} ${choosingYear ? '年' : '月'}`}
-                  selected={value === (choosingYear ? year : month)}
-                  onPress={() => {
-                    if (choosingYear) setYear(value);
-                    else setMonth(value);
-                    exitPicker();
-                  }} />
-              ))}
-              <Button title="取消" secondary onPress={exitPicker} />
-            </View>
-          ) : phase === 'form' ? (
+        <Sheet visible title="导出统计报表" onClose={close} closable={!destinationBusy} returnFocus={trigger}>
+          {phase === 'form' ? (
             <>
-              <View style={styles.group}>
-                <Text style={styles.caption}>报表周期</Text>
-                <Segmented label="报表周期" options={periods} value={period} onChange={setPeriod} />
-              </View>
               <View style={styles.row}>
-                <Pressable ref={yearField} style={styles.field} accessibilityRole="button"
-                  accessibilityLabel={`年份：${year}年`} accessibilityHint="打开年份选择"
-                  onPress={() => { setDecade(year - year % 10); setPicker('year'); }}>
+                <Pressable style={styles.field} accessibilityRole="button"
+                  accessibilityLabel={`起始日期 ${from}`} accessibilityHint="打开起始日期选择"
+                  onPress={() => setPicking('from')}>
                   <View style={styles.fieldLabel}>
-                    <Text style={styles.caption}>年份</Text><Text style={styles.value}>{year} 年</Text>
+                    <Text style={styles.caption}>起始日期</Text>
+                    <Text style={styles.value}>{from}</Text>
                   </View>
                   <Icon name="down" size={18} color={colors.textSecondary} />
                 </Pressable>
-                {period === 'month' ? (
-                  <Pressable ref={monthField} style={styles.field} accessibilityRole="button"
-                    accessibilityLabel={`月份：${month}月`} accessibilityHint="打开月份选择"
-                    onPress={() => setPicker('month')}>
-                    <View style={styles.fieldLabel}>
-                      <Text style={styles.caption}>月份</Text><Text style={styles.value}>{month} 月</Text>
-                    </View>
-                    <Icon name="down" size={18} color={colors.textSecondary} />
-                  </Pressable>
-                ) : null}
+                <Pressable style={styles.field} accessibilityRole="button"
+                  accessibilityLabel={`结束日期 ${to}`} accessibilityHint="打开结束日期选择"
+                  onPress={() => setPicking('to')}>
+                  <View style={styles.fieldLabel}>
+                    <Text style={styles.caption}>结束日期</Text>
+                    <Text style={styles.value}>{to}</Text>
+                  </View>
+                  <Icon name="down" size={18} color={colors.textSecondary} />
+                </Pressable>
               </View>
-              <Text style={styles.caption}>包含所选周期内的全部收支和分类</Text>
+              <Text style={styles.caption}>导出所选时间段内的全部收支和分类</Text>
+              {from !== '' && to !== '' && from > to ? (
+                <Feedback text="起始日期不能晚于结束日期" error />
+              ) : null}
               <View style={styles.group}>
                 <Text style={styles.caption}>文件格式</Text>
                 <Segmented<ReportFormat | ''> label="文件格式" options={formats} value={format} onChange={setFormat} />
@@ -249,7 +201,7 @@ export function ReportExport() {
               <Feedback text={feedback?.text} error={feedback?.error} />
               <View style={styles.row}>
                 <Button title="取消" secondary grow onPress={close} />
-                <Button title="下载报表" grow disabled={!format} onPress={() => { void download(); }} />
+                <Button title="下载报表" grow disabled={!format || !validRange} onPress={() => { download().catch(() => undefined); }} />
               </View>
             </>
           ) : phase === 'downloading' ? (
@@ -270,6 +222,23 @@ export function ReportExport() {
           )}
         </Sheet>
       ) : null}
+      {picking ? (
+        <DatePickerSheet
+          visible
+          title={picking === 'from' ? '选择起始日期' : '选择结束日期'}
+          value={picking === 'from' ? from : to}
+          min={picking === 'to' ? from : undefined}
+          max={picking === 'from' ? to : undefined}
+          onPick={date => {
+            if (date !== null) {
+              if (picking === 'from') setFrom(date);
+              else setTo(date);
+            }
+            setPicking(null);
+          }}
+          onClose={() => setPicking(null)}
+        />
+      ) : null}
     </>
   );
 }
@@ -282,15 +251,13 @@ const styles = StyleSheet.create({
   iconPressed: { transform: [{ translateY: 1 }] },
   iconContent: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   group: { gap: spacing.xs },
-  options: { gap: 6 },
   row: { flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap' },
   field: {
-    flex: 1, minHeight: 48, minWidth: 96, flexDirection: 'row', alignItems: 'center',
+    flex: 1, minHeight: 48, minWidth: 132, flexDirection: 'row', alignItems: 'center',
     gap: spacing.sm, padding: spacing.sm, backgroundColor: colors.backgroundDeep,
     borderWidth: 1, borderColor: colors.border, borderRadius: radius.md,
   },
   fieldLabel: { flex: 1, flexShrink: 1 },
-  yearNavigation: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.sm },
   caption: { color: colors.textSecondary, fontFamily: font, fontSize: typography.small },
   value: { color: colors.text, fontFamily: font, fontSize: typography.form },
 });

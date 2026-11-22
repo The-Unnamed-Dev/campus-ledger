@@ -121,11 +121,13 @@ function ShareRow({ item, category, onPress }: {
   );
 }
 
-function EntryRow({ item, category, last, onPress }: {
+function EntryRow({ item, category, last, onPress, selectable, selected }: {
   item: LedgerEntry;
   category?: Category;
   last: boolean;
   onPress: () => void;
+  selectable?: boolean;
+  selected?: boolean;
 }) {
   const categoryName = category?.name ?? '未分类';
   const title = item.merchant?.trim() || categoryName;
@@ -138,12 +140,18 @@ function EntryRow({ item, category, last, onPress }: {
   const amountLabel = `${item.direction === 'expense' ? '支出' : '收入'} ${formatYuan(item.amount)}`;
   return (
     <Pressable
-      accessibilityRole="button"
+      accessibilityRole={selectable ? 'checkbox' : 'button'}
+      accessibilityState={selectable ? { checked: selected === true } : undefined}
       accessibilityLabel={[title, amountLabel, classification, source, period, remark].filter(Boolean).join('，')}
-      accessibilityHint="打开账目详情"
+      accessibilityHint={selectable ? '选择或取消选择此账目，用于批量删除' : '打开账目详情'}
       onPress={onPress}
       style={[styles.rec, !last && styles.recDivider]}
     >
+      {selectable ? (
+        <View style={[styles.pick, selected && styles.pickOn]}>
+          {selected ? <Text style={styles.pickMark}>✓</Text> : null}
+        </View>
+      ) : null}
       <CategoryBadge category={category} size={38} />
       <View style={styles.recMain}>
         <Text style={styles.recTitle} numberOfLines={1}>{title}</Text>
@@ -183,6 +191,9 @@ export function LedgerScreen({ navigation, route }: Props) {
   const [selected, setSelected] = useState<LedgerEntry | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set<string>());
+  const [askBulkDelete, setAskBulkDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [detailError, setDetailError] = useState('');
   const [toast, setToast] = useState('');
@@ -334,6 +345,10 @@ export function LedgerScreen({ navigation, route }: Props) {
     restoreCategoryOffset.current = next === 'category' && categoryDrilldown;
     if (next === 'category') setShareState(null);
     if (next !== 'detail') setCategoryDrilldown(false);
+    // 切换视图后列表内容会变，保留跨视图的勾选容易误删，直接退出多选。
+    setSelectMode(false);
+    setPicked(new Set<string>());
+    setAskBulkDelete(false);
     setTab(next);
   };
 
@@ -365,6 +380,9 @@ export function LedgerScreen({ navigation, route }: Props) {
     if (!isDaily) { setRange('month'); setCustom({}); }
     setDirection('all');
     setCategoryId(undefined);
+    setSelectMode(false);
+    setPicked(new Set<string>());
+    setAskBulkDelete(false);
   };
 
   const openDetail = async (item: LedgerEntry) => {
@@ -429,6 +447,65 @@ export function LedgerScreen({ navigation, route }: Props) {
     } finally {
       if (scope.current()) setBusy(false);
     }
+  };
+
+  const enterSelect = () => {
+    setSelectMode(true);
+    setPicked(new Set<string>());
+    setAskBulkDelete(false);
+  };
+
+  const exitSelect = () => {
+    setSelectMode(false);
+    setPicked(new Set<string>());
+    setAskBulkDelete(false);
+  };
+
+  const togglePick = (id: string) => {
+    setPicked(previous => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const pickAll = () => {
+    setPicked(new Set(items.map(item => item.id)));
+  };
+
+  // 服务端只有单条删除接口，这里按选中项逐条删除：每条用自己的 id+version 换幂等键，
+  // 中途失败不影响已删除的账目，最后如实报告成功与失败条数。
+  const removePicked = async () => {
+    const targets = items.filter(item => picked.has(item.id));
+    if (!targets.length || busy) return;
+    let scope: ReturnType<typeof manager.scope>;
+    try { scope = manager.scope(); } catch { return; }
+    setBusy(true);
+    let removed = 0;
+    let failed = 0;
+    try {
+      for (const entry of targets) {
+        if (!scope.current()) return;
+        const key = deleteForm.current.for({ id: entry.id, version: entry.version });
+        try {
+          await deleteEntry(scope.client, entry.id, entry.version, key, scope.signal);
+          deleteForm.current.clear();
+          removed += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+    } finally {
+      if (scope.current()) setBusy(false);
+    }
+    if (!scope.current()) return;
+    setAskBulkDelete(false);
+    setSelectMode(false);
+    setPicked(new Set<string>());
+    showToast(failed ? `已删除 ${removed} 条，${failed} 条失败` : `已删除 ${removed} 条`);
+    monthBudget.reload();
+    await reload();
   };
 
   const recorder = useAddEntry(() => {
@@ -752,6 +829,35 @@ export function LedgerScreen({ navigation, route }: Props) {
                   <Button title={isDaily ? '恢复当天全部收支' : '清除筛选'} secondary onPress={resetFilters} />
                 </View>
               ) : null}
+              {!loading && !error && items.length > 0 ? (
+                <View style={styles.bulkBar}>
+                  {selectMode ? (
+                    <>
+                      <Text style={styles.bulkText}>已选 {picked.size} 条</Text>
+                      <Button title="全选本页" secondary disabled={busy} onPress={pickAll} />
+                      <Button title="退出" secondary disabled={busy} onPress={exitSelect} />
+                      <Button
+                        title={busy ? '正在删除…' : `删除 ${picked.size} 条`}
+                        disabled={busy || picked.size === 0}
+                        onPress={() => setAskBulkDelete(true)}
+                      />
+                    </>
+                  ) : (
+                    <Button title="批量删除" secondary onPress={enterSelect} />
+                  )}
+                </View>
+              ) : null}
+              {askBulkDelete ? (
+                <View style={styles.bulkConfirm}>
+                  <Text style={styles.bulkConfirmText}>
+                    确定删除选中的 {picked.size} 条账单？删除后不可恢复。
+                  </Text>
+                  <View style={styles.bulkBar}>
+                    <Button title="确认删除" grow disabled={busy} onPress={() => { removePicked().catch(() => undefined); }} />
+                    <Button title="取消" secondary grow disabled={busy} onPress={() => setAskBulkDelete(false)} />
+                  </View>
+                </View>
+              ) : null}
               {groups.map(group => {
                 const day = isDaily ? totals : dayTotals(group.items);
                 return (
@@ -772,7 +878,12 @@ export function LedgerScreen({ navigation, route }: Props) {
                           item={item}
                           category={categoryOf(item.categoryId)}
                           last={index === group.items.length - 1}
-                          onPress={() => openDetail(item)}
+                          selectable={selectMode}
+                          selected={picked.has(item.id)}
+                          onPress={() => {
+                            if (selectMode) togglePick(item.id);
+                            else openDetail(item);
+                          }}
                         />
                       ))}
                     </LinearGradient>
@@ -1409,6 +1520,29 @@ const styles = StyleSheet.create({
   recSub: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginTop: 3 },
   recSubText: { color: colors.muted, fontSize: 12, fontFamily: font },
   recAmount: { color: colors.text, fontSize: 17, fontWeight: '600', fontFamily: font },
+  pick: {
+    width: 22,
+    height: 22,
+    borderRadius: 7,
+    borderWidth: 2,
+    borderColor: colors.borderHigh,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.backgroundDeep,
+  },
+  pickOn: { borderColor: colors.primary, backgroundColor: colors.primary },
+  pickMark: { color: colors.text, fontSize: 13, fontWeight: '700', lineHeight: 16 },
+  bulkBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm },
+  bulkText: { color: colors.textSecondary, fontSize: 13, fontFamily: font },
+  bulkConfirm: {
+    gap: spacing.xs,
+    padding: spacing.sm,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderHigh,
+    backgroundColor: colors.surface,
+  },
+  bulkConfirmText: { color: colors.text, fontSize: 14, fontFamily: font },
   summary: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.md, paddingVertical: spacing.sm, borderTopWidth: 1, borderBottomWidth: 1, borderColor: colors.border },
   summaryCount: { color: colors.text, fontSize: typography.form, fontWeight: '700' },
   summaryExpense: { color: colors.dangerText, fontSize: typography.caption },

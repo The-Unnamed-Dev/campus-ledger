@@ -87,22 +87,31 @@ function percent(shareBps) {
 }
 
 function periodText(report) {
-  return report.period === 'month'
-    ? `月度 ${report.year}-${String(report.month).padStart(2, '0')}`
-    : `年度 ${report.year}`;
+  if (report.period === 'month') return `月度 ${report.year}-${String(report.month).padStart(2, '0')}`;
+  if (report.period === 'year') return `年度 ${report.year}`;
+  return `区间 ${report.start} 至 ${report.endInclusive}`;
 }
 
 function validateReport(report) {
   if (!report || typeof report !== 'object') throw new Error('Missing report model');
-  if (report.period !== 'month' && report.period !== 'year') throw new Error('Unexpected report period');
-  if (!Number.isInteger(report.year)) throw new Error('Unexpected report year');
+  if (report.period !== 'month' && report.period !== 'year' && report.period !== 'range') {
+    throw new Error('Unexpected report period');
+  }
+  if (report.period !== 'range' && !Number.isInteger(report.year)) throw new Error('Unexpected report year');
   if (report.period === 'month' && !Number.isInteger(report.month)) throw new Error('Unexpected report month');
+  if (report.granularity !== 'day' && report.granularity !== 'month') {
+    throw new Error('Unexpected report granularity');
+  }
   if (!report.totals || typeof report.totals !== 'object') throw new Error('Missing report totals');
   if (!Array.isArray(report.categories) || !Array.isArray(report.trend)) throw new Error('Malformed report model');
   if (report.period === 'month' && (report.trend.length < 28 || report.trend.length > 31)) {
     throw new Error('Unexpected trend length');
   }
   if (report.period === 'year' && report.trend.length !== 12) throw new Error('Unexpected trend length');
+  // 区间导出：日桶最多 92 行（约一季度），月桶最多 36 行（三年上限）。
+  if (report.period === 'range' && (report.trend.length < 1 || report.trend.length > 92)) {
+    throw new Error('Unexpected trend length');
+  }
   for (const item of report.categories) {
     if (item.direction !== 'income' && item.direction !== 'expense') throw new Error('Unexpected category direction');
   }
@@ -144,7 +153,7 @@ function allStrings(report) {
 }
 
 function trendColumnLabel(report) {
-  return report.period === 'month' ? '业务日' : '月份';
+  return report.granularity === 'day' ? '业务日' : '月份';
 }
 
 /**

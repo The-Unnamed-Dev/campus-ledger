@@ -111,7 +111,9 @@ function percent(shareBps) {
 function summaryRows(report) {
   const periodValue = report.period === 'month'
     ? `月度 ${report.year}-${String(report.month).padStart(2, '0')}`
-    : `年度 ${report.year}`;
+    : report.period === 'year'
+      ? `年度 ${report.year}`
+      : `区间 ${report.start} 至 ${report.endInclusive}`;
   return [
     rowXml(1, ['青禾记账统计报表'], 1),
     rowXml(2, ['周期', periodValue]),
@@ -134,7 +136,7 @@ function categoryRows(report) {
 }
 
 function trendRows(report) {
-  const rows = [rowXml(1, [report.period === 'month' ? '业务日' : '月份', '收入(元)', '支出(元)', '结余(元)'], 1)];
+  const rows = [rowXml(1, [report.granularity === 'day' ? '业务日' : '月份', '收入(元)', '支出(元)', '结余(元)'], 1)];
   report.trend.forEach((item, index) => {
     rows.push(rowXml(index + 2, [item.bucket, item.income, item.expense, item.balance]));
   });
@@ -253,15 +255,24 @@ function zip(parts) {
 
 function validateReport(report) {
   if (!report || typeof report !== 'object') throw new Error('Missing report model');
-  if (report.period !== 'month' && report.period !== 'year') throw new Error('Unexpected report period');
-  if (!Number.isInteger(report.year)) throw new Error('Unexpected report year');
+  if (report.period !== 'month' && report.period !== 'year' && report.period !== 'range') {
+    throw new Error('Unexpected report period');
+  }
+  if (report.period !== 'range' && !Number.isInteger(report.year)) throw new Error('Unexpected report year');
   if (report.period === 'month' && !Number.isInteger(report.month)) throw new Error('Unexpected report month');
+  if (report.granularity !== 'day' && report.granularity !== 'month') {
+    throw new Error('Unexpected report granularity');
+  }
   if (!report.totals || typeof report.totals !== 'object') throw new Error('Missing report totals');
   if (!Array.isArray(report.categories) || !Array.isArray(report.trend)) throw new Error('Malformed report model');
   if (report.period === 'month' && (report.trend.length < 28 || report.trend.length > 31)) {
     throw new Error('Unexpected trend length');
   }
   if (report.period === 'year' && report.trend.length !== 12) throw new Error('Unexpected trend length');
+  // 区间导出：日桶最多 92 行（约一季度），月桶最多 36 行（三年上限）。
+  if (report.period === 'range' && (report.trend.length < 1 || report.trend.length > 92)) {
+    throw new Error('Unexpected trend length');
+  }
   for (const item of report.categories) {
     if (item.direction !== 'income' && item.direction !== 'expense') throw new Error('Unexpected category direction');
   }
