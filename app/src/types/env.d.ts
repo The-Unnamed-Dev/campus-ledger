@@ -10,6 +10,7 @@ declare global {
     API_BASE_URL?: string;
     AUTH_DIRECT_REGISTRATION?: string;
     AUTH_PHONE_SMS?: string;
+    LEDGER_INSTALLMENTS?: string;
     NODE_ENV?: 'development' | 'production' | 'test';
   }
   var crypto: { getRandomValues<T extends ArrayBufferView>(value: T): T };

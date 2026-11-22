@@ -22,6 +22,7 @@ export const migrationStages = [
   ['import', '导入回执迁移恢复', async (ctx) => (await import('./import-confirm-migration.mjs')).importConfirmMigrationChecks(ctx)],
   ['import', '商户别名迁移恢复', async (ctx) => (await import('./import-alias-migration.mjs')).importAliasMigrationChecks(ctx)],
   ['ledger', '#51 PRD 字段迁移恢复', async (ctx) => (await import('./issue51-prd-fields.mjs')).issue51MigrationChecks(ctx)],
+  ['ledger', '分期迁移恢复', async (ctx) => (await import('./ledger-installments.mjs')).installmentMigrationChecks(ctx)],
 ];
 
 export const httpStages = [
@@ -42,4 +43,5 @@ export const httpStages = [
   ['import', '导入预览', async (ctx) => (await import('./import-preview.mjs')).importPreviewChecks(ctx)],
   ['import', '导入确认', async (ctx) => (await import('./import-review.mjs')).importReviewChecks(ctx)],
   ['ledger', '#51 PRD 展示字段与预置分类', async (ctx) => (await import('./issue51-prd-fields.mjs')).issue51PrdChecks(ctx)],
+  ['ledger', '分期事务及账单', async (ctx) => (await import('./ledger-installments.mjs')).installmentChecks(ctx)],
 ];

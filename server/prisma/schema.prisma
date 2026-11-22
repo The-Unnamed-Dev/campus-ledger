@@ -346,12 +346,41 @@ model LedgerRequest {
   user        User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_user_id_restrict_fkey")
   entry       LedgerEntry?       @relation(fields: [entryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_entry_id_restrict_fkey")
   tombstone   LedgerTombstone?   @relation(fields: [tombstoneId, userId], references: [id, userId], onDelete: Restrict, onUpdate: Restrict, map: "ledger_requests_tombstone_id_user_id_fkey")
+  installmentBatch LedgerInstallmentBatch?
 
   @@unique([userId, operation, keyHash])
   @@index([entryId])
   @@index([tombstoneId])
   @@index([createdAt])
   @@map("ledger_requests")
+}
+
+model LedgerInstallmentBatch {
+  id               String                    @id @db.Char(32)
+  userId           String                    @map("user_id") @db.Char(32)
+  requestId        String                    @unique(map: "ledger_installment_batches_request_id_key") @map("request_id") @db.Char(32)
+  periodCount      Int                       @map("period_count")
+  algorithmVersion Int                      @map("algorithm_version")
+  createdAt        DateTime                  @map("created_at") @db.DateTime(3)
+  request          LedgerRequest             @relation(fields: [requestId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ledger_installment_batches_request_id_fkey")
+  periods          LedgerInstallmentPeriod[]
+
+  @@unique([id, userId, periodCount], map: "ledger_installment_batches_id_owner_count_key")
+  @@map("ledger_installment_batches")
+}
+
+model LedgerInstallmentPeriod {
+  batchId         String                 @map("batch_id") @db.Char(32)
+  userId          String                 @map("user_id") @db.Char(32)
+  periodIndex     Int                    @map("period_index")
+  periodCount     Int                    @map("period_count")
+  originalEntryId String                 @map("original_entry_id") @db.Char(32)
+  batch           LedgerInstallmentBatch @relation(fields: [batchId, userId, periodCount], references: [id, userId, periodCount], onDelete: Restrict, onUpdate: Restrict, map: "ledger_installment_periods_batch_owner_count_fkey")
+
+  @@id([batchId, periodIndex])
+  @@unique([userId, originalEntryId], map: "ledger_installment_periods_owner_entry_key")
+  @@index([batchId, userId, periodCount], map: "ledger_installment_periods_batch_owner_count_idx")
+  @@map("ledger_installment_periods")
 }
 
 // #49: 最小墓碑；保留账目曾属于该用户且已删除的证明，不含账单字段。

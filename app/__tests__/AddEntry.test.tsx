@@ -2,6 +2,7 @@ import React from 'react';
 import { Pressable, Text } from 'react-native';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import * as Keychain from 'react-native-keychain';
 import { ApiError } from '../src/api/client';
 import { SessionProvider } from '../src/auth/context';
 import type { SessionManager } from '../src/auth/session';
@@ -10,7 +11,13 @@ import {
 } from '../src/screens/ledger/addEntry';
 import type { Category } from '../src/screens/ledger/ledgerApi';
 import { AddEntrySheet } from '../src/screens/ledger/LedgerSheets';
+import { installmentsEnabled } from '../src/screens/ledger/installment';
 import { useAddEntry } from '../src/screens/ledger/useAddEntry';
+
+jest.mock('../src/screens/ledger/installment', () => ({
+  ...jest.requireActual('../src/screens/ledger/installment'),
+  installmentsEnabled: jest.fn(() => false),
+}));
 
 const stamp = '2026-11-01T00:00:00.000Z';
 const category = (id: string, name: string, direction: 'expense' | 'income'): Category => ({
@@ -38,6 +45,7 @@ function fakeSession(categories: () => Promise<Category[]> = async () => CATEGOR
     post: jest.fn() as Post,
   };
   const manager = {
+    baseUrl: 'http://10.0.2.2:8080',
     scope: () => ({ client, signal: new AbortController().signal, current: () => true, token: 't' }),
     restore: jest.fn(async () => undefined),
     subscribe: (listener: () => void) => {
@@ -75,6 +83,7 @@ function Recorder({ label, onSaved }: { label: string; onSaved: () => void }) {
         onSave={recorder.save}
         onRetry={recorder.retry}
         onAbandon={recorder.abandon}
+        onInstallmentSaved={recorder.onInstallmentSaved}
       />
     </>
   );
@@ -113,6 +122,86 @@ beforeAll(() => {
 
 beforeEach(() => {
   pendingAddStore.reset();
+});
+
+describe('分期录入与恢复', () => {
+  const batchId = 'a'.repeat(32);
+  let persisted: Awaited<ReturnType<typeof Keychain.getGenericPassword>>;
+
+  beforeEach(() => {
+    jest.mocked(installmentsEnabled).mockReturnValue(true);
+    persisted = false;
+    jest.mocked(Keychain.getGenericPassword).mockImplementation(async () => persisted);
+    jest.mocked(Keychain.setGenericPassword).mockImplementation(async (username, password, options) => {
+      persisted = { username, password, service: options?.service ?? '', storage: Keychain.STORAGE_TYPE.AES_GCM_NO_AUTH };
+      return { service: options?.service ?? '', storage: Keychain.STORAGE_TYPE.AES_GCM_NO_AUTH };
+    });
+    jest.mocked(Keychain.resetGenericPassword).mockImplementation(async () => {
+      persisted = false;
+      return true;
+    });
+  });
+  afterEach(() => {
+    jest.mocked(installmentsEnabled).mockReturnValue(false);
+    jest.mocked(Keychain.getGenericPassword).mockReset();
+    jest.mocked(Keychain.setGenericPassword).mockReset();
+    jest.mocked(Keychain.resetGenericPassword).mockReset();
+  });
+
+  it('旧路由 404 后重开面板仍使用原键和载荷，成功展示服务端各期', async () => {
+    const { screen, client, onSaved } = await setup();
+    client.post.mockImplementationOnce(async () => {
+      expect(persisted).toBeTruthy();
+      throw new ApiError('NOT_FOUND', 'old version', 404);
+    }).mockImplementationOnce(async () => {
+      const [, input] = client.post.mock.calls[0];
+      const original = input as { firstOccurredOn: string };
+      return { batchId, totalAmount: '0.03', periodCount: 2, entries: [
+        { id: '1', amount: '0.02', direction: 'expense', occurredOn: original.firstOccurredOn,
+          installment: { batchId, periodIndex: 1, periodCount: 2 } },
+        { id: '2', amount: '0.01', direction: 'expense', occurredOn: '2099-01-01',
+          installment: { batchId, periodIndex: 2, periodCount: 2 } },
+      ] };
+    });
+    await open(screen);
+    await fireEvent.press(screen.getByRole('button', { name: '分期记账' }));
+    const confirm = await screen.findByRole('button', { name: '确认生成分期' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await fireEvent.changeText(screen.getByLabelText('总金额（元）'), '0.01');
+    await fireEvent.press(confirm);
+    await screen.findByText('每期金额至少为 0.01 元');
+    expect(client.post).not.toHaveBeenCalled();
+    await fireEvent.changeText(screen.getByLabelText('总金额（元）'), '0.03');
+    await fireEvent.changeText(screen.getByLabelText('期数'), '2');
+    await fireEvent.press(confirm);
+    await screen.findByRole('button', { name: '重试原操作' });
+    expect(onSaved).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByRole('button', { name: '关闭弹层' }));
+    await fireEvent.press(screen.getByRole('button', { name: '分期记账' }));
+    const retry = await screen.findByRole('button', { name: '重试原操作' });
+    await fireEvent.press(retry);
+    await screen.findByRole('header', { name: '分期已入账' });
+    expect(screen.getByText('第 2 期')).toBeOnTheScreen();
+    expect(screen.getByText('¥0.02')).toBeOnTheScreen();
+    expect(client.post.mock.calls[1][1]).toEqual(client.post.mock.calls[0][1]);
+    expect(keyOf(client.post, 1)).toBe(keyOf(client.post, 0));
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(persisted).toBe(false);
+  });
+
+  it('服务端无法重建原结果时只提供核对入口', async () => {
+    const { screen, client } = await setup();
+    client.post.mockRejectedValueOnce(new ApiError('IDEMPOTENCY_RESULT_UNAVAILABLE', 'unavailable', 409));
+    await open(screen);
+    await fireEvent.press(screen.getByRole('button', { name: '分期记账' }));
+    const confirm = await screen.findByRole('button', { name: '确认生成分期' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await fireEvent.changeText(screen.getByLabelText('总金额（元）'), '10');
+    await fireEvent.press(confirm);
+    await screen.findByText(/原分期已入账/);
+    expect(screen.queryByRole('button', { name: '重试原操作' })).toBeNull();
+    expect(screen.getByRole('button', { name: '结束确认，到账单核对' })).toBeOnTheScreen();
+  });
 });
 
 describe('记一笔请求体', () => {

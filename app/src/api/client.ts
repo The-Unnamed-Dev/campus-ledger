@@ -50,6 +50,7 @@ export interface RequestOptions {
   signal?: AbortSignal;
   rawBody?: Blob;
   timeoutMs?: number;
+  expectedStatus?: number;
 }
 
 // 写方法的请求体直传第二参，其余选项走 options。
@@ -238,6 +239,9 @@ export class ApiClient {
       ]);
       if (cancellationError) {
         throw cancellationError;
+      }
+      if (response.ok && options.expectedStatus !== undefined && response.status !== options.expectedStatus) {
+        throw new ApiError('INVALID_RESPONSE', '成功响应状态不符合接口约定', response.status);
       }
       return await Promise.race([
         response.ok && options.readSuccess

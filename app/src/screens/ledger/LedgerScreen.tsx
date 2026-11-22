@@ -132,13 +132,14 @@ function EntryRow({ item, category, last, onPress }: {
   const classification = [categoryName === title ? null : categoryName, item.scene && SCENE_LABELS[item.scene]]
     .filter(Boolean).join(' · ');
   const source = item.source === 'wechat' ? '导入' : '手工记账';
+  const period = item.installment ? `第 ${item.installment.periodIndex}/${item.installment.periodCount} 期` : null;
   const note = item.note?.trim();
   const remark = note === title ? null : note;
   const amountLabel = `${item.direction === 'expense' ? '支出' : '收入'} ${formatYuan(item.amount)}`;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={[title, amountLabel, classification, source, remark].filter(Boolean).join('，')}
+      accessibilityLabel={[title, amountLabel, classification, source, period, remark].filter(Boolean).join('，')}
       accessibilityHint="打开账目详情"
       onPress={onPress}
       style={[styles.rec, !last && styles.recDivider]}
@@ -150,6 +151,7 @@ function EntryRow({ item, category, last, onPress }: {
           {classification ? <Text style={styles.recSubText}>{classification}</Text> : null}
           <Chip text={source}
             tone={item.source === 'wechat' ? 'gold' : 'green'} />
+          {period ? <Text style={styles.recSubText}>{period}</Text> : null}
           {remark ? <Text style={styles.recSubText}>{remark}</Text> : null}
         </View>
       </View>
@@ -1258,6 +1260,7 @@ export function LedgerScreen({ navigation, route }: Props) {
         onSave={recorder.save}
         onRetry={recorder.retry}
         onAbandon={recorder.abandon}
+        onInstallmentSaved={recorder.onInstallmentSaved}
       />
       <Toast text={toast} />
     </LinearGradient>

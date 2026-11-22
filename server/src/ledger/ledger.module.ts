@@ -9,6 +9,7 @@ import { LedgerCalendarController, LedgerQueryController, LedgerStatisticsContro
 import { LedgerQueryService } from './ledger-query.service.js';
 import { LEDGER_CAPABILITY, readLedgerCapability } from './ledger-capability.js';
 import { LedgerCleanupService } from './ledger-cleanup.service.js';
+import { LedgerInstallmentController } from './ledger-installment.controller.js';
 
 @Injectable()
 class SystemLedgerRuntime extends LedgerRuntime {
@@ -18,7 +19,7 @@ class SystemLedgerRuntime extends LedgerRuntime {
 
 @Module({
   imports: [AuthModule],
-  controllers: [LedgerController, LedgerQueryController, LedgerStatisticsController, LedgerCalendarController],
+  controllers: [LedgerController, LedgerQueryController, LedgerStatisticsController, LedgerCalendarController, LedgerInstallmentController],
   providers: [
     PrismaLedgerStore,
     { provide: LedgerStore, useExisting: PrismaLedgerStore },

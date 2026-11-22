@@ -32,7 +32,7 @@ test('记账升级夹具只复制所需基线，不因后续业务迁移增长',
   ];
   const ledger = ['20261103120000_ledger_foundation', '20261103123000_ledger_fk_no_cascade', '20261105120000_ledger_mutations'];
   const unrelated = ['20261108100000_budget_settings', '20261108120000_import_preview',
-    '20261113120000_issue51_prd_fields', '20990101000000_future_feature'];
+    '20261113120000_issue51_prd_fields', '20261122100000_ledger_installments', '20990101000000_future_feature'];
   try {
     await mkdir(scratch);
     await mkdir(join(root, 'test', 'migration', 'fixtures'), { recursive: true });
