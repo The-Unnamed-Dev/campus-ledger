@@ -87,15 +87,15 @@ export class ImportConfirmService {
           throw conflict('CATEGORY_UNAVAILABLE', '分类不可用');
         }
         const sourceKeys = [...new Set(selected.map(({ item }) => item.sourceKey))].sort();
-        // #118: 同一来源可以有多条证据（用户「保留并计入」过），判重复看的是账目还在不在。
-        // 账目已删的证据等于已释放的槽位：确认时复用它（occurrence=0），而不是新插一条，
-        // 否则会撞 (user, source_type, source_key, occurrence) 唯一键。
+        // Live entries determine duplicates. All evidence, including deleted entries' rows,
+        // determines where the next explicit override can be appended to the chain.
+        const activeSources = new Set<string>();
         const latest = new Map<string, number>();
         const released = new Map<string, string>();
         for (let start = 0; start < sourceKeys.length; start += 500) {
           const found = await tx.importSourceEvidence.findMany({ where: { userId: identity.userId,
             sourceType: SOURCE_TYPE, sourceKey: { in: sourceKeys.slice(start, start + 500) } },
-            orderBy: { occurrence: 'asc' }, select: { id: true, sourceKey: true, occurrence: true, entryId: true } });
+            select: { id: true, sourceKey: true, occurrence: true, entryId: true } });
           if (found.length === 0) continue;
           const entryIds = [...new Set(found.map((row) => row.entryId))];
           const alive = new Set<string>();
@@ -105,8 +105,9 @@ export class ImportConfirmService {
             for (const row of rows) alive.add(row.id);
           }
           for (const row of found) {
-            if (alive.has(row.entryId)) latest.set(row.sourceKey, Math.max(latest.get(row.sourceKey) ?? -1, row.occurrence));
-            else if (row.occurrence === 0 && !released.has(row.sourceKey)) released.set(row.sourceKey, row.id);
+            latest.set(row.sourceKey, Math.max(latest.get(row.sourceKey) ?? -1, row.occurrence));
+            if (alive.has(row.entryId)) activeSources.add(row.sourceKey);
+            else if (row.occurrence === 0) released.set(row.sourceKey, row.id);
           }
         }
         const now = new Date();
@@ -118,12 +119,12 @@ export class ImportConfirmService {
         selected.sort((a, b) => (a.item.sourceKey < b.item.sourceKey ? -1 : a.item.sourceKey > b.item.sourceKey ? 1 : 0) || a.ordinal - b.ordinal);
         const reuseUpdates: { id: string; entryId: string }[] = [];
         for (const { ordinal, item } of selected) {
-          const previous = latest.get(item.sourceKey);
-          if (previous !== undefined && !item.override) throw conflict('IMPORT_SOURCE_CONFLICT', '来源已存在，请重新审阅');
-          const reuseId = previous === undefined ? released.get(item.sourceKey) : undefined;
-          const occurrence = previous === undefined ? 0 : previous + 1, entryId = id(), evidenceId = reuseId ?? id();
-          if (reuseId !== undefined) released.delete(item.sourceKey);
-          latest.set(item.sourceKey, occurrence);
+          if (activeSources.has(item.sourceKey) && !item.override) throw conflict('IMPORT_SOURCE_CONFLICT', '来源已存在，请重新审阅');
+          const reuseId = item.override ? undefined : released.get(item.sourceKey);
+          const previous = latest.get(item.sourceKey) ?? -1;
+          const occurrence = reuseId === undefined ? previous + 1 : 0, entryId = id(), evidenceId = reuseId ?? id();
+          if (reuseId === undefined) latest.set(item.sourceKey, occurrence);
+          activeSources.add(item.sourceKey);
           entries.push({ id: entryId, userId: identity.userId, amountMinor: item.amountMinor, direction: item.direction,
             categoryId: item.categoryId, occurredOn: new Date(`${item.occurredOn}T00:00:00.000Z`), merchant: item.merchant,
             note: item.note, source: 'wechat', createdAt: now, updatedAt: now });
