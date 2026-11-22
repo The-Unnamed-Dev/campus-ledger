@@ -1,3 +1,15 @@
 {
-  "released": []
+  "released": [
+    {
+      "versionName": "1.0.3",
+      "versionCode": 4,
+      "commit": "6bf926983b2f0d4a81dd92c9c40ece56dd88e369",
+      "builtAt": "2026-11-21 21:55:43",
+      "builder": "unknown",
+      "apkSha256": "3defa90be7becaad3f97c66f1a5cb6fe7e4dcee0b5b8224f6b3a4b94b2064fed",
+      "signingSha256": "13bcfe7dcd0de97936c42a3d7007dd36bcb16781f439f4e63c12a89d2f2d9e03",
+      "apiBaseUrl": "https://124.71.191.34",
+      "channel": "internal"
+    }
+  ]
 }
