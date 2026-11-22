@@ -1,5 +1,8 @@
 import { ComponentRef, RefObject, useEffect, useRef, useState } from 'react';
 import { Alert, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import Animated from 'react-native-reanimated';
+import { MotionPressable, useModalMotion } from '../../motion/primitives';
+import { useMotionReduced } from '../../motion/MotionProvider';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
@@ -168,7 +171,7 @@ export function NumberPad({ onKey, disabled = false }: { onKey: (key: string) =>
   return (
     <View style={styles.pad}>
       {PAD_KEYS.map(key => (
-        <Pressable
+        <MotionPressable
           key={key}
           accessibilityRole="button"
           accessibilityLabel={key === '⌫' ? '删除' : key}
@@ -179,7 +182,7 @@ export function NumberPad({ onKey, disabled = false }: { onKey: (key: string) =>
           style={styles.padKey}
         >
           <Text style={styles.padText}>{key}</Text>
-        </Pressable>
+        </MotionPressable>
       ))}
     </View>
   );
@@ -719,6 +722,8 @@ export function AddEntrySheet({
   categoryActions?: CategoryEditorActions;
   onInstallmentSaved?: () => void;
 }) {
+  const { present, panelStyle, onShow } = useModalMotion(visible);
+  const reduced = useMotionReduced();
   const [direction, setDirection] = useState<Direction>('expense');
   const [amount, setAmount] = useState('');
   const [categoryId, setCategoryId] = useState<string | null>(null);
@@ -736,7 +741,8 @@ export function AddEntrySheet({
   // 新建后新分类排在“自定义”之前、即分类区末尾：内容高度更新后滚到底，使其可见（PRD §10）。
   const revealCreated = useRef(false);
   const locked = Boolean(pending);
-  useReminderGate('overlay', visible);
+  // 与共用 Sheet 一致：退出动画结束、记一笔完全移除后才放行提醒浮层。
+  useReminderGate('overlay', present);
 
   useEffect(() => {
     if (!notice) return;
@@ -818,7 +824,7 @@ export function AddEntrySheet({
   const revealNew = () => {
     if (!revealCreated.current) return;
     revealCreated.current = false;
-    gridRef.current?.scrollToEnd({ animated: true });
+    gridRef.current?.scrollToEnd({ animated: !reduced });
   };
   const closeEditor = (unconfirmed: boolean) => {
     setCreating(false);
@@ -827,12 +833,13 @@ export function AddEntrySheet({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal onShow={onShow} visible={present} transparent animationType="none" onRequestClose={onClose}>
+      <Animated.View style={[styles.flex, panelStyle]} pointerEvents={visible ? 'auto' : 'none'} accessibilityElementsHidden={!visible} importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}>
       <LinearGradient colors={[colors.surface, colors.background, colors.backgroundDeep]} style={styles.recorder}>
         <SafeAreaView style={styles.flex} edges={['top', 'left', 'right']}>
           <ScrollView contentContainerStyle={styles.recorderContent} keyboardShouldPersistTaps="handled">
             <View style={styles.recTopTabs}>
-              <Pressable
+              <MotionPressable
                 accessibilityRole="button"
                 accessibilityLabel="记一笔"
                 accessibilityHint="当前为记一笔"
@@ -840,8 +847,8 @@ export function AddEntrySheet({
                 style={[styles.recTopTab, styles.recTopTabActive]}
               >
                 <Text style={[styles.recTopTabText, styles.recTopTabTextActive]}>＋ 记一笔</Text>
-              </Pressable>
-              <Pressable
+              </MotionPressable>
+              <MotionPressable
                 disabled
                 accessibilityRole="button"
                 accessibilityLabel="问小禾"
@@ -850,13 +857,13 @@ export function AddEntrySheet({
                 style={styles.recTopTab}
               >
                 <Text style={styles.recTopTabText}>问小禾</Text>
-              </Pressable>
+              </MotionPressable>
             </View>
             <View style={styles.recTypeTabs}>
               {(['expense', 'income'] as Direction[]).map(value => {
                 const selected = direction === value;
                 return (
-                  <Pressable
+                  <MotionPressable
                     key={value}
                     accessibilityRole="button"
                     accessibilityLabel={value === 'expense' ? '支出' : '收入'}
@@ -869,7 +876,7 @@ export function AddEntrySheet({
                     <Text style={[styles.recTypeText, selected && styles.recTypeTextSelected]}>
                       {value === 'expense' ? '支出' : '收入'}
                     </Text>
-                  </Pressable>
+                  </MotionPressable>
                 );
               })}
             </View>
@@ -917,7 +924,7 @@ export function AddEntrySheet({
                   const selected = categoryId === category.id;
                   const custom = category.isPreset === false && Boolean(categoryActions);
                   return (
-                    <Pressable
+                    <MotionPressable
                       key={category.id}
                       accessibilityRole="button"
                       accessibilityLabel={custom ? `${category.name}（自定义）` : category.name}
@@ -935,10 +942,10 @@ export function AddEntrySheet({
                     >
                       <CategoryBadge category={category} size={34} />
                       <Text style={styles.catName} numberOfLines={1}>{category.name}</Text>
-                    </Pressable>
+                    </MotionPressable>
                   );
                 })}
-                <Pressable
+                <MotionPressable
                   accessibilityRole="button"
                   accessibilityLabel="自定义分类"
                   accessibilityHint={categoryActions ? '新建一个分类' : '自定义分类尚未接入'}
@@ -948,12 +955,12 @@ export function AddEntrySheet({
                 >
                   <View style={styles.customIcon}><Text style={styles.customPlus}>＋</Text></View>
                   <Text style={styles.catName}>自定义</Text>
-                </Pressable>
+                </MotionPressable>
               </ScrollView>
             </View>
             {sceneVisible ? (
               <View style={styles.tagRow}>
-                <Pressable
+                <MotionPressable
                   accessibilityRole="button"
                   accessibilityLabel="无场景"
                   accessibilityHint="清除餐饮场景"
@@ -962,11 +969,11 @@ export function AddEntrySheet({
                   style={[styles.chip, scene === null && styles.chipSelected]}
                 >
                   <Text style={[styles.chipText, scene === null && styles.chipTextSelected]}>无</Text>
-                </Pressable>
+                </MotionPressable>
                 {(Object.keys(SCENE_LABELS) as Scene[]).map(key => {
                   const selected = scene === key;
                   return (
-                    <Pressable
+                    <MotionPressable
                       key={key}
                       accessibilityRole="button"
                       accessibilityLabel={SCENE_LABELS[key]}
@@ -976,7 +983,7 @@ export function AddEntrySheet({
                       style={[styles.chip, selected && styles.chipSelected]}
                     >
                       <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{SCENE_LABELS[key]}</Text>
-                    </Pressable>
+                    </MotionPressable>
                   );
                 })}
               </View>
@@ -1016,6 +1023,7 @@ export function AddEntrySheet({
           <Toast text={notice} />
         </View>
       </LinearGradient>
+      </Animated.View>
       {categoryActions ? (
         <>
           <NewCategorySheet

@@ -1,3 +1,5 @@
+import Animated from 'react-native-reanimated';
+import { MotionPressable, useToastMotion } from '../motion/primitives';
 import { ComponentProps, PropsWithChildren, ReactNode } from 'react';
 import { Image, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
@@ -418,7 +420,7 @@ export function TabBar({ active = 'home', onHome, onLedger, onAdd, onImport }: {
   onImport?: () => void;
 }) {
   const tab = (label: string, icon: IconName, selected = false, onPress?: () => void) => (
-    <Pressable
+    <MotionPressable
       key={label}
       disabled={!selected && !onPress}
       onPress={onPress}
@@ -429,13 +431,13 @@ export function TabBar({ active = 'home', onHome, onLedger, onAdd, onImport }: {
     >
       <Icon name={icon} size={24} color={selected ? colors.primary : colors.muted} />
       <Text style={[styles.tabLabel, selected && styles.tabLabelActive]}>{label}</Text>
-    </Pressable>
+    </MotionPressable>
   );
   return (
     <View style={styles.tabbar} accessibilityHint="查看对应信息" accessibilityLabel="主导航">
       {tab('首页', 'home', active === 'home', onHome)}
       {tab('账单', 'chart', active === 'ledger', onLedger)}
-      <Pressable
+      <MotionPressable
         disabled={!onAdd}
         onPress={onAdd}
         accessibilityRole="button"
@@ -456,7 +458,7 @@ export function TabBar({ active = 'home', onHome, onLedger, onAdd, onImport }: {
             </View>
           </LinearGradient>
         </View>
-      </Pressable>
+      </MotionPressable>
       {tab('小禾', 'sprout')}
       {tab('导入', 'inbox', active === 'import', onImport)}
     </View>
@@ -487,13 +489,18 @@ export function Toast({ text }: { text?: string }) {
   if (!text) {
     return null;
   }
+  return <ToastBubble key={text} text={text} />;
+}
+
+function ToastBubble({ text }: { text: string }) {
+  const animatedStyle = useToastMotion();
   return (
-    <View style={styles.toast} accessibilityLiveRegion="polite">
+    <Animated.View pointerEvents="none" style={[styles.toast, animatedStyle]} accessibilityLiveRegion="polite">
       <Image accessibilityIgnoresInvertColors source={xiaohe} style={styles.toastAvatar} accessibilityHint="查看对应信息" accessibilityLabel="小禾" />
       <View style={styles.bubble}>
         <Text style={styles.bubbleText}>{text}</Text>
       </View>
-    </View>
+    </Animated.View>
   );
 }
 

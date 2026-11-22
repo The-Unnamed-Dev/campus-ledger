@@ -1,8 +1,9 @@
 import React from 'react';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
-import { Animated } from 'react-native';
+import { AccessibilityInfo, Animated } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SessionProvider } from '../src/auth/context';
+import { MotionProvider } from '../src/motion/MotionProvider';
 import type { SessionManager } from '../src/auth/session';
 import { ApiError } from '../src/api/client';
 import { LedgerScreen } from '../src/screens/ledger/LedgerScreen';
@@ -437,18 +438,7 @@ describe('账单分类页签', () => {
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
   });
 
-  const renderWith = (manager: SessionManager) => render(
-    <SafeAreaProvider>
-      <SessionProvider manager={manager}>
-        <LedgerScreen
-          navigation={{ navigate: jest.fn() } as never}
-          route={{ key: 'Ledger', name: 'Ledger', params: undefined } as never}
-        />
-      </SessionProvider>
-    </SafeAreaProvider>,
-  );
-
-  it('条形长度使用同一个四舍五入后的总支出占比', async () => {
+  it.each([false, true])('条形长度使用同一个四舍五入后的总支出占比（移除动画=%s）', async reduced => {
     // 7594 bps = 75.94%：向下取整得 75，四舍五入得 76。#77 要求四舍五入，
     // 因此这条断言能区分两种实现，不会两种都通过。
     const manager = makeManager([entry], {
@@ -457,20 +447,44 @@ describe('账单分类页签', () => {
         { categoryId: null, name: null, amount: '4.33', shareBps: 2405 },
       ],
     });
-    const screen = await renderWith(manager);
-    await screen.findByText('共 1 笔');
+    const preference = jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(reduced);
     const timing = jest.spyOn(Animated, 'timing');
+    const setValue = jest.spyOn(Animated.Value.prototype, 'setValue');
+    const screen = await render(
+      <SafeAreaProvider>
+        <MotionProvider>
+          <SessionProvider manager={manager}>
+            <LedgerScreen
+              navigation={{ navigate: jest.fn() } as never}
+              route={{ key: 'Ledger', name: 'Ledger', params: undefined } as never}
+            />
+          </SessionProvider>
+        </MotionProvider>
+      </SafeAreaProvider>,
+    );
     try {
+      await screen.findByText('共 1 笔');
       await fireEvent.press(await screen.findByLabelText('账单视图：分类'));
 
       await screen.findByText('餐饮');
       expect(screen.getByLabelText(/餐饮 .*占比 76%/)).toBeTruthy();
       expect(screen.queryByLabelText(/餐饮 .*占比 75%/)).toBeNull();
       expect(screen.getByLabelText(/未分类 .*占比 24%/)).toBeTruthy();
-      expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 76 }));
-      expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 24 }));
+      if (reduced) {
+        // 移除动画：直接显示最终长度，不启动生长动画。
+        expect(setValue).toHaveBeenCalledWith(76);
+        expect(setValue).toHaveBeenCalledWith(24);
+        expect(timing).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 76 })));
+        expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 24 }));
+      }
     } finally {
+      // 卸载会停止仍在进行的生长动画，避免测试结束后继续逐帧更新。
+      await act(async () => { screen.unmount(); });
       timing.mockRestore();
+      setValue.mockRestore();
+      preference.mockRestore();
     }
   });
 });

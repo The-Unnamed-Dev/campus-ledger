@@ -1,3 +1,4 @@
+import { MotionPressable } from '../motion/primitives';
 import { ComponentProps, PropsWithChildren, ReactNode, useState } from 'react';
 import {
   ActivityIndicator,
@@ -82,7 +83,7 @@ export function Button({
   ref?: ComponentProps<typeof Pressable>['ref'];
 }) {
   return (
-    <Pressable
+    <MotionPressable
       ref={ref}
       onPress={onPress}
       disabled={disabled || busy}
@@ -90,13 +91,12 @@ export function Button({
       accessibilityLabel={title}
       accessibilityHint={busy ? '正在处理，请等待' : undefined}
       accessibilityState={{ disabled: disabled || busy, busy }}
-      style={({ pressed }) => [
+      style={() => [
         ui.buttonOuter,
         grow && ui.grow,
         secondary && ui.secondaryOuter,
         danger && ui.dangerOuter,
         (disabled || busy) && ui.disabled,
-        pressed && ui.pressed,
       ]}
     >
       <LinearGradient
@@ -128,7 +128,7 @@ export function Button({
           {title}
         </Text>
       </LinearGradient>
-    </Pressable>
+    </MotionPressable>
   );
 }
 export function Field({
