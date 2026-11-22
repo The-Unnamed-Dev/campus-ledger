@@ -10,6 +10,7 @@ import request from 'supertest';
 import { command, migrate } from '../../scripts/db/command.mjs';
 import { categoryMutationChecks } from './category-mutations.mjs';
 import { seedLedgerHistory, snapshotLedgerHistory } from './ledger-fixture.mjs';
+import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
 
 const id = () => randomBytes(16).toString('hex');
 const key = () => randomBytes(24).toString('base64url');
@@ -56,7 +57,7 @@ export async function categoryMigrationChecks({ root, base, instance, check }) {
           assert.equal(JSON.stringify(await instance.query(database, 'SELECT * FROM users')), before);
           const failed = (await instance.query(database, 'SELECT finished_at, rolled_back_at FROM _prisma_migrations WHERE migration_name=?', [name]))[0];
           assert.equal(failed.finished_at, null); assert.equal(failed.rolled_back_at, null);
-          const retried = await run(); assert.notEqual(retried.code, 0); assert.ok(retried.output.includes('P3009'));
+          await assertFailedHistoryBlocksDeploy(instance, database, run);
           // 仅重建本任务拥有的无真实数据数据库；重新部署旧历史及同一人工账号夹具。
           await instance.rebuild(database);
           await rm(join(scratch, 'migrations', name), { recursive: true });
@@ -152,9 +153,15 @@ export async function categoryMutationMigrationChecks({ root, base, instance, ch
       const preserved = await snapshotLedgerHistory(instance, interrupted);
       await cp(join(source, name), join(migrations, name), { recursive: true });
       await writeFile(file, sql + '\nINVALID_CATEGORY_MUTATION_DDL;\n');
-      assert.notEqual((await interruptedRun()).code, 0);
-      const blocked = await interruptedRun();
-      assert.notEqual(blocked.code, 0); assert.ok(blocked.output.includes('P3009'));
+      const failed = await interruptedRun();
+      assert.notEqual(failed.code, 0);
+      assert.match(failed.output, /Prisma=P3018\b/);
+      const failedHistory = () => instance.query(interrupted,
+        'SELECT finished_at, rolled_back_at FROM _prisma_migrations WHERE migration_name=?', [name]);
+      const unrecovered = await failedHistory();
+      assert.deepEqual(unrecovered, [{ finished_at: null, rolled_back_at: null }]);
+      await assertFailedHistoryBlocksDeploy(instance, interrupted, interruptedRun);
+      assert.deepEqual(await failedHistory(), unrecovered);
       assert.deepEqual(await instance.query(interrupted, 'SHOW CREATE TABLE category_mutations'),
         await instance.query(database, 'SHOW CREATE TABLE category_mutations'));
       assert.equal(await snapshotLedgerHistory(instance, interrupted), preserved);

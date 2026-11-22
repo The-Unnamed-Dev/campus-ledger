@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, cp, mkdir, writeFile, rm, rmdir, readFile, readdir, symlink } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -77,8 +78,7 @@ async function migrationChecks({ instance, check }, scratch) {
     assert.equal(failed.finished_at, null); assert.equal(failed.rolled_back_at, null);
   });
   await check('失败历史阻止盲目重试且没有伪造回滚', async () => {
-    const retry = await run(); assert.notEqual(retry.code, 0);
-    assert.ok(retry.output.includes('P3009'));
+    await assertFailedHistoryBlocksDeploy(instance, db, run);
     assert.equal((await instance.query(db, 'SELECT COUNT(*) AS n FROM partial_probe'))[0].n, 0n);
   });
   await check('明确重建独占库，恢复已知版本及夹具，再部署成功', async () => {
@@ -144,9 +144,14 @@ async function migrationChecks({ instance, check }, scratch) {
     const target = new URL(env.DATABASE_URL);
     target.hostname = '127.0.0.1';
     target.port = String(blackhole.address().port);
-    const start = Date.now();
-    try { const result = await run({ env: { ...env, DATABASE_URL: target.toString() }, timeout: 1500 });
-      assert.equal(result.code, 124); assert.ok(result.timedOut); assert.ok(Date.now() - start < 7500);
+    try {
+      for (const [connectMs, expectedCode] of [['5000', 124], ['500', 1]]) {
+        const start = Date.now();
+        const result = await run({ env: { ...env, DATABASE_URL: target.toString(), MIGRATION_CONNECT_TIMEOUT_MS: connectMs }, timeout: 1500 });
+        assert.equal(result.code, expectedCode, result.output);
+        assert.equal(result.timedOut, expectedCode === 124);
+        assert.ok(Date.now() - start < 7500);
+      }
     } finally { for (const socket of sockets) socket.destroy(); await new Promise((r) => blackhole.close(r)); }
   });
   await check('首迁移拒绝非受管非空库，既有数据不被删除或自动 baseline', async () => {
@@ -292,8 +297,7 @@ async function migrationChecks({ instance, check }, scratch) {
         "DELETE FROM _prisma_migrations WHERE migration_name='003_private'",
       ]) await assert.rejects(runtime.query(sql), (error) => error.errno === 1142);
       assert.equal(JSON.stringify(await instance.query(cliDb, 'SELECT * FROM _prisma_migrations ORDER BY id')), before);
-      const retry = await cli('deploy');
-      assert.notEqual(retry.code, 0); assert.ok(retry.output.includes('P3009'));
+      const retry = await assertFailedHistoryBlocksDeploy(instance, cliDb, () => cli('deploy'));
       assert.ok(!retry.output.includes(privateValue));
       console.log('PASS 真实 CLI 数据错误隐藏人工私密值；运行时 INSERT/UPDATE/DELETE 历史被拒绝，失败历史仍阻止部署');
     } finally { await runtime.end(); }

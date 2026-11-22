@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { command, migrate, modelCovered } from '../../scripts/db/command.mjs';
@@ -71,7 +72,7 @@ export async function importReviewMigrationChecks({ root, base, instance, check 
             assert.deepEqual(await structure(db), { columns: REVIEW_COLUMNS.length, evidence: boundary === 2 ? 1 : 0 });
             const failed = await instance.query(db, 'SELECT finished_at,rolled_back_at FROM _prisma_migrations WHERE migration_name=?', [migration]);
             assert.equal(failed.length, 1); assert.equal(failed[0].finished_at, null); assert.equal(failed[0].rolled_back_at, null);
-            assert.match((await run()).output, /P3009/);
+            await assertFailedHistoryBlocksDeploy(instance, db, run);
             // The operator inspects the applied DDL, then executes only the remaining reviewed statements.
             for (const statement of steps.slice(boundary)) await instance.query(db, statement);
             await writeFile(candidate, sql);

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,7 +60,7 @@ export async function importAliasMigrationChecks({ root, base, instance, check }
             const operations = await instance.query(db, "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME='import_operations' AND COLUMN_NAME='alias_outcome'", [db]);
             const tables = await instance.query(db, "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME='import_merchant_aliases'", [db]);
             assert.equal(columns.length, 1); assert.equal(operations.length, boundary >= 2 ? 1 : 0); assert.equal(tables.length, boundary === 3 ? 1 : 0);
-            assert.match((await run()).output, /P3009/);
+            await assertFailedHistoryBlocksDeploy(instance, db, run);
             for (const statement of steps.slice(boundary)) await instance.query(db, statement);
             await writeFile(candidate, sql);
             const resolved = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'),

@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
+import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
 import { randomBytes } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -59,7 +60,7 @@ export async function installmentMigrationChecks({ root, base, instance, check }
         'SELECT finished_at, rolled_back_at FROM _prisma_migrations WHERE migration_name=?', [migrationName]))[0];
       assert.equal(failed.finished_at, null);
       assert.equal(failed.rolled_back_at, null);
-      assert.match((await run()).output, /P3009/);
+      await assertFailedHistoryBlocksDeploy(instance, database, run);
       const tables = await instance.query(database,
         "SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME LIKE 'ledger_installment_%'", [database]);
       assert.deepEqual(tables.map(row => row.name), ['ledger_installment_batches']);

@@ -212,8 +212,10 @@ export async function migrate({ root, config = 'prisma.config.ts', env, mode = '
     }
     return result;
   } catch (error) {
-    return { code: Date.now() >= deadline ? 124 : 1, timedOut: Date.now() >= deadline,
-      output: sanitize(error.message, secrets) };
+    // The driver can reject a stalled initial handshake just before the task timer fires.
+    // If its connection limit was capped by the task budget, this is a task timeout.
+    const timedOut = Date.now() >= deadline || (!guard && connectMs >= budget && error.code === 'ER_CONNECTION_TIMEOUT');
+    return { code: timedOut ? 124 : 1, timedOut, output: sanitize(error.message, secrets) };
   } finally {
     clearTimeout(taskTimer);
     guard?.destroy(); // MySQL releases named locks when this owning connection closes.

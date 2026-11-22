@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
 import { randomBytes } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -75,7 +76,7 @@ export async function profileMigrationChecks({ root, base, instance, check }) {
         assert.equal(await oldData(database), before);
         const failed = await instance.query(database, 'SELECT finished_at,rolled_back_at FROM _prisma_migrations WHERE migration_name=?', [name]);
         assert.equal(failed.length, 1); assert.equal(failed[0].finished_at, null); assert.equal(failed[0].rolled_back_at, null);
-        const retry = await run(); assert.notEqual(retry.code, 0); assert.ok(retry.output.includes('P3009'));
+        await assertFailedHistoryBlocksDeploy(instance, database, run);
         assert.equal(await oldData(database), before);
         // Spec 01 local/test path: rebuild only this invocation's disposable DB, restore the identical artificial recovery point.
         await instance.rebuild(database);
