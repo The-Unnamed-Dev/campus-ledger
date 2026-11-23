@@ -24,12 +24,14 @@ import { LedgerScreen } from '../screens/ledger/LedgerScreen';
 import { CalendarScreen } from '../screens/calendar/CalendarScreen';
 import type { CalendarSelection } from '../screens/calendar/calendar';
 import { colors } from '../theme/tokens';
+import { ReminderSettingsScreen } from '../reminders/ReminderSettingsScreen';
 
 export type RootStackParamList = {
   Login: { account?: string; notice?: string } | undefined;
   Register: undefined;
   Forgot: undefined;
   Home: undefined;
+  ReminderSettings: undefined;
   ImportBills: undefined;
   Ledger: { openAdd?: boolean } | undefined;
   DailyLedger: { date: string };
@@ -140,6 +142,16 @@ export function RootNavigator() {
             name="Home"
             component={HomeScreen}
             options={{ title: '首页' }}
+          />
+          <Stack.Screen
+            name="ReminderSettings"
+            component={ReminderSettingsScreen}
+            options={{
+              title: '提醒设置',
+              headerShown: true,
+              headerStyle: { backgroundColor: colors.backgroundDeep },
+              headerTintColor: colors.text,
+            }}
           />
           <Stack.Screen
             name="ImportBills"

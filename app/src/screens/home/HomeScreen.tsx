@@ -1,7 +1,7 @@
 import { ComponentRef, RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSession } from '../../auth/context';
@@ -37,11 +37,13 @@ import { useAddEntry } from '../ledger/useAddEntry';
 import { BudgetSheet } from './BudgetSheet';
 import { ProfileSheet } from './ProfileSheet';
 import { SettingsSheet } from './SettingsSheet';
+import { useReminderGate } from '../../reminders/presentationGate';
 
 type SheetKind = 'profile' | 'settings' | 'budget';
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
 
 export function HomeScreen({ navigation }: Props) {
+  const focused = useIsFocused();
   const { manager, state } = useSession();
   const { profile, load, action, revision, loadFailed } = useHomeProfile();
   const [period, setPeriod] = useState<Period>('month');
@@ -116,6 +118,7 @@ export function HomeScreen({ navigation }: Props) {
     budget.reload();
     loadSummary().catch(() => undefined);
   });
+  useReminderGate('home', focused && sheet === null && !recorder.open);
   const open = (kind: SheetKind) => {
     opener.current = kind === 'settings' ? settingsRef : kind === 'budget' ? budgetRef : avatarRef;
     setSheet(kind);
@@ -215,6 +218,10 @@ export function HomeScreen({ navigation }: Props) {
           onClose={close}
           account={account}
           onPhoneSecurity={openPhoneSecurity}
+          onReminderSettings={() => {
+            close();
+            navigation.navigate('ReminderSettings');
+          }}
           onChangePassword={() => {
             if (!account) {
               showToast('账号尚未读取，请稍后重试');

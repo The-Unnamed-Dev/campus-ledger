@@ -1,4 +1,4 @@
-import { ComponentRef, PropsWithChildren, RefObject, useEffect } from 'react';
+import { ComponentRef, PropsWithChildren, ReactNode, RefObject, useEffect } from 'react';
 import {
   AccessibilityInfo,
   findNodeHandle,
@@ -13,6 +13,7 @@ import {
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors, font, radius, spacing, typography } from '../theme/tokens';
+import { useReminderGate } from '../reminders/presentationGate';
 
 // 底部弹层：Android 返回键、遮罩关闭、视图模态与关闭后焦点返回。
 export function Sheet({
@@ -21,6 +22,8 @@ export function Sheet({
   onClose,
   closable = true,
   returnFocus,
+  footer,
+  blocksReminders = true,
   children,
 }: PropsWithChildren<{
   visible: boolean;
@@ -28,7 +31,10 @@ export function Sheet({
   onClose: () => void;
   closable?: boolean;
   returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
+  footer?: ReactNode;
+  blocksReminders?: boolean;
 }>) {
+  useReminderGate('overlay', blocksReminders && visible);
   useEffect(
     () => () => {
       if (returnFocus?.current) {
@@ -75,6 +81,7 @@ export function Sheet({
             >
               {children}
             </ScrollView>
+            {footer ? <View style={styles.footer}>{footer}</View> : null}
             <SafeAreaView edges={['bottom']} />
           </View>
         </LinearGradient>
@@ -113,4 +120,5 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
   },
   body: { paddingHorizontal: 18, paddingBottom: 24, gap: spacing.md },
+  footer: { paddingHorizontal: 18, paddingBottom: spacing.md },
 });
