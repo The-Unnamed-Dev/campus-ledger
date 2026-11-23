@@ -52,7 +52,7 @@ export async function sessionChecks({ root, instance, check }) {
   }
   async function reset() {
     await app?.close(); app = undefined; now = Date.now();
-    for (const table of ['announcements', 'auth_sessions', 'auth_requests', 'auth_challenges', 'users',
+    for (const table of ['admin_user_audits', 'announcements', 'auth_sessions', 'auth_requests', 'auth_challenges', 'users',
       'auth_rate_events', 'auth_rate_buckets', 'auth_key_versions']) {
       await instance.query(database, `DELETE FROM ${table}`);
     }
@@ -75,6 +75,77 @@ export async function sessionChecks({ root, instance, check }) {
     } finally { clearTimeout(timer); }
   }
   try {
+    await run('MySQL #105 管理员门控、版本竞争、会话撤销与资料公告原子性', async () => {
+      const admin = await makeUser();
+      const target = await makeUser();
+      const outsider = await makeUser();
+      await prisma.user.update({ where: { id: admin.userId }, data: { role: 'admin' } });
+      const login = async (account) => {
+        const response = await post(account);
+        assert.equal(response.status, 200);
+        return response.body.data.token;
+      };
+      const adminToken = await login(admin.account);
+      const oldToken = await login(target.account);
+      const outsideToken = await login(outsider.account);
+      const headers = (query, token) => query.set('Authorization', 'Bearer ' + token);
+      const get = (path, token = adminToken) => headers(request(app.getHttpServer()).get(path), token);
+      const change = (operation, payload, key, token = adminToken) =>
+        headers(request(app.getHttpServer()).patch('/admin/users/' + target.userId + '/' + operation), token)
+          .set('Idempotency-Key', key).send(payload);
+      assert.equal((await get('/admin/users', outsideToken)).status, 403);
+      assert.equal((await change('status', { enabled: false, version: 0 }, requestKey(), outsideToken)).status, 403);
+      const list = await get('/admin/users?account=' + target.account + '&from=2020-01-01&to=2099-01-01');
+      assert.equal(list.status, 200);
+      assert.deepEqual(list.body.data.items.map(({ id: found }) => found), [target.userId]);
+      assert.ok(!('passwordHash' in list.body.data.items[0]));
+      assert.deepEqual((await get('/admin/users?from=2020-01-01&to=2020-02-01')).body.data.items, []);
+
+      const disableKey = requestKey();
+      const disabled = await change('status', { enabled: false, version: 0 }, disableKey);
+      assert.equal(disabled.status, 200);
+      assert.equal(disabled.body.data.enabled, false);
+      assert.deepEqual((await change('status', { enabled: false, version: 0 }, disableKey)).body, disabled.body);
+      assert.equal((await me(oldToken)).status, 401);
+      assert.equal((await post(target.account)).status, 401);
+      assert.equal((await change('status', { enabled: true, version: 0 }, requestKey())).status, 409);
+      assert.equal((await change('status', { enabled: true, version: 1 }, requestKey())).status, 200);
+      assert.equal((await me(oldToken)).status, 401);
+      const newToken = await login(target.account);
+
+      const profileKey = requestKey();
+      const profile = { version: 0, nickname: '新昵称' };
+      const store = app.get(AuthStore);
+      const transaction = store.transaction.bind(store);
+      store.transaction = work => transaction(tx => work(new Proxy(tx, { get(inner, prop) {
+        if (prop !== 'announcement') return Reflect.get(inner, prop);
+        return new Proxy(inner.announcement, { get(delegate, method) {
+          if (method === 'create') return () => { throw new Error('synthetic-announcement-failure'); };
+          return Reflect.get(delegate, method);
+        } });
+      } })));
+      try { assert.equal((await change('profile', profile, profileKey)).status, 503); }
+      finally { store.transaction = transaction; }
+      assert.equal(await prisma.userProfile.findUnique({ where: { userId: target.userId } }), null);
+      assert.equal(await prisma.adminUserAudit.count(), 2);
+
+      const [saved, replay] = await Promise.all([
+        change('profile', profile, profileKey), change('profile', profile, profileKey),
+      ]);
+      assert.equal(saved.status, 200);
+      assert.deepEqual(replay.body, saved.body);
+      assert.equal((await change('profile', { ...profile, nickname: '另一个昵称' }, profileKey)).status, 409);
+      assert.equal((await change('profile', { version: 0, grade: '旧版本' }, requestKey())).status, 409);
+      assert.equal((await get('/users/me', newToken)).body.data.nickname, '新昵称');
+      assert.equal((await change('profile', { version: 1, nickname: profile.nickname }, requestKey())).status, 400);
+      const inbox = await get('/announcements', newToken);
+      assert.deepEqual(inbox.body.data.items.map(({ id: found }) => found), [saved.body.data.announcementId]);
+      assert.ok(!inbox.body.data.items[0].body.includes(profile.nickname));
+      assert.deepEqual((await get('/announcements', outsideToken)).body.data.items, []);
+      const audit = await get('/admin/users/' + target.userId + '/audit');
+      assert.equal(audit.body.data.length, 3);
+      assert.equal(audit.body.data[0].changedFields, 'nickname');
+    });
     await run('MySQL 公告并发防重、审计、定向隔离及角色撤销', async () => {
       const publisher = await makeUser();
       const alice = await makeUser();

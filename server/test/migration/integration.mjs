@@ -202,7 +202,7 @@ async function migrationChecks({ instance, check }, scratch) {
     await cp(join(base, 'fixtures/prisma.config.ts'), join(staged, 'prisma.config.ts'));
     await cp(resolve(root, 'prisma/schema.prisma'), join(staged, 'schema.prisma'));
     for (const entry of await readdir(source, { withFileTypes: true })) {
-      if (entry.name !== migration) await cp(join(source, entry.name), join(staged, 'migrations', entry.name), { recursive: true });
+      if (!entry.isDirectory() || entry.name < migration) await cp(join(source, entry.name), join(staged, 'migrations', entry.name), { recursive: true });
     }
     const deploy = (target) => migrate({ root, config: join(staged, 'prisma.config.ts'),
       env: { ...env, DATABASE_URL: instance.url(target) } });
@@ -243,6 +243,37 @@ async function migrationChecks({ instance, check }, scratch) {
     await assertFailedHistoryBlocksDeploy(instance, failedDatabase, () => deploy(failedDatabase));
     assert.deepEqual(await failureHistory(), failed);
     assert.equal((await instance.query(failedDatabase, 'SELECT account FROM users'))[0].account, 'existing106');
+  });
+
+  await check('#105 审计迁移保留已有账号和公告，并可安全重跑', async () => {
+    const database = await instance.createDatabase();
+    const source = resolve(root, 'prisma/migrations');
+    const staged = join(scratch, 'issue105');
+    const migration = '20261123180000_admin_user_audit';
+    await mkdir(join(staged, 'migrations'), { recursive: true });
+    await cp(join(base, 'fixtures/prisma.config.ts'), join(staged, 'prisma.config.ts'));
+    await cp(resolve(root, 'prisma/schema.prisma'), join(staged, 'schema.prisma'));
+    for (const entry of await readdir(source, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name < migration) {
+        await cp(join(source, entry.name), join(staged, 'migrations', entry.name), { recursive: true });
+      }
+    }
+    const deploy = () => migrate({ root, config: join(staged, 'prisma.config.ts'),
+      env: { ...env, DATABASE_URL: instance.url(database) } });
+    const initial = await deploy();
+    assert.equal(initial.code, 0, initial.output);
+    const user = 'a'.repeat(32);
+    await instance.query(database, 'INSERT INTO users (id, account, password_hash) VALUES (?, ?, ?)',
+      [user, 'existing105', 'fixture-hash']);
+    await instance.query(database, 'INSERT INTO announcements (id, publisher_id, key_hash, fingerprint, title, body) VALUES (?, ?, ?, ?, ?, ?)',
+      ['b'.repeat(32), user, 'c'.repeat(64), 'd'.repeat(64), '已有公告', '正文']);
+    const ddl = await readFile(join(source, migration, 'migration.sql'), 'utf8');
+    await instance.query(database, ddl);
+    await cp(join(source, migration), join(staged, 'migrations', migration), { recursive: true });
+    const upgrade = await deploy();
+    assert.equal(upgrade.code, 0, upgrade.output);
+    assert.equal((await instance.query(database, 'SELECT account FROM users'))[0].account, 'existing105');
+    assert.equal((await instance.query(database, 'SELECT title FROM announcements'))[0].title, '已有公告');
   });
 
   await check('慢迁移期间独占锁持续持有，第二个执行者失败', async () => {

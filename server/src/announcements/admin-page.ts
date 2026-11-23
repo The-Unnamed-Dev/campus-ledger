@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { userManagementMarkup, userManagementScript } from './admin-users-page.js';
 
 const script = `
 const login = document.querySelector('#login');
@@ -81,6 +82,7 @@ function signOut(message) {
   setAudience();
   publishButton.disabled = false;
   history.replaceChildren();
+  clearUserManagement();
   historyStatus.textContent = '';
   empty.hidden = true;
   more.hidden = true;
@@ -113,6 +115,7 @@ login.addEventListener('submit', async (event) => {
     if (pending) restoreDraft(pending);
     login.hidden = true;
     panel.hidden = false;
+    showUserPending();
     publish.elements.title.focus();
     status.textContent = pending ? '已恢复待确认公告。请核对原内容后重试。' : '';
   } catch (error) {
@@ -182,6 +185,7 @@ document.querySelector('#logout').addEventListener('click', () => signOut('已�
 for (const [selector, reset] of [['#refresh', true], ['#more', false]]) {
   document.querySelector(selector).addEventListener('click', () => load(reset).catch(() => {}));
 }
+${userManagementScript}
 `;
 
 const hash = createHash('sha256').update(script).digest('base64');
@@ -192,7 +196,7 @@ export const adminPage = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>公告管理 · 青禾记账</title>
+<title>后台管理 · 青禾记账</title>
 <style>
   :root { color-scheme: light; --ink:#182923; --muted:#485e54; --rule:#c8d6ca; --paper:#f6f8f3; --accent:#184f3b; }
   * { box-sizing:border-box; }
@@ -221,10 +225,15 @@ export const adminPage = `<!doctype html>
   li small { display:block; color:var(--muted); }
   li p { margin:.5rem 0 0; white-space:pre-wrap; }
   @media(max-width:48rem) { #columns { grid-template-columns:1fr; } }
+  #user-management { margin-top:1.5rem; }
+  #user-search { display:flex; align-items:end; flex-wrap:wrap; gap:.75rem; }
+  #user-search label { margin:0; }
+  #user-detail form { margin:1rem 0; max-width:28rem; }
+  #user-rows button { margin-top:.5rem; }
 </style>
 </head>
 <body>
-<header><div>青禾记账</div><h1>公告管理</h1></header>
+<header><div>青禾记账</div><h1>后台管理</h1></header>
 <main>
 <p id="status" role="status"></p>
 <form id="login">
@@ -254,6 +263,7 @@ export const adminPage = `<!doctype html>
 <button id="more" class="secondary" hidden>加载更多</button>
 </section>
 </div>
+${userManagementMarkup}
 </div>
 </main>
 <script>${script}</script>

@@ -900,3 +900,21 @@ model GameDailyQuota {
   @@id([userId, businessDay])
   @@map("game_daily_quotas")
 }
+
+model AdminUserAudit {
+  id             String   @id @db.Char(32)
+  actorId        String   @map("actor_id") @db.Char(32)
+  targetId       String   @map("target_id") @db.Char(32)
+  keyHash        String   @map("key_hash") @db.Char(64)
+  fingerprint    String   @db.Char(64)
+  operation      String   @db.VarChar(16)
+  changedFields  String?  @map("changed_fields") @db.VarChar(64)
+  enabled        Boolean?
+  version        Int
+  announcementId String?  @map("announcement_id") @db.Char(32)
+  createdAt      DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  @@unique([actorId, keyHash])
+  @@index([targetId, createdAt, id])
+  @@map("admin_user_audits")
+}
