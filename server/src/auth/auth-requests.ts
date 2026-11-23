@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { AuthRequest, Prisma } from '../generated/prisma/client.js';
 import { AuthKeys, equalDigest, sha256 } from './auth-config.js';
-import { AUTH_PROBLEMS, AuthProblem, unavailable, type AuthProblemCode } from './auth-error.js';
+import { AUTH_PROBLEMS, AuthProblem, unavailable, type AuthProblemCode, type ValidationDetail } from './auth-error.js';
 import { authId, RECEIPT_MS } from './auth-rate-limiter.js';
 import type { AuthTransaction } from './auth-store.js';
 
@@ -10,6 +10,18 @@ export interface AuthOutcome {
   data?: Prisma.InputJsonObject;
   problem?: AuthProblemCode;
   retryAfterSeconds?: number;
+  // 失败结果里的字段级校验原因随回执持久化，重放时仍能还原具体约束名。
+  validation?: ValidationDetail;
+}
+
+function storedValidation(result: unknown): ValidationDetail | undefined {
+  if (result === null || typeof result !== 'object') return undefined;
+  const value = (result as { validation?: unknown }).validation;
+  if (value === null || typeof value !== 'object') return undefined;
+  const { field, constraint } = value as { field?: unknown; constraint?: unknown };
+  if ((field !== 'password' && field !== 'newPassword') ||
+    (constraint !== 'passwordFormat' && constraint !== 'passwordWeak')) return undefined;
+  return { field, constraint };
 }
 type PhoneWrite = 'register' | 'reset' | 'change' | 'bind' | 'rebind';
 export type AuthOperation = 'issue_registration' | 'register' | 'register_direct' | 'change_password' | 'issue_reset' | 'reset_password'
@@ -83,10 +95,12 @@ export class AuthRequests {
   }
 
   async finish(tx: AuthTransaction, owned: OwnedRequest, outcome: AuthOutcome, userId?: string): Promise<void> {
+    const validation: Prisma.InputJsonObject = outcome.validation === undefined ? {}
+      : { validation: { field: outcome.validation.field, constraint: outcome.validation.constraint } };
     const result = await tx.authRequest.updateMany({ where: {
       id: owned.row.id, ownerToken: owned.owner, state: 'pending',
     }, data: { state: outcome.problem ? 'failed' : 'succeeded', statusCode: outcome.status,
-      resultCode: outcome.problem ?? null, result: outcome.data ?? { retryAfterSeconds: outcome.retryAfterSeconds ?? 0 },
+      resultCode: outcome.problem ?? null, result: outcome.data ?? { ...validation, retryAfterSeconds: outcome.retryAfterSeconds ?? 0 },
       ...(userId === undefined ? {} : { userId }) } });
     if (result.count !== 1) throw new AuthProblem('REQUEST_IN_PROGRESS', 1);
   }
@@ -96,7 +110,9 @@ export class AuthRequests {
       if (!row.resultCode || !Object.hasOwn(AUTH_PROBLEMS, row.resultCode)) throw unavailable();
       const result = row.result as { retryAfterSeconds?: unknown } | null;
       const seconds = result?.retryAfterSeconds;
+      const validation = storedValidation(row.result);
       return { status: AUTH_PROBLEMS[row.resultCode as AuthProblemCode][0], problem: row.resultCode as AuthProblemCode,
+        ...(validation === undefined ? {} : { validation }),
         ...(typeof seconds === 'number' && Number.isInteger(seconds) && seconds > 0 && seconds <= 86400 ? { retryAfterSeconds: seconds } : {}) };
     }
     if (row.operation === 'register' || row.operation === 'register_direct' || row.operation === 'phone_register') return { status: 201, data: { registered: true } };
@@ -117,7 +133,8 @@ export class AuthRequests {
 }
 
 export function publicResult(outcome: AuthOutcome): Prisma.InputJsonObject {
-  if (outcome.problem) throw new AuthProblem(outcome.problem, outcome.retryAfterSeconds);
+  if (outcome.problem) throw new AuthProblem(outcome.problem, outcome.retryAfterSeconds,
+    outcome.validation?.field, outcome.validation?.constraint);
   if (!outcome.data) throw unavailable();
   return outcome.data;
 }

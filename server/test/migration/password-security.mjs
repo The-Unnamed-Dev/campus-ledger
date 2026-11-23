@@ -298,7 +298,7 @@ export async function passwordSecurityChecks({ root, instance, check }) {
       }
       const weak = await post('password/change', { oldPassword: 'old correct password', newPassword: '123456' }, key(), token);
       assert.equal(weak.status, 400); assert.equal(weak.body.error.code, 'VALIDATION_ERROR');
-      assert.deepEqual(weak.body.error.details, [{ path: 'newPassword', constraints: ['passwordPolicy'] }]);
+      assert.deepEqual(weak.body.error.details, [{ path: 'newPassword', constraints: ['passwordWeak'] }]);
       assert.equal((await me(token)).status, 200);
       const runtimeUser = decodeURIComponent(new URL(process.env.DATABASE_URL).username);
       assert.match(runtimeUser, /^r_[a-f0-9]{12}$/);
@@ -380,10 +380,15 @@ export async function passwordSecurityChecks({ root, instance, check }) {
       for (const password of [u.account, u.account + '123']) {
         const rejected = await post('password-resets', { ...body, password });
         assert.equal(rejected.status, 400); assert.equal(rejected.body.error.code, 'VALIDATION_ERROR');
-        assert.deepEqual(rejected.body.error.details, [{ path: 'password', constraints: ['passwordPolicy'] }]);
+        assert.deepEqual(rejected.body.error.details, [{ path: 'password', constraints: ['passwordWeak'] }]);
         const after = await prisma.authChallenge.findUniqueOrThrow({ where: { id: body.challengeId } });
         assert.equal(after.state, 'active'); assert.equal(after.failedAttempts, before.failedAttempts);
       }
+      const replayKey = key(), replayBody = { ...body, password: u.account };
+      const firstWeak = await post('password-resets', replayBody, replayKey);
+      const replayed = await post('password-resets', replayBody, replayKey);
+      assert.equal(replayed.status, 400); assert.deepEqual(replayed.body, firstWeak.body);
+      assert.deepEqual(replayed.body.error.details, [{ path: 'password', constraints: ['passwordWeak'] }]);
       assert.equal((await post('password-resets', { ...body, password: 'undefined123' })).status, 200);
       assert.equal((await login(u, 'undefined123')).status, 200);
     });
