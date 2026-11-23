@@ -4,24 +4,29 @@ const script = `
 const login = document.querySelector('#login');
 const panel = document.querySelector('#panel');
 const publish = document.querySelector('#publish');
+const publishButton = publish.querySelector('button');
 const account = publish.elements.account;
 const status = document.querySelector('#status');
 const history = document.querySelector('#history');
+const historyStatus = document.querySelector('#history-status');
+const empty = document.querySelector('#empty');
 const more = document.querySelector('#more');
-let token;
-let pending;
+const pendingByUser = new Map();
+let session;
 let before;
+let historyRequest;
 
-async function api(path, options = {}) {
+async function api(path, options = {}, active = session) {
   const headers = new Headers(options.headers);
-  if (token) headers.set('Authorization', 'Bearer ' + token);
+  if (active) headers.set('Authorization', 'Bearer ' + active.token);
   const response = await fetch(path, { ...options, headers });
   const payload = await response.json();
   if (!response.ok) {
-    if ((response.status === 401 || response.status === 403) && token) {
-      await signOut();
+    const message = payload.error?.message || '操作失败';
+    if ((response.status === 401 || response.status === 403) && active && active === session) {
+      signOut(message);
     }
-    throw Object.assign(new Error(payload.error?.message || '操作失败'), { status: response.status });
+    throw Object.assign(new Error(message), { status: response.status });
   }
   return payload.data;
 }
@@ -40,27 +45,51 @@ function append(row) {
 }
 
 async function load(reset = true) {
-  const active = token;
-  const page = await api('/admin/announcements' + (reset ? '' : '?before=' + encodeURIComponent(before)));
-  if (active !== token) return;
-  if (reset) history.replaceChildren();
-  page.items.forEach(append);
-  before = page.nextBefore;
-  more.hidden = !before;
-  document.querySelector('#empty').hidden = history.children.length !== 0;
+  if (!session || (!reset && (historyRequest || !before))) return;
+  const request = {};
+  historyRequest = request;
+  more.disabled = true;
+  historyStatus.textContent = '正在加载发布记录…';
+  try {
+    const page = await api('/admin/announcements' + (reset ? '' : '?before=' + encodeURIComponent(before)));
+    if (historyRequest !== request) return;
+    if (reset) history.replaceChildren();
+    page.items.forEach(append);
+    before = page.nextBefore;
+    more.hidden = !before;
+    empty.hidden = history.children.length !== 0;
+    historyStatus.textContent = '';
+  } catch (error) {
+    if (historyRequest === request) historyStatus.textContent = error.message;
+    throw error;
+  } finally {
+    if (historyRequest === request) {
+      historyRequest = undefined;
+      more.disabled = false;
+    }
+  }
 }
 
-async function signOut() {
-  const active = token;
-  token = undefined;
-  pending = undefined;
+function signOut(message) {
+  const active = session;
+  session = undefined;
+  historyRequest = undefined;
+  before = undefined;
   panel.hidden = true;
   login.hidden = false;
   publish.reset();
   setAudience();
+  publishButton.disabled = false;
   history.replaceChildren();
+  historyStatus.textContent = '';
+  empty.hidden = true;
+  more.hidden = true;
+  more.disabled = false;
+  status.textContent = active && pendingByUser.has(active.userId)
+    ? message + ' 有发布结果待确认。请用原管理员账号重新登录。'
+    : message;
   login.elements.account.focus();
-  if (active) await api('/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + active } }).catch(() => {});
+  if (active) void api('/auth/logout', { method: 'POST' }, active).catch(() => {});
 }
 
 login.addEventListener('submit', async (event) => {
@@ -68,19 +97,26 @@ login.addEventListener('submit', async (event) => {
   const button = login.querySelector('button');
   button.disabled = true;
   status.textContent = '正在验证管理员权限…';
+  let active;
   try {
-    const response = await api('/auth/login', { method: 'POST', headers: {
+    const { token } = await api('/auth/login', { method: 'POST', headers: {
       'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID(),
     }, body: JSON.stringify(Object.fromEntries(new FormData(login))) });
-    token = response.token;
+    active = { token };
+    session = active;
+    const { userId } = await api('/auth/me');
+    if (typeof userId !== 'string' || !userId) throw new Error('无法确认管理员账号。');
+    active.userId = userId;
     await load();
+    if (session !== active) return;
+    const pending = pendingByUser.get(userId);
+    if (pending) restoreDraft(pending);
     login.hidden = true;
     panel.hidden = false;
     publish.elements.title.focus();
-    status.textContent = '';
+    status.textContent = pending ? '已恢复待确认公告。请核对原内容后重试。' : '';
   } catch (error) {
-    await signOut();
-    status.textContent = error.message;
+    if (session === active) signOut(error.message);
   } finally {
     login.elements.password.value = '';
     button.disabled = false;
@@ -93,48 +129,58 @@ function setAudience() {
   account.closest('label').hidden = account.disabled;
 }
 
+function restoreDraft(pending) {
+  const draft = JSON.parse(pending.payload);
+  publish.elements.audience.value = draft.audience;
+  account.value = draft.account ?? '';
+  publish.elements.title.value = draft.title;
+  publish.elements.body.value = draft.body;
+  setAudience();
+}
+
 publish.elements.audience.addEventListener('change', setAudience);
 setAudience();
 
 publish.addEventListener('submit', async (event) => {
   event.preventDefault();
-  const button = publish.querySelector('button');
+  const active = session;
+  if (!active?.userId || publishButton.disabled) return;
   const payload = JSON.stringify(Object.fromEntries(new FormData(publish)));
-  if (pending && pending.payload !== payload) {
-    status.textContent = '上次发布结果未确认。请恢复原内容再重试。';
+  const pending = pendingByUser.get(active.userId) ?? { payload, key: crypto.randomUUID() };
+  if (pending.payload !== payload) {
+    restoreDraft(pending);
+    status.textContent = '已恢复待确认公告。请核对原内容后重试。';
     return;
   }
-  pending ??= { payload, key: crypto.randomUUID() };
-  button.disabled = true;
+  pendingByUser.set(active.userId, pending);
+  publishButton.disabled = true;
   status.textContent = '正在发布…';
   try {
     const receipt = await api('/admin/announcements', { method: 'POST', headers: {
       'Content-Type': 'application/json', 'Idempotency-Key': pending.key,
     }, body: pending.payload });
-    pending = undefined;
+    if (session !== active) return;
+    pendingByUser.delete(active.userId);
     publish.reset();
     setAudience();
     status.textContent = '已发布 · ' + receipt.id;
-    try { await load(); } catch (error) { status.textContent += ' · 历史刷新失败：' + error.message; }
+    await load().catch(() => {});
   } catch (error) {
-    if (error.status >= 400 && error.status < 500 && error.status !== 429) pending = undefined;
-    status.textContent = pending ? '发布结果未确认。请保留原内容重试。' : error.message;
-  } finally { button.disabled = false; }
+    if (session !== active) return;
+    if (error.status >= 400 && error.status < 500 && error.status !== 429) {
+      pendingByUser.delete(active.userId);
+      status.textContent = error.message;
+    } else {
+      status.textContent = '发布结果未确认。请保留原内容重试。';
+    }
+  } finally {
+    if (session === active) publishButton.disabled = false;
+  }
 });
 
-document.querySelector('#logout').addEventListener('click', async () => {
-  await signOut();
-  status.textContent = '已退出。';
-});
+document.querySelector('#logout').addEventListener('click', () => signOut('已退出。'));
 for (const [selector, reset] of [['#refresh', true], ['#more', false]]) {
-  document.querySelector(selector).addEventListener('click', async (event) => {
-    event.currentTarget.disabled = true;
-    const button = event.currentTarget;
-    status.textContent = '正在加载发布记录…';
-    try { await load(reset); status.textContent = ''; }
-    catch (error) { status.textContent = error.message; }
-    finally { button.disabled = false; }
-  });
+  document.querySelector(selector).addEventListener('click', () => load(reset).catch(() => {}));
 }
 `;
 
@@ -169,6 +215,7 @@ export const adminPage = `<!doctype html>
   .toolbar { display:flex; justify-content:space-between; align-items:baseline; gap:.75rem; flex-wrap:wrap; }
   #logout { margin-bottom:1rem; }
   #status { min-height:1.55em; color:var(--muted); }
+  #history-status { margin:0; color:var(--muted); }
   ul { list-style:none; padding:0; margin:0; }
   li { border-top:1px solid var(--rule); padding:1rem 0; overflow-wrap:anywhere; }
   li small { display:block; color:var(--muted); }
@@ -201,6 +248,7 @@ export const adminPage = `<!doctype html>
 </section>
 <section aria-labelledby="history-heading">
 <div class="toolbar"><h2 id="history-heading">发布记录</h2><button id="refresh" class="secondary">刷新</button></div>
+<p id="history-status" role="status"></p>
 <p id="empty" hidden>暂无发布记录。</p>
 <ul id="history"></ul>
 <button id="more" class="secondary" hidden>加载更多</button>
