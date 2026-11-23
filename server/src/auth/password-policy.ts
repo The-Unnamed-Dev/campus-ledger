@@ -10,10 +10,25 @@ const COMMON_PASSWORDS = new Set([
   'campusledger', 'campus-ledger', '青禾记账',
 ]);
 
-export function validPassword(value: unknown, account?: string): boolean {
+export type PasswordProblem = 'passwordFormat' | 'passwordWeak';
+
+export function validPasswordFormat(value: unknown): boolean {
   if (typeof value !== 'string' || /[\p{Cc}\p{Cs}]/u.test(value)) return false;
   const count = Array.from(value).length;
-  if (count < 6 || count > 128) return false;
+  return count >= 6 && count <= 128;
+}
+
+export function weakPassword(value: string, account?: string): boolean {
   const folded = value.toLowerCase();
-  return !COMMON_PASSWORDS.has(folded) && (account === undefined || (folded !== account && folded !== `${account}123`));
+  return COMMON_PASSWORDS.has(folded) ||
+    (account !== undefined && (folded === account || folded === `${account}123`));
+}
+
+export function passwordProblem(value: unknown, account?: string): PasswordProblem | undefined {
+  if (!validPasswordFormat(value)) return 'passwordFormat';
+  return weakPassword(value as string, account) ? 'passwordWeak' : undefined;
+}
+
+export function validPassword(value: unknown, account?: string): boolean {
+  return passwordProblem(value, account) === undefined;
 }

@@ -45,12 +45,12 @@ test('SMS retry renews the key after confirmed unavailability and reuses it afte
     await fireEvent.changeText(view.getByLabelText('手机号'), '13900001234');
     await fireEvent.changeText(view.getByLabelText('密码'), 'current-password');
     await fireEvent.changeText(view.getByLabelText('确认密码'), 'current-password');
-    const requestCode = () => view.getByRole('button', { name: '获取验证码' });
+    const requestCode = () => view.getByRole('button', { name: '发送验证码' });
     await fireEvent.press(requestCode());
     await waitFor(() =>
       expect(view.getByRole('button', { name: '60 秒后可重发' })).toBeDisabled(),
     );
-    expect(view.queryByLabelText('验证码')).toBeNull();
+    expect(view.getByLabelText('验证码')).toBeTruthy();
     clock = now + 61_000;
     await waitFor(() => expect(requestCode()).toBeEnabled(), { timeout: 2500 });
     await fireEvent.press(requestCode());
@@ -112,7 +112,7 @@ test('production phone recovery resubmits the same complete request after losing
       view.getByLabelText('已绑定手机号'),
       '13800000000',
     );
-    await fireEvent.press(view.getByRole('button', { name: '获取验证码' }));
+    await fireEvent.press(view.getByRole('button', { name: '发送验证码' }));
     await waitFor(() => expect(view.getByLabelText('验证码')).toBeTruthy());
     await fireEvent.changeText(view.getByLabelText('验证码'), '001234');
     await fireEvent.changeText(view.getByLabelText('新密码'), 'new-password');
@@ -259,7 +259,7 @@ test('the settings flow verifies the current phone before sending to the new pho
       '+8613800000000',
     );
     expect(view.queryByLabelText('新号验证码')).toBeNull();
-    await fireEvent.press(view.getByRole('button', { name: '获取旧号验证码' }));
+    await fireEvent.press(view.getByRole('button', { name: '发送旧号验证码' }));
     await waitFor(() => expect(view.getByLabelText('旧号验证码')).toBeTruthy());
     expect(view.queryByLabelText('新号验证码')).toBeNull();
     await fireEvent.changeText(view.getByLabelText('旧号验证码'), '002345');
@@ -400,7 +400,7 @@ test.each([
     );
     await waitFor(() => expect(view.getByText('person')).toBeTruthy());
     await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
-    expect(view.queryByRole('button', { name: '获取验证码' })).toBeNull();
+    expect(view.queryByRole('button', { name: '发送验证码' })).toBeNull();
     await fireEvent.press(view.getByRole('button', { name: '手机号与安全' }));
     await waitFor(() =>
       expect(view.getByRole('button', { name: scenario.actionLabel })).toBeTruthy(),
@@ -413,7 +413,7 @@ test.each([
     if (scenario.state === 'unbound') {
       await fireEvent.changeText(view.getByLabelText('手机号'), '13900001234');
     }
-    await fireEvent.press(view.getByRole('button', { name: '获取验证码' }));
+    await fireEvent.press(view.getByRole('button', { name: '发送验证码' }));
     await waitFor(() => expect(view.getByLabelText('验证码')).toBeTruthy());
     await fireEvent.changeText(view.getByLabelText('验证码'), '002345');
     if (scenario.state === 'bound') {
@@ -445,6 +445,41 @@ test.each([
         auth: 'Bearer ' + token,
       },
     ]);
+  } finally {
+    mode.mockRestore();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('注册页自动生成账号以当前输入为前缀', async () => {
+  const mode = jest.spyOn(phoneAuth, 'phoneAuthEnabled').mockReturnValue(true);
+  const originalFetch = globalThis.fetch;
+  (globalThis as typeof globalThis & { RN$Bridgeless: boolean }).RN$Bridgeless =
+    true;
+  const bodies: unknown[] = [];
+  globalThis.fetch = jest.fn(async (url: string, init: RequestInit) => {
+    if (new URL(url).pathname === '/auth/account-suggestions') {
+      bodies.push(JSON.parse(init.body as string));
+      return new Response(
+        JSON.stringify({ data: { account: 'stu_8f3k2' } }),
+        { status: 200 },
+      );
+    }
+    return new Response(null, { status: 503 });
+  }) as unknown as typeof fetch;
+  try {
+    const view = await render(<App />);
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: '注册新账号' })).toBeTruthy(),
+    );
+    await fireEvent.press(view.getByRole('button', { name: '注册新账号' }));
+    await fireEvent.changeText(view.getByLabelText('账号'), 'Stu_');
+    await fireEvent.press(view.getByRole('button', { name: '自动生成账号' }));
+    await waitFor(() =>
+      expect(view.getByLabelText('账号').props.value).toBe('stu_8f3k2'),
+    );
+    expect(bodies).toEqual([{ prefix: 'stu_' }]);
+    expect(view.getByText('已生成可用账号')).toBeTruthy();
   } finally {
     mode.mockRestore();
     globalThis.fetch = originalFetch;

@@ -44,6 +44,8 @@ export function accountError(value: string): string | undefined {
     ? undefined
     : '账号须为 4～32 位，以英文字母开头，可含数字和下划线';
 }
+export const PASSWORD_HINT = '6-128字符';
+
 export function passwordError(value: string): string | undefined {
   return Array.from(value).length >= 6 &&
     Array.from(value).length <= 128 &&
