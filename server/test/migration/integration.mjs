@@ -192,6 +192,59 @@ async function migrationChecks({ instance, check }, scratch) {
       assert.equal(metadata[0].collation, 'utf8mb4_bin');
     }
   });
+  await check('#106 公告表带数据升级、DDL 重跑及失败历史阻断', async () => {
+    const database = await instance.createDatabase();
+    const failedDatabase = await instance.createDatabase();
+    const source = resolve(root, 'prisma/migrations');
+    const staged = join(scratch, 'issue106');
+    const migration = '20261122120000_announcements';
+    await mkdir(join(staged, 'migrations'), { recursive: true });
+    await cp(join(base, 'fixtures/prisma.config.ts'), join(staged, 'prisma.config.ts'));
+    await cp(resolve(root, 'prisma/schema.prisma'), join(staged, 'schema.prisma'));
+    for (const entry of await readdir(source, { withFileTypes: true })) {
+      if (entry.name !== migration) await cp(join(source, entry.name), join(staged, 'migrations', entry.name), { recursive: true });
+    }
+    const deploy = (target) => migrate({ root, config: join(staged, 'prisma.config.ts'),
+      env: { ...env, DATABASE_URL: instance.url(target) } });
+    const userId = 'a'.repeat(32);
+    for (const target of [database, failedDatabase]) {
+      const result = await deploy(target);
+      assert.equal(result.code, 0, result.output);
+      await instance.query(target, 'INSERT INTO users (id, account, password_hash) VALUES (?, ?, ?)',
+        [userId, 'existing106', 'fixture-hash']);
+    }
+    const sql = await readFile(join(source, migration, 'migration.sql'), 'utf8');
+    // A committed table without a failed Prisma record can safely replay the DDL.
+    await instance.query(database, sql);
+    const insert = 'INSERT INTO announcements (id, publisher_id, key_hash, fingerprint, title, body) VALUES (?, ?, ?, ?, ?, ?)';
+    await instance.query(database, insert, ['b'.repeat(32), userId, 'c'.repeat(64), 'd'.repeat(64), '保留公告', '正文']);
+    await cp(join(source, migration), join(staged, 'migrations', migration), { recursive: true });
+    const upgraded = await deploy(database);
+    assert.equal(upgraded.code, 0, upgraded.output);
+    assert.equal((await instance.query(database, 'SELECT title FROM announcements'))[0].title, '保留公告');
+    assert.equal((await instance.query(database, 'SELECT account FROM users'))[0].account, 'existing106');
+
+    const stagedSql = join(staged, 'migrations', migration, 'migration.sql');
+    try {
+      // The alternate SQL exists only in the isolated fixture and leaves a real failed Prisma row.
+      await writeFile(stagedSql, sql + '\nTHIS IS INVALID SQL;\n');
+      assert.notEqual((await deploy(failedDatabase)).code, 0);
+    } finally {
+      await cp(join(source, migration, 'migration.sql'), stagedSql);
+    }
+    const failureHistory = () => instance.query(failedDatabase,
+      'SELECT finished_at, rolled_back_at FROM _prisma_migrations WHERE migration_name = ?', [migration]);
+    const failed = await failureHistory();
+    assert.equal(failed.length, 1);
+    assert.equal(failed[0].finished_at, null);
+    assert.equal(failed[0].rolled_back_at, null);
+    assert.deepEqual(await instance.query(failedDatabase, 'SHOW CREATE TABLE announcements'),
+      await instance.query(database, 'SHOW CREATE TABLE announcements'));
+    await assertFailedHistoryBlocksDeploy(instance, failedDatabase, () => deploy(failedDatabase));
+    assert.deepEqual(await failureHistory(), failed);
+    assert.equal((await instance.query(failedDatabase, 'SELECT account FROM users'))[0].account, 'existing106');
+  });
+
   await check('慢迁移期间独占锁持续持有，第二个执行者失败', async () => {
     const concurrent = join(scratch, 'concurrent');
     await cp(join(base, 'fixtures'), concurrent, { recursive: true });

@@ -598,3 +598,20 @@ model ImportMerchantAlias {
   @@id([userId, sourceType, aliasKey])
   @@map("import_merchant_aliases")
 }
+
+model Announcement {
+  id            String   @id @db.Char(32)
+  publisherId   String   @map("publisher_id") @db.Char(32)
+  targetId      String?  @map("target_id") @db.Char(32)
+  targetAccount String?  @map("target_account") @db.VarChar(32)
+  keyHash       String   @map("key_hash") @db.Char(64)
+  fingerprint   String   @db.Char(64)
+  title         String   @db.VarChar(120)
+  body          String   @db.Text
+  publishedAt   DateTime @default(now()) @map("published_at") @db.DateTime(3)
+
+  @@unique([publisherId, keyHash])
+  @@index([publishedAt, id])
+  @@index([targetId, publishedAt, id])
+  @@map("announcements")
+}

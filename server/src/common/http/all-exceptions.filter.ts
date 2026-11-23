@@ -17,6 +17,8 @@ interface StructuredPayload {
 
 /** 4xx 允许透传的码：只认这些，其余一律归为 HTTP_ERROR。 */
 const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
+  ErrorCode.ADMIN_REQUIRED,
+  ErrorCode.ANNOUNCEMENT_INVALID,
   ErrorCode.VALIDATION_ERROR,
   ErrorCode.NOT_FOUND,
   ErrorCode.HTTP_ERROR,

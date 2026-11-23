@@ -52,7 +52,7 @@ export async function sessionChecks({ root, instance, check }) {
   }
   async function reset() {
     await app?.close(); app = undefined; now = Date.now();
-    for (const table of ['auth_sessions', 'auth_requests', 'auth_challenges', 'users',
+    for (const table of ['announcements', 'auth_sessions', 'auth_requests', 'auth_challenges', 'users',
       'auth_rate_events', 'auth_rate_buckets', 'auth_key_versions']) {
       await instance.query(database, `DELETE FROM ${table}`);
     }
@@ -75,6 +75,59 @@ export async function sessionChecks({ root, instance, check }) {
     } finally { clearTimeout(timer); }
   }
   try {
+    await run('MySQL 公告并发防重、审计、定向隔离及角色撤销', async () => {
+      const publisher = await makeUser();
+      const alice = await makeUser();
+      const bob = await makeUser();
+      await prisma.user.update({ where: { id: publisher.userId }, data: { role: 'admin' } });
+      const loginAs = async ({ account }) => {
+        const response = await post(account);
+        assert.equal(response.status, 200);
+        return 'Bearer ' + response.body.data.token;
+      };
+      const admin = await loginAs(publisher);
+      const recipient = await loginAs(alice);
+      const unrelated = await loginAs(bob);
+      const publish = (actor, payload, key) => request(app.getHttpServer()).post('/admin/announcements')
+        .set('Authorization', actor).set('Idempotency-Key', key).send(payload);
+      const read = (actor, path = '/announcements') => request(app.getHttpServer()).get(path).set('Authorization', actor);
+      const all = { audience: 'all', title: '全员公告', body: '系统维护' };
+      const targeted = { audience: 'account', account: alice.account, title: '定向公告', body: '个人消息' };
+      assert.equal((await publish(recipient, all, requestKey())).status, 403);
+      const key = requestKey();
+      const [first, retry] = await Promise.all([publish(admin, all, key), publish(admin, all, key)]);
+      assert.equal(first.status, 201);
+      assert.equal(retry.status, 201);
+      assert.deepEqual(retry.body, first.body);
+      assert.equal((await publish(admin, targeted, key)).status, 409);
+      const personal = await publish(admin, targeted, requestKey());
+      assert.equal(personal.status, 201);
+      assert.equal(personal.body.data.targetId, alice.userId);
+      const history = await read(admin, '/admin/announcements');
+      assert.equal(history.status, 200);
+      assert.equal(history.body.data.items.length, 2);
+      assert.ok(history.body.data.items.every((item) => item.publisherId === publisher.userId));
+      assert.deepEqual((await read(recipient)).body.data.items.map(({ title }) => title).sort(), ['全员公告', '定向公告'].sort());
+      assert.deepEqual((await read(unrelated)).body.data.items.map(({ title }) => title), ['全员公告']);
+      assert.equal((await read(unrelated, '/announcements?before=' + personal.body.data.id)).status, 400);
+      const sameTime = new Date('2025-01-01T00:00:00Z');
+      const seed = Array.from({ length: 50 }, (_, index) => ({
+        id: id(), publisherId: publisher.userId, keyHash: randomBytes(32).toString('hex'),
+        fingerprint: 'a'.repeat(64), title: '分页 ' + index, body: '正文', publishedAt: sameTime,
+      }));
+      await prisma.announcement.createMany({ data: seed });
+      const page = (await read(recipient)).body.data;
+      assert.equal(page.items.length, 50);
+      assert.equal(page.nextBefore, page.items.at(-1).id);
+      const next = (await read(recipient, '/announcements?before=' + page.nextBefore)).body.data;
+      assert.equal(next.items.length, 2);
+      assert.equal(next.nextBefore, null);
+      assert.deepEqual([...page.items, ...next.items].slice(2).map((item) => item.id),
+        seed.map((item) => item.id).sort().reverse());
+      await prisma.user.update({ where: { id: publisher.userId }, data: { role: 'user' } });
+      assert.equal((await publish(admin, all, key)).status, 403);
+      assert.equal((await read(admin, '/admin/announcements')).status, 403);
+    });
     await run('MySQL 登录、幂等冲突、替代签发、多会话、并发登出及期限', async () => {
       const user = await makeUser(), loginKey = requestKey();
       const wrong = await post(user.account, 'wrong test password');
