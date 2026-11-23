@@ -1,0 +1,179 @@
+import { PropsWithChildren, useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, StyleSheet, Text, View } from 'react-native';
+import { useSession } from '../auth/context';
+import { Button, Feedback } from '../components/AccountUI';
+import { Sheet } from '../components/Sheet';
+import { colors, radius, spacing, typography } from '../theme/tokens';
+import { ReminderGateContext, type ReminderGate } from './presentationGate';
+import { readLocalDeferrals, recordLocalDeferral } from './localDeferrals';
+import {
+  confirmReminders, deferReminders, firstEligibleGroup, listPendingReminders,
+  reminderBusinessDate, reminderGroupTitles, type PendingReminderGroup, type ReminderGroup,
+} from './reminderApi';
+
+export function useReminderAppActive() {
+  const [active, setActive] = useState(AppState.currentState === 'active');
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => setActive(state === 'active'));
+    setActive(AppState.currentState === 'active');
+    return () => subscription.remove();
+  }, []);
+  return active;
+}
+
+export function ReminderPresentation({ children }: PropsWithChildren) {
+  const { state } = useSession();
+  const [gates, setGates] = useState({ home: 0, overlay: 0 });
+  const register = useCallback((gate: ReminderGate) => {
+    setGates((previous) => ({ ...previous, [gate]: previous[gate] + 1 }));
+    return () => setGates((previous) => ({ ...previous, [gate]: previous[gate] - 1 }));
+  }, []);
+  return (
+    <ReminderGateContext.Provider value={register}>
+      {children}
+      {state.status === 'authenticated' && state.userId ? (
+        <ReminderHost key={state.userId} userId={state.userId} homeReady={gates.home > 0} blocked={gates.overlay > 0} />
+      ) : null}
+    </ReminderGateContext.Provider>
+  );
+}
+
+type Operation = 'confirm' | 'close';
+
+function ReminderHost({ userId, homeReady, blocked }: { userId: string; homeReady: boolean; blocked: boolean }) {
+  const { manager } = useSession();
+  const active = useReminderAppActive();
+  const [selected, setSelected] = useState<PendingReminderGroup>();
+  const [busy, setBusy] = useState<Operation>();
+  const [error, setError] = useState('');
+  const running = useRef(false);
+  const localDays = useRef(new Map<ReminderGroup, string>());
+  const loadedDays = useRef<Promise<void>>(undefined);
+  const syncing = useRef(new Set<string>());
+  const synced = useRef(new Set<string>());
+  const eligible = active && !blocked;
+  const visible = eligible && selected !== undefined && !!firstEligibleGroup([selected], homeReady);
+
+  useEffect(() => {
+    if (selected && !visible) {
+      setSelected(undefined);
+      setError('');
+    }
+  }, [visible, selected]);
+
+  useEffect(() => {
+    if (!eligible || selected || busy) return;
+    let scope: ReturnType<typeof manager.scope>;
+    try {
+      scope = manager.scope();
+    } catch {
+      return;
+    }
+    let current = true;
+    loadedDays.current ??= readLocalDeferrals(userId).then((days) => {
+      for (const [group, day] of days) {
+        if (day && day === reminderBusinessDate() && !localDays.current.has(group)) localDays.current.set(group, day);
+      }
+    });
+    loadedDays.current.then(async () => {
+      if (!current || !scope.current()) return;
+      const today = reminderBusinessDate();
+      for (const [group, day] of localDays.current) {
+        const key = `${group}:${day}`;
+        if (day !== today || syncing.current.has(key) || synced.current.has(key)) continue;
+        syncing.current.add(key);
+        deferReminders(scope.client, group, day, scope.signal)
+          .then(() => { synced.current.add(key); })
+          .catch(() => { /* Leave the local dismissal in place and retry at the next presentation. */ })
+          .finally(() => { syncing.current.delete(key); });
+      }
+      const { groups } = await listPendingReminders(scope.client, scope.signal);
+      if (current && scope.current()) {
+        const now = reminderBusinessDate();
+        setSelected(firstEligibleGroup(groups.filter(({ group }) => localDays.current.get(group) !== now), homeReady));
+      }
+    }).catch(() => { /* Retry when the app next becomes eligible. */ });
+    return () => { current = false; };
+  }, [eligible, homeReady, selected, busy, manager, userId]);
+
+  async function confirm() {
+    if (!selected || !visible || running.current) return;
+    let scope: ReturnType<typeof manager.scope>;
+    try {
+      scope = manager.scope();
+    } catch {
+      return;
+    }
+    running.current = true;
+    setBusy('confirm');
+    setError('');
+    try {
+      await confirmReminders(scope.client, selected, scope.signal);
+      if (scope.current()) setSelected(undefined);
+    } catch {
+      if (scope.current()) setError('确认尚未同步，请重试。');
+    } finally {
+      running.current = false;
+      if (scope.current()) setBusy(undefined);
+    }
+  }
+
+  if (!visible || !selected) return null;
+  const close = async () => {
+    if (running.current) return;
+    running.current = true;
+    setBusy('close');
+    const day = reminderBusinessDate();
+    localDays.current.set(selected.group, day);
+    // Commit locally before dismissing, so a restart after the sheet closes
+    // can restore the same-day deferral even with the server still offline.
+    await recordLocalDeferral(userId, selected.group, day).catch(() => undefined);
+    setError('');
+    setSelected(undefined);
+    running.current = false;
+    setBusy(undefined);
+  };
+  return (
+    <Sheet
+      visible
+      title={reminderGroupTitles[selected.group]}
+      onClose={close}
+      closable={!busy}
+      blocksReminders={false}
+      footer={
+        <View style={styles.footer}>
+          <Feedback text={error} error />
+          <View style={styles.actions}>
+            <Button grow secondary title="关闭" onPress={close} busy={busy === 'close'} disabled={busy === 'confirm'} />
+            <Button grow title="确认" onPress={confirm} busy={busy === 'confirm'} disabled={busy === 'close'} />
+          </View>
+        </View>
+      }
+    >
+      <View style={styles.list}>
+        {selected.items.map((item) => (
+          <View key={item.id} style={styles.item}>
+            <Text style={styles.title}>{item.title}</Text>
+            <Text style={styles.detail}>{item.detail}</Text>
+          </View>
+        ))}
+      </View>
+    </Sheet>
+  );
+}
+
+const styles = StyleSheet.create({
+  list: { gap: spacing.sm },
+  item: {
+    backgroundColor: colors.backgroundDeep,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: radius.md,
+    padding: spacing.md,
+    gap: spacing.xs,
+  },
+  title: { color: colors.text, fontSize: typography.body, fontWeight: '700' },
+  detail: { color: colors.textSecondary, fontSize: typography.caption },
+  footer: { gap: spacing.sm },
+  actions: { flexDirection: 'row', gap: spacing.sm },
+});

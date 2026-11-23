@@ -154,6 +154,7 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实
 | `ledger` | 分类、账目录入和编辑删除、账单查询、周期统计与相关迁移恢复 |
 | `budget` | 预算迁移、设置和进度、快照一致性和连接池故障 |
 | `import` | 导入预览、确认和相关迁移恢复 |
+| `reminders` | 提醒偏好、批量确认、跨日关闭、账号隔离和相关迁移恢复 |
 | `lifecycle` | 外部实例资源清理 |
 
 例如，预算 SQL 变化执行 `npm run preflight:db:groups -- budget`。同时影响预算和导入可传 `budget import`。预算 schema 变化传 `migration budget`，并按 [预算 runbook](docs/runbooks/周月预算验证与恢复.md) 提供旧服务兼容证据。空选和未知组返回非零退出码。业务组选跑会自行生成 Prisma Client 和编译服务。

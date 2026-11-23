@@ -3,6 +3,7 @@ import { NavigationContainer } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { SessionProvider } from './src/auth/context';
+import { ReminderPresentation } from './src/reminders/ReminderPresentation';
 
 function App() {
   return (
@@ -10,7 +11,9 @@ function App() {
       <StatusBar barStyle="light-content" />
       <SessionProvider>
         <NavigationContainer>
-          <RootNavigator />
+          <ReminderPresentation>
+            <RootNavigator />
+          </ReminderPresentation>
         </NavigationContainer>
       </SessionProvider>
     </SafeAreaProvider>

@@ -8,6 +8,7 @@ import { Toast } from '../../components/HomeParts';
 import { Icon } from '../../components/Icon';
 import { PickerOption } from '../../components/PickerOption';
 import { Sheet } from '../../components/Sheet';
+import { useReminderGate } from '../../reminders/presentationGate';
 import { colors, font, radius, spacing, typography } from '../../theme/tokens';
 import { formatYuan } from '../../budgets/budget';
 import {
@@ -735,6 +736,7 @@ export function AddEntrySheet({
   // 新建后新分类排在“自定义”之前、即分类区末尾：内容高度更新后滚到底，使其可见（PRD §10）。
   const revealCreated = useRef(false);
   const locked = Boolean(pending);
+  useReminderGate('overlay', visible);
 
   useEffect(() => {
     if (!notice) return;

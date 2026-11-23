@@ -63,8 +63,58 @@ model User {
   importBatches     ImportBatch[]
   importEvidences   ImportSourceEvidence[]
   merchantAliases   ImportMerchantAlias[]
+  reminderPreference ReminderPreference?
+  reminderEvents     ReminderEvent[]
+  reminderDeferrals  ReminderDeferral[]
 
   @@map("users")
+}
+
+enum ReminderGroup {
+  week_budget
+  month_budget
+  subscription
+  planned_expense
+}
+
+model ReminderPreference {
+  userId                 String  @id @map("user_id") @db.Char(32)
+  dailyLedgerEnabled      Boolean @default(false) @map("daily_ledger_enabled")
+  budgetEnabled           Boolean @default(true) @map("budget_enabled")
+  subscriptionEnabled     Boolean @default(true) @map("subscription_enabled")
+  plannedExpenseEnabled   Boolean @default(true) @map("planned_expense_enabled")
+  customBudgetPercent     Int?    @map("custom_budget_percent") @db.UnsignedSmallInt
+  version                 Int
+  user                    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("reminder_preferences")
+}
+
+model ReminderEvent {
+  id            String        @id @db.Char(32)
+  userId        String        @map("user_id") @db.Char(32)
+  group         ReminderGroup @map("reminder_group")
+  sourceKeyHash String        @map("source_key_hash") @db.Char(64)
+  title         String        @db.VarChar(120)
+  detail        String        @db.VarChar(280)
+  budgetPercent Int?          @map("budget_percent") @db.UnsignedSmallInt
+  createdAt     DateTime      @default(now()) @map("created_at") @db.DateTime(3)
+  confirmedAt   DateTime?     @map("confirmed_at") @db.DateTime(3)
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, group, sourceKeyHash], map: "reminder_events_user_id_reminder_group_source_key_hash_key")
+  @@index([userId, group, confirmedAt, createdAt, id], map: "reminder_events_user_id_reminder_group_confirmed_at_create_idx")
+  @@map("reminder_events")
+}
+
+model ReminderDeferral {
+  userId      String        @map("user_id") @db.Char(32)
+  group       ReminderGroup @map("reminder_group")
+  businessDay String        @map("business_day") @db.Char(10)
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, group])
+  @@map("reminder_deferrals")
 }
 
 model UserContact {

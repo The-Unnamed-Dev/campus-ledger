@@ -1,0 +1,58 @@
+import type { ApiClient } from '../api/client';
+
+export interface ReminderPreferences {
+  dailyLedgerEnabled: boolean;
+  budgetEnabled: boolean;
+  subscriptionEnabled: boolean;
+  plannedExpenseEnabled: boolean;
+  customBudgetPercent: number | null;
+  version: number;
+}
+
+export const reminderGroupTitles = {
+  week_budget: '周预算预警',
+  month_budget: '月预算预警',
+  subscription: '订阅续费',
+  planned_expense: '计划支出',
+} as const;
+export type ReminderGroup = keyof typeof reminderGroupTitles;
+export const MAX_CONFIRMATION_ITEMS = 500;
+export interface PendingReminderGroup {
+  group: ReminderGroup;
+  items: { id: string; title: string; detail: string }[];
+}
+
+export function firstEligibleGroup(groups: PendingReminderGroup[], homeReady: boolean) {
+  return groups.find(({ group }) =>
+    homeReady || (group !== 'week_budget' && group !== 'month_budget'),
+  );
+}
+
+export function reminderBusinessDate(instant = new Date()): string {
+  // Reminder deferrals follow the current China business day, even when the
+  // device or simulator runs in a different time zone.
+  return new Date(instant.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+export function readReminderPreferences(client: ApiClient, signal: AbortSignal) {
+  return client.get<ReminderPreferences>('/reminders/preferences', { signal });
+}
+
+export function saveReminderPreferences(client: ApiClient, values: ReminderPreferences, signal: AbortSignal) {
+  return client.put<ReminderPreferences>('/reminders/preferences', values, { signal });
+}
+
+export function listPendingReminders(client: ApiClient, signal: AbortSignal) {
+  return client.get<{ groups: PendingReminderGroup[] }>('/reminders/pending', { signal });
+}
+
+export async function confirmReminders(client: ApiClient, { group, items }: PendingReminderGroup, signal: AbortSignal) {
+  for (let offset = 0; offset < items.length; offset += MAX_CONFIRMATION_ITEMS) {
+    const ids = items.slice(offset, offset + MAX_CONFIRMATION_ITEMS).map(({ id }) => id);
+    await client.put(`/reminders/groups/${group}/confirmation`, { ids }, { signal });
+  }
+}
+
+export function deferReminders(client: ApiClient, group: ReminderGroup, day: string, signal: AbortSignal) {
+  return client.put(`/reminders/groups/${group}/deferral`, { businessDay: day }, { signal });
+}

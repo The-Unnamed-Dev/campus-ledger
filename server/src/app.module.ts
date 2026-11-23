@@ -11,6 +11,7 @@ import { ImportsModule } from './imports/imports.module.js';
 import { ReportsModule } from './reports/reports.module.js';
 
 import { AnnouncementsModule } from './announcements/announcements.js';
+import { RemindersModule } from './reminders/reminders.module.js';
 
 /**
  * 应用根模块。
@@ -18,6 +19,6 @@ import { AnnouncementsModule } from './announcements/announcements.js';
  * 配置、Prisma、健康检查各自是独立模块；业务模块后续挂到这里。
  */
 @Module({
-  imports: [AppConfigModule, PrismaModule, HealthModule, AuthModule, AnnouncementsModule, UsersModule, CategoriesModule, LedgerModule, BudgetsModule, ImportsModule, ReportsModule],
+  imports: [AppConfigModule, PrismaModule, HealthModule, AuthModule, AnnouncementsModule, UsersModule, CategoriesModule, LedgerModule, BudgetsModule, ImportsModule, ReportsModule, RemindersModule],
 })
 export class AppModule {}

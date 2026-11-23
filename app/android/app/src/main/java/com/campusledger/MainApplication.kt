@@ -17,6 +17,7 @@ class MainApplication : Application(), ReactApplication {
           add(PrivateImagesPackage())
           add(BillDocumentsPackage())
           add(ReportDocumentsPackage())
+          add(LedgerReminderPackage())
           // Packages that cannot be autolinked yet can be added manually here, for example:
           // add(MyReactNativePackage())
         },
