@@ -16,13 +16,16 @@ export const AUTH_PROBLEMS = {
 } as const;
 
 export type AuthProblemCode = keyof typeof AUTH_PROBLEMS;
+export type ValidationField = 'password' | 'newPassword';
+export type PasswordConstraint = 'passwordFormat' | 'passwordWeak';
+export interface ValidationDetail { field: ValidationField; constraint: PasswordConstraint }
 
 export class AuthProblem extends HttpException {
   constructor(
     readonly code: AuthProblemCode,
     readonly retryAfterSeconds?: number,
-    validationField: 'password' | 'newPassword' = 'password',
-    validationConstraint: 'passwordFormat' | 'passwordWeak' = 'passwordFormat',
+    validationField: ValidationField = 'password',
+    validationConstraint: PasswordConstraint = 'passwordFormat',
   ) {
     const [status, message] = AUTH_PROBLEMS[code];
     super({ code, message, ...(code === 'VALIDATION_ERROR' ? { details: [{ path: validationField, constraints: [validationConstraint] }] } : {}), ...(retryAfterSeconds === undefined ? {} : {
