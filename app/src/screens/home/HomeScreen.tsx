@@ -38,8 +38,10 @@ import { BudgetSheet } from './BudgetSheet';
 import { ProfileSheet } from './ProfileSheet';
 import { SettingsSheet } from './SettingsSheet';
 import { useReminderGate } from '../../reminders/presentationGate';
+import { useEngagement } from '../../engagement/useEngagement';
+import { PointsSheet } from '../../engagement/PointsSheet';
 
-type SheetKind = 'profile' | 'settings' | 'budget';
+type SheetKind = 'profile' | 'settings' | 'budget' | 'points';
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
 
 export function HomeScreen({ navigation }: Props) {
@@ -50,6 +52,7 @@ export function HomeScreen({ navigation }: Props) {
   const [sheet, setSheet] = useState<SheetKind | null>(null);
   const [toast, setToast] = useState('');
   const budget = useBudget(period);
+  const engagement = useEngagement();
   const [totals, setTotals] = useState<{ income: string; expense: string; balance: string }>();
   const [todayItems, setTodayItems] = useState<{ id: string; amount: string; direction: 'income' | 'expense' }[]>([]);
 
@@ -91,6 +94,7 @@ export function HomeScreen({ navigation }: Props) {
   }
   const sheetBudget = lastBudget.current?.period === period ? lastBudget.current : undefined;
   const avatarRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const pointsRef = useRef<ComponentRef<typeof Pressable>>(null);
   const settingsRef = useRef<ComponentRef<typeof Pressable>>(null);
   const budgetRef = useRef<ComponentRef<typeof Pressable>>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -117,10 +121,11 @@ export function HomeScreen({ navigation }: Props) {
     showToast('已记一笔');
     budget.reload();
     loadSummary().catch(() => undefined);
+    engagement.reload();
   });
   useReminderGate('home', focused && sheet === null && !recorder.open);
   const open = (kind: SheetKind) => {
-    opener.current = kind === 'settings' ? settingsRef : kind === 'budget' ? budgetRef : avatarRef;
+    opener.current = kind === 'settings' ? settingsRef : kind === 'budget' ? budgetRef : kind === 'points' ? pointsRef : avatarRef;
     setSheet(kind);
   };
   const close = () => setSheet(null);
@@ -155,6 +160,10 @@ export function HomeScreen({ navigation }: Props) {
               profile ? open('profile') : showToast('个人资料尚未读取，请稍后重试')
             }
             avatarRef={avatarRef}
+            points={engagement.summary?.account.balance}
+            streakDays={engagement.summary?.streak.currentDays}
+            onPointsPress={() => open('points')}
+            pointsRef={pointsRef}
           />
           <Segmented
             label="预算周期"
@@ -173,10 +182,14 @@ export function HomeScreen({ navigation }: Props) {
             adjustRef={budgetRef}
           />
           <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
-          <Scene onSettings={() => open('settings')} settingsRef={settingsRef} />
+          <Scene onSettings={() => open('settings')} settingsRef={settingsRef} streakDays={engagement.summary?.streak.currentDays} />
           <AskBar />
           <StatsRow period={period} totals={totals} />
-          <QuestList onImport={() => navigation.navigate('ImportBills')} />
+          <QuestList onImport={() => navigation.navigate('ImportBills')}
+            tasks={engagement.summary?.tasks} busy={engagement.busy} pending={engagement.pending}
+            onCheckIn={engagement.summary ? () => { engagement.checkIn(); } : undefined} />
+          <Feedback text={engagement.error || engagement.message || (!engagement.summary ? '正在读取积分和今日任务' : '')} error={!!engagement.error} />
+          {engagement.error ? <Button title="重试积分和任务" secondary onPress={() => { engagement.reload(); }} /> : null}
           {loadFailed ? (
             <>
               <Feedback text="个人资料暂时不可用" error />
@@ -196,6 +209,7 @@ export function HomeScreen({ navigation }: Props) {
         />
       </SafeAreaView>
 
+      {sheet === 'points' ? <PointsSheet onClose={close} returnFocus={pointsRef} /> : null}
       {sheet === 'profile' && profile ? (
         <ProfileSheet
           visible

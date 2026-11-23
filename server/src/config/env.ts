@@ -157,6 +157,9 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     issues,
   );
 
+  if (source['ENGAGEMENT_ENABLED'] !== undefined && !['true', 'false'].includes(source['ENGAGEMENT_ENABLED'])) {
+    issues.push('ENGAGEMENT_ENABLED 只允许 true 或 false');
+  }
   if (issues.length > 0 || parsed === undefined) {
     throw new ConfigValidationError(issues.length > 0 ? issues : ['DATABASE_URL 不可用']);
   }
