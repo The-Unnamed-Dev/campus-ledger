@@ -1,7 +1,7 @@
 import { Transform } from 'class-transformer';
 import { IsIn, IsString, Matches, ValidateBy, type ValidationArguments } from 'class-validator';
 import { normalizeContact, type ContactKind } from './registration.dto.js';
-import { validPassword } from './password-policy.js';
+import { validPasswordFormat, weakPassword } from './password-policy.js';
 
 export class ResetRequestDto {
   @Transform(({ value }: { value: unknown }) => typeof value === 'string'
@@ -31,6 +31,11 @@ export class ResetPasswordDto {
   secret!: string;
 
   @IsString()
-  @ValidateBy({ name: 'passwordPolicy', validator: { validate: (value: unknown) => validPassword(value) } })
+  @ValidateBy({ name: 'passwordFormat', validator: {
+    validate: (value: unknown) => validPasswordFormat(value),
+  } })
+  @ValidateBy({ name: 'passwordWeak', validator: {
+    validate: (value: unknown) => !validPasswordFormat(value) || !weakPassword(value as string),
+  } })
   password!: string;
 }

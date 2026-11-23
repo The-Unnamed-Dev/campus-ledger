@@ -49,6 +49,16 @@ const outcome = {
 const phoneRoot = '/auth/phone';
 export const PHONE_RESEND_SECONDS = 60;
 
+export function retryLabel(seconds: number) {
+  return seconds <= 60 ? seconds + 's' : Math.ceil(seconds / 60) + '分';
+}
+
+export function retryAria(seconds: number) {
+  return seconds <= 60
+    ? seconds + ' 秒后可重发'
+    : Math.ceil(seconds / 60) + ' 分钟后可重发';
+}
+
 export function phoneAuthEnabled(injected = process.env.AUTH_PHONE_SMS) {
   return injected === 'enabled';
 }

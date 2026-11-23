@@ -5,6 +5,7 @@ import {
   Button,
   Feedback,
   Field,
+  FieldAction,
   Link,
   Page,
   Panel,
@@ -16,13 +17,14 @@ import {
   accountError,
   accountValue,
   FormOperation,
+  PASSWORD_HINT,
   passwordError,
 } from '../../auth/operations';
 import { useClearOnBlur } from '../../auth/useClearOnBlur';
 import { directRegistrationEnabled } from '../../auth/registrationMode';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { colors, typography } from '../../theme/tokens';
-import { useAction } from './useAction';
+import { errorMessage, useAction } from './useAction';
 import { ChallengeRegisterScreen } from './AuthScreens';
 import { phoneAuthEnabled } from '../../auth/phoneAuth';
 import { PhoneOperationScreen } from './PhoneOperationScreen';
@@ -147,6 +149,8 @@ export function PrdRegisterScreen({
   const [contact, setContact] = useState('');
   const [code, setCode] = useState('');
   const [errors, setErrors] = useState<Errors>({});
+  const [generating, setGenerating] = useState(false);
+  const generatingRef = useRef(false);
   const operation = useRef(new FormOperation()).current;
   const action = useAction();
   useClearOnBlur(() => {
@@ -165,6 +169,49 @@ export function PrdRegisterScreen({
     setErrors(next);
     return !Object.values(next).some(Boolean);
   };
+  const suggestAccount = async () => {
+    if (generatingRef.current || action.busy) {
+      return;
+    }
+    const prefix = accountValue(account);
+    if (prefix && !/^[a-z][a-z0-9_]{0,30}$/.test(prefix)) {
+      action.setMessage('账号只能由字母、数字和下划线组成，并以字母开头');
+      action.setFailed(true);
+      return;
+    }
+    if (prefix.length > 31) {
+      action.setMessage('账号已达最大长度，无法自动生成');
+      action.setFailed(true);
+      return;
+    }
+    generatingRef.current = true;
+    setGenerating(true);
+    action.setFailed(false);
+    try {
+      const data = await manager
+        .publicClient()
+        .post<{ account: string }>(
+          '/auth/account-suggestions',
+          prefix ? { prefix } : {},
+        );
+      if (
+        typeof data?.account !== 'string' ||
+        !/^[a-z][a-z0-9_]{3,31}$/.test(data.account) ||
+        !data.account.startsWith(prefix)
+      ) {
+        throw new Error('账号生成结果无法确认，请重试');
+      }
+      setAccount(data.account);
+      setErrors(previous => ({ ...previous, account: undefined }));
+      action.setMessage('已生成可用账号');
+    } catch (error) {
+      action.setMessage(errorMessage(error));
+      action.setFailed(true);
+    } finally {
+      generatingRef.current = false;
+      setGenerating(false);
+    }
+  };
   return (
     <Page title="">
       <Link title="返回登录" onPress={() => navigation.navigate('Login')} />
@@ -179,6 +226,16 @@ export function PrdRegisterScreen({
           error={errors.account}
           autoComplete="username-new"
           editable={!action.busy}
+          action={
+            <FieldAction
+              title="自动生成"
+              accessibilityLabel="自动生成账号"
+              accessibilityHint="用当前账号前缀生成一个可用账号"
+              busy={generating}
+              disabled={action.busy}
+              onPress={suggestAccount}
+            />
+          }
         />
         <Text style={ui.caption}>以字母开头，4～32 位字母、数字或下划线</Text>
         <Field
@@ -189,8 +246,8 @@ export function PrdRegisterScreen({
           secret
           autoComplete="new-password"
           editable={!action.busy}
+          hint={PASSWORD_HINT}
         />
-        <Text style={ui.caption}>至少 6 位，建议使用较长的密码</Text>
         <Field
           label="确认密码"
           value={confirmation}
@@ -217,6 +274,7 @@ export function PrdRegisterScreen({
           keyboardType={kind === 'phone' ? 'phone-pad' : 'email-address'}
           maxLength={kind === 'phone' ? 11 : 254}
           placeholder={kind === 'phone' ? '请输入手机号' : '请输入邮箱'}
+          prefix={kind === 'phone' ? '+86' : undefined}
           editable={!action.busy}
         />
         <Field
@@ -227,11 +285,18 @@ export function PrdRegisterScreen({
           maxLength={6}
           placeholder="6 位验证码"
           editable={!action.busy}
-        />
-        <Button
-          title="获取验证码"
-          secondary
-          onPress={() => action.setMessage('验证码通道暂未接入')}
+          action={
+            <FieldAction
+              title="发送"
+              accessibilityLabel="发送验证码"
+              accessibilityHint="验证码通道暂未接入"
+              disabled={action.busy}
+              onPress={() => {
+                action.setFailed(false);
+                action.setMessage('验证码通道暂未接入');
+              }}
+            />
+          }
         />
         <Feedback text={action.message} error={action.failed} />
         <Button
@@ -343,14 +408,22 @@ function LegacyForgotScreen({ navigation }: Props<'Forgot'>) {
           keyboardType="number-pad"
           maxLength={6}
           placeholder="6 位验证码"
+          action={
+            <FieldAction
+              title="发送"
+              accessibilityLabel="发送验证码"
+              accessibilityHint="找回密码的验证码通道暂未接入"
+              onPress={pending}
+            />
+          }
         />
-        <Button title="获取验证码" secondary onPress={pending} />
         <Field
           label="新密码"
           value={password}
           onChangeText={setPassword}
           secret
           autoComplete="new-password"
+          hint={PASSWORD_HINT}
         />
         <Field
           label="确认新密码"

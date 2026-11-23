@@ -167,7 +167,7 @@ beforeEach(() => {
 test('登录后进入首页，昵称未设置时用账号兜底且占位不显示假数据', async () => {
   const { view } = await setup();
   expect(view.getByText('student')).toBeTruthy();
-  expect(view.getByText('同济大学 · 大二')).toBeTruthy();
+  expect(view.queryByText('同济大学 · 大二')).toBeNull();
   expect(view.getByRole('button', { name: '设置' })).toBeTruthy();
   expect(view.getAllByText('—').length).toBeGreaterThan(0);
   // 预算卡读取服务端真实值；其余尚未接入的数字仍为占位。
@@ -198,27 +198,75 @@ test('保存资料真实提交昵称并即时刷新首页', async () => {
   await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
   await waitFor(() => expect(view.getByLabelText('昵称')).toBeTruthy());
   await fireEvent.changeText(view.getByLabelText('昵称'), '青禾同学');
-  await fireEvent.changeText(view.getByLabelText('学校'), '同济');
+  expect(view.queryByLabelText('学校')).toBeNull();
+  expect(view.queryByLabelText('年级')).toBeNull();
   await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
   await waitFor(() => expect(view.getByText('青禾同学')).toBeTruthy());
   const [request] = patchCalls(http);
   expect(JSON.parse(request[1].body as string)).toEqual({
     version: 3,
     nickname: '青禾同学',
-    school: '同济',
-    grade: '大二',
   });
   expect((request[1].headers as Headers).get('Idempotency-Key')).toMatch(
     /^[a-f0-9]{48}$/,
   );
 });
 
-test('空昵称提示填写且不发请求', async () => {
+test('只选择头像即可保存，不要求填写昵称也不发送资料 PATCH', async () => {
+  const { view, http } = await setup();
+  const defaultImpl = http.getMockImplementation()!;
+  const originalReader = globalThis.FileReader;
+  const originalFetch = globalThis.fetch;
+  const globals = globalThis as unknown as { FileReader: unknown };
+  globals.FileReader = class {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    result = 'data:image/png;base64,AAAA';
+    readAsDataURL() {
+      this.onload?.();
+    }
+  };
+  (launchImageLibrary as jest.Mock).mockResolvedValueOnce({
+    assets: [{ uri: 'file:///avatar.png', type: 'image/png', fileSize: 24 }],
+  });
+  globalThis.fetch = jest.fn(async () => ({
+    blob: async () => ({ size: 24 }),
+  })) as unknown as typeof fetch;
+  http.mockImplementation(async (url: string, init?: RequestInit) =>
+    init?.method === 'PUT'
+      ? reply(200, { saved: true, version: 4 })
+      : defaultImpl(url, init),
+  );
+  try {
+    await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
+    await waitFor(() => expect(view.getByLabelText('昵称')).toBeTruthy());
+    await fireEvent.press(view.getByRole('button', { name: '上传头像' }));
+    await waitFor(() => expect(view.getByLabelText('我的头像')).toBeTruthy());
+    await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
+    await waitFor(() => expect(view.getByText('头像已保存')).toBeTruthy());
+    expect(view.queryByText('昵称不能为空')).toBeNull();
+    const patches = (
+      http.mock.calls as unknown as [string, RequestInit][]
+    ).filter(([, options]) => options.method === 'PATCH');
+    expect(patches).toHaveLength(0);
+    expect(
+      http.mock.calls.some(([url]) => String(url).endsWith('/users/me/avatar')),
+    ).toBe(true);
+  } finally {
+    http.mockImplementation(defaultImpl);
+    globalThis.fetch = originalFetch;
+    globals.FileReader = originalReader;
+  }
+});
+
+test('未修改任何资料时不发请求并提示至少修改一项', async () => {
   const { view, http } = await setup();
   await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
   await waitFor(() => expect(view.getByLabelText('昵称')).toBeTruthy());
   await fireEvent.press(view.getByRole('button', { name: '保存资料' }));
-  await waitFor(() => expect(view.getByText('请填写昵称')).toBeTruthy());
+  await waitFor(() =>
+    expect(view.getByText('请至少修改一项资料')).toBeTruthy(),
+  );
   expect(patchCalls(http)).toHaveLength(0);
 });
 
@@ -226,7 +274,7 @@ test('短信功能关闭时个人信息不提供绑号入口，仍可保存资�
   const { view, http } = await setup();
   await fireEvent.press(view.getByRole('button', { name: '编辑个人资料' }));
   await waitFor(() => expect(view.getByRole('button', { name: '保存资料' })).toBeTruthy());
-  expect(view.queryByRole('button', { name: '获取验证码' })).toBeNull();
+  expect(view.queryByRole('button', { name: '发送验证码' })).toBeNull();
   expect(view.queryByRole('button', { name: '手机号与安全' })).toBeNull();
   await fireEvent.changeText(view.getByLabelText('昵称'), '小林');
   await fireEvent.press(view.getByRole('button', { name: '保存资料' }));

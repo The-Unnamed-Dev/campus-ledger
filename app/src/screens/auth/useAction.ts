@@ -1,10 +1,37 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '../../api/client';
 
+export function fieldConstraints(details: unknown): string[] {
+  if (!Array.isArray(details)) {
+    return [];
+  }
+  return details.flatMap(item => {
+    if (!item || typeof item !== 'object') {
+      return [];
+    }
+    const value = (item as { constraints?: unknown }).constraints;
+    return Array.isArray(value)
+      ? value.filter((name): name is string => typeof name === 'string')
+      : [];
+  });
+}
+
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.code === 'HTTP_ERROR' && error.status === 409) { return '资料版本已改变，请重新读取后编辑'; }
     if (error.status === 503) { return '服务暂时不可用，请稍后重试'; }
+    if (error.code === 'VALIDATION_ERROR') {
+      const constraints = fieldConstraints(error.details);
+      if (constraints.includes('passwordWeak')) {
+        return '密码过于简单，请重新设置！';
+      }
+      if (
+        constraints.includes('passwordFormat') ||
+        constraints.includes('passwordPolicy')
+      ) {
+        return '密码须为 6～128 个字符';
+      }
+    }
     const messages: Record<string, string> = {
       AUTHENTICATION_FAILED: '账号或密码不正确',
       RATE_LIMITED: '操作过于频繁，请稍后再试',

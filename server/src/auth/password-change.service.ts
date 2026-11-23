@@ -5,7 +5,7 @@ import { AuthRequests, publicResult, type AuthOutcome, type OwnedRequest } from 
 import { AuthRateLimiter } from './auth-rate-limiter.js';
 import { AuthStore } from './auth-store.js';
 import { PasswordHasher } from './password-hasher.js';
-import { validPassword } from './password-policy.js';
+import { passwordProblem } from './password-policy.js';
 import { SecurityNotification } from './security-notification.js';
 import { SessionService, type Identity } from './session.service.js';
 
@@ -32,7 +32,8 @@ export class PasswordChangeService {
       if ('replay' in claim) return claim;
       await this.sessions.authorizeWrite(tx, identity);
       const user = await tx.user.findUniqueOrThrow({ where: { id: identity.userId } });
-      if (!validPassword(newPassword, user.account)) throw new AuthProblem('VALIDATION_ERROR', undefined, 'newPassword');
+      const problem = passwordProblem(newPassword, user.account);
+      if (problem) throw new AuthProblem('VALIDATION_ERROR', undefined, 'newPassword', problem);
       const buckets = await this.rates.lockAccount(tx, user.account);
       await this.rates.reserveChange(tx, buckets, this.clock(), claim.owned.row.id);
       await tx.authRequest.update({ where: { id: claim.owned.row.id }, data: { userId: identity.userId } });

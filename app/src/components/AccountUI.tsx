@@ -1,4 +1,4 @@
-import { ComponentProps, PropsWithChildren, useState } from 'react';
+import { ComponentProps, PropsWithChildren, ReactNode, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -135,17 +135,35 @@ export function Field({
   label,
   error,
   secret = false,
+  prefix,
+  action,
+  hint,
   ...props
 }: TextInputProps & {
   label: string;
   error?: string;
   secret?: boolean;
+  prefix?: string;
+  action?: ReactNode;
+  hint?: string;
 }) {
   const [visible, setVisible] = useState(false);
   return (
     <View style={ui.field}>
-      <Text style={ui.label}>{label}</Text>
+      <View style={ui.labelRow}>
+        <Text style={ui.label}>{label}</Text>
+        {hint ? <Text style={ui.hint}>{hint}</Text> : null}
+      </View>
       <View style={[ui.inputRow, !!error && ui.inputError]}>
+        {prefix ? (
+          <View
+            style={ui.prefix}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+          >
+            <Text style={ui.prefixText}>{prefix}</Text>
+          </View>
+        ) : null}
         <TextInput
           {...props}
           accessibilityLabel={label}
@@ -156,6 +174,7 @@ export function Field({
           autoCorrect={props.autoCorrect ?? false}
           style={ui.input}
         />
+        {action}
         {secret ? (
           <Pressable
             accessibilityRole="button"
@@ -178,6 +197,44 @@ export function Field({
     </View>
   );
 }
+export function FieldAction({
+  title,
+  accessibilityLabel,
+  accessibilityHint,
+  onPress,
+  busy = false,
+  disabled = false,
+}: {
+  title: string;
+  accessibilityLabel?: string;
+  accessibilityHint?: string;
+  onPress: () => void;
+  busy?: boolean;
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? title}
+      accessibilityHint={accessibilityHint ?? '点击执行此操作'}
+      accessibilityState={{ disabled: disabled || busy, busy }}
+      onPress={onPress}
+      disabled={disabled || busy}
+      style={({ pressed }) => [
+        ui.fieldAction,
+        (disabled || busy) && ui.disabled,
+        pressed && ui.pressed,
+      ]}
+    >
+      {busy ? (
+        <ActivityIndicator size="small" color={colors.text} />
+      ) : (
+        <Text style={ui.fieldActionText}>{title}</Text>
+      )}
+    </Pressable>
+  );
+}
+
 export function Feedback({
   text,
   error = false,
@@ -277,7 +334,14 @@ export const ui = StyleSheet.create({
   pressed: { transform: [{ translateY: 2 }] },
   disabled: { opacity: 0.5 },
   field: { gap: spacing.sm },
+  labelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
   label: { color: colors.textSecondary, fontSize: typography.label },
+  hint: { color: colors.muted, fontSize: typography.caption },
   inputRow: {
     borderRadius: radius.md,
     borderWidth: 1,
@@ -295,6 +359,28 @@ export const ui = StyleSheet.create({
     fontSize: typography.body,
   },
   inputError: { borderColor: colors.danger },
+  prefix: {
+    minHeight: 46,
+    paddingHorizontal: spacing.sm,
+    justifyContent: 'center',
+    borderRightWidth: 1,
+    borderRightColor: colors.borderHigh,
+  },
+  prefixText: { color: colors.textSecondary, fontSize: typography.body },
+  fieldAction: {
+    minHeight: 44,
+    minWidth: 88,
+    paddingHorizontal: spacing.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderLeftWidth: 1,
+    borderLeftColor: colors.borderHigh,
+  },
+  fieldActionText: {
+    color: colors.primary,
+    fontSize: typography.form,
+    fontWeight: '700',
+  },
   reveal: {
     minHeight: 48,
     minWidth: 52,

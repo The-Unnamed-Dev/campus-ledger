@@ -123,7 +123,6 @@ export function HomeScreen({ navigation }: Props) {
   const close = () => setSheet(null);
   const account = profile?.account ?? '';
   const name = profile?.nickname?.trim() || account || EMPTY;
-  const detail = [profile?.school, profile?.grade].filter(Boolean).join(' · ') || EMPTY;
   const onLogout = () => {
     close();
     manager.logout();
@@ -149,7 +148,6 @@ export function HomeScreen({ navigation }: Props) {
               )
             }
             name={name}
-            detail={detail}
             onAvatarPress={() =>
               profile ? open('profile') : showToast('个人资料尚未读取，请稍后重试')
             }

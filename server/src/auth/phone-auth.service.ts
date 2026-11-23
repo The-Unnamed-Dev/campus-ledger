@@ -8,7 +8,7 @@ import { authId, AuthRateLimiter } from './auth-rate-limiter.js';
 import { AuthRequests, publicResult, type AuthOperation, type AuthOutcome, type OwnedRequest } from './auth-requests.js';
 import { AuthDatabaseFailure, AuthStore, type AuthTransaction } from './auth-store.js';
 import { PasswordHasher } from './password-hasher.js';
-import { validPassword } from './password-policy.js';
+import { passwordProblem } from './password-policy.js';
 import { SessionService, type Identity } from './session.service.js';
 import { normalizeMainlandPhone } from './phone-auth.dto.js';
 import type {
@@ -345,8 +345,12 @@ export class PhoneAuthService {
       await this.sessions.authorizeWrite(tx, identity);
       if ('replay' in claim) return claim;
       const user = await tx.user.findUniqueOrThrow({ where: { id: identity.userId } });
-      if (input.newPassword !== undefined && !validPassword(input.newPassword, user.account))
-        throw new AuthProblem('VALIDATION_ERROR', undefined, 'newPassword');
+      if (input.newPassword !== undefined) {
+        const problem = passwordProblem(input.newPassword, user.account);
+        if (problem) {
+          throw new AuthProblem('VALIDATION_ERROR', undefined, 'newPassword', problem);
+        }
+      }
       const account = await this.rates.lockAccount(tx, user.account);
       await this.rates.reserveChange(tx, account, now, claim.owned.row.id);
       await tx.authRequest.update({ where: { id: claim.owned.row.id }, data: { userId: user.id } });

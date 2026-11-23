@@ -68,8 +68,6 @@ export function ProfileSheet({
 }) {
   const { manager } = useSession();
   const [nickname, setNickname] = useState(profile.nickname ?? '');
-  const [school, setSchool] = useState(profile.school ?? '');
-  const [grade, setGrade] = useState(profile.grade ?? '');
   const [selected, setSelected] = useState<Selected>();
   const [preview, setPreview] = useState<string>();
   const [error, setError] = useState('');
@@ -206,20 +204,20 @@ export function ProfileSheet({
       return;
     }
     const nick = nickname.trim();
-    if (!nick) {
-      setError('请填写昵称');
-      return;
-    }
-    if (Array.from(nick).length > 20 || /[\p{Cc}\p{Cs}]/u.test(nick)) {
-      setError('昵称需为 1～20 个有效字符');
+    const nicknameChanged = nick !== (profile.nickname ?? '').trim();
+    if (nicknameChanged && !nick) {
+      setError('昵称不能为空');
       return;
     }
     if (
-      Array.from(school).length > 100 ||
-      Array.from(grade).length > 32 ||
-      /[\p{Cc}\p{Cs}]/u.test(school + grade)
+      nicknameChanged &&
+      (Array.from(nick).length > 20 || /[\p{Cc}\p{Cs}]/u.test(nick))
     ) {
-      setError('学校最多 100 个字符，年级最多 32 个字符，请勿输入控制字符');
+      setError('昵称需为 1～20 个有效字符');
+      return;
+    }
+    if (!nicknameChanged && !selected) {
+      setError('请至少修改一项资料');
       return;
     }
     setError('');
@@ -233,28 +231,25 @@ export function ProfileSheet({
       abortRef.current = controller;
       onSessionAbort = () => controller.abort();
       scope.signal.addEventListener('abort', onSessionAbort);
-      const body = {
-        version: profile.version,
-        nickname: nick,
-        school: school.trim() || null,
-        grade: grade.trim() || null,
-      };
-      const saved = await scope.client.patch<{ saved: boolean; version: number }>(
-        '/users/me',
-        body,
-        {
+      let version = profile.version;
+      if (nicknameChanged) {
+        const body = { version: profile.version, nickname: nick };
+        const saved = await scope.client.patch<{
+          saved: boolean;
+          version: number;
+        }>('/users/me', body, {
           signal: controller.signal,
           headers: { 'Idempotency-Key': saveKey.for(body) },
-        },
-      );
-      if (!live.current || !scope.current()) {
-        return;
+        });
+        if (!live.current || !scope.current()) {
+          return;
+        }
+        if (saved?.saved !== true || typeof saved.version !== 'number') {
+          setError('资料保存结果尚未确认，请保持表单内容重试');
+          return;
+        }
+        version = saved.version;
       }
-      if (saved?.saved !== true || typeof saved.version !== 'number') {
-        setError('资料保存结果尚未确认，请保持表单内容重试');
-        return;
-      }
-      const version = saved.version;
       if (selected) {
         try {
           await uploadAvatar(version, selected, controller.signal);
@@ -265,9 +260,17 @@ export function ProfileSheet({
           await load().catch(() => undefined);
           if (isUnknownResult(cause)) {
             setRetryVersion(version);
-            setError('资料已保存，头像保存结果未知，请保持原图重试上传头像');
+            setError(
+              nicknameChanged
+                ? '资料已保存，头像保存结果未知，请保持原图重试上传头像'
+                : '头像保存结果未知，请保持原图重试上传头像',
+            );
           } else {
-            setError('资料已保存，头像未保存，请更换图片后重新保存');
+            setError(
+              nicknameChanged
+                ? '资料已保存，头像未保存，请更换图片后重新保存'
+                : '头像未保存，请更换图片后重新保存',
+            );
           }
           return;
         }
@@ -279,7 +282,7 @@ export function ProfileSheet({
       if (!live.current || !scope.current()) {
         return;
       }
-      onSaved('个人资料已保存');
+      onSaved(nicknameChanged ? '个人资料已保存' : '头像已保存');
     } catch (cause) {
       if (!live.current) {
         return;
@@ -402,22 +405,6 @@ export function ProfileSheet({
         editable={!busy}
         placeholder="填写昵称"
       />
-      <Field
-        label="学校"
-        value={school}
-        onChangeText={setSchool}
-        maxLength={100}
-        editable={!busy}
-        placeholder="填写学校"
-      />
-      <Field
-        label="年级"
-        value={grade}
-        onChangeText={setGrade}
-        maxLength={32}
-        editable={!busy}
-        placeholder="填写年级"
-      />
       <Feedback text={error} error />
       {conflict ? (
         <View style={styles.conflict}>
@@ -425,16 +412,13 @@ export function ProfileSheet({
             点击更新资料将以服务端内容替换当前编辑。
           </Text>
           <Text style={styles.muted}>
-            服务端当前：{conflict.nickname || EMPTY} · {conflict.school || EMPTY} ·{' '}
-            {conflict.grade || EMPTY}
+            服务端当前昵称：{conflict.nickname || EMPTY}
           </Text>
           <Button
             title="更新资料"
             secondary
             onPress={() => {
               setNickname(conflict.nickname ?? '');
-              setSchool(conflict.school ?? '');
-              setGrade(conflict.grade ?? '');
               setConflict(null);
               setError('');
             }}
