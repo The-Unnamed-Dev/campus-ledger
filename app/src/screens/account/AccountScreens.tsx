@@ -14,7 +14,12 @@ import {
 import { useSession } from '../../auth/context';
 import { phoneAuthEnabled } from '../../auth/phoneAuth';
 import { ApiError } from '../../api/client';
-import { FormOperation, passwordError, requestId } from '../../auth/operations';
+import {
+  FormOperation,
+  PASSWORD_HINT,
+  passwordError,
+  requestId,
+} from '../../auth/operations';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { useAction } from '../auth/useAction';
 import { changePassword } from '../../auth/passwordChange';
@@ -170,8 +175,6 @@ export function AccountScreen({ navigation }: Props<'Account'>) {
             <Text accessibilityRole="header" style={ui.heading}>
               {profile.nickname?.trim() || profile.account}
             </Text>
-            <Text style={ui.caption}>学校：{profile.school || '待完善'}</Text>
-            <Text style={ui.caption}>年级：{profile.grade || '待完善'}</Text>
             <Button
               title="编辑个人资料"
               onPress={() => navigation.navigate('Profile')}
@@ -281,9 +284,6 @@ export function ProfileScreen() {
   const { manager } = useSession();
   const { profile, load, action, revision, loadFailed, onWriteError } =
     useProfile();
-  const [school, setSchool] = useState('');
-  const [grade, setGrade] = useState('');
-  const dirty = useRef(false);
   const live = useRef(true);
   const lifetime = useRef(0);
   useFocusEffect(
@@ -301,21 +301,12 @@ export function ProfileScreen() {
     mime: string;
     id: string;
   }>();
-  const save = useRef(new FormOperation()).current;
   const upload = useRef(new FormOperation()).current;
   useClearOnBlur(() => {
     setSelected(undefined);
     upload.clear();
-    save.clear();
-    dirty.current = false;
     clearPrivateImages().catch(() => manager.blockForImageCleanup());
   });
-  useEffect(() => {
-    if (profile && !dirty.current) {
-      setSchool(profile.school ?? '');
-      setGrade(profile.grade ?? '');
-    }
-  }, [profile]);
   return (
     <Page title="个人资料">
       <Panel>
@@ -413,61 +404,6 @@ export function ProfileScreen() {
                 }
               />
             ) : null}
-            <Field
-              label="学校"
-              value={school}
-              onChangeText={value => {
-                dirty.current = true;
-                setSchool(value);
-              }}
-              editable={!action.busy}
-              autoCapitalize="sentences"
-            />
-            <Field
-              label="年级"
-              value={grade}
-              onChangeText={value => {
-                dirty.current = true;
-                setGrade(value);
-              }}
-              editable={!action.busy}
-            />
-            <Button
-              title="保存资料"
-              busy={action.busy}
-              onPress={() =>
-                action.run(async () => {
-                  if (
-                    Array.from(school).length > 100 ||
-                    Array.from(grade).length > 32 ||
-                    /[\p{Cc}\p{Cs}]/u.test(school + grade)
-                  ) {
-                    throw new Error(
-                      '学校最多 100 个字符，年级最多 32 个字符，请勿输入控制字符',
-                    );
-                  }
-                  const scope = manager.scope();
-                  const body = {
-                    version: profile.version,
-                    school: school.trim() || null,
-                    grade: grade.trim() || null,
-                  };
-                  await scope.client
-                    .patch('/users/me', body, {
-                      signal: scope.signal,
-                      headers: { 'Idempotency-Key': save.for(body) },
-                    })
-                    .catch(onWriteError);
-                  if (!scope.current()) {
-                    return;
-                  }
-                  save.clear();
-                  dirty.current = false;
-                  await load();
-                  return '个人资料已保存';
-                })
-              }
-            />
           </>
         ) : (
           <Feedback
@@ -479,7 +415,7 @@ export function ProfileScreen() {
         <Feedback text={action.message} error={action.failed} />
         {loadFailed ? (
           <Button
-            title={profile ? '更新资料' : '重试'}
+            title={profile ? '重新读取资料' : '重试'}
             secondary
             busy={action.busy}
             onPress={() =>
@@ -524,6 +460,7 @@ export function ChangePasswordScreen({ route }: Props<'ChangePassword'>) {
           secret
           autoComplete="new-password"
           editable={!action.busy}
+          hint={PASSWORD_HINT}
         />
         <Field
           label="确认新密码"

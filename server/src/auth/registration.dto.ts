@@ -1,10 +1,19 @@
 import { Transform } from 'class-transformer';
 import { IsIn, IsString, Matches, ValidateBy, isEmail, type ValidationArguments } from 'class-validator';
 import { BadRequestException } from '@nestjs/common';
-import { validPassword } from './password-policy.js';
+import { validPasswordFormat, weakPassword } from './password-policy.js';
 
 export type ContactKind = 'phone' | 'email';
 export interface RegistrationInput { account: string; password: string; contactType: ContactKind; contact: string }
+
+const passwordFormat = (value: unknown) => validPasswordFormat(value);
+const passwordWeak = (value: unknown, args?: ValidationArguments) => {
+  if (!validPasswordFormat(value)) return true;
+  return !weakPassword(
+    value as string,
+    (args?.object as { account?: string } | undefined)?.account,
+  );
+};
 
 export function normalizeContact(kind: unknown, value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -26,10 +35,8 @@ export class RegistrationDto implements RegistrationInput {
   account!: string;
 
   @IsString()
-  @ValidateBy({ name: 'passwordPolicy', validator: {
-    validate: (value: unknown, args?: ValidationArguments) =>
-      validPassword(value, (args?.object as RegistrationDto | undefined)?.account),
-  } })
+  @ValidateBy({ name: 'passwordFormat', validator: { validate: passwordFormat } })
+  @ValidateBy({ name: 'passwordWeak', validator: { validate: passwordWeak } })
   password!: string;
 
   @IsIn(['phone', 'email'])
@@ -63,10 +70,8 @@ export class DirectRegistrationDto implements DirectRegistrationInput {
   account!: string;
 
   @IsString()
-  @ValidateBy({ name: 'passwordPolicy', validator: {
-    validate: (value: unknown, args?: ValidationArguments) =>
-      validPassword(value, (args?.object as DirectRegistrationDto | undefined)?.account),
-  } })
+  @ValidateBy({ name: 'passwordFormat', validator: { validate: passwordFormat } })
+  @ValidateBy({ name: 'passwordWeak', validator: { validate: passwordWeak } })
   password!: string;
 }
 

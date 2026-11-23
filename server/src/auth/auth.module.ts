@@ -23,9 +23,11 @@ import { PasswordChangeService } from './password-change.service.js';
 import { SecurityNotification } from './security-notification.js';
 import { PasswordResetController } from './password-reset.controller.js';
 import { PasswordResetService, RESET_LINK, resetLinkConfig } from './password-reset.service.js';
+import { AccountSuggestionController } from './account-suggestions.controller.js';
+import { AccountSuggestionService } from './account-suggestions.service.js';
 
 @Module({
-  controllers: [RegistrationController, DirectRegistrationController, SessionController, PasswordChangeController, PasswordResetController, PhoneAuthController],
+  controllers: [RegistrationController, DirectRegistrationController, SessionController, PasswordChangeController, PasswordResetController, PhoneAuthController, AccountSuggestionController],
   providers: [
     { provide: AUTH_CONFIG, useFactory: loadAuthConfig },
     { provide: AUTH_CLOCK, useValue: (): Date => new Date() },
@@ -42,6 +44,7 @@ import { PasswordResetService, RESET_LINK, resetLinkConfig } from './password-re
       return new DisabledDelivery();
     } },
     PhoneAuthService,
+    AccountSuggestionService,
     AuthKeys, AuthKeyRing, AuthStore, AuthRateLimiter, AuthRequests, PasswordHasher, RegistrationService, RegistrationGuard, DirectRegistrationGuard,
     SessionService, PasswordChangeService, SecurityNotification, PasswordResetService, { provide: RESET_LINK, useFactory: resetLinkConfig }, LoginIngressGuard, { provide: APP_GUARD, useClass: SessionGuard },
   ],

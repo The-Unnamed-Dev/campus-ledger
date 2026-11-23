@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
+import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
 import { randomBytes } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -78,9 +79,7 @@ export async function issue51MigrationChecks({ root, base, instance, check }) {
             'SELECT finished_at, rolled_back_at FROM _prisma_migrations WHERE migration_name=?', [name]))[0];
           assert.equal(failed.finished_at, null);
           assert.equal(failed.rolled_back_at, null);
-          const retried = await run();
-          assert.notEqual(retried.code, 0);
-          assert.ok(retried.output.includes('P3009'));
+          await assertFailedHistoryBlocksDeploy(instance, database, run);
           await instance.rebuild(database);
           await rm(join(scratch, 'migrations', name), { recursive: true });
           assert.equal((await run()).code, 0);

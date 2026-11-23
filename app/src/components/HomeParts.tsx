@@ -117,7 +117,7 @@ export function Hud({
 }: {
   avatar: ReactNode;
   name: string;
-  detail: string;
+  detail?: string;
   onAvatarPress: () => void;
   avatarRef?: ComponentProps<typeof Pressable>['ref'];
 }) {
@@ -134,7 +134,7 @@ export function Hud({
       </Pressable>
       <View style={styles.hudInfo}>
         <Text style={styles.name}>{name}</Text>
-        <Text style={styles.profileSub}>{detail}</Text>
+        {detail ? <Text style={styles.profileSub}>{detail}</Text> : null}
         <View style={styles.points} accessibilityHint="查看对应信息" accessibilityLabel="积分余额尚未接入">
           <Icon name="coin" size={18} />
           <Text style={styles.pointsLabel}>积分</Text>

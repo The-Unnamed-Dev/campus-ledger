@@ -49,6 +49,17 @@ describe('注册身份与运行时 DTO', () => {
       expect(validPassword(password, 'student_7')).toBe(false);
     }
   });
+  it('密码格式与弱口令返回可判别的约束名', async () => {
+    const format = await errors({ ...valid, password: 'abc' });
+    expect(format[0]?.constraints).toHaveProperty('passwordFormat');
+    expect(format[0]?.constraints).not.toHaveProperty('passwordWeak');
+    const weak = await errors({ ...valid, password: 'password' });
+    expect(weak[0]?.constraints).toHaveProperty('passwordWeak');
+    expect(weak[0]?.constraints).not.toHaveProperty('passwordFormat');
+    const same = await errors({ ...valid, account: 'student_7', password: 'student_7' });
+    expect(same[0]?.constraints).toHaveProperty('passwordWeak');
+  });
+
   it('确认 DTO 验证随机挑战定位、六位秘密及额外字段', async () => {
     const body = { ...valid, challengeId: 'a'.repeat(32), code: '001234' };
     expect(await validate(plainToInstance(ConfirmRegistrationDto, body))).toHaveLength(0);

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { command, migrate, modelCovered } from '../../scripts/db/command.mjs';
@@ -56,7 +57,7 @@ export async function importPreviewMigrationChecks({ root, base, instance, check
             assert.equal(failed.length, 1);
             assert.equal(failed[0].finished_at, null);
             assert.equal(failed[0].rolled_back_at, null);
-            assert.match((await run()).output, /P3009/);
+            await assertFailedHistoryBlocksDeploy(instance, db, run);
             // The operator inspects the applied DDL, then executes only the remaining reviewed statements.
             for (const statement of steps.slice(boundary)) await instance.query(db, statement);
             await writeFile(candidate, sql);

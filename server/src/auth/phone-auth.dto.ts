@@ -1,6 +1,6 @@
 import { Transform } from 'class-transformer';
 import { IsString, Matches, ValidateBy, type ValidationArguments } from 'class-validator';
-import { validPassword } from './password-policy.js';
+import { validPasswordFormat, weakPassword } from './password-policy.js';
 
 const MAINLAND_PHONE = /^\+861[3-9][0-9]{9}$/;
 const CHALLENGE_ID = /^[a-f0-9]{32}$/;
@@ -14,8 +14,14 @@ export function normalizeMainlandPhone(value: unknown): string | undefined {
 }
 
 const phoneValue = ({ value }: { value: unknown }) => normalizeMainlandPhone(value) ?? value;
-const passwordPolicy = (value: unknown, args?: ValidationArguments) =>
-  validPassword(value, (args?.object as { account?: string } | undefined)?.account);
+const passwordFormat = (value: unknown) => validPasswordFormat(value);
+const passwordWeak = (value: unknown, args?: ValidationArguments) => {
+  if (!validPasswordFormat(value)) return true;
+  return !weakPassword(
+    value as string,
+    (args?.object as { account?: string } | undefined)?.account,
+  );
+};
 
 export class PhoneResetDto {
   @Transform(({ value }: { value: unknown }) => typeof value === 'string'
@@ -32,7 +38,8 @@ export class PhoneResetDto {
 
 export class PhoneRegistrationDto extends PhoneResetDto {
   @IsString()
-  @ValidateBy({ name: 'passwordPolicy', validator: { validate: passwordPolicy } })
+  @ValidateBy({ name: 'passwordFormat', validator: { validate: passwordFormat } })
+  @ValidateBy({ name: 'passwordWeak', validator: { validate: passwordWeak } })
   password!: string;
 }
 
@@ -56,7 +63,8 @@ export class ConfirmPhoneResetDto extends PhoneResetDto {
   code!: string;
 
   @IsString()
-  @ValidateBy({ name: 'passwordPolicy', validator: { validate: passwordPolicy } })
+  @ValidateBy({ name: 'passwordFormat', validator: { validate: passwordFormat } })
+  @ValidateBy({ name: 'passwordWeak', validator: { validate: passwordWeak } })
   newPassword!: string;
 }
 
@@ -79,7 +87,8 @@ export class ConfirmPhoneChangeDto extends PhoneChangeDto {
   code!: string;
 
   @IsString()
-  @ValidateBy({ name: 'passwordPolicy', validator: { validate: passwordPolicy } })
+  @ValidateBy({ name: 'passwordFormat', validator: { validate: passwordFormat } })
+  @ValidateBy({ name: 'passwordWeak', validator: { validate: passwordWeak } })
   newPassword!: string;
 }
 

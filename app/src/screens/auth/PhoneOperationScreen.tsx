@@ -6,6 +6,7 @@ import {
   accountError,
   accountValue,
   FormOperation,
+  PASSWORD_HINT,
   passwordError,
 } from '../../auth/operations';
 import {
@@ -14,6 +15,8 @@ import {
   phoneAuth,
   PhoneChallenge,
   PHONE_RESEND_SECONDS,
+  retryAria,
+  retryLabel,
   submitProtectedPhoneOperation,
 } from '../../auth/phoneAuth';
 import { useClearOnBlur } from '../../auth/useClearOnBlur';
@@ -22,12 +25,13 @@ import {
   Button,
   Feedback,
   Field,
+  FieldAction,
   Link,
   Page,
   Panel,
   ui,
 } from '../../components/AccountUI';
-import { useAction } from './useAction';
+import { errorMessage, useAction } from './useAction';
 
 type Purpose = 'registration' | 'password-reset' | PhoneReceiptPurpose;
 const copy = {
@@ -65,10 +69,12 @@ export function PhoneOperationScreen({
   const [unknown, setUnknown] = useState(false);
   const [newDeliveryUnconfirmed, setNewDeliveryUnconfirmed] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
+  const [generating, setGenerating] = useState(false);
   const sendOperation = useRef(new FormOperation()).current;
   const newSendOperation = useRef(new FormOperation()).current;
   const confirmOperation = useRef(new FormOperation()).current;
   const generation = useRef(0);
+  const generatingRef = useRef(false);
   const action = useAction();
   const isPublic = purpose === 'registration' || purpose === 'password-reset';
   const rebind = purpose === 'rebind';
@@ -134,6 +140,49 @@ export function PhoneOperationScreen({
     return () => started === generation.current && currentSession();
   };
 
+  const suggestAccount = async () => {
+    if (generatingRef.current) {
+      return;
+    }
+    const prefix = accountValue(account);
+    if (prefix && !/^[a-z][a-z0-9_]{0,30}$/.test(prefix)) {
+      action.setMessage('账号只能由字母、数字和下划线组成，并以字母开头');
+      action.setFailed(true);
+      return;
+    }
+    if (prefix.length > 31) {
+      action.setMessage('账号已达最大长度，无法自动生成');
+      action.setFailed(true);
+      return;
+    }
+    generatingRef.current = true;
+    setGenerating(true);
+    action.setFailed(false);
+    try {
+      const data = await manager
+        .publicClient()
+        .post<{ account: string }>(
+          '/auth/account-suggestions',
+          prefix ? { prefix } : {},
+        );
+      if (
+        typeof data?.account !== 'string' ||
+        !/^[a-z][a-z0-9_]{3,31}$/.test(data.account) ||
+        !data.account.startsWith(prefix)
+      ) {
+        throw new Error('账号生成结果无法确认，请重试');
+      }
+      updateBoundField(setAccount)(data.account);
+      action.setMessage('已生成可用账号');
+    } catch (error) {
+      action.setMessage(errorMessage(error));
+      action.setFailed(true);
+    } finally {
+      generatingRef.current = false;
+      setGenerating(false);
+    }
+  };
+
   const send = () =>
     action.run(async () => {
       validBase();
@@ -169,8 +218,16 @@ export function PhoneOperationScreen({
           (error.status === 429 ||
             (error.status === 503 && error.code === 'SERVICE_UNAVAILABLE'))
         ) {
-          setCooldown(error.retryAfterSeconds ?? PHONE_RESEND_SECONDS, false);
+          const wait = error.retryAfterSeconds ?? PHONE_RESEND_SECONDS;
+          setCooldown(wait, false);
           sendOperation.clear();
+          if (error.status === 429) {
+            throw new Error(
+              wait <= 60
+                ? `发送过于频繁，请 ${wait} 秒后再试`
+                : `发送过于频繁，请 ${Math.ceil(wait / 60)} 分钟后再试`,
+            );
+          }
         }
         throw error;
       }
@@ -338,7 +395,6 @@ export function PhoneOperationScreen({
 
   const keyboardLocked = action.busy || unknown || confirmed || !!receipt;
   const primaryChallenge = rebind ? newChallenge : challenge;
-  const requestLabel = rebind ? '获取旧号验证码' : '获取验证码';
   return (
     <Page title={copy[purpose].title}>
       <Link title={isPublic ? '返回登录' : '返回'} onPress={onBack} />
@@ -358,6 +414,18 @@ export function PhoneOperationScreen({
             value={account}
             onChangeText={updateBoundField(setAccount)}
             editable={!keyboardLocked}
+            action={
+              purpose === 'registration' ? (
+                <FieldAction
+                  title="自动生成"
+                  accessibilityLabel="自动生成账号"
+                  accessibilityHint="用当前账号前缀生成一个可用账号"
+                  busy={generating}
+                  disabled={keyboardLocked}
+                  onPress={suggestAccount}
+                />
+              ) : undefined
+            }
           />
         ) : (
           <Field
@@ -382,6 +450,7 @@ export function PhoneOperationScreen({
             onChangeText={updateBoundField(setPhone)}
             keyboardType="phone-pad"
             autoComplete="tel"
+            prefix="+86"
             editable={!keyboardLocked && !newDeliveryUnconfirmed}
           />
         ) : null}
@@ -398,6 +467,7 @@ export function PhoneOperationScreen({
               }
               editable={!keyboardLocked}
               secret
+              hint={PASSWORD_HINT}
             />
             <Field
               label={purpose === 'registration' ? '确认密码' : '确认新密码'}
@@ -409,7 +479,7 @@ export function PhoneOperationScreen({
             />
           </>
         ) : null}
-        {rebind && challenge && !newChallenge ? (
+        {rebind ? (
           <>
             <Field
               label="旧号验证码"
@@ -419,20 +489,36 @@ export function PhoneOperationScreen({
               keyboardType="number-pad"
               maxLength={6}
               editable={!keyboardLocked && !newDeliveryUnconfirmed}
-            />
-            <Button
-              title={
-                newDeliveryUnconfirmed
-                  ? '确认新号发码结果'
-                  : '验证旧号并向新号发码'
+              action={
+                <FieldAction
+                  title={retrySeconds > 0 ? retryLabel(retrySeconds) : '发送'}
+                  accessibilityLabel={
+                    retrySeconds > 0 ? retryAria(retrySeconds) : '发送旧号验证码'
+                  }
+                  accessibilityHint="向当前绑定的手机号发送六位验证码"
+                  busy={action.busy}
+                  disabled={
+                    unknown || confirmed || !!receipt || retrySeconds > 0
+                  }
+                  onPress={send}
+                />
               }
-              secondary
-              busy={action.busy}
-              disabled={
-                !!receipt || (!newDeliveryUnconfirmed && newRetrySeconds > 0)
-              }
-              onPress={sendToNewPhone}
             />
+            {challenge && !newChallenge ? (
+              <Button
+                title={
+                  newDeliveryUnconfirmed
+                    ? '确认新号发码结果'
+                    : '验证旧号并向新号发码'
+                }
+                secondary
+                busy={action.busy}
+                disabled={
+                  !!receipt || (!newDeliveryUnconfirmed && newRetrySeconds > 0)
+                }
+                onPress={sendToNewPhone}
+              />
+            ) : null}
           </>
         ) : null}
         {rebind && (newChallenge || newDeliveryUnconfirmed) ? (
@@ -455,18 +541,8 @@ export function PhoneOperationScreen({
               action.setFailed(false);
             }}
           />
-        ) : (
-          <Button
-            title={
-              retrySeconds > 0 ? retrySeconds + ' 秒后可重发' : requestLabel
-            }
-            secondary
-            busy={action.busy}
-            disabled={unknown || confirmed || !!receipt || retrySeconds > 0}
-            onPress={send}
-          />
-        )}
-        {primaryChallenge ? (
+        ) : null}
+        {!rebind || primaryChallenge ? (
           <Field
             label={rebind ? '新号验证码' : '验证码'}
             autoComplete="sms-otp"
@@ -475,6 +551,22 @@ export function PhoneOperationScreen({
             keyboardType="number-pad"
             maxLength={6}
             editable={!keyboardLocked}
+            action={
+              rebind ? undefined : (
+                <FieldAction
+                  title={retrySeconds > 0 ? retryLabel(retrySeconds) : '发送'}
+                  accessibilityLabel={
+                    retrySeconds > 0 ? retryAria(retrySeconds) : '发送验证码'
+                  }
+                  accessibilityHint="向填写的手机号发送六位验证码"
+                  busy={action.busy}
+                  disabled={
+                    unknown || confirmed || !!receipt || retrySeconds > 0
+                  }
+                  onPress={send}
+                />
+              )
+            }
           />
         ) : null}
         {unknown ? (

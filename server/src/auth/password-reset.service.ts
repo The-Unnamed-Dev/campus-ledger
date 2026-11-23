@@ -8,7 +8,7 @@ import { AuthRequests, publicResult, type AuthOutcome, type OwnedRequest } from 
 import { AuthDatabaseFailure, AuthStore, type AuthTransaction } from './auth-store.js';
 import { AUTH_DELIVERY, deliverWithinBudget, type AuthDelivery } from './delivery.js';
 import { PasswordHasher } from './password-hasher.js';
-import { validPassword } from './password-policy.js';
+import { passwordProblem } from './password-policy.js';
 import { SecurityNotification } from './security-notification.js';
 import { normalizeContact } from './registration.dto.js';
 import type { ResetPasswordDto, ResetRequestDto } from './password-reset.dto.js';
@@ -225,8 +225,10 @@ export class PasswordResetService {
       if (!user?.enabled || user.account !== challenge.account || !contact) {
         await this.requests.finish(tx, claim.owned, invalid); return { replay: invalid };
       }
-      if (!validPassword(input.password, user.account)) {
-        const policy: AuthOutcome = { status: 400, problem: 'VALIDATION_ERROR' };
+      const problem = passwordProblem(input.password, user.account);
+      if (problem) {
+        const policy: AuthOutcome = { status: 400, problem: 'VALIDATION_ERROR',
+          validation: { field: 'password', constraint: problem } };
         await this.requests.finish(tx, claim.owned, policy); return { replay: policy };
       }
       return { ...claim, challenge, version: user.securityVersion, hash: user.passwordHash };
