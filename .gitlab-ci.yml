@@ -83,11 +83,16 @@ app:verify:
         prefix: gradle-app-dependencies-v1
       paths:
         - .gradle-home/caches/
+    # 归档缓存的键只跟随锁文件内容：锁文件不变，所有分支和所有 MR 共用同一份
+    # 1.4GB 归档，第一个跑通的分支把缓存种下，其余直接命中。键里带分支名或 MR
+    # 编号会让每个 MR 各自冷启动一次，等于每次评审都重新下载全套 SDK/NDK。
+    # Gradle 发行包不在锁文件里，wrapper 升级时只会补下那一个 zip，不会让整个
+    # 归档缓存失效。缓存桶仍按 protected / non_protected 由平台分开，main 侧需要
+    # 自己冷启动一次，这是平台行为，不是配置能改的。
     - key:
         files:
           - ci/android-toolchain.lock
-          - app/android/gradle/wrapper/gradle-wrapper.properties
-        prefix: android-archives-$CI_COMMIT_REF_SLUG-$CI_MERGE_REQUEST_IID
+        prefix: android-archives-v2
       paths:
         - .android-toolchain-cache/*.zip
         - .android-toolchain-cache/*.tar.gz
@@ -122,8 +127,32 @@ app:verify:
       # 各阶段的空间诊断（容量/inode/占用），失败时也保留，便于复核 ENOSPC 归因。
       - .disk-report.txt
 
-# ---------------------------------------------------------------- db
+# 手动触发：不带任何缓存跑一次真实冷启动，验证锁文件里的归档源当前是否可下载。
+# 缓存命中会掩盖断源——源失效时常规门禁依旧是绿的，直到某次缓存失效才集中爆发
+# （issue #120）。本作业不参与常规流水线，也不阻塞合并；源轮换后先把它跑一遍。
+app:toolchain-cold:
+  stage: verify
+  image: $ANDROID_BUILDER_IMAGE
+  tags:
+    - unicom-docker
+  timeout: 60 minutes
+  cache: {}
+  rules:
+    - when: manual
+      allow_failure: true
+  script:
+    - echo "[metric] runner id=$CI_RUNNER_ID desc=$CI_RUNNER_DESCRIPTION"
+    - df -Pm "$CI_PROJECT_DIR"
+    - PATH=/usr/local/bin:/usr/bin:/bin /bin/bash ci/install-android-toolchain.sh
+    - . .android-toolchain-env.sh
+    - java -version && echo "SDK=$ANDROID_HOME"
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - .disk-report.txt
 
+# ---------------------------------------------------------------- db
 .db:mysql:
   stage: verify
   image: $NODE_IMAGE
