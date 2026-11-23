@@ -15,6 +15,8 @@ STAGE='启动'
 STAGING=''
 DOWNLOAD=''
 ENV_TEMP=''
+SOURCES=()
+SOURCE_NAME=''
 
 log() { printf '[toolchain] %s\n' "$*"; }
 fail() { log "失败：$*" >&2; exit 1; }
@@ -64,8 +66,11 @@ matches_sha256() {
 }
 
 # A downloaded file is never published into the cache before its digest passes.
+# Several sources may be given for one archive; they are tried in order and each
+# one has to yield the same bytes, so a mirror that silently serves something
+# else is skipped instead of poisoning the cache.
 ensure_archive() {
-  local name="$1" expected="$2" url target="$ARCHIVES/$1"
+  local name="$1" expected="$2" url target="$ARCHIVES/$1" host
   shift 2
   if matches_sha256 "$target" "$expected"; then
     log "归档命中：$name"
@@ -77,16 +82,34 @@ ensure_archive() {
   fi
   DOWNLOAD="$(mktemp "$ARCHIVES/.download.XXXXXX")"
   for url in "$@"; do
-    log "下载归档：$name"
+    host="${url#https://}"
+    host="${host%%/*}"
+    log "下载归档：$name（$host）"
     if curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 900 -o "$DOWNLOAD" "$url" \
       && matches_sha256 "$DOWNLOAD" "$expected"; then
       mv -f -- "$DOWNLOAD" "$target"
       DOWNLOAD=''
       return
     fi
-    log "下载或校验失败：$name"
+    log "下载或校验失败：$name（$host）"
   done
   fail "无法取得匹配 SHA-256 的归档：$name"
+}
+
+# The lock keeps one URL per archive line, or several separated by '|'. Extra
+# sources only buy anything when they serve the same file name and bytes, so the
+# field is rejected unless every entry matches the basename the cache uses.
+parse_sources() {
+  local dest="$1" field="$2" source
+  SOURCES=()
+  IFS='|' read -r -a SOURCES <<< "$field"
+  [ "${#SOURCES[@]}" -gt 0 ] || fail "无效的归档锁：$dest"
+  SOURCE_NAME="${SOURCES[0]##*/}"
+  [[ "$SOURCE_NAME" =~ ^[a-zA-Z0-9._+-]+\.(zip|tar\.gz)$ ]] || fail "无效的归档锁：$dest"
+  for source in "${SOURCES[@]}"; do
+    [[ "$source" == https://* ]] || fail "归档源必须是 HTTPS：$dest"
+    [ "${source##*/}" = "$SOURCE_NAME" ] || fail "归档源文件名不一致：$dest"
+  done
 }
 
 # Hash names, modes, files and symlink targets. Ignore ownership and times so
@@ -158,17 +181,19 @@ install_toolchain() {
     apt-get install -y -qq --no-install-recommends unzip > /dev/null
   fi
   STAGING="$(mktemp -d "$PREFIX/install.XXXXXX")"
+  # .gitattributes 保证 CI 上是 LF；本地 Windows 检出是 CRLF，读锁时统一去掉 \r，
+  # 否则 URL 尾部会带上回车，curl 直接失败而看不出原因。
   while read -r kind dest archive_root url expected revision api extension; do
     [ "$kind" = 'archive' ] || continue
-    name="${url##*/}"
-    [[ "$expected" =~ ^[a-f0-9]{64}$ ]] && [[ "$url" == https://* ]] \
-      && [[ "$name" =~ ^[a-zA-Z0-9._+-]+\.(zip|tar\.gz)$ ]] || fail "无效的归档锁：$dest"
-    ensure_archive "$name" "$expected" "$url"
+    parse_sources "$dest" "$url"
+    name="$SOURCE_NAME"
+    [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || fail "无效的归档锁：$dest"
+    ensure_archive "$name" "$expected" "${SOURCES[@]}"
     unpack_archive "$STAGING/$dest" "$archive_root" "$ARCHIVES/$name"
     if [ -n "$revision" ]; then
       write_package_xml "$STAGING/$dest" "${dest#sdk/}" "$revision" "$api" "$extension"
     fi
-  done < "$LOCK_FILE"
+  done < <(tr -d '\r' < "$LOCK_FILE")
 
   # Same accepted Android SDK license as the previous sdkmanager --licenses step.
   mkdir -p "$STAGING/sdk/licenses"

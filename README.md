@@ -189,11 +189,11 @@ platform 37 的包名要注意：Google 仓库里只有 `platforms;android-37.0`
 
 纯前端或纯文档 MR 没有共享构建或 DB 影响时不启动 MySQL。服务端、DB 测试、共享构建或 CI 配置变更的 MR，以及普通 `main` 流水线，运行轻量 DB job。在 GitLab 的 **Run pipeline** 页面选择 `main` 并设置 `DB_PREFLIGHT_FULL=1`，可以运行全量 DB job。适用的迁移、环境或清理检查失败时，作业与流水线均失败。
 
-Android 工具链默认使用纯 Node 镜像。工具链缓存只包含 `.android-toolchain-cache/` 下的原始 ZIP 和 tar.gz，JDK/SDK 解压目录、生成的环境脚本和 Gradle wrapper 解压目录留在作业工作区。Gradle 发行 ZIP 与 JDK/SDK 归档使用同一组缓存，键由 `ci/android-toolchain.lock`、wrapper 配置、分支 slug 和 MR 编号构成。每次使用前都按预期摘要校验，缓存缺失或损坏时重新下载对应归档；失败时保留错误诊断。完整命中时只校验、解包，无须再次下载工具链。
+Android 工具链默认使用纯 Node 镜像。工具链缓存只包含 `.android-toolchain-cache/` 下的原始 ZIP 和 tar.gz，JDK/SDK 解压目录、生成的环境脚本和 Gradle wrapper 解压目录留在作业工作区。Gradle 发行 ZIP 与 JDK/SDK 归档使用同一组缓存，键只由 `ci/android-toolchain.lock` 的内容构成：锁不变时所有分支和所有 MR 共用同一份归档，第一个跑通的分支把缓存种下，其余直接命中。键里不再包含分支名、MR 编号或 wrapper 配置——带上它们会让每个 MR 各自冷启动一次，等于每次评审都重新下载 1.4GB；Gradle 版本变化只需补下那一个 ZIP。平台仍按 protected / non_protected 分成两个缓存桶，`main` 与 MR 互不可见。每次使用前都按预期摘要校验，缓存缺失或损坏时重新下载对应归档；失败时保留错误诊断。完整命中时只校验、解包，无须再次下载工具链。
 
 项目未启用 Container Registry。将来若有可用镜像，可把 `ANDROID_BUILDER_IMAGE` 设为 `image@sha256:...`，镜像由 `ci/android-builder.Dockerfile` 使用同一安装脚本构建。Runner 运维也可将同样方式生成的 JDK 和 SDK 按只读目录挂载，并设置 `JAVA_HOME` 与 `ANDROID_HOME`。安装脚本在运行其中任何程序前对两棵目录的名称、内容、权限与符号链接做整树校验。匹配时只准备 Gradle 发行包，校验不匹配时回到工作区安装。
 
-维护工具链版本时，在锁文件中更新下载地址和归档摘要。用默认 Node 镜像从已验证的归档解包，再对 JDK 和 SDK 目录分别运行 `tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu -cf - -C "$dir" . | sha256sum` 更新整树摘要。锁文件变更会切换 CI 缓存键。需要对同一提交验证冷跑时可清理该作业的 Runner 缓存或使用没有该键的 Runner 执行槽位。本地冷跑前可清理工作区的 `.android-toolchain-cache/`。如果上游撤下某修订版，请用相同 SHA-256 的归档恢复缓存，或随 MR 更新固定修订版及摘要；作业超时保持 90 分钟。
+维护工具链版本时不要手改摘要：[`ci/refresh-toolchain-lock.sh`](ci/refresh-toolchain-lock.sh) 会取镜像上最新的 JDK 17 构建、算 SHA-256、改写锁文件并重算整树基线，一条命令完成；锁的归档行支持用 `|` 分隔多个源，按序回退且逐个校验摘要。国内镜像只保留发行线的最新构建，上游一发新版旧包就会消失，所以这一步是常规运维而不是应急，步骤见 [Android 工具链维护手册](docs/runbooks/Android工具链维护.md)。锁文件变更会切换 CI 缓存键；需要对同一提交验证冷跑时手动触发 `app:toolchain-cold`，它不读缓存、不阻塞合并。作业超时保持 90 分钟。
 
 两个 DB job 共用同一 MySQL 服务配置。`.gitlab-ci.yml` 的 `MYSQL_SERVICE_IMAGE` 默认值与 `server/scripts/db/mysql-image.json` 是同一个 `image@sha256` 引用，job 的 `before_script` 会比对两者。换成内网 registry 时必须保留同一摘要。
 

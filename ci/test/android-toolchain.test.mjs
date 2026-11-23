@@ -59,6 +59,7 @@ function fixture(t) {
     FIXTURE_EXECUTED: bashPath(executed),
     FIXTURE_SOURCE: bashPath(source),
     FIXTURE_BAD_MIRROR: '0',
+    FIXTURE_BAD_SOURCE: '',
   };
   const shell = (command, args = [], override = {}) => spawnSync(
     bash, ['-c', command, 'fixture', ...args],
@@ -80,7 +81,9 @@ while [ "$#" -gt 1 ]; do
   shift
 done
 echo "$1" >> "$FIXTURE_REQUESTS"
-if [[ "$FIXTURE_BAD_MIRROR" = '1' && "$1" = https://mirror.example/* ]]; then
+if [ -n "$FIXTURE_BAD_SOURCE" ] && [[ "$1" = "$FIXTURE_BAD_SOURCE"* ]]; then
+  printf 'bad source' > "$out"
+elif [[ "$FIXTURE_BAD_MIRROR" = '1' && "$1" = https://mirror.example/* ]]; then
   printf 'bad mirror' > "$out"
 else
   cp -- "$FIXTURE_SOURCE/$(basename "$1")" "$out"
@@ -122,7 +125,7 @@ fi
     return { JAVA_HOME: bashPath(jdk), ANDROID_HOME: bashPath(sdk) };
   };
 
-  return { run, shell, dir, source, archives, workspace, envFile, writeWrapper,
+  return { run, shell, dir, source, archives, workspace, envFile, writeWrapper, putLock: (text) => put(lock, text),
     wrapperZip, requests, extracted, executed, trustPreinstalled };
 }
 
@@ -170,6 +173,37 @@ test('corrupt cache archive is replaced by a verified download', (t) => {
   ok(f.run());
   assert.equal(readFileSync(f.requests, 'utf8').trim(), 'https://example.test/platform-tools.zip');
   assert.equal(readFileSync(join(f.archives, 'platform-tools.zip'), 'utf8'), sdkPayload);
+});
+
+test('a dead first source falls back to the next one serving the pinned bytes', (t) => {
+  const f = fixture(t);
+  f.putLock([
+    'archive jdk - https://example.test/jdk.tar.gz ' + digest(readFileSync(join(f.source, 'jdk.tar.gz'))),
+    'archive sdk/platform-tools platform-tools https://dead.example/platform-tools.zip|https://example.test/platform-tools.zip ' + digest(sdkPayload) + ' 37.0.1',
+    'archive sdk/platforms/android-37.0 android-37.0 https://example.test/platform-37.zip ' + digest(sdkPayload) + ' 2 37.0 22',
+  ].join('\n') + '\n');
+  const result = f.run({ FIXTURE_BAD_SOURCE: 'https://dead.example/' });
+  ok(result);
+  const urls = readFileSync(f.requests, 'utf8').trim().split(/\r?\n/);
+  assert.deepEqual(urls.filter((url) => url.includes('platform-tools')), [
+    'https://dead.example/platform-tools.zip',
+    'https://example.test/platform-tools.zip',
+  ]);
+  assert.match(result.stdout, /下载或校验失败：platform-tools\.zip（dead\.example）/);
+  assert.equal(readFileSync(join(f.archives, 'platform-tools.zip'), 'utf8'), sdkPayload);
+});
+
+test('sources of one archive must serve the same file name', (t) => {
+  const f = fixture(t);
+  f.putLock([
+    'archive jdk - https://example.test/jdk.tar.gz ' + digest(readFileSync(join(f.source, 'jdk.tar.gz'))),
+    'archive sdk/platform-tools platform-tools https://example.test/platform-tools.zip|https://other.example/renamed.zip ' + digest(sdkPayload) + ' 37.0.1',
+    'archive sdk/platforms/android-37.0 android-37.0 https://example.test/platform-37.zip ' + digest(sdkPayload) + ' 2 37.0 22',
+  ].join('\n') + '\n');
+  const result = f.run();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /归档源文件名不一致：sdk\/platform-tools/);
+  assert.doesNotMatch(readFileSync(f.requests, 'utf8'), /platform-tools/);
 });
 
 test('unverified SDK archive fails before extraction or publishing an environment', (t) => {
