@@ -1,3 +1,4 @@
+import { MotionProvider } from './src/motion/MotionProvider';
 import { StatusBar } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -9,6 +10,7 @@ function App() {
   return (
     <SafeAreaProvider>
       <StatusBar barStyle="light-content" />
+      <MotionProvider>
       <SessionProvider>
         <NavigationContainer>
           <ReminderPresentation>
@@ -16,6 +18,7 @@ function App() {
           </ReminderPresentation>
         </NavigationContainer>
       </SessionProvider>
+      </MotionProvider>
     </SafeAreaProvider>
   );
 }

@@ -10,10 +10,15 @@ import {
   Text,
   View,
 } from 'react-native';
+import Animated from 'react-native-reanimated';
+import { useModalMotion } from '../motion/primitives';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors, font, radius, spacing, typography } from '../theme/tokens';
 import { useReminderGate } from '../reminders/presentationGate';
+
+const AnimatedGradient = Animated.createAnimatedComponent(LinearGradient);
+const AnimatedBackdrop = Animated.createAnimatedComponent(Pressable);
 
 // 底部弹层：Android 返回键、遮罩关闭、视图模态与关闭后焦点返回。
 export function Sheet({
@@ -34,7 +39,9 @@ export function Sheet({
   footer?: ReactNode;
   blocksReminders?: boolean;
 }>) {
-  useReminderGate('overlay', blocksReminders && visible);
+  const { present, panelStyle, backdropStyle, onShow } = useModalMotion(visible);
+  // 退出动画期间弹层仍在屏上，提醒浮层须等它完全移除后再出现。
+  useReminderGate('overlay', blocksReminders && present);
   useEffect(
     () => () => {
       if (returnFocus?.current) {
@@ -49,25 +56,26 @@ export function Sheet({
 
   return (
     <Modal
-      visible={visible}
+      visible={present}
+      onShow={onShow}
       transparent
-      animationType="fade"
+      animationType="none"
       statusBarTranslucent
       onRequestClose={closable ? onClose : () => {}}
     >
       {/* edge-to-edge 下 adjustResize 不再缩小窗口，Android 也需按键盘高度整体上移弹层 */}
-      <KeyboardAvoidingView behavior="padding" style={styles.scrim}>
-        <Pressable
-          style={styles.backdrop}
+      <KeyboardAvoidingView behavior="padding" style={styles.scrim} pointerEvents={visible ? 'auto' : 'none'} accessibilityElementsHidden={!visible} importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}>
+        <AnimatedBackdrop
+          style={[styles.backdrop, backdropStyle]}
           accessibilityRole="button"
           accessibilityLabel="关闭弹层" accessibilityHint="关闭当前弹层"
           accessibilityState={{ disabled: !closable }}
           disabled={!closable}
           onPress={closable ? onClose : undefined}
         />
-        <LinearGradient
+        <AnimatedGradient
           colors={[colors.surfaceHigh, colors.background]}
-          style={styles.sheet}
+          style={[styles.sheet, panelStyle]}
         >
           <View accessibilityViewIsModal style={styles.content}>
             <View style={styles.grab} />
@@ -84,7 +92,7 @@ export function Sheet({
             {footer ? <View style={styles.footer}>{footer}</View> : null}
             <SafeAreaView edges={['bottom']} />
           </View>
-        </LinearGradient>
+        </AnimatedGradient>
       </KeyboardAvoidingView>
     </Modal>
   );

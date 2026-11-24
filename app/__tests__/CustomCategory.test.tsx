@@ -1,5 +1,6 @@
+import { MotionProvider } from '../src/motion/MotionProvider';
 import React from 'react';
-import { Pressable, ScrollView, Text } from 'react-native';
+import { AccessibilityInfo, Pressable, ScrollView, Text } from 'react-native';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ApiError } from '../src/api/client';
@@ -94,9 +95,11 @@ function Recorder() {
 async function setup(session = fakeSession()) {
   const screen = await render(
     <SafeAreaProvider>
-      <SessionProvider manager={session.manager}>
-        <Recorder />
-      </SessionProvider>
+      <MotionProvider>
+        <SessionProvider manager={session.manager}>
+          <Recorder />
+        </SessionProvider>
+      </MotionProvider>
     </SafeAreaProvider>,
   );
   await fireEvent.press(screen.getByLabelText('打开记一笔'));
@@ -119,9 +122,14 @@ beforeAll(() => {
   (globalThis as typeof globalThis & { RN$Bridgeless: boolean }).RN$Bridgeless = true;
 });
 
+let preference: jest.SpyInstance;
 beforeEach(() => {
+  // Business regression uses the system's static mode; the scroll test below
+  // explicitly covers both settings without changing the business assertions.
+  preference = jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
   pendingAddStore.reset();
 });
+afterEach(() => preference.mockRestore());
 
 describe('自定义分类名称校验（PRD §10）', () => {
   const existing = [DINING, ALLOWANCE, custom('f', 'Gym', 'expense')];
@@ -204,7 +212,8 @@ describe('新建自定义分类', () => {
     expect(client.post.mock.calls[1][1]).toEqual({ amount: '5.00', direction: 'expense', categoryId: TEA.id });
   });
 
-  it('新分类排在分类区末尾时自动滚到可见位置，之后的内容变化不再滚动', async () => {
+  it.each([false, true])('新分类排在末尾时自动滚到可见位置且不重复滚动（减少动态效果=%s）', async reduced => {
+    preference.mockResolvedValue(reduced);
     const scrollToEnd = (ScrollView.prototype as unknown as { scrollToEnd: jest.Mock }).scrollToEnd;
     scrollToEnd.mockClear();
     const { screen, client } = await setup();
@@ -218,7 +227,7 @@ describe('新建自定义分类', () => {
     await screen.findByText('已添加分类“奶茶”。');
     // 列表已先渲染时，由 onCreated 之后的定时滚动兜底。
     await waitFor(() => expect(scrollToEnd).toHaveBeenCalledTimes(1));
-    expect(scrollToEnd).toHaveBeenCalledWith({ animated: true });
+    expect(scrollToEnd).toHaveBeenCalledWith({ animated: !reduced });
     await fireEvent(grid(), 'contentSizeChange', 360, 300);
     expect(scrollToEnd).toHaveBeenCalledTimes(1);
   });

@@ -92,7 +92,7 @@ jest
 jest.mock('react-native-svg', () => {
   const React = require('react');
   const { View, Text } = require('react-native');
-  const passthrough = props => React.createElement(View, props);
+  const passthrough = React.forwardRef((props, ref) => React.createElement(View, { ...props, ref }));
   return {
     __esModule: true,
     default: passthrough,

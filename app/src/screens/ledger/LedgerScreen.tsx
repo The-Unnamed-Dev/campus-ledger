@@ -4,10 +4,12 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useFocusEffect } from '@react-navigation/native';
 import LinearGradient from 'react-native-linear-gradient';
 import Svg, {
-  Circle, Defs, G, Line, LinearGradient as SvgGradient, Path, Polyline, Rect, Stop,
+  Circle, Defs, G, Line, LinearGradient as SvgGradient, Path, Rect, Stop,
   Text as SvgText,
 } from 'react-native-svg';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useMotionReduced } from '../../motion/MotionProvider';
+import { TrendLine } from '../../motion/TrendLine';
 import { ApiError } from '../../api/client';
 import { useSession } from '../../auth/context';
 import { FormOperation } from '../../auth/operations';
@@ -82,8 +84,14 @@ function ShareRow({ item, category, onPress }: {
   onPress: () => void;
 }) {
   const percent = Math.round(item.shareBps / 100);
-  const progress = useRef(new Animated.Value(0)).current;
+  const reduced = useMotionReduced();
+  const progress = useRef(new Animated.Value(reduced ? percent : 0)).current;
   useEffect(() => {
+    // 系统“移除动画”开启时直接显示最终长度（JS 驱动的动画不受系统动画缩放影响）。
+    if (reduced) {
+      progress.setValue(percent);
+      return;
+    }
     progress.setValue(0);
     const animation = Animated.timing(progress, {
       toValue: percent,
@@ -93,7 +101,7 @@ function ShareRow({ item, category, onPress }: {
     });
     animation.start();
     return () => animation.stop();
-  }, [percent, progress]);
+  }, [percent, progress, reduced]);
   return (
     <Pressable
       accessibilityRole="button"
@@ -1139,10 +1147,7 @@ export function LedgerScreen({ navigation, route }: Props) {
                             <>
                               {cumArea ? <Path d={cumArea} fill="url(#gArea)" /> : null}
                               {cumPts ? (
-                                <Polyline
-                                  points={cumPts} fill="none" stroke={colors.primary}
-                                  strokeWidth={2.4} strokeLinejoin="round" strokeLinecap="round"
-                                />
+                                <TrendLine key={`${calendarMonth}-${trendPeriod}-${trendDirection}`} points={cumPts} />
                               ) : null}
                               <Circle cx={chartX(throughIndex)} cy={chartY(runCents)} r={4.5}
                                 fill={colors.primaryHigh} stroke={colors.chartDotEdge} strokeWidth={2} />

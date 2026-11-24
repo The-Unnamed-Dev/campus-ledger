@@ -22,6 +22,7 @@ module.exports = function (api) {
           'process.env.LEDGER_INSTALLMENTS': process.env.LEDGER_INSTALLMENTS,
         },
       ],
+      'react-native-worklets/plugin',
     ],
   };
 };
