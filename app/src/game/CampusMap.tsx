@@ -28,8 +28,10 @@ const SPRITES: Record<Family, ImageSourcePropType> = {
 const BASE = 0.25;
 const DROP = 220;        // 落地动画的起始高度（世界像素）
 const STAGGER = 260;     // 多栋楼依次落地的间隔
-const LABEL_MS = 2600;   // 楼顶标签停留时间
+const LABEL_MS = 3600;   // 楼顶标签停留时间
 export const CAMERA_MS = 450;
+// 小禾气泡占用的底部高度（头像 54 + 边距），取景时让开。
+const BUBBLE_INSET = 86;
 
 function summary(buildings: Building[]) {
   if (buildings.length === 0) return '青禾校园地图，还没有楼';
@@ -80,9 +82,9 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
   const onLayout = (event: LayoutChangeEvent) => {
     const { width, height: h } = event.nativeEvent.layout;
     if (!viewRef.current || viewRef.current.width !== width || viewRef.current.height !== h) {
-      viewRef.current = { width, height: h };
+      viewRef.current = { width, height: h, bottom: BUBBLE_INSET };
       fitted.current = '';
-      setView({ width, height: h });
+      setView({ width, height: h, bottom: BUBBLE_INSET });
     }
     frame.current?.measureInWindow?.((x: number, y: number) => { origin.current = { x, y }; });
   };
@@ -140,7 +142,7 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
         accessibilityHint="单指拖动查看校园，双指缩放；也可用“回到默认视角”按钮" {...responder.panHandlers}>
         {view ? (
           <Animated.View style={[styles.world, world]} pointerEvents="none">
-            <Image source={background} style={styles.background} accessibilityIgnoresInvertColors />
+            <Image source={background} style={styles.background} fadeDuration={0} accessibilityIgnoresInvertColors />
             {sorted.map(item => {
               const pending = arriving.get(item.id);
               return pending
@@ -150,7 +152,7 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
           </Animated.View>
         ) : null}
         {view ? arrivals.map((item, index) => (
-          <Label key={item.building.id} built={item} order={index} camX={camX} camY={camY} zoom={zoom} reduced={reduced} />
+          <Label key={item.building.id} built={item} order={index} camX={camX} camY={camY} zoom={zoom} reduced={reduced} viewWidth={view.width} />
         )) : null}
       </View>
       <Settler arrivals={arrivals} onSettle={onSettle} reduced={reduced} />
@@ -181,7 +183,7 @@ function Sprite({ building }: { building: Building }) {
   const rect = rectOf(building);
   return (
     <View style={[styles.sprite, rect]}>
-      <Image source={SPRITES[building.family]} style={styles.fill} accessibilityIgnoresInvertColors />
+      <Image source={SPRITES[building.family]} style={styles.fill} fadeDuration={0} accessibilityIgnoresInvertColors />
       {building.level > 1 ? <Text style={styles.level}>{`Lv${building.level}`}</Text> : null}
     </View>
   );
@@ -202,14 +204,14 @@ function Arrival({ building, order, reduced }: { building: Building; order: numb
   const style = useAnimatedStyle(() => ({ opacity: opacity.value, transform: [{ translateY: lift.value }] }));
   return (
     <Animated.View style={[styles.sprite, rectOf(building), style]} testID={`arrival-${building.id}`}>
-      <Image source={SPRITES[building.family]} style={styles.fill} accessibilityIgnoresInvertColors />
+      <Image source={SPRITES[building.family]} style={styles.fill} fadeDuration={0} accessibilityIgnoresInvertColors />
     </Animated.View>
   );
 }
 
 /** 楼顶标签“餐饮 ¥12.5”：画在世界层之外，字号不随镜头缩放。 */
-function Label({ built, order, camX, camY, zoom, reduced }: {
-  built: Built; order: number; reduced: boolean;
+function Label({ built, order, camX, camY, zoom, reduced, viewWidth }: {
+  built: Built; order: number; reduced: boolean; viewWidth: number;
   camX: SharedValue<number>; camY: SharedValue<number>; zoom: SharedValue<number>;
 }) {
   const rect = buildingRect(siteOf(built.building.tile), built.building.family);
@@ -223,7 +225,8 @@ function Label({ built, order, camX, camY, zoom, reduced }: {
   const style = useAnimatedStyle(() => ({
     opacity: opacity.value,
     transform: [
-      { translateX: (anchor.x - camX.value) * zoom.value - LABEL_WIDTH / 2 },
+      // 楼在地图边缘时标签收回视口内，不被裁掉。
+      { translateX: Math.min(Math.max((anchor.x - camX.value) * zoom.value - LABEL_WIDTH / 2, 4), viewWidth - LABEL_WIDTH - 4) },
       { translateY: (anchor.y - camY.value) * zoom.value - 30 },
     ],
   }));

@@ -2,7 +2,8 @@ import { entryLabel, parseCampus, parseSync, xiaoheLine } from '../src/game/camp
 import { SITES, WORLD } from '../src/game/campusLayout';
 import { buildingRect, fitCamera, nextSite, siteOf, zoomAt } from '../src/game/camera';
 
-const view = { width: 390, height: 450 };
+const view = { width: 390, height: 450, bottom: 86 };
+const usable = view.height - view.bottom;
 const tile = (order: number) => ({ x: (order - 1) % 5, y: Math.floor((order - 1) / 5) });
 const build = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `b${i}`, family: 'canteen' as const, level: 1, tile: tile(i + 1) }));
 const snapshot = (buildings = build(2), used = 2) => ({
@@ -19,7 +20,7 @@ describe('楼位表与镜头', () => {
     SITES.forEach(s => expect(siteOf({ x: s.x, y: s.y })).toBe(s));
   });
 
-  it.each([1, 3, 11, 15, 18, 29, 30])('%i 栋时默认镜头框住全部已有楼', n => {
+  it.each([1, 3, 11, 15, 18, 29, 30])('%i 栋时默认镜头框住全部已有楼，且不被底部气泡遮住', n => {
     const buildings = build(n);
     const cam = fitCamera(buildings, view);
     for (const b of buildings) {
@@ -27,7 +28,7 @@ describe('楼位表与镜头', () => {
       expect(r.x).toBeGreaterThanOrEqual(cam.x - 1);
       expect(r.y).toBeGreaterThanOrEqual(cam.y - 1);
       expect(r.x + r.width).toBeLessThanOrEqual(cam.x + view.width / cam.zoom + 1);
-      expect(r.y + r.height).toBeLessThanOrEqual(cam.y + view.height / cam.zoom + 1);
+      expect(r.y + r.height).toBeLessThanOrEqual(cam.y + usable / cam.zoom + 1);
     }
   });
 
@@ -35,7 +36,7 @@ describe('楼位表与镜头', () => {
     const zooms = [0, 3, 15, 30].map(n => fitCamera(build(n), view).zoom);
     expect(zooms[1]).toBeGreaterThanOrEqual(zooms[2]);
     expect(zooms[2]).toBeGreaterThanOrEqual(zooms[3]);
-    expect(fitCamera(build(30), view).zoom).toBeCloseTo(Math.min(view.width / WORLD.width, view.height / WORLD.height));
+    expect(fitCamera(build(30), view).zoom).toBeCloseTo(Math.min(view.width / WORLD.width, usable / WORLD.height));
   });
 
   it('合成/拆除后楼位不连续也能取景；下一栋按行优先补空格', () => {

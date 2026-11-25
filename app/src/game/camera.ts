@@ -4,7 +4,8 @@ import { CORE, FAMILY_ART, SITES, Site, WORLD } from './campusLayout';
 import type { Building, Family } from './campus';
 
 export interface Rect { x: number; y: number; width: number; height: number }
-export interface View { width: number; height: number }
+/** bottom：视口底部被浮层（小禾气泡）遮住的高度，取景时让开。 */
+export interface View { width: number; height: number; bottom?: number }
 export interface Camera { x: number; y: number; zoom: number }
 
 export function siteOf(tile: { x: number; y: number }): Site {
@@ -41,12 +42,15 @@ export function clampCamera(camera: Camera, view: View): Camera {
   return {
     zoom: camera.zoom,
     x: clamp(camera.x, WORLD.width, view.width / camera.zoom),
-    y: clamp(camera.y, WORLD.height, view.height / camera.zoom),
+    // 纵向只按未被遮住的高度取景：地图底边可以拖到气泡上方。
+    y: clamp(camera.y, WORLD.height, usableHeight(view) / camera.zoom),
   };
 }
 
+const usableHeight = (view: View) => view.height - (view.bottom ?? 0);
+
 export const maxZoom = (view: View) => view.width / (CORE.width * 0.88);
-export const minZoom = (view: View) => Math.min(view.width / WORLD.width, view.height / WORLD.height) * 0.85;
+export const minZoom = (view: View) => Math.min(view.width / WORLD.width, usableHeight(view) / WORLD.height) * 0.85;
 
 /**
  * 默认镜头：框住全部已有楼与其相邻空地，楼少时限制最大放大；没有楼时停在中心广场；
@@ -77,10 +81,10 @@ export function fitCamera(buildings: Pick<Building, 'family' | 'tile'>[], view: 
       height: Math.min(WORLD.height, raw.y + raw.height + margin) - y,
     };
   }
-  const zoom = Math.min(view.width / target.width, view.height / target.height, maxZoom(view));
+  const zoom = Math.min(view.width / target.width, usableHeight(view) / target.height, maxZoom(view));
   return clampCamera({
     x: target.x + target.width / 2 - view.width / (2 * zoom),
-    y: target.y + target.height / 2 - view.height / (2 * zoom),
+    y: target.y + target.height / 2 - usableHeight(view) / (2 * zoom),
     zoom,
   }, view);
 }
