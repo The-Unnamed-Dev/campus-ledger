@@ -1,0 +1,85 @@
+import { entryLabel, parseCampus, parseSync, xiaoheLine } from '../src/game/campus';
+import { SITES, WORLD } from '../src/game/campusLayout';
+import { buildingRect, fitCamera, nextSite, siteOf, zoomAt } from '../src/game/camera';
+
+const view = { width: 390, height: 450 };
+const tile = (order: number) => ({ x: (order - 1) % 5, y: Math.floor((order - 1) / 5) });
+const build = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `b${i}`, family: 'canteen' as const, level: 1, tile: tile(i + 1) }));
+const snapshot = (buildings = build(2), used = 2) => ({
+  rulesVersion: 'campus-v1', businessDay: '2026-11-25', serverNow: '2026-11-25T04:00:00.000Z', season: '2026-11',
+  seasonScore: buildings.length, coins: 200, vault: { amount: 0, cap: 1000 }, land: { columns: 5, rows: 6 },
+  buildings: buildings.map(b => ({ ...b, staff: [], hourlyRate: 0 })), citizens: [], quota: { used, limit: 5 },
+  weather: null, streakDays: 0, exchange: { available: false, weekRemaining: 0 }, settledSeason: null,
+});
+
+describe('楼位表与镜头', () => {
+  it('服务器 30 个坐标对应 30 个不同楼位', () => {
+    expect(SITES).toHaveLength(30);
+    expect(new Set(SITES.map(s => `${s.footX},${s.footY}`)).size).toBe(30);
+    SITES.forEach(s => expect(siteOf({ x: s.x, y: s.y })).toBe(s));
+  });
+
+  it.each([1, 3, 11, 15, 18, 29, 30])('%i 栋时默认镜头框住全部已有楼', n => {
+    const buildings = build(n);
+    const cam = fitCamera(buildings, view);
+    for (const b of buildings) {
+      const r = buildingRect(siteOf(b.tile), b.family);
+      expect(r.x).toBeGreaterThanOrEqual(cam.x - 1);
+      expect(r.y).toBeGreaterThanOrEqual(cam.y - 1);
+      expect(r.x + r.width).toBeLessThanOrEqual(cam.x + view.width / cam.zoom + 1);
+      expect(r.y + r.height).toBeLessThanOrEqual(cam.y + view.height / cam.zoom + 1);
+    }
+  });
+
+  it('楼越多镜头越远；空校园不放大单个地块', () => {
+    const zooms = [0, 3, 15, 30].map(n => fitCamera(build(n), view).zoom);
+    expect(zooms[1]).toBeGreaterThanOrEqual(zooms[2]);
+    expect(zooms[2]).toBeGreaterThanOrEqual(zooms[3]);
+    expect(fitCamera(build(30), view).zoom).toBeCloseTo(Math.min(view.width / WORLD.width, view.height / WORLD.height));
+  });
+
+  it('合成/拆除后楼位不连续也能取景；下一栋按行优先补空格', () => {
+    const sparse = [{ id: 'a', family: 'dorm' as const, level: 2, tile: tile(7) }];
+    expect(() => fitCamera(sparse, view)).not.toThrow();
+    expect(nextSite(sparse)?.order).toBe(1);
+    expect(nextSite(build(30))).toBeUndefined();
+  });
+
+  it('双指缩放有上下限', () => {
+    const cam = fitCamera(build(3), view);
+    expect(zoomAt(cam, { x: 100, y: 100 }, 99, view).zoom).toBeLessThan(1);
+    expect(zoomAt(cam, { x: 100, y: 100 }, 0.0001, view).zoom).toBeGreaterThan(0.05);
+  });
+});
+
+describe('快照与补建结果校验', () => {
+  it('接受 #127 接口示例结构', () => {
+    const campus = parseCampus(snapshot());
+    expect(campus.buildings).toHaveLength(2);
+    const sync = parseSync({ built: [{ building: snapshot().buildings[1], entry: { id: 'e', direction: 'expense', amount: '12.50', categoryName: '餐饮', occurredOn: '2026-11-25' } }], landFull: false, campus: snapshot() });
+    expect(entryLabel(sync.built[0].entry)).toBe('餐饮 ¥12.5');
+  });
+
+  it.each([
+    ['未知楼种', { ...snapshot(), buildings: [{ ...snapshot().buildings[0], family: 'tower' }] }],
+    ['重复格子', { ...snapshot(), buildings: [snapshot().buildings[0], { ...snapshot().buildings[0], id: 'x' }] }],
+    ['坐标越界', { ...snapshot(), buildings: [{ ...snapshot().buildings[0], tile: { x: 5, y: 0 } }] }],
+    ['规则版本不符', { ...snapshot(), rulesVersion: 'campus-v2' }],
+  ])('%s 时拒绝', (_name, value) => {
+    expect(() => parseCampus(value)).toThrow();
+  });
+
+  it('新建的楼不在快照里时拒绝', () => {
+    expect(() => parseSync({ built: [{ building: { id: 'ghost', family: 'club', level: 1, tile: { x: 4, y: 5 } }, entry: { direction: 'income', amount: '1.00', categoryName: null } }], landFull: false, campus: snapshot() })).toThrow();
+  });
+});
+
+describe('小禾气泡', () => {
+  it('今日已满、地块已满、新楼落成与空校园', () => {
+    const full = parseCampus(snapshot(build(5), 5));
+    expect(xiaoheLine(full, 'quotaFull', [])).toContain('今天的 5 栋楼已经盖满啦');
+    expect(xiaoheLine(full, 'landFull', [])).toContain('30 块地都盖满');
+    expect(xiaoheLine(parseCampus(snapshot([], 0)), null, [])).toContain('第一栋楼');
+    expect(entryLabel({ direction: 'income', amount: '100.00', categoryName: null })).toBe('未分类 +¥100');
+  });
+});

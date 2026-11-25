@@ -1,5 +1,5 @@
 import { ComponentRef, RefObject, useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import LinearGradient from 'react-native-linear-gradient';
@@ -40,6 +40,10 @@ import { SettingsSheet } from './SettingsSheet';
 import { useReminderGate } from '../../reminders/presentationGate';
 import { useEngagement } from '../../engagement/useEngagement';
 import { PointsSheet } from '../../engagement/PointsSheet';
+import { useCampus } from '../../game/useCampus';
+import { CampusMap } from '../../game/CampusMap';
+import { CampusBar, Drawer } from '../../game/CampusParts';
+import { xiaoheLine } from '../../game/campus';
 
 type SheetKind = 'profile' | 'settings' | 'budget' | 'points';
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
@@ -53,6 +57,8 @@ export function HomeScreen({ navigation }: Props) {
   const [toast, setToast] = useState('');
   const budget = useBudget(period);
   const engagement = useEngagement();
+  const game = useCampus();
+  const screen = useWindowDimensions();
   const [totals, setTotals] = useState<{ income: string; expense: string; balance: string }>();
   const [todayItems, setTodayItems] = useState<{ id: string; amount: string; direction: 'income' | 'expense' }[]>([]);
 
@@ -122,6 +128,7 @@ export function HomeScreen({ navigation }: Props) {
     budget.reload();
     loadSummary().catch(() => undefined);
     engagement.reload();
+    game.refresh('entry').catch(() => undefined);
   });
   useReminderGate('home', focused && sheet === null && !recorder.open);
   const open = (kind: SheetKind) => {
@@ -139,6 +146,30 @@ export function HomeScreen({ navigation }: Props) {
     close();
     navigation.navigate('PhoneSecurity');
   } : undefined;
+
+  // 校园读取中或已有快照时首页主体给地图；游戏未开放或首次读取失败时保持原布局。
+  const showMap = game.status === 'loading' || !!game.campus;
+  const budgetParts = (
+    <>
+      <Segmented
+        label="预算周期"
+        options={[
+          { value: 'month', label: '月' },
+          { value: 'week', label: '周' },
+        ]}
+        value={period}
+        onChange={setPeriod}
+      />
+      <BudgetCard
+        period={period}
+        state={budget.state}
+        onAdjust={() => open('budget')}
+        onRetry={budget.reload}
+        adjustRef={budgetRef}
+      />
+    </>
+  );
+  const mapHeight = Math.round(Math.min(screen.width * 1.15, screen.height * 0.56));
 
   return (
     <LinearGradient
@@ -165,26 +196,40 @@ export function HomeScreen({ navigation }: Props) {
             onPointsPress={() => open('points')}
             pointsRef={pointsRef}
           />
-          <Segmented
-            label="预算周期"
-            options={[
-              { value: 'month', label: '月' },
-              { value: 'week', label: '周' },
-            ]}
-            value={period}
-            onChange={setPeriod}
-          />
-          <BudgetCard
-            period={period}
-            state={budget.state}
-            onAdjust={() => open('budget')}
-            onRetry={budget.reload}
-            adjustRef={budgetRef}
-          />
-          <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
-          <Scene onSettings={() => open('settings')} settingsRef={settingsRef} streakDays={engagement.summary?.streak.currentDays} />
-          <AskBar />
-          <StatsRow period={period} totals={totals} />
+          {showMap ? (
+            <>
+              {game.campus ? <CampusBar campus={game.campus} stale={game.status === 'error'} /> : null}
+              <CampusMap
+                buildings={game.campus?.buildings ?? []}
+                arrivals={game.arrivals}
+                onSettle={game.settle}
+                height={mapHeight}
+                bubble={game.campus ? xiaoheLine(game.campus, game.notice, game.arrivals) : '正在进入青禾校园…'}
+                onSettings={() => open('settings')}
+                settingsRef={settingsRef}
+              />
+              <AskBar />
+              <Drawer title="预算与统计">
+                {budgetParts}
+                <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
+                <StatsRow period={period} totals={totals} />
+              </Drawer>
+            </>
+          ) : (
+            <>
+              {budgetParts}
+              <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
+              <Scene onSettings={() => open('settings')} settingsRef={settingsRef} streakDays={engagement.summary?.streak.currentDays} />
+              <AskBar />
+              <StatsRow period={period} totals={totals} />
+            </>
+          )}
+          {game.status === 'error' ? (
+            <>
+              <Feedback text={game.campus ? '校园暂未同步，记账不受影响' : '青禾校园暂时无法读取，已显示原首页'} error />
+              <Button title="重试校园" secondary onPress={() => { game.refresh('focus').catch(() => undefined); }} />
+            </>
+          ) : null}
           <QuestList onImport={() => navigation.navigate('ImportBills')}
             tasks={engagement.summary?.tasks} busy={engagement.busy} pending={engagement.pending}
             onCheckIn={engagement.summary ? () => { engagement.checkIn(); } : undefined} />
