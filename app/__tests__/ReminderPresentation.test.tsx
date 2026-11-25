@@ -11,6 +11,7 @@ import {
 } from '../src/reminders/reminderApi';
 
 const mockGet = jest.fn();
+const mockPost = jest.fn();
 const mockPut = jest.fn();
 const mockScope = jest.fn();
 const mockManager = { scope: mockScope };
@@ -50,9 +51,12 @@ const originalAppState = AppState.currentState;
 beforeEach(() => {
   mockUserId = 'owner-a';
   mockGet.mockReset();
+  mockPost.mockReset().mockResolvedValue({ evaluated: true });
   mockPut.mockReset();
   mockScope.mockReset().mockImplementation(() => ({
-    client: { get: mockGet, put: mockPut }, signal: new AbortController().signal, current: () => true,
+    client: { get: mockGet, post: mockPost, put: mockPut },
+    signal: new AbortController().signal,
+    current: () => true,
   }));
   AppState.currentState = 'active';
   jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => {
@@ -165,6 +169,34 @@ test('大组一次确认分批发送，失败后重试仍使用同一批快照',
   const snapshots = mockPut.mock.calls.map((call) => call[1].ids);
   expect(snapshots.map((ids) => ids.length)).toEqual([500, 1, 500, 1]);
   expect([...snapshots[2], ...snapshots[3]]).toEqual(items.map(({ id }) => id));
+});
+
+test('首页可展示浮层时先检查预算预警，再读取待确认队列', async () => {
+  const order: string[] = [];
+  mockPost.mockImplementation(async () => { order.push('evaluate'); return { evaluated: true }; });
+  mockGet.mockImplementation(async (path: string) => {
+    if (path === '/reminders/pending') order.push('pending');
+    return { groups: [subscription] };
+  });
+  const screen = await render(view(true));
+  await screen.findByRole('header', { name: '订阅续费' });
+  expect(mockPost).toHaveBeenCalledWith('/reminders/budget-alerts/evaluate', undefined, expect.anything());
+  expect(order).toEqual(['evaluate', 'pending']);
+});
+
+test('预算检查失败时仍展示既有待确认队列', async () => {
+  mockPost.mockRejectedValue(new Error('unavailable'));
+  mockGet.mockResolvedValue({ groups: [subscription] });
+  const screen = await render(view(true));
+  await screen.findByRole('header', { name: '订阅续费' });
+  expect(screen.getByText('音乐会员')).toBeTruthy();
+});
+
+test('首页不可展示浮层时不触发预算检查', async () => {
+  mockGet.mockResolvedValue({ groups: [subscription] });
+  const screen = await render(view(false));
+  await screen.findByRole('header', { name: '订阅续费' });
+  expect(mockPost).not.toHaveBeenCalled();
 });
 
 test('北京时间午夜以 UTC 16 点为界', () => {

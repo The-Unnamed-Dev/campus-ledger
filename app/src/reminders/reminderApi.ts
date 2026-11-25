@@ -46,6 +46,14 @@ export function listPendingReminders(client: ApiClient, signal: AbortSignal) {
   return client.get<{ groups: PendingReminderGroup[] }>('/reminders/pending', { signal });
 }
 
+/**
+ * #102：按当前周/月预算进度生成待确认的预算预警，复用 #101 的队列。
+ * 请求不带查询参数或请求体；服务端按账号、周期和阈值去重，可安全重复调用。
+ */
+export function evaluateBudgetAlerts(client: ApiClient, signal: AbortSignal) {
+  return client.post<{ evaluated: boolean }>('/reminders/budget-alerts/evaluate', undefined, { signal });
+}
+
 export async function confirmReminders(client: ApiClient, { group, items }: PendingReminderGroup, signal: AbortSignal) {
   for (let offset = 0; offset < items.length; offset += MAX_CONFIRMATION_ITEMS) {
     const ids = items.slice(offset, offset + MAX_CONFIRMATION_ITEMS).map(({ id }) => id);
