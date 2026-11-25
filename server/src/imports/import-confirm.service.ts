@@ -1,5 +1,6 @@
 import { ConflictException, HttpException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
+import { recordActivity } from '../engagement/activity.js';
 import { SessionService, type Identity } from '../auth/session.service.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { digestIdempotencyKey } from '../ledger/ledger-idempotency.js';
@@ -111,6 +112,7 @@ export class ImportConfirmService {
           }
         }
         const now = new Date();
+        await recordActivity(tx, identity.userId, batchId, 'import');
         const entries: Prisma.LedgerEntryCreateManyInput[] = [];
         const audits: Prisma.LedgerAuditCreateManyInput[] = [];
         const evidence: Prisma.ImportSourceEvidenceCreateManyInput[] = [];

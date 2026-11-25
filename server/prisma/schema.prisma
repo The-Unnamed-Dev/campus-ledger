@@ -70,6 +70,12 @@ model User {
   gameBuildings      GameBuilding[]
   gameBuildSources   GameBuildSource[]
   gameDailyQuotas    GameDailyQuota[]
+  pointsAccount     PointsAccount?
+  pointEntries      PointEntry[]
+  pointRequests     PointRequest[]
+  activityDays      ActivityDay[]
+  engagementEvents  EngagementEvent[]
+  pointReservations PointReservation[]
 
   @@map("users")
 }
@@ -119,6 +125,90 @@ model ReminderDeferral {
 
   @@id([userId, group])
   @@map("reminder_deferrals")
+}
+
+// #96: enable only after every ledger writer can capture activity facts.
+model EngagementControl {
+  id        Int       @id
+  startedAt DateTime? @map("started_at") @db.DateTime(3)
+  @@map("engagement_control")
+}
+
+model PointsAccount {
+  userId   String @id @map("user_id") @db.Char(32)
+  balance  BigInt @default(0)
+  reserved BigInt @default(0)
+  version  Int    @default(0)
+  sequence BigInt @default(0)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  @@map("points_accounts")
+}
+
+model PointEntry {
+  id           String @id @db.Char(32)
+  userId       String @map("user_id") @db.Char(32)
+  sequence     BigInt
+  rewardKey    String @map("reward_key") @db.VarChar(100)
+  reason       String @db.VarChar(24)
+  businessDay  DateTime @map("business_day") @db.Date
+  rulesVersion String @map("rules_version") @db.VarChar(24)
+  delta        BigInt
+  balanceAfter BigInt @map("balance_after")
+  createdAt    DateTime @map("created_at") @db.DateTime(3)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  @@unique([userId, rewardKey])
+  @@unique([userId, sequence])
+  @@index([userId, businessDay, reason])
+  @@map("point_entries")
+}
+
+model PointRequest {
+  userId      String @map("user_id") @db.Char(32)
+  keyHash     String @map("key_hash") @db.Char(64)
+  fingerprint String @db.Char(64)
+  result      Json
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  @@id([userId, keyHash])
+  @@map("point_requests")
+}
+
+model ActivityDay {
+  userId       String @map("user_id") @db.Char(32)
+  businessDay  DateTime @map("business_day") @db.Date
+  rulesVersion String @map("rules_version") @db.VarChar(24)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  @@id([userId, businessDay])
+  @@map("activity_days")
+}
+
+model EngagementEvent {
+  id          String @id @db.Char(32)
+  userId      String @map("user_id") @db.Char(32)
+  kind        String @db.VarChar(16)
+  rulesVersion String @default("points-v1") @map("rules_version") @db.VarChar(24)
+  sourceId    String @map("source_id") @db.Char(32)
+  businessDay DateTime @map("business_day") @db.Date
+  createdAt   DateTime @map("created_at") @db.DateTime(3)
+  processedAt DateTime? @map("processed_at") @db.DateTime(3)
+  nextAttemptAt DateTime @default(now()) @map("next_attempt_at") @db.DateTime(3)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  @@unique([userId, kind, sourceId])
+  @@index([processedAt, nextAttemptAt, createdAt])
+  @@map("engagement_events")
+}
+
+model PointReservation {
+  userId      String @map("user_id") @db.Char(32)
+  operationId String @map("operation_id") @db.Char(32)
+  businessDay DateTime @map("business_day") @db.Date
+  amount      BigInt
+  rulesVersion String @default("points-v1") @map("rules_version") @db.VarChar(24)
+  state       String @db.VarChar(16)
+  expiresAt   DateTime @map("expires_at") @db.DateTime(3)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  @@id([userId, operationId])
+  @@index([state, expiresAt])
+  @@map("point_reservations")
 }
 
 model UserContact {

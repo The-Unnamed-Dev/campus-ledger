@@ -1,4 +1,4 @@
-const integrationGroups = ['migration', 'accounts', 'ledger', 'budget', 'import', 'reminders', 'game'];
+const integrationGroups = ['migration', 'accounts', 'ledger', 'budget', 'import', 'reminders', 'game', 'engagement'];
 const groups = [...integrationGroups, 'lifecycle'];
 
 export function selectSuites(args) {
@@ -12,6 +12,7 @@ export function selectSuites(args) {
 
 // 加载所选套件，并保持全量入口原有的迁移、编译、业务检查顺序。
 export const migrationStages = [
+  ['engagement', '积分迁移恢复', async (ctx) => (await import('./engagement-migration.mjs')).engagementMigrationChecks(ctx)],
   ['accounts', '注册迁移恢复', async (ctx) => (await import('./account-failures.mjs')).accountFailureChecks(ctx)],
   ['ledger', '分类迁移恢复', async (ctx) => (await import('./categories.mjs')).categoryMigrationChecks(ctx)],
   ['accounts', '资料迁移恢复', async (ctx) => (await import('./profile-migration.mjs')).profileMigrationChecks(ctx)],
@@ -29,6 +30,7 @@ export const migrationStages = [
 ];
 
 export const httpStages = [
+  ['engagement', '签到积分与真实活动', async (ctx) => (await import('./engagement.mjs')).engagementChecks(ctx)],
   ['accounts', '注册', async (ctx) => (await import('./registration.mjs')).registrationChecks(ctx)],
   ['accounts', '直接注册', async (ctx) => (await import('./direct-registration.mjs')).directRegistrationChecks(ctx)],
   ['accounts', '会话', async (ctx) => (await import('./session.mjs')).sessionChecks(ctx)],

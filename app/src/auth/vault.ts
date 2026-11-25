@@ -18,6 +18,14 @@ export interface Vault {
   revocations: Credential[];
   changes: Receipt[];
   phoneReceipts?: PhoneOperationReceipt[];
+  checkInReceipts?: CheckInReceipt[];
+  archivedCheckInReceipts?: CheckInReceipt[];
+}
+export interface CheckInReceipt {
+  userId: string;
+  businessDay: string;
+  rulesVersion: string;
+  key: string;
 }
 export interface SecureStore {
   read(): Promise<Vault>;
@@ -41,6 +49,12 @@ function credential(value: unknown): value is Credential {
   );
 }
 
+function checkInReceipt(item: CheckInReceipt) {
+  return !!item && typeof item.userId === 'string' && /^[a-f0-9]{32}$/.test(item.userId) &&
+    typeof item.businessDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.businessDay) &&
+    item.rulesVersion === 'points-v1' && typeof item.key === 'string' && /^[A-Za-z0-9_-]{22,128}$/.test(item.key);
+}
+
 export function parseVault(text: string): Vault {
   const value: unknown = JSON.parse(text);
   const data = value as Vault;
@@ -48,6 +62,15 @@ export function parseVault(text: string): Vault {
     !data ||
     !Array.isArray(data.revocations) ||
     !data.revocations.every(credential) ||
+    (data.archivedCheckInReceipts !== undefined && (!Array.isArray(data.archivedCheckInReceipts) ||
+      !data.archivedCheckInReceipts.every(checkInReceipt))) ||
+    (data.checkInReceipts !== undefined &&
+      (!Array.isArray(data.checkInReceipts) || !data.checkInReceipts.every(item =>
+        !!item && typeof item.userId === 'string' && /^[a-f0-9]{32}$/.test(item.userId) &&
+        typeof item.businessDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.businessDay) &&
+        typeof item.rulesVersion === 'string' && item.rulesVersion === 'points-v1' &&
+        typeof item.key === 'string' && /^[A-Za-z0-9_-]{22,128}$/.test(item.key)) ||
+        new Set(data.checkInReceipts.map(item => item.userId)).size !== data.checkInReceipts.length)) ||
     (data.active !== undefined && !credential(data.active)) ||
     (data.phoneReceipts !== undefined &&
       (!Array.isArray(data.phoneReceipts) ||

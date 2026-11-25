@@ -1,5 +1,6 @@
 import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
+import { recordActivity } from '../engagement/activity.js';
 import { SessionService, type Identity } from '../auth/session.service.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -242,6 +243,7 @@ export class PrismaLedgerTransaction implements LedgerTransaction {
       data: { state: 'succeeded' },
     });
     if (completed.count !== 1) throw new LedgerProblem('REQUEST_IN_PROGRESS');
+    await recordActivity(this.tx, userId, batchId, 'ledger');
     return presentInstallment(batchId, plan, data.map(present));
   }
 
@@ -365,6 +367,7 @@ export class PrismaLedgerTransaction implements LedgerTransaction {
 
   async createEntry(record: CreateLedgerEntryRecord): Promise<LedgerEntryResult> {
     const row = await this.tx.ledgerEntry.create({ data: entryData(record) });
+    await recordActivity(this.tx, record.ownerId, row.id, 'ledger');
     return present(row);
   }
 

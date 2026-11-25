@@ -116,12 +116,20 @@ export function Hud({
   detail,
   onAvatarPress,
   avatarRef,
+  points,
+  streakDays,
+  onPointsPress,
+  pointsRef,
 }: {
   avatar: ReactNode;
   name: string;
   detail?: string;
   onAvatarPress: () => void;
   avatarRef?: ComponentProps<typeof Pressable>['ref'];
+  points?: string;
+  streakDays?: number;
+  onPointsPress?: () => void;
+  pointsRef?: ComponentProps<typeof Pressable>['ref'];
 }) {
   return (
     <View style={styles.hud} accessibilityHint="查看对应信息" accessibilityLabel="角色">
@@ -137,15 +145,16 @@ export function Hud({
       <View style={styles.hudInfo}>
         <Text style={styles.name}>{name}</Text>
         {detail ? <Text style={styles.profileSub}>{detail}</Text> : null}
-        <View style={styles.points} accessibilityHint="查看对应信息" accessibilityLabel="积分余额尚未接入">
+        <Pressable ref={pointsRef} onPress={onPointsPress} disabled={!onPointsPress} hitSlop={spacing.md} accessibilityRole="button"
+          style={styles.points} accessibilityHint="查看积分流水" accessibilityLabel={points === undefined ? '积分暂时不可用' : `积分余额 ${points}`}>
           <Icon name="coin" size={18} />
           <Text style={styles.pointsLabel}>积分</Text>
-          <Text style={styles.pointsValue}>{EMPTY}</Text>
-        </View>
+          <Text style={styles.pointsValue}>{points ?? EMPTY}</Text>
+        </Pressable>
       </View>
-      <View style={styles.streak} accessibilityHint="查看对应信息" accessibilityLabel="连续记账天数尚未接入">
+      <View style={styles.streak} accessibilityHint="签到与记账分别统计" accessibilityLabel={streakDays === undefined ? '连续记账天数暂时不可用' : `连续记账 ${streakDays} 天`}>
         <Icon name="flame" size={20} />
-        <Text style={styles.streakValue}>{EMPTY}</Text>
+        <Text style={styles.streakValue}>{streakDays ?? EMPTY}</Text>
         <Text style={styles.streakUnit}>天</Text>
       </View>
     </View>
@@ -293,9 +302,11 @@ export function DayStrip({ items = [], onPress }: {
 export function Scene({
   onSettings,
   settingsRef,
+  streakDays,
 }: {
   onSettings: () => void;
   settingsRef?: ComponentProps<typeof Pressable>['ref'];
+  streakDays?: number;
 }) {
   const { width } = useWindowDimensions();
   const source = Image.resolveAssetSource(campus);
@@ -310,7 +321,7 @@ export function Scene({
         accessibilityHint="查看对应信息" accessibilityLabel="校园小路插画：小林走在去食堂的路上"
       />
       <View style={styles.ribbon}>
-        <Text style={styles.ribbonBig}>{EMPTY}</Text>
+        <Text style={styles.ribbonBig}>{streakDays ?? EMPTY}</Text>
         <Text style={styles.ribbonText}>{'连续\n记账'}</Text>
       </View>
       <Pressable
@@ -375,38 +386,52 @@ const QUESTS: { title: string; reward: string; icon: IconName }[] = [
   { title: '签到', reward: '+20 积分', icon: 'check' },
 ];
 
-export function QuestList({ onImport }: { onImport: () => void }) {
+export function QuestList({ onImport, tasks, onCheckIn, busy = false, pending = false }: {
+  onImport: () => void;
+  tasks?: { kind: string; state: string; reward: string }[];
+  onCheckIn?: () => void;
+  busy?: boolean;
+  pending?: boolean;
+}) {
   return (
     <>
       <View style={styles.sectionHead}>
         <Text accessibilityRole="header" style={styles.sectionTitle}>
           今日任务
         </Text>
-        <Chip text={`${EMPTY} / 3`} tone="gold" />
+        <Chip text={`${tasks ? tasks.filter(task => task.state === 'completed').length : EMPTY} / 3`} tone="gold" />
       </View>
       <HomeCard>
-        {QUESTS.map(quest => (
+        {QUESTS.map((quest, index) => {
+          const kind = ['import', 'ai', 'checkin'][index];
+          const task = tasks?.find(item => item.kind === kind);
+          const complete = task?.state === 'completed';
+          const waiting = task?.state === 'pending';
+          const actionable = kind === 'import' || (kind === 'checkin' && !!onCheckIn && !busy && (!complete || pending));
+          const label = kind === 'checkin' && busy ? '确认中' : kind === 'checkin' && pending ? '重试签到' : complete ? '已完成' : waiting ? '处理中' : kind === 'checkin' ? '签到' : '前往';
+          return (
           <View key={quest.title} style={styles.quest}>
             <View style={styles.questIcon}>
               <Icon name={quest.icon} size={22} color={colors.primary} />
             </View>
             <View style={styles.questInfo}>
               <Text style={styles.questTitle}>{quest.title}</Text>
-              <Text style={styles.questReward}>{quest.reward}</Text>
+              <Text style={styles.questReward}>{task ? `+${task.reward} 积分` : '奖励待确认'}</Text>
             </View>
             <Pressable
-              disabled={quest.icon !== 'inbox'}
-              onPress={quest.icon === 'inbox' ? onImport : undefined}
+              disabled={!actionable}
+              onPress={kind === 'import' ? onImport : onCheckIn}
               accessibilityRole="button"
-              accessibilityLabel={quest.icon === 'inbox' ? quest.title : '前往'}
-              accessibilityHint={quest.icon === 'inbox' ? '打开导入账单' : '该任务尚未接入'}
-              accessibilityState={{ disabled: quest.icon !== 'inbox' }}
-              style={[styles.questAction, quest.icon !== 'inbox' && styles.questActionDisabled]}
+              accessibilityLabel={kind === 'import' ? quest.title : `${quest.title}：${label}`}
+              accessibilityHint={kind === 'import' ? '打开导入账单' : kind === 'checkin' ? '签到不会生成账目或增加连续记账天数' : '问答服务暂未开放'}
+              accessibilityState={{ disabled: !actionable, busy: kind === 'checkin' && busy }}
+              style={[styles.questAction, !actionable && styles.questActionDisabled]}
             >
-              <Text style={styles.questActionText}>前往</Text>
+              <Text style={styles.questActionText}>{label}</Text>
             </Pressable>
           </View>
-        ))}
+          );
+        })}
       </HomeCard>
     </>
   );
@@ -593,7 +618,7 @@ const styles = StyleSheet.create({
     borderColor: colors.primary,
   },
   pointsLabel: { color: colors.textSecondary, fontSize: typography.chip },
-  pointsValue: { color: colors.primary, fontSize: typography.caption, fontWeight: '700' },
+  pointsValue: { color: colors.primary, fontSize: typography.caption, fontWeight: '700', flexShrink: 1 },
   streak: {
     flexDirection: 'row',
     alignItems: 'center',

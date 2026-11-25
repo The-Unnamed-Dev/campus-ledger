@@ -19,6 +19,10 @@ interface StructuredPayload {
 const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.ADMIN_REQUIRED,
   ErrorCode.ANNOUNCEMENT_INVALID,
+  ErrorCode.BUSINESS_DAY_CHANGED,
+  ErrorCode.POINTS_RULES_CHANGED,
+  ErrorCode.POINTS_INSUFFICIENT,
+  ErrorCode.POINTS_RESERVATION_EXPIRED,
   ErrorCode.VALIDATION_ERROR,
   ErrorCode.NOT_FOUND,
   ErrorCode.HTTP_ERROR,

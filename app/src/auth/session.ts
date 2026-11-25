@@ -1,5 +1,5 @@
 import { ApiClient, ApiError } from '../api/client';
-import { Credential, emptyVault, PhoneOperationReceipt, SecureStore, Vault } from './vault';
+import { CheckInReceipt, Credential, emptyVault, PhoneOperationReceipt, SecureStore, Vault } from './vault';
 
 function uniqueCredentials(values: Credential[]) {
   return Array.from(
@@ -533,6 +533,34 @@ export class SessionManager {
   }
   phoneReceipt(userId: string) {
     return this.vault.phoneReceipts?.find(item => item.userId === userId);
+  }
+  checkInReceipt(userId: string) {
+    return this.vault.checkInReceipts?.find(item => item.userId === userId);
+  }
+  async rememberCheckIn(receipt: CheckInReceipt, current: () => boolean) {
+    await this.save(vault => {
+      if (!current()) throw new Error('会话已改变，请重新登录后操作');
+      if (vault.checkInReceipts?.some(item => item.userId === receipt.userId)) {
+        throw new Error('上次签到结果尚未确认，请重试原操作');
+      }
+      return { ...vault, checkInReceipts: [...(vault.checkInReceipts ?? []), receipt] };
+    });
+  }
+  async clearCheckIn(userId: string, key: string) {
+    await this.save(vault => ({ ...vault,
+      checkInReceipts: vault.checkInReceipts?.filter(item => item.userId !== userId || item.key !== key),
+    }));
+  }
+  async archiveCheckIn(receipt: CheckInReceipt, current: () => boolean) {
+    await this.save(vault => {
+      if (!current()) throw new Error('会话已改变，请重新登录后操作');
+      const saved = vault.checkInReceipts?.find(item => item.userId === receipt.userId && item.key === receipt.key);
+      if (!saved) throw new Error('旧签到记录已改变，请重新核对');
+      return { ...vault,
+        archivedCheckInReceipts: [...(vault.archivedCheckInReceipts ?? []), saved],
+        checkInReceipts: vault.checkInReceipts?.filter(item => item !== saved),
+      };
+    });
   }
   async rememberPhoneReceipt(receipt: PhoneOperationReceipt, current: () => boolean) {
     await this.save(vault => {

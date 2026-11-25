@@ -84,10 +84,10 @@ export async function startInstance({ controlSocketTimeoutMs = 30000 } = {}) {
         catch { fail('外部实例上的临时库清理失败'); }
       }
       // 库之后删账号：库级授权随库消失，残留账号本身同样是污染。
-      // 账号名由本模块生成（m_/r_ + 12 位十六进制），不满足该形状就拒绝拼接。
+      // 只回收登记的生成账号；测试后缀可含 @/引号，必须参数化删除。
       for (const name of createdUsers) {
-        if (!/^[mr]_[a-f0-9]{12}$/.test(name)) { fail('临时账号名异常，拒绝删除'); continue; }
-        try { await connection.query(`DROP USER IF EXISTS '${name}'@'%'`); }
+        if (!/^[mr]_[a-f0-9]{12}[a-zA-Z0-9_@'-]{0,12}$/.test(name)) { fail('临时账号名异常，拒绝删除'); continue; }
+        try { await connection.query("DROP USER IF EXISTS ?@'%'", [name]); }
         catch { fail('外部实例上的临时账号清理失败'); }
       }
     }
@@ -190,10 +190,11 @@ export async function startInstance({ controlSocketTimeoutMs = 30000 } = {}) {
     }
     const url = (db, suppliedPassword = password) => `mysql://${encodeURIComponent(user)}:${encodeURIComponent(suppliedPassword)}@${formatHost(dbHost)}:${port}/${db}`;
     return { version: meta.version, uuid: meta.uuid, port, user, password, createDatabase, url,
-      async runtimeUrl(db, { databaseWide = false } = {}) {
+      async runtimeUrl(db, { databaseWide = false, usernameSuffix = '' } = {}) {
         await assertOwner();
         if (!databases.has(db)) throw new Error('非本任务库');
-        const runtimeUser = `r_${token().slice(0, 12)}`, runtimePassword = token();
+        if (typeof usernameSuffix !== 'string' || !/^[a-zA-Z0-9_@'-]{0,12}$/.test(usernameSuffix)) throw new Error('非法测试账号后缀');
+        const runtimeUser = `r_${token().slice(0, 12)}${usernameSuffix}`, runtimePassword = token();
         await connection.query(`CREATE USER ?@'%' IDENTIFIED BY ?`, [runtimeUser, runtimePassword]);
         createdUsers.add(runtimeUser);
         if (databaseWide) {
@@ -206,10 +207,11 @@ export async function startInstance({ controlSocketTimeoutMs = 30000 } = {}) {
           for (const table of tables) {
             if (table.name.toLowerCase() === '_prisma_migrations') continue;
             const identifier = table.name.replaceAll('`', '``');
-            await connection.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON \`${db}\`.\`${identifier}\` TO ?@'%'`, [runtimeUser]);
+            const privileges = table.name === 'point_entries' ? 'SELECT, INSERT' : 'SELECT, INSERT, UPDATE, DELETE';
+            await connection.query(`GRANT ${privileges} ON \`${db}\`.\`${identifier}\` TO ?@'%'`, [runtimeUser]);
           }
         }
-        return `mysql://${runtimeUser}:${runtimePassword}@${formatHost(dbHost)}:${port}/${db}`;
+        return `mysql://${encodeURIComponent(runtimeUser)}:${runtimePassword}@${formatHost(dbHost)}:${port}/${db}`;
       },
       async query(db, sql, params = []) {
         await assertOwner();
