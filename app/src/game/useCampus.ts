@@ -47,7 +47,10 @@ export function useCampus() {
       if (result.built.length) setArrivals(queue => [...queue, ...result.built.filter(item => !queue.some(q => q.building.id === item.building.id))]);
       if (reason === 'entry' && result.built.length === 0) {
         setNotice(result.landFull ? 'landFull' : result.campus.quota.used >= result.campus.quota.limit ? 'quotaFull' : null);
-      } else if (result.built.length) setNotice(null);
+      } else {
+        // 跨日或腾出空地后，旧提示不再成立；地块仍满时保留。
+        setNotice(result.landFull ? 'landFull' : null);
+      }
     } catch (failure) {
       if (!scope.current() || !focused.current) return;
       if (failure instanceof ApiError && failure.code === 'GAME_UNAVAILABLE') {

@@ -42,6 +42,8 @@ async function setup(game: () => Reply) {
     if (url.endsWith('/auth/me')) return respond(ok({ userId: 'person' }));
     if (url.endsWith('/users/me')) return respond(ok({ userId: 'person', account: 'student', nickname: null, school: null, grade: null, version: 1, avatarUrl: null }));
     if (url.endsWith('/ledger/entries') && init?.method === 'POST') return respond(ok({ id: 'f'.repeat(32) }));
+    if (url.endsWith('/categories')) return respond(ok([]));
+    if (url.includes('/ledger/entries?')) return respond(ok({ items: [], nextCursor: null, totalCount: 0, totals: { income: '0.00', expense: '0.00', balance: '0.00' } }));
     return respond(ok({}));
   });
   const manager = new SessionManager('https://api.example.com', {
@@ -134,6 +136,24 @@ test('第 6 笔：不出新楼，小禾提示今日已满', async () => {
   await waitFor(() => expect(syncCalls().length).toBeGreaterThan(before));
   await waitFor(() => expect(view.getByText('今天的 5 栋楼已经盖满啦！这笔账照常记下，明天记账接着盖。')).toBeTruthy());
   expect(view.queryByTestId(/^arrival-/)).toBeNull();
+});
+
+test('跨日后回到首页：旧的“今日已满”提示不再显示', async () => {
+  const five = [1, 2, 3, 4, 5].map(n => building(n));
+  let used = 5;
+  const { view } = await setup(() => sync(five, [], used));
+  await waitFor(() => expect(view.getByText('今天的楼盖满啦，明天记账继续盖。')).toBeTruthy());
+  await fireEvent.press(view.getByRole('button', { name: '记一笔' }));
+  await waitFor(() => expect(view.getByLabelText('6')).toBeTruthy());
+  await fireEvent.press(view.getByLabelText('6'));
+  await fireEvent.press(view.getByLabelText('保存'));
+  await waitFor(() => expect(view.getByText(/今天的 5 栋楼已经盖满啦/)).toBeTruthy());
+  used = 0;
+  await fireEvent.press(view.getByRole('button', { name: '账单' }));
+  await waitFor(() => expect(view.getByRole('button', { name: '首页' })).toBeTruthy());
+  await fireEvent.press(view.getByRole('button', { name: '首页' }));
+  await waitFor(() => expect(view.getByText('今天还能盖 5 栋楼，记一笔就开工。')).toBeTruthy());
+  expect(view.queryByText(/今天的 5 栋楼已经盖满啦/)).toBeNull();
 });
 
 test('补建出新楼：先播放落地并显示标签，结束后移出队列', async () => {
