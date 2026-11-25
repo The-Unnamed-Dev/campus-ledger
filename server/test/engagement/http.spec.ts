@@ -8,6 +8,7 @@ import { SessionService } from '../../src/auth/session.service.js';
 import { AuthProblem } from '../../src/auth/auth-error.js';
 import { configureApp } from '../../src/bootstrap.js';
 import { PointsService } from '../../src/engagement/points.service.js';
+import { EngagementWorker } from '../../src/engagement/engagement.module.js';
 
 describe('积分接口鉴权、输入及统一出口', () => {
   let app: INestApplication;
@@ -19,7 +20,7 @@ describe('积分接口鉴权、输入及统一出口', () => {
   const post = (body: object, id = key) => request(app.getHttpServer()).post('/engagement/check-ins').set('Authorization', `Bearer ${token}`).set('Idempotency-Key', id).send(body);
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(SessionService).useValue({ authenticate })
-      .overrideProvider(PointsService).useValue(points).compile();
+      .overrideProvider(PointsService).useValue(points).overrideProvider(EngagementWorker).useValue({}).compile();
     app = module.createNestApplication(); app.useLogger(false); configureApp(app); await app.init();
   });
   afterAll(async () => app.close());

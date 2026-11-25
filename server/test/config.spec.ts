@@ -17,6 +17,10 @@ function issuesOf(env: NodeJS.ProcessEnv): readonly string[] {
 }
 
 describe('loadConfig', () => {
+  it.each(['ENGAGEMENT_ENABLED', 'ENGAGEMENT_CHECK_INS_ENABLED', 'ENGAGEMENT_RESERVATIONS_ENABLED', 'ENGAGEMENT_CONSUMER_ENABLED'])('积分开关 %s 拒绝误配而非静默启用', name => {
+    for (const value of ['true', 'false']) expect(() => loadConfig({ ...validEnv, [name]: value })).not.toThrow();
+    expect(issuesOf({ ...validEnv, [name]: 'False' })).toContain(`${name} 只允许 true 或 false`);
+  });
   it('合法配置返回结构化结果', () => {
     expect(loadConfig(validEnv)).toEqual({
       nodeEnv: 'test',

@@ -209,7 +209,8 @@ export function HomeScreen({ navigation }: Props) {
         />
       </SafeAreaView>
 
-      {sheet === 'points' ? <PointsSheet onClose={close} returnFocus={pointsRef} /> : null}
+      {sheet === 'points' ? <PointsSheet onClose={close} returnFocus={pointsRef}
+        onEndOldCheckIn={engagement.canEndOldCheckIn ? engagement.endOldCheckIn : undefined} /> : null}
       {sheet === 'profile' && profile ? (
         <ProfileSheet
           visible

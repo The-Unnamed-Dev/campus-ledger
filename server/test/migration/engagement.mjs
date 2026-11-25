@@ -9,6 +9,7 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { migrate } from '../../scripts/db/command.mjs';
 import { ledgerId, ledgerKey } from './ledger-fixture.mjs';
+import { verifyEngagementRoles } from '../../scripts/db/engagement-roles.mjs';
 
 export async function engagementChecks({ root, instance, check }) {
   const code = file => import(pathToFileURL(resolve(root, 'dist', file)).href);
@@ -26,7 +27,8 @@ export async function engagementChecks({ root, instance, check }) {
   const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
   delete env.MIGRATION_DATABASE_URL; delete env.SHADOW_DATABASE_URL;
   const deployed = await migrate({ root, env }); assert.equal(deployed.code, 0, deployed.output);
-  const names = ['NODE_ENV', 'PORT', 'DATABASE_URL', 'DB_AUTH_RSA_PUBLIC_KEY', 'ENGAGEMENT_ENABLED', 'IMPORT_CONFIRM_ENABLED'];
+  const names = ['NODE_ENV', 'PORT', 'DATABASE_URL', 'DB_AUTH_RSA_PUBLIC_KEY', 'ENGAGEMENT_ENABLED', 'IMPORT_CONFIRM_ENABLED',
+    'ENGAGEMENT_CHECK_INS_ENABLED', 'ENGAGEMENT_RESERVATIONS_ENABLED', 'ENGAGEMENT_CONSUMER_ENABLED'];
   const previous = new Map(names.map(name => [name, process.env[name]]));
   process.env.NODE_ENV = 'test'; process.env.PORT = '3001'; process.env.ENGAGEMENT_ENABLED = 'true'; process.env.IMPORT_CONFIRM_ENABLED = 'true';
   process.env.DATABASE_URL = await instance.runtimeUrl(db);
@@ -167,6 +169,17 @@ export async function engagementChecks({ root, instance, check }) {
         }
       }
     });
+    await check('暂停：可分别停止新签到与新预留，摘要和流水仍可核对', async () => {
+      const count = await prisma.pointEntry.count();
+      process.env.ENGAGEMENT_CHECK_INS_ENABLED = 'false';
+      process.env.ENGAGEMENT_RESERVATIONS_ENABLED = 'false';
+      try {
+        await get().expect(200); await get('/engagement/points/entries').expect(200);
+        await sign().expect(503);
+        await assert.rejects(points.reserveAnswer(identity, ledgerId()), error => error.getStatus() === 503);
+        assert.equal(await prisma.pointEntry.count(), count);
+      } finally { delete process.env.ENGAGEMENT_CHECK_INS_ENABLED; delete process.env.ENGAGEMENT_RESERVATIONS_ENABLED; }
+    });
     const postEntry = (key = ledgerKey(), owner = 0) => request(app.getHttpServer()).post('/ledger/entries').set('Authorization', `Bearer ${tokens[owner]}`)
       .set('Idempotency-Key', key).send({ amount: '1.00', direction: 'expense', occurredOn: '2000-01-01' });
     await check('活动：真实手工记账事务采集今天，补录历史只记今天，原键不重复事件', async () => {
@@ -178,13 +191,14 @@ export async function engagementChecks({ root, instance, check }) {
     await check('活动：事件持久化故障使账目和活动整体回滚，修复后原键可恢复', async () => {
       const count = await prisma.ledgerEntry.count(), operation = ledgerKey();
       await instance.query(db, "CREATE TRIGGER engagement_inject_failure BEFORE INSERT ON engagement_events FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='FIXTURE_FAILURE'");
+      process.env.ENGAGEMENT_ENABLED = 'false';
       try {
         await postEntry(operation).expect(503); assert.equal(await prisma.ledgerEntry.count(), count);
         await postEntry(ledgerKey(), 1).expect(503);
         assert.equal(await prisma.activityDay.count({ where: { userId: users[1] } }), 0);
         assert.equal(await prisma.engagementEvent.count({ where: { userId: users[1] } }), 0);
       }
-      finally { await instance.query(db, 'DROP TRIGGER engagement_inject_failure'); }
+      finally { process.env.ENGAGEMENT_ENABLED = 'true'; await instance.query(db, 'DROP TRIGGER engagement_inject_failure'); }
       await postEntry(operation).expect(201); assert.equal(await prisma.ledgerEntry.count(), count + 1);
     });
     await check('任务：真实 Excel 上传未奖励，确认后才 pending，原键重放和重复消费不重复奖励', async () => {
@@ -199,7 +213,21 @@ export async function engagementChecks({ root, instance, check }) {
       const confirmationKey = ledgerKey();
       const confirm = () => request(app.getHttpServer()).post(`/imports/${batch.id}/confirm`).set('Authorization', `Bearer ${tokens[0]}`)
         .set('Idempotency-Key', confirmationKey).send({ version: batch.version });
-      await confirm().expect(201); await confirm().expect(201);
+      process.env.ENGAGEMENT_ENABLED = 'false';
+      process.env.ENGAGEMENT_CONSUMER_ENABLED = 'false';
+      try {
+        const before = await prisma.engagementEvent.count({ where: { kind: 'ledger', userId: users[0] } });
+        await postEntry().expect(201);
+        await postEntry(ledgerKey(), 1).expect(201);
+        assert.equal(await prisma.activityDay.count({ where: { userId: users[1], businessDay: dayDate(day) } }), 1);
+        await confirm().expect(201); await confirm().expect(201);
+        await get().expect(503); await sign().expect(503);
+        await assert.rejects(points.reserveAnswer(identity, ledgerId()), error => error.getStatus() === 503);
+        await points.sweep();
+        assert.equal(await prisma.engagementEvent.count({ where: { kind: 'ledger', userId: users[0] } }), before + 1);
+        assert.equal(await prisma.pointEntry.count({ where: { userId: users[0], reason: 'import' } }), 0);
+      } finally { process.env.ENGAGEMENT_ENABLED = 'true'; delete process.env.ENGAGEMENT_CONSUMER_ENABLED; }
+      assert.equal((await get('/engagement/summary', 1).expect(200)).body.data.streak.currentDays, 1);
       assert.equal(await prisma.engagementEvent.count({ where: { userId: users[0], kind: 'import' } }), 1);
       assert.equal((await get().expect(200)).body.data.tasks.find(task => task.kind === 'import').state, 'pending');
       await points.sweep(); await peer.get(PointsService).sweep();
@@ -299,6 +327,47 @@ export async function engagementChecks({ root, instance, check }) {
       } finally { await broad?.close(); process.env.DATABASE_URL = runtime; }
       await get().expect(200);
     });
+    await check('权限：管理预检拒绝未激活角色，不提高运行时 mysql 系统表权限', async () => {
+      const user = decodeURIComponent(new URL(process.env.DATABASE_URL).username);
+      const role = `fixture_${ledgerId().slice(0, 20)}`;
+      const query = (sql, params) => instance.query(db, sql, params);
+      await verifyEngagementRoles(query, user, '%');
+      await assert.rejects(verifyEngagementRoles(query, 'missing_fixture_account', '%'), /ENGAGEMENT_ROLE_CHECK_FAILED/);
+      await instance.query(db, `CREATE ROLE '${role}'@'%'`);
+      try {
+        await instance.query(db, `GRANT UPDATE ON \`${db}\`.point_entries TO '${role}'@'%'`);
+        await instance.query(db, `GRANT '${role}'@'%' TO ?@'%'`, [user]);
+        assert.equal((await prisma.$queryRaw`SELECT CURRENT_ROLE() AS roles`)[0].roles, 'NONE');
+        await assert.rejects(verifyEngagementRoles(query, user, '%'), /ENGAGEMENT_ROLE_CHECK_FAILED/);
+        await assert.rejects(prisma.$queryRaw`SELECT COUNT(*) FROM mysql.role_edges`);
+      } finally { await instance.query(db, `DROP ROLE '${role}'@'%'`); }
+      await verifyEngagementRoles(query, user, '%');
+    });
+    await check('额度回收：超过一页坏账户不饿死健康账户，修复后回收旧预留且保留证据', async () => {
+      await points.sweep();
+      const bad = ledgerId(), good = ledgerId();
+      for (const [id, amount] of [[bad, 1000n], [good, 20n]]) {
+        await prisma.user.create({ data: { id, account: `reaper_${id.slice(0, 20)}`, passwordHash: 'fixture' } });
+        await prisma.pointEntry.create({ data: { id: ledgerId(), userId: id, sequence: 1n, rewardKey: 'fixture', reason: 'checkin',
+          businessDay: dayDate(day), rulesVersion: 'points-v1', delta: amount, balanceAfter: amount, createdAt: now } });
+        await prisma.pointsAccount.create({ data: { userId: id, balance: amount + (id === bad ? 1n : 0n), reserved: amount, sequence: 1n, version: 1 } });
+      }
+      const expired = new Date(Date.now() - 60000), healthyOp = ledgerId();
+      await prisma.pointReservation.createMany({ data: Array.from({ length: 50 }, () => ({ userId: bad, operationId: ledgerId(),
+        businessDay: dayDate(day), amount: 20n, state: 'pending', expiresAt: expired })) });
+      await prisma.pointReservation.create({ data: { userId: good, operationId: healthyOp,
+        businessDay: dayDate(day), amount: 20n, state: 'pending', expiresAt: new Date(expired.getTime() + 1000) } });
+      process.env.ENGAGEMENT_ENABLED = 'false'; process.env.ENGAGEMENT_CONSUMER_ENABLED = 'false';
+      try { await points.sweep(); await points.sweep(); }
+      finally { process.env.ENGAGEMENT_ENABLED = 'true'; delete process.env.ENGAGEMENT_CONSUMER_ENABLED; }
+      assert.equal((await prisma.pointsAccount.findUniqueOrThrow({ where: { userId: good } })).reserved, 0n);
+      assert.equal(await prisma.pointReservation.count({ where: { userId: bad, state: 'pending' } }), 50);
+      await prisma.pointsAccount.update({ where: { userId: bad }, data: { balance: 1000n } });
+      await points.sweep(); await points.sweep(); await peer.get(PointsService).sweep();
+      assert.equal((await prisma.pointsAccount.findUniqueOrThrow({ where: { userId: bad } })).reserved, 0n);
+      assert.equal(await prisma.pointReservation.count({ where: { userId: bad, state: 'released' } }), 50);
+      assert.equal(await prisma.pointEntry.count({ where: { userId: { in: [bad, good] } } }), 2);
+    });
     await check('权限：列级修改、额外权限与可转授权不能绕过流水保护，撤销后恢复', async () => {
       const runtime = process.env.DATABASE_URL;
       for (const privilege of ['UPDATE (delta)', 'REFERENCES', 'SELECT']) {
@@ -337,7 +406,8 @@ export async function engagementChecks({ root, instance, check }) {
       const poisoned = ledgerId(), healthy = ledgerId();
       await prisma.engagementEvent.create({ data: { id: poisoned, userId: users[0], sourceId: ledgerId(), kind: 'import',
         rulesVersion: 'unknown', businessDay: dayDate(day), createdAt: new Date(now.getTime() - 360000) } });
-      await prisma.activityDay.create({ data: { userId: users[1], businessDay: dayDate(day), rulesVersion: 'points-v1' } });
+      await prisma.activityDay.upsert({ where: { userId_businessDay: { userId: users[1], businessDay: dayDate(day) } },
+        create: { userId: users[1], businessDay: dayDate(day), rulesVersion: 'points-v1' }, update: {} });
       await prisma.engagementEvent.create({ data: { id: healthy, userId: users[1], sourceId: ledgerId(), kind: 'import', businessDay: dayDate(day), createdAt: now } });
       await points.sweep();
       const bad = await prisma.engagementEvent.findUniqueOrThrow({ where: { id: poisoned } });
@@ -365,6 +435,28 @@ export async function engagementChecks({ root, instance, check }) {
           assert.equal(row.businessDay.toISOString().slice(0, 10), businessDay(instant));
         } finally { await tx.$executeRaw`SET time_zone = '+00:00'`; }
       });
+    });
+    await check('额度：截止边界的结算与跨实例回收竞争只有一个终态', async () => {
+      await peer.get(PointsService).sweep();
+      const op = ledgerId(), before = await balance();
+      const costs = await prisma.pointEntry.count({ where: { userId: users[0], reason: 'ai_cost' } });
+      await points.reserveAnswer(identity, op);
+      const expiry = new Date(Date.now() - 1000);
+      await prisma.pointReservation.update({ where: { userId_operationId: { userId: users[0], operationId: op } }, data: { expiresAt: expiry } });
+      // The accepted settlement instant is before the deadline; the other
+      // instance's recovery observes database time after it. Both take user lock.
+      clock = new Date(expiry.getTime() - 1);
+      try {
+        const [settlement] = await Promise.allSettled([
+          prisma.$transaction(tx => points.settleAnswer(tx, identity, op)), peer.get(PointsService).sweep(),
+        ]);
+        const row = await prisma.pointReservation.findUniqueOrThrow({ where: { userId_operationId: { userId: users[0], operationId: op } } });
+        assert.ok(['released', 'settled'].includes(row.state));
+        assert.equal(settlement.status === 'fulfilled', row.state === 'settled');
+        assert.equal((await balance()).reserved, '0');
+        assert.equal((await balance()).balance, (BigInt(before.balance) - (row.state === 'settled' ? 20n : 0n)).toString());
+        assert.equal(await prisma.pointEntry.count({ where: { userId: users[0], reason: 'ai_cost' } }), costs + (row.state === 'settled' ? 1 : 0));
+      } finally { clock = undefined; }
     });
     await check('授权：事务内禁用或撤销的会话不能消费或签到', async () => {
       await prisma.user.update({ where: { id: users[0] }, data: { enabled: false } });

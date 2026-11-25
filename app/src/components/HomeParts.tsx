@@ -416,7 +416,7 @@ export function QuestList({ onImport, tasks, onCheckIn, busy = false, pending = 
             </View>
             <View style={styles.questInfo}>
               <Text style={styles.questTitle}>{quest.title}</Text>
-              <Text style={styles.questReward}>{task ? `+${task.reward} 积分` : quest.reward}</Text>
+              <Text style={styles.questReward}>{task ? `+${task.reward} 积分` : '奖励待确认'}</Text>
             </View>
             <Pressable
               disabled={!actionable}

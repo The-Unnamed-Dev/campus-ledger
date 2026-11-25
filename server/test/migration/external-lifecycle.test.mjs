@@ -173,8 +173,10 @@ test('dispose 回收自建库、迁移账号与运行时账号，同前缀但不
     const runtimeUsers = [
       new URL(await instance.runtimeUrl(databases[0])).username,
       new URL(await instance.runtimeUrl(databases[1])).username,
+      decodeURIComponent(new URL(await instance.runtimeUrl(databases[0], { usernameSuffix: '@fixture' })).username),
+      decodeURIComponent(new URL(await instance.runtimeUrl(databases[0], { usernameSuffix: "'fixture" })).username),
     ];
-    assert.equal(new Set([instance.user, ...runtimeUsers]).size, 3);
+    assert.equal(new Set([instance.user, ...runtimeUsers]).size, 5);
 
     await instance.dispose();
 

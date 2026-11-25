@@ -11,7 +11,8 @@ export async function databaseNow(tx: Prisma.TransactionClient): Promise<Date> {
 
 /** Called only inside an authorized source transaction, after its user lock. */
 export async function recordActivity(tx: Prisma.TransactionClient, userId: string, sourceId: string, kind: 'ledger' | 'import') {
-  if (process.env['ENGAGEMENT_ENABLED'] !== 'true') return;
+  // The durable activation instant, rather than a public feature switch, owns
+  // collection. After activation a failed insert must abort the source write.
   const control = await tx.engagementControl.findUnique({ where: { id: 1 } });
   if (!control?.startedAt) return;
   const now = await databaseNow(tx);

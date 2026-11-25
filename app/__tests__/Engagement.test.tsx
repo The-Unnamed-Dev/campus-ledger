@@ -16,10 +16,13 @@ function summary(done = false) {
     streak: { currentDays: 0, lastActivityDay: null } };
 }
 function reply(data: unknown) { return { status: 200, ok: true, json: async () => ({ data }) }; }
-async function setup(loseResponse = false, unavailable = false) {
-  let vault: Vault = { active: { token: 'b'.repeat(43), expiresAt: '2099-01-01T00:00:00Z' }, revocations: [], changes: [] };
+async function setup(loseResponse = false, unavailable = false, initial: Partial<Vault> = {},
+  intercept?: (url: string, options?: RequestInit) => ReturnType<typeof reply> | Promise<ReturnType<typeof reply>> | undefined) {
+  let vault: Vault = { active: { token: 'b'.repeat(43), expiresAt: '2099-01-01T00:00:00Z' }, revocations: [], changes: [], ...initial };
   let done = false, lost = false;
   const http = jest.fn(async (url: string, _options?: RequestInit) => {
+    const intercepted = intercept?.(url, _options);
+    if (intercepted !== undefined) return intercepted;
     if (url.endsWith('/auth/me')) return reply({ userId });
     if (url.endsWith('/users/me')) return reply({ userId, account: 'student', nickname: null, school: null, grade: null, version: 1, avatarUrl: null });
     if (url.endsWith('/engagement/summary')) {
@@ -78,6 +81,34 @@ test('读取失败显示不可用并提供重试，不伪报零余额或签到�
   await waitFor(() => expect(view.getByRole('button', { name: '重试积分和任务' })).toBeTruthy());
   expect(view.queryByRole('button', { name: '积分余额 0' })).toBeNull();
   expect(view.getByRole('button', { name: '签到：签到' }).props.accessibilityState.disabled).toBe(true);
+  expect(view.getAllByText('奖励待确认')).toHaveLength(3);
+});
+
+test('跨日旧回执不可恢复：核对完整流水后归档证据，另一次明确点击才创建今天新键', async () => {
+  const old = { userId, key: 'o'.repeat(48), rulesVersion: 'points-v1', businessDay: '2026-11-22' };
+  const { view, http, vault } = await setup(false, false, { checkInReceipts: [old] }, (url, options) => {
+    if (url.endsWith('/engagement/check-ins') && new Headers(options?.headers).get('Idempotency-Key') === old.key) {
+      return { status: 409, ok: false, json: async () => ({ data: undefined }), headers: new Headers(),
+        text: async () => JSON.stringify({ error: { code: 'IDEMPOTENCY_RESULT_UNAVAILABLE', message: '核对流水' } }) };
+    }
+    return undefined;
+  });
+  await waitFor(() => expect(view.getByRole('button', { name: '签到：重试签到' }).props.accessibilityState.disabled).toBe(false));
+  await act(async () => fireEvent.press(view.getByRole('button', { name: '签到：重试签到' })));
+  expect(vault().checkInReceipts).toEqual([old]);
+  await act(async () => fireEvent.press(view.getByRole('button', { name: '积分余额 0' })));
+  const end = await view.findByRole('button', { name: '已核对流水，保留旧签到记录并结束重试' });
+  await act(async () => fireEvent.press(end));
+  expect(vault().archivedCheckInReceipts).toEqual([old]);
+  expect(parseVault(JSON.stringify(vault())).archivedCheckInReceipts).toEqual([old]);
+  expect(http.mock.calls.filter(([url]) => url.endsWith('/engagement/check-ins'))).toHaveLength(1);
+  await act(async () => fireEvent.press(view.getByRole('button', { name: '签到：签到' })));
+  const posts = http.mock.calls.filter(([url]) => url.endsWith('/engagement/check-ins'));
+  expect(posts).toHaveLength(2);
+  expect(JSON.parse(posts[0][1]?.body as string).businessDay).toBe(old.businessDay);
+  expect(JSON.parse(posts[1][1]?.body as string).businessDay).toBe(day);
+  expect(new Headers(posts[1][1]?.headers).get('Idempotency-Key')).not.toBe(old.key);
+  expect(vault().archivedCheckInReceipts).toEqual([old]);
 });
 
 test('安全凭据拒绝跨用户重复的待确认签到与非法键', () => {

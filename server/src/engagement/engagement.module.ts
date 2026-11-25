@@ -12,7 +12,7 @@ export class EngagementWorker implements OnModuleInit, OnModuleDestroy {
   private stopped = false;
   private readonly logger = new Logger(EngagementWorker.name);
   constructor(private readonly points: PointsService) {}
-  onModuleInit() { if (process.env['ENGAGEMENT_ENABLED'] === 'true') this.schedule(1000); }
+  onModuleInit() { this.schedule(1000); }
   private schedule(delay: number) {
     this.timer = setTimeout(() => {
       this.running = this.points.sweep().catch(() => { this.logger.warn('ENGAGEMENT_RECOVERY_FAILED'); })

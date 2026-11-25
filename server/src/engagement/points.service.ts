@@ -13,11 +13,13 @@ type Cursor = { snapshot: Snapshot; last: string };
 @Injectable()
 export class PointsService {
   private readonly logger = new Logger(PointsService.name);
+  private reservationCursor?: { expires_at: Date; user_id: string; operation_id: string };
+  private reservationCutoff?: Date;
   constructor(private readonly prisma: PrismaService, private readonly sessions: SessionService, private readonly keys: AuthKeys,
     @Inject(ENGAGEMENT_CLOCK) private readonly clock: EngagementClock) {}
 
-  private async active(tx: Prisma.TransactionClient) {
-    if (process.env['ENGAGEMENT_ENABLED'] !== 'true') throw new ServiceUnavailableException();
+  private async active(tx: Prisma.TransactionClient, recovery = false) {
+    if (!recovery && process.env['ENGAGEMENT_ENABLED'] !== 'true') throw new ServiceUnavailableException();
     if (!this.keys.config.keys.has(this.keys.config.activeKeyId)) throw new ServiceUnavailableException('积分签名配置未就绪');
     const control = await tx.engagementControl.findUnique({ where: { id: 1 } });
     const now = await this.clock(tx);
@@ -40,7 +42,8 @@ export class PointsService {
         CHAR(39), '@', CHAR(39), SUBSTRING_INDEX(CURRENT_USER(), '@', -1), CHAR(39))`;
     // Grant inheritance is additive: a broad schema grant cannot be undone by a
     // narrower table grant. Reject it (and role inheritance) instead of pretending
-    // the append-only account is correctly provisioned.
+    // the append-only account is correctly provisioned. Inactive assigned roles
+    // require the admin-only activation check in scripts/db/engagement-roles.mjs.
     if (!permissions || permissions.matched <= 0 || (permissions.forbidden !== 0n && permissions.forbidden !== 0) || permissions.roles !== 'NONE') throw new ServiceUnavailableException('积分流水权限未就绪');
     return { now, startedAt: control.startedAt };
   }
@@ -121,6 +124,7 @@ export class PointsService {
 
   checkIn(identity: Identity, key: string, input: { businessDay: string; rulesVersion: string }) {
     return this.transaction(identity, async tx => {
+      if (process.env['ENGAGEMENT_CHECK_INS_ENABLED'] === 'false') throw new ServiceUnavailableException();
       const { now } = await this.active(tx);
       const userId = identity.userId, keyHash = sha256(key), fingerprint = sha256(JSON.stringify(['checkin:v1', input.businessDay, input.rulesVersion]));
       const previous = await tx.pointRequest.findUnique({ where: { userId_keyHash: { userId, keyHash } } });
@@ -191,6 +195,7 @@ export class PointsService {
   reserveAnswer(identity: Identity, operationId: string) {
     if (!/^[a-f0-9]{32}$/.test(operationId)) throw invalidEngagement();
     return this.transaction(identity, async tx => {
+      if (process.env['ENGAGEMENT_RESERVATIONS_ENABLED'] === 'false') throw new ServiceUnavailableException();
       const { now } = await this.active(tx), userId = identity.userId;
       const prior = await tx.pointReservation.findUnique({ where: { userId_operationId: { userId, operationId } } });
       if (prior) {
@@ -240,8 +245,7 @@ export class PointsService {
 
   /** Bounded durable recovery; lifecycle worker and integration tests share this entry. */
   async sweep() {
-    if (process.env['ENGAGEMENT_ENABLED'] !== 'true') return;
-    const events = await this.prisma.engagementEvent.findMany({ where: { processedAt: null, nextAttemptAt: { lte: new Date() } }, orderBy: { createdAt: 'asc' }, take: 50 });
+    const events = process.env['ENGAGEMENT_CONSUMER_ENABLED'] === 'false' ? [] : await this.prisma.engagementEvent.findMany({ where: { processedAt: null, nextAttemptAt: { lte: new Date() } }, orderBy: { createdAt: 'asc' }, take: 50 });
     for (const event of events) {
       try { await this.prisma.$transaction(async tx => {
         await tx.$queryRaw`SELECT id FROM users WHERE id = ${event.userId} FOR UPDATE`;
@@ -249,7 +253,7 @@ export class PointsService {
         if (!current || current.processedAt) return;
         if (!['ledger', 'import'].includes(current.kind)) throw new ServiceUnavailableException('任务事件类型不兼容');
         if (current.rulesVersion !== RULES) throw new ServiceUnavailableException('积分规则暂不兼容');
-        const { now } = await this.active(tx), account = await this.account(tx, event.userId);
+        const { now } = await this.active(tx, true), account = await this.account(tx, event.userId);
         if (event.kind === 'import') await this.append(tx, account, 'import', dayText(event.businessDay), `import:${dayText(event.businessDay)}`, REWARD, now);
         const days = await tx.activityDay.findMany({ where: { userId: event.userId }, orderBy: { businessDay: 'asc' } });
         if (days.some(day => day.rulesVersion !== RULES)) throw new ServiceUnavailableException('积分规则暂不兼容');
@@ -265,8 +269,22 @@ export class PointsService {
           data: { nextAttemptAt: new Date(Date.now() + 60000) } }).catch(() => { this.logger.warn('ENGAGEMENT_RETRY_SCHEDULE_FAILED'); });
       }
     }
-    const reservations = await this.prisma.$queryRaw<Array<{ user_id: string; operation_id: string }>>`
-      SELECT user_id, operation_id FROM point_reservations WHERE state = 'pending' AND expires_at <= UTC_TIMESTAMP(3) ORDER BY expires_at LIMIT 50`;
+    // Walk a stable total order across rounds, including failed rows. A corrupt
+    // first page must not monopolize recovery; restart merely restarts one pass.
+    // Freeze the pass deadline so new expirations cannot postpone old retries
+    // indefinitely under sustained traffic.
+    if (!this.reservationCutoff) {
+      const [row] = await this.prisma.$queryRaw<Array<{ now: Date }>>`SELECT UTC_TIMESTAMP(3) AS now`;
+      if (!(row?.now instanceof Date) || !Number.isFinite(row.now.getTime())) throw new ServiceUnavailableException();
+      this.reservationCutoff = row.now;
+    }
+    const cursor = this.reservationCursor;
+    const reservations = await this.prisma.$queryRaw<Array<{ expires_at: Date; user_id: string; operation_id: string }>>`
+      SELECT expires_at, user_id, operation_id FROM point_reservations WHERE state = 'pending' AND expires_at <= ${this.reservationCutoff}
+      ${cursor ? Prisma.sql`AND (expires_at, user_id, operation_id) > (${cursor.expires_at}, ${cursor.user_id}, ${cursor.operation_id})` : Prisma.empty}
+      ORDER BY expires_at, user_id, operation_id LIMIT 50`;
+    this.reservationCursor = reservations.at(-1);
+    if (reservations.length === 0) this.reservationCutoff = undefined;
     for (const row of reservations) { try { await this.prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${row.user_id} FOR UPDATE`;
       await this.release(tx, row.user_id, row.operation_id);

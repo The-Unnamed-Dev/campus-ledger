@@ -8,8 +8,9 @@ import { loadPoints, PointPage } from './engagement';
 
 const names: Record<string, string> = { checkin: '每日签到', import: '导入微信账单', ai: '有效问答奖励', ai_cost: '小禾问答', streak: '连续记账奖励' };
 
-export function PointsSheet({ onClose, returnFocus }: {
+export function PointsSheet({ onClose, returnFocus, onEndOldCheckIn }: {
   onClose: () => void; returnFocus: RefObject<ComponentRef<typeof Pressable> | null>;
+  onEndOldCheckIn?: () => Promise<void>;
 }) {
   const { manager } = useSession();
   const [page, setPage] = useState<PointPage>();
@@ -53,6 +54,14 @@ export function PointsSheet({ onClose, returnFocus }: {
     <Feedback text={busy ? '正在读取积分流水' : error} error={!!error} />
     {error ? <Button title="重试读取流水" secondary disabled={busy} onPress={() => { load(page?.nextCursor ?? undefined); }} /> : null}
     {page?.nextCursor && !error ? <Button title="加载更多流水" secondary disabled={busy} onPress={() => { load(page.nextCursor!); }} /> : null}
+    {page && !page.nextCursor && !error && onEndOldCheckIn ? <Button title="已核对流水，保留旧签到记录并结束重试" secondary disabled={busy}
+      onPress={async () => {
+        if (loading.current) return;
+        loading.current = true; setBusy(true);
+        try { await onEndOldCheckIn(); onClose(); }
+        catch { if (mounted.current) setError('旧签到记录尚未保存，请关闭后重新核对'); }
+        finally { loading.current = false; if (mounted.current) setBusy(false); }
+      }} /> : null}
   </Sheet>;
 }
 const styles = StyleSheet.create({
