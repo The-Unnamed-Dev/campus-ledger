@@ -11,6 +11,7 @@ import {
 } from './androidNotification';
 import { useReminderGate } from './presentationGate';
 import { useReminderAppActive } from './ReminderPresentation';
+import { cacheReminderPreferences } from './reminderPreferences';
 import { readReminderPreferences, saveReminderPreferences, type ReminderPreferences } from './reminderApi';
 
 const notificationMessages: Record<NotificationStatus, string> = {
@@ -84,7 +85,8 @@ function NotificationControls() {
 export function ReminderSettingsScreen() {
   const focused = useIsFocused();
   useReminderGate('overlay', focused);
-  const { manager } = useSession();
+  const { manager, state } = useSession();
+  const userId = state.status === 'authenticated' ? state.userId : undefined;
   const [preferences, setPreferences] = useState<ReminderPreferences>();
   const [customPercent, setCustomPercent] = useState('');
   const [loading, setLoading] = useState(true);
@@ -107,6 +109,7 @@ export function ReminderSettingsScreen() {
     try {
       const result = await readReminderPreferences(scope.client, scope.signal);
       if (!scope.current()) return;
+      if (userId) cacheReminderPreferences(userId, result);
       setPreferences(result);
       setCustomPercent(result.customBudgetPercent?.toString() ?? '');
     } catch {
@@ -117,7 +120,7 @@ export function ReminderSettingsScreen() {
     } finally {
       if (scope.current()) setLoading(false);
     }
-  }, [manager]);
+  }, [manager, userId]);
   useEffect(() => { load(); }, [load]);
 
   const invalidPercent = customPercent !== '' && (!/^\d{1,5}$/.test(customPercent) ||
@@ -140,6 +143,7 @@ export function ReminderSettingsScreen() {
         ...preferences, customBudgetPercent: customPercent === '' ? null : Number(customPercent),
       }, scope.signal);
       if (!scope.current()) return;
+      if (userId) cacheReminderPreferences(userId, result);
       setPreferences(result);
       setCustomPercent(result.customBudgetPercent?.toString() ?? '');
       setSuccess(true);

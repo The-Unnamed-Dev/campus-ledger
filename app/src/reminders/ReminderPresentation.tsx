@@ -1,13 +1,16 @@
 import { PropsWithChildren, useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, StyleSheet, Text, View } from 'react-native';
+import { API_BASE_URL } from '../api/config';
 import { useSession } from '../auth/context';
 import { Button, Feedback } from '../components/AccountUI';
 import { Sheet } from '../components/Sheet';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 import { ReminderGateContext, type ReminderGate } from './presentationGate';
 import { readLocalDeferrals, recordLocalDeferral } from './localDeferrals';
+import { startDailyReminder } from './dailyReminderScheduler';
+import { loadReminderPreferences } from './reminderPreferences';
 import {
-  confirmReminders, deferReminders, firstEligibleGroup, listPendingReminders,
+  confirmReminders, deferReminders, evaluateBudgetAlerts, firstEligibleGroup, listPendingReminders,
   reminderBusinessDate, reminderGroupTitles, type PendingReminderGroup, type ReminderGroup,
 } from './reminderApi';
 
@@ -32,10 +35,36 @@ export function ReminderPresentation({ children }: PropsWithChildren) {
     <ReminderGateContext.Provider value={register}>
       {children}
       {state.status === 'authenticated' && state.userId ? (
-        <ReminderHost key={state.userId} userId={state.userId} homeReady={gates.home > 0} blocked={gates.overlay > 0} />
+        <>
+          <DailyReminderHost key={`daily-${state.userId}`} userId={state.userId} />
+          <ReminderHost key={state.userId} userId={state.userId} homeReady={gates.home > 0} blocked={gates.overlay > 0} />
+        </>
       ) : null}
     </ReminderGateContext.Provider>
   );
+}
+
+/**
+ * #102 每日记账的进程内调度：随登录账号挂载，保持 App 存活时按 5 分钟区间判断。
+ * 不渲染任何界面；账号变化或登出时由清理函数停止。
+ */
+function DailyReminderHost({ userId }: { userId: string }) {
+  const { manager } = useSession();
+  const active = useReminderAppActive();
+  useEffect(() => {
+    if (!active) return;
+    loadReminderPreferences(manager, userId).catch(() => undefined);
+  }, [active, manager, userId]);
+  useEffect(() => {
+    let scope: ReturnType<typeof manager.scope>;
+    try {
+      scope = manager.scope();
+    } catch {
+      return;
+    }
+    return startDailyReminder({ userId, manager, baseUrl: API_BASE_URL, token: scope.token });
+  }, [userId, manager]);
+  return null;
 }
 
 type Operation = 'confirm' | 'close';
@@ -86,6 +115,11 @@ function ReminderHost({ userId, homeReady, blocked }: { userId: string; homeRead
           .then(() => { synced.current.add(key); })
           .catch(() => { /* Leave the local dismissal in place and retry at the next presentation. */ })
           .finally(() => { syncing.current.delete(key); });
+      }
+      // #102：首页可展示浮层时先按当前预算进度生成预警，再读取待确认队列。
+      if (homeReady) {
+        await evaluateBudgetAlerts(scope.client, scope.signal).catch(() => undefined);
+        if (!current || !scope.current()) return;
       }
       const { groups } = await listPendingReminders(scope.client, scope.signal);
       if (current && scope.current()) {
