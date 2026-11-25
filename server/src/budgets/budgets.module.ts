@@ -9,5 +9,6 @@ import { BudgetsService } from './budgets.service.js';
   imports: [AuthModule],
   controllers: [BudgetsController],
   providers: [BudgetsService, BudgetCleanupService, BudgetReadPrismaService],
+  exports: [BudgetReadPrismaService],
 })
 export class BudgetsModule {}

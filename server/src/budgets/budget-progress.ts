@@ -1,4 +1,30 @@
+import { ServiceUnavailableException } from '@nestjs/common';
+import { Prisma } from '../generated/prisma/client.js';
 import { formatMinorAmount } from '../ledger/money.js';
+import type { BudgetCycle } from './budget-input.js';
+
+export function budgetPeriodKey(userId: string, cycle: BudgetCycle) {
+  return { userId, period: cycle.period, startOn: new Date(`${cycle.start}T00:00:00.000Z`) };
+}
+
+/** 与预算查询共用有效支出口径，结果以文本传回以保留整数精度。 */
+export async function readSpentMinor(tx: Prisma.TransactionClient, userId: string, cycle: BudgetCycle): Promise<bigint> {
+  const rows = await tx.$queryRaw<unknown>(Prisma.sql`
+    SELECT /*+ MAX_EXECUTION_TIME(4000) */
+      CAST(COALESCE(SUM(amount_minor), 0) AS CHAR) AS spentMinor
+    FROM ledger_entries
+    WHERE user_id = ${userId}
+      AND direction = 'expense'
+      AND occurred_on >= ${cycle.start}
+      AND occurred_on < ${cycle.end}`);
+  const value = Array.isArray(rows) && rows.length === 1
+    ? (rows[0] as { spentMinor?: unknown } | null | undefined)?.spentMinor
+    : undefined;
+  if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(value)) {
+    throw new ServiceUnavailableException('预算聚合结果格式异常');
+  }
+  return BigInt(value);
+}
 
 /** 进度比例以万分比表示：10000 为正好用满预算。 */
 const RATIO_SCALE = 10_000n;

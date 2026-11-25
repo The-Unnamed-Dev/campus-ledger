@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { ErrorCode } from '../common/errors/error-codes.js';
-import { businessMonthBounds, parseBusinessDate } from '../ledger/business-date.js';
+import { businessDateAt, businessMonthBounds, parseBusinessDate } from '../ledger/business-date.js';
 import { LedgerValueError } from '../ledger/ledger-value.error.js';
 import { parseEntryAmount } from '../ledger/money.js';
 
@@ -43,6 +43,14 @@ function cycleOf(period: unknown, value: unknown): BudgetCycle {
     if (error instanceof LedgerValueError) throw invalidBudget();
     throw error;
   }
+}
+
+export function currentBudgetCycles(instant: Date): BudgetCycle[] {
+  const today = businessDateAt(instant);
+  const civilDate = new Date(`${today}T00:00:00.000Z`);
+  const daysSinceMonday = (civilDate.getUTCDay() + 6) % 7;
+  const monday = new Date(civilDate.getTime() - daysSinceMonday * DAY_MS).toISOString().slice(0, 10);
+  return [cycleOf('week', monday), cycleOf('month', `${today.slice(0, 7)}-01`)];
 }
 
 export function parseBudgetQuery(query: URLSearchParams): BudgetCycle {
