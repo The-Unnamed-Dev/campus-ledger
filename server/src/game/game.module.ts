@@ -1,0 +1,16 @@
+import { Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module.js';
+import { GameController } from './game.controller.js';
+import { GAME_CAPABILITY, GAME_CLOCK, databaseNow, readGameCapability } from './game-runtime.js';
+import { GameService } from './game.service.js';
+
+@Module({
+  imports: [AuthModule],
+  controllers: [GameController],
+  providers: [
+    GameService,
+    { provide: GAME_CLOCK, useValue: databaseNow },
+    { provide: GAME_CAPABILITY, useFactory: readGameCapability },
+  ],
+})
+export class GameModule {}

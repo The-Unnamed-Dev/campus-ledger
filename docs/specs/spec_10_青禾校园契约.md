@@ -31,7 +31,7 @@
 
 1. 属于本人，在服务器上仍存在；
 2. 创建时间（`created_at`）换算的业务日是今天，且不早于游戏启用时刻（§13.2）；
-3. 尚未建过楼（以账目 id 唯一约束保证）；
+3. 尚未建过楼（以“本人 + 账目 id”的建造来源记录保证，见 §11 `GameBuildSource`）；
 4. 若属于分期批次，只有该批次期序最小的账目可建造，其余各期不建；
 5. 手工、快速、导入（`source` 为 `wechat`）等来源一视同仁；账目的业务日期（`occurred_on`）、金额、方向不影响资格。
 
@@ -140,6 +140,7 @@
 | `GameControl` | 单行；`started_at` 游戏启用时刻 |
 | `GameCampus` | 主键 `user_id`；`rules_version`、`season`、`coins`、`vault_milli`（毫币）、`settled_at`、`created_at` |
 | `GameBuilding` | `id`；`family`、`level`、`tile_x`、`tile_y`、`source_entry_id`（可空）、`staffed_at`、`created_at`；唯一（user, tile_x, tile_y）、唯一（user, source_entry_id） |
+| `GameBuildSource` | 主键（user, entry_id）；`business_day`、`created_at`。账目一旦建过楼就永久记录，楼后来被合成删除或拆除也不会让该账目再次建楼 |
 | `GameDailyQuota` | 主键（user, business_day）；`used` |
 | `GameCitizen` | `id`；`template_key`、`status`（visitor/resident）、`building_id`（可空）、`visit_day`、`assigned_at`、`resident_at`；唯一（user, template_key） |
 | `GameVisitDay` | 主键（user, business_day）；标记当天访客已生成 |
@@ -147,7 +148,7 @@
 | `GameExchange` | `id`；`week_start`、`coins`、`points`、`created_at`；索引（user, week_start） |
 | `GameRequest` | 主键（user, key_hash）；`scope`、`fingerprint`、`result`、`created_at`（写接口幂等证据） |
 
-`source_entry_id` 只保存账目 id，不建外键，账目删除后楼保留。楼被合成删除或拆除前，先按 §5 安置员工。
+`source_entry_id` 与 `GameBuildSource.entry_id` 只保存账目 id，不建外键，账目删除后楼保留。楼被合成删除或拆除前，先按 §5 安置员工。
 
 ## 12. 接口
 
@@ -176,7 +177,7 @@
 ### 13.1 一致性与幂等
 
 1. 每个写接口（含补建与会触发写入的读取）在同一事务内先锁定本人 `GameCampus` 行，再读写楼、同学、配额、赛季与余额；不同用户互不阻塞。余额变化与业务变化同事务提交，失败整体回滚。
-2. 补建以“本人 + 账目 id”唯一约束和事务内配额检查防重；赛季结算以“本人 + 赛季”唯一约束防重；二者不需要幂等键。
+2. 补建以建造来源记录（本人 + 账目 id 主键）和事务内配额检查防重；赛季结算以“本人 + 赛季”唯一约束防重；二者不需要幂等键。
 3. 其余写接口要求 `Idempotency-Key`，格式、摘要与指纹规则沿用 Spec 03 §7.1；同键同语义重放返回首次结果，同键异语义返回冲突。成功结果的保留与清理沿用 Spec 04 §3 第 6 项。
 4. 兑换与赛季积分发放跨入积分账本时，按 Spec 09 的锁顺序与唯一身份执行，不在游戏事务外留下“已扣币未加分”或“已加分未扣币”的状态。
 5. 连接、锁与事务等待均有上限；数据库故障或结果未知返回 503，客户端按原键重试，不把 500 或断网解释为未执行。
@@ -184,7 +185,7 @@
 ### 13.2 启用、迁移与回退
 
 1. 迁移只新增表，不改写既有数据，旧服务可在新结构上继续运行。
-2. 运行时由 `GAME_ENABLED=true` 且 `GameControl.started_at` 已设置共同启用；创建时间早于启用时刻的账目不补建，避免历史账目一次性建满。未启用时接口返回 `503 GAME_UNAVAILABLE`，客户端显示原首页，记账与其他功能不受影响。
+2. 运行时由 `GAME_ENABLED=true` 启用；开关打开后的第一次访问写入 `GameControl.started_at`，之后不再改变；创建时间早于启用时刻的账目不补建，避免历史账目一次性建满。未启用时接口返回 `503 GAME_UNAVAILABLE`，客户端显示原首页，记账与其他功能不受影响。
 3. 应用回退只暂停游戏，校园数据保留；恢复后懒结算会补上暂停期间的产量（仍受金库上限约束），跨月则按 §8 结算。迁移失败按 Spec 01 停止并核查，不改写已成功的迁移历史。
 
 ## 14. 高风险决定与后续边界

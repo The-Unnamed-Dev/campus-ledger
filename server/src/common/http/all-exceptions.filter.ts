@@ -163,6 +163,10 @@ export function toErrorResponse(exception: unknown): { status: number; body: Err
         : '记账暂时不可用，请稍后使用原幂等键重试';
       return { status, body: { error: { code: payload.code, message } } };
     }
+    // Spec 10 §13.2：游戏未启用时客户端据此回退原首页，因此需要可区分的机器码。
+    if (status === 503 && isStructuredPayload(payload) && payload.code === ErrorCode.GAME_UNAVAILABLE) {
+      return { status, body: { error: { code: ErrorCode.GAME_UNAVAILABLE, message: '青禾校园暂未开放' } } };
+    }
     if (exception instanceof NotReadyException) {
       return { status, body: { error: { ...NOT_READY_BODY } } };
     }
