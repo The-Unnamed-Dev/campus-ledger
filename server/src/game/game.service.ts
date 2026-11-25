@@ -20,6 +20,24 @@ const dayDate = (day: string): Date => new Date(`${day}T00:00:00Z`);
 
 interface Context { userId: string; now: Date; day: string; startedAt: Date }
 
+/**
+ * Spec 10 §4.3 候选账目。分期只取期序 1；建过楼的账目以 game_build_sources 永久排除（楼后来被合成或拆除也不会重建）。
+ * 走 (user_id, created_at, id) 索引只扫描当天范围，历史账量增长不拉长持锁时间。导出供执行计划检查使用。
+ */
+export function buildCandidatesQuery(userId: string, from: Date, end: Date, limit: number): Prisma.Sql {
+  return Prisma.sql`
+    SELECT e.id, e.direction, e.amount_minor AS amountMinor, e.occurred_on AS occurredOn,
+           c.icon, c.name AS categoryName
+    FROM ledger_entries e
+    LEFT JOIN categories c ON c.id = e.category_id AND c.user_id = e.user_id
+    LEFT JOIN ledger_installment_periods p ON p.user_id = e.user_id AND p.original_entry_id = e.id
+    WHERE e.user_id = ${userId} AND e.created_at >= ${from} AND e.created_at < ${end}
+      AND (p.period_index IS NULL OR p.period_index = 1)
+      AND NOT EXISTS (SELECT 1 FROM game_build_sources s WHERE s.user_id = e.user_id AND s.entry_id = e.id)
+    ORDER BY e.created_at, e.id
+    LIMIT ${limit}`;
+}
+
 interface Candidate {
   id: string;
   direction: LedgerDirection;
@@ -66,18 +84,7 @@ export class GameService {
         const free = freeTiles(occupied);
         const { start, end } = businessDayBounds(ctx.day);
         const from = ctx.startedAt > start ? ctx.startedAt : start;
-        // 分期只取期序 1；建过楼的账目以 game_build_sources 永久排除（楼后来被合成或拆除也不会重建）。
-        const candidates = await tx.$queryRaw<Candidate[]>`
-          SELECT e.id, e.direction, e.amount_minor AS amountMinor, e.occurred_on AS occurredOn,
-                 c.icon, c.name AS categoryName
-          FROM ledger_entries e
-          LEFT JOIN categories c ON c.id = e.category_id AND c.user_id = e.user_id
-          LEFT JOIN ledger_installment_periods p ON p.user_id = e.user_id AND p.original_entry_id = e.id
-          WHERE e.user_id = ${ctx.userId} AND e.created_at >= ${from} AND e.created_at < ${end}
-            AND (p.period_index IS NULL OR p.period_index = 1)
-            AND NOT EXISTS (SELECT 1 FROM game_build_sources s WHERE s.user_id = e.user_id AND s.entry_id = e.id)
-          ORDER BY e.created_at, e.id
-          LIMIT ${remaining}`;
+        const candidates = await tx.$queryRaw<Candidate[]>(buildCandidatesQuery(ctx.userId, from, end, remaining));
         landFull = candidates.length > free.length;
         const count = Math.min(candidates.length, free.length);
         for (let index = 0; index < count; index += 1) {
@@ -167,9 +174,13 @@ export class GameService {
   private async ensureControl(tx: Prisma.TransactionClient, now: Date): Promise<Date> {
     const existing = await tx.gameControl.findUnique({ where: { id: 1 } });
     if (existing) return existing.startedAt;
-    // 并发首次访问时只有一条写入生效，其余读取已写入的时刻。
+    // 并发首次访问时只有一条写入生效，其余读取已写入的时刻。REPEATABLE READ 下普通查询沿用
+    // 事务快照，看不到其他账号的事务刚提交的行；加锁读取总是读到已提交的最新版本。
     await tx.$executeRaw`INSERT IGNORE INTO game_control (id, started_at) VALUES (1, ${now})`;
-    return (await tx.gameControl.findUniqueOrThrow({ where: { id: 1 } })).startedAt;
+    const [control] = await tx.$queryRaw<Array<{ startedAt: Date }>>`
+      SELECT started_at AS startedAt FROM game_control WHERE id = 1 FOR SHARE`;
+    if (!(control?.startedAt instanceof Date)) throw new Error('GAME_CONTROL_MISSING');
+    return control.startedAt;
   }
 
   private async ensureCampus(tx: Prisma.TransactionClient, userId: string, now: Date): Promise<void> {

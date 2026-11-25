@@ -26,7 +26,7 @@ export async function gameMigrationChecks({ root, base, instance, check }) {
     await cp(join(root, 'prisma/schema.prisma'), join(scratch, 'schema.prisma'));
     await mkdir(target);
     for (const name of await readdir(source)) {
-      if (name !== migration) await cp(join(source, name), join(target, name), { recursive: true });
+      if (name === 'migration_lock.toml' || name < migration) await cp(join(source, name), join(target, name), { recursive: true });
     }
     for (const boundary of [0, ...statements.map((_, index) => index + 1)]) {
       await check(boundary === 0 ? '校园表随既有账号与账目升级，重复部署不变' :
@@ -81,6 +81,72 @@ export async function gameMigrationChecks({ root, base, instance, check }) {
   }
 }
 
+const indexMigration = '20261125140000_ledger_entries_created_at_idx';
+const createdAtIndex = 'ledger_entries_user_id_created_at_id_idx';
+
+/** 补建查询索引：在已有账目上原子加索引，DDL 已提交后失败可向前恢复，旧服务写入不受影响。 */
+export async function gameIndexMigrationChecks({ root, base, instance, check }) {
+  const scratch = await mkdtemp(join(base, '.work-game-index-'));
+  const source = join(root, 'prisma/migrations');
+  const target = join(scratch, 'migrations');
+  const config = join(scratch, 'prisma.config.ts');
+  const candidate = join(target, indexMigration, 'migration.sql');
+  const sql = await readFile(join(source, indexMigration, 'migration.sql'), 'utf8');
+  const indexColumns = (db) => instance.query(db, `SELECT COLUMN_NAME AS name FROM information_schema.STATISTICS
+    WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'ledger_entries' AND INDEX_NAME = ? ORDER BY SEQ_IN_INDEX`, [db, createdAtIndex]);
+  try {
+    await cp(join(base, 'fixtures/prisma.config.ts'), config);
+    await cp(join(root, 'prisma/schema.prisma'), join(scratch, 'schema.prisma'));
+    await mkdir(target);
+    for (const name of await readdir(source)) {
+      if (name === 'migration_lock.toml' || name < indexMigration) await cp(join(source, name), join(target, name), { recursive: true });
+    }
+    for (const failAfterDdl of [false, true]) await check(failAfterDdl
+      ? '补建索引迁移：DDL 已提交后失败，核对结构并向前恢复'
+      : '补建索引迁移：保留已有账目、旧服务写入兼容及重复部署', async () => {
+      const db = await instance.createDatabase();
+      const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
+      const run = () => migrate({ root, config, env });
+      const baseline = await run();
+      assert.equal(baseline.code, 0, baseline.output);
+      const fixture = await seedLedgerHistory(instance, db);
+      const history = await snapshotLedgerHistory(instance, db);
+      const entries = await instance.query(db, 'SELECT * FROM ledger_entries ORDER BY id');
+      assert.equal((await indexColumns(db)).length, 0);
+      await mkdir(dirname(candidate));
+      try {
+        await writeFile(candidate, failAfterDdl ? `${sql}\nINVALID_GAME_INDEX_DDL;\n` : sql);
+        const first = await run();
+        if (failAfterDdl) {
+          assert.notEqual(first.code, 0);
+          await assertFailedHistoryBlocksDeploy(instance, db, run);
+          await writeFile(candidate, sql);
+          const resolved = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'),
+            'migrate', 'resolve', '--applied', indexMigration, '--config', config],
+          { cwd: root, env, timeout: 30000, secrets: [instance.url(db), instance.user, instance.password] });
+          assert.equal(resolved.code, 0, resolved.output);
+        } else assert.equal(first.code, 0, first.output);
+        assert.deepEqual((await indexColumns(db)).map(({ name }) => name), ['user_id', 'created_at', 'id']);
+        assert.equal(await snapshotLedgerHistory(instance, db), history);
+        assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_entries ORDER BY id'), entries);
+        // 旧服务仍按原列写入账目。
+        await instance.query(db, `INSERT INTO ledger_entries
+          (id,user_id,amount_minor,direction,category_id,occurred_on,created_at,updated_at)
+          VALUES (?,?,100,'expense',?,'2026-11-01',?,?)`, [ledgerId(), fixture.userId, fixture.categoryId, fixture.now, fixture.now]);
+        const applied = await instance.query(db, 'SELECT * FROM _prisma_migrations ORDER BY id');
+        assert.equal((await run()).code, 0);
+        assert.deepEqual(await instance.query(db, 'SELECT * FROM _prisma_migrations ORDER BY id'), applied);
+      } finally {
+        await rm(dirname(candidate), { recursive: true, force: true });
+      }
+    });
+  } finally {
+    assert.equal(dirname(resolve(scratch)), resolve(base));
+    assert.ok(basename(scratch).startsWith('.work-game-index-'));
+    await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 export async function gameChecks({ root, instance, check }) {
   const code = (file) => import(pathToFileURL(resolve(root, 'dist', file)).href);
   const { AppModule } = await code('app.module.js');
@@ -107,7 +173,10 @@ export async function gameChecks({ root, instance, check }) {
     const open = async () => {
       const module = await Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(AUTH_CONFIG).useValue({ mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) })
-        .overrideProvider(GAME_CLOCK).useValue(async (tx) => clock.now ?? databaseNow(tx))
+        .overrideProvider(GAME_CLOCK).useValue(async (tx) => {
+          await clock.gate?.(tx);
+          return clock.now ?? databaseNow(tx);
+        })
         .overrideProvider(LEDGER_CAPABILITY).useValue({ mutationsEnabled: true, installmentsEnabled: true })
         .compile();
       const app = module.createNestApplication();
@@ -122,10 +191,10 @@ export async function gameChecks({ root, instance, check }) {
     const prisma = app.get(PrismaService);
     const password = 'test-only game fixture';
     const passwordHash = await app.get(PasswordHasher).hash(password);
-    const users = ['game_owner', 'game_racer', 'game_full', 'game_installment']
+    const users = ['game_owner', 'game_racer', 'game_full', 'game_installment', 'game_first_a', 'game_first_b', 'game_history']
       .map((account) => ({ id: ledgerId(), account, passwordHash }));
     await prisma.user.createMany({ data: users });
-    const [owner, racer, full, installer] = users;
+    const [owner, racer, full, installer, firstA, firstB, historian] = users;
     const categories = {};
     for (const user of users) {
       categories[user.id] = {};
@@ -156,6 +225,37 @@ export async function gameChecks({ root, instance, check }) {
     const at = (iso) => new Date(iso);
     // 原始驱动会按本机时区转换 Date；账目时间与 Prisma 一样以 UTC 文本写入。
     const utc = (value) => value.toISOString().replace('T', ' ').replace('Z', '');
+
+    await check('不同账号经两个实例同时首次访问：两个事务都读到启用记录为空，仍均返回 200，启用记录只写一次', async () => {
+      assert.equal(Number((await instance.query(db, 'SELECT COUNT(*) AS n FROM game_control'))[0].n), 0);
+      let arrived = 0;
+      let release;
+      const together = new Promise((resolveGate) => { release = resolveGate; });
+      // 兜底：若只有一个事务到达，不让测试卡到事务超时，交给下面的断言报告。
+      const fallback = setTimeout(() => release(), 3000);
+      clock.gate = async (tx) => {
+        // 先在本事务里读一次（为空），建立 REPEATABLE READ 快照；两个事务都读到空后才继续写入启用记录。
+        await tx.$queryRaw`SELECT COUNT(*) AS n FROM game_control`;
+        arrived += 1;
+        if (arrived === 2) release();
+        await together;
+      };
+      let results;
+      try {
+        results = await Promise.all([campus(firstA), campus(firstB, request(peer.getHttpServer()))]);
+      } finally {
+        clock.gate = undefined;
+        clearTimeout(fallback);
+      }
+      assert.equal(arrived, 2);
+      for (const result of results) {
+        assert.equal(result.status, 200, JSON.stringify(result.body));
+        assert.equal(result.headers['cache-control'], 'no-store');
+      }
+      assert.equal(Number((await instance.query(db, 'SELECT COUNT(*) AS n FROM game_control'))[0].n), 1);
+      assert.equal(await count('game_campuses', firstA), 1);
+      assert.equal(await count('game_campuses', firstB), 1);
+    });
 
     await check('首次读取自动建档且并发只建一次，启用时刻固定', async () => {
       await http.get('/game/campus').expect(401);
@@ -281,6 +381,33 @@ export async function gameChecks({ root, instance, check }) {
         'SELECT original_entry_id FROM ledger_installment_periods WHERE user_id = ? AND period_index = 1', [installer.id]);
       assert.equal(result.built[0].entry.id, first.original_entry_id);
       assert.deepEqual((await sync(installer).expect(200)).body.data.built, []);
+    });
+
+    await check('补建候选查询走创建时间索引：2 万条历史账目不被逐条读取', async () => {
+      const { buildCandidatesQuery } = await code('game/game.service.js');
+      const historyStart = at('2026-10-01T00:00:00.000Z').getTime();
+      for (let batch = 0; batch < 20; batch += 1) {
+        const rows = [];
+        const values = [];
+        for (let index = 0; index < 1000; index += 1) {
+          const createdAt = utc(new Date(historyStart + (batch * 1000 + index) * 60000));
+          rows.push("(?,?,100,'expense',NULL,'2026-10-01',?,?)");
+          values.push(ledgerId(), historian.id, createdAt, createdAt);
+        }
+        await instance.query(db, `INSERT INTO ledger_entries
+          (id,user_id,amount_minor,direction,category_id,occurred_on,created_at,updated_at) VALUES ${rows.join(',')}`, values);
+      }
+      // 北京时间 2026-11-21 当天的 2 笔。
+      for (const minute of [10, 11]) await entry(historian, 'food', at(`2026-11-21T02:${minute}:00.000Z`));
+      await instance.query(db, 'ANALYZE TABLE ledger_entries');
+      const query = buildCandidatesQuery(historian.id, at('2026-11-20T16:00:00.000Z'), at('2026-11-21T16:00:00.000Z'), 5);
+      const [plan] = await prisma.$queryRawUnsafe(`EXPLAIN ANALYZE ${query.sql}`, ...query.values);
+      const text = String(Object.values(plan)[0]);
+      const access = text.split('\n').find((line) => / on e using /.test(line));
+      assert.ok(access?.includes(`using ${createdAtIndex}`), text);
+      const read = Number(/actual time=[^)]*?rows=(\d+)/.exec(access)?.[1]);
+      assert.ok(read <= 2, `ledger_entries 实际读取 ${read} 行：\n${text}`);
+      assert.equal((await prisma.$queryRawUnsafe(query.sql, ...query.values)).length, 2);
     });
   } finally {
     for (const app of apps) await app.close();

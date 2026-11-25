@@ -25,6 +25,7 @@ export const migrationStages = [
   ['ledger', '分期迁移恢复', async (ctx) => (await import('./ledger-installments.mjs')).installmentMigrationChecks(ctx)],
   ['reminders', '提醒迁移恢复', async (ctx) => (await import('./reminders.mjs')).reminderMigrationChecks(ctx)],
   ['game', '青禾校园迁移恢复', async (ctx) => (await import('./game.mjs')).gameMigrationChecks(ctx)],
+  ['game', '补建索引迁移恢复', async (ctx) => (await import('./game.mjs')).gameIndexMigrationChecks(ctx)],
 ];
 
 export const httpStages = [

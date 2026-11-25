@@ -27,7 +27,8 @@ export const VALIDATION_PIPE_OPTIONS: ValidationPipeOptions = {
  */
 export function configureApp(app: INestApplication): void {
   app.use((req: { url: string }, res: { setHeader(name: string, value: string): void }, next: () => void) => {
-    if (/^\/(?:users|imports)(?:\/|\?|$)/i.test(req.url)) res.setHeader('Cache-Control', 'no-store');
+    // 先于 JSON 解析器设置，解析失败的 400 也带 no-store（Spec 10 §12 对 /game 同样要求）。
+    if (/^\/(?:users|imports|game)(?:\/|\?|$)/i.test(req.url)) res.setHeader('Cache-Control', 'no-store');
     next();
   });
   installAuthIngress(app);

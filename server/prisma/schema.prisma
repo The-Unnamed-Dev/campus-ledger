@@ -379,6 +379,7 @@ model LedgerEntry {
   audits       LedgerAudit[]
 
   @@index([userId, occurredOn, id])
+  @@index([userId, createdAt, id])
   @@index([categoryId, userId, direction])
   @@map("ledger_entries")
 }

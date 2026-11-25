@@ -61,4 +61,39 @@ describe('青禾校园 HTTP 契约', () => {
       capability.enabled = false;
     }
   });
+
+  it('JSON 解析器不处理的请求体同样拒绝，解析失败的 400 也带 no-store', async () => {
+    capability.enabled = true;
+    try {
+      const sync = () => auth(request(app.getHttpServer()).post('/game/builds/sync'));
+      for (const [type, payload] of [['text/plain', 'entryId=x'], ['application/x-www-form-urlencoded', 'entryId=x'],
+        ['application/octet-stream', 'x'], ['text/plain', '{}']]) {
+        const response = await sync().set('Content-Type', type!).send(payload!).expect(400);
+        expect(response.body.error.code).toBe('VALIDATION_ERROR');
+        expect(response.headers['cache-control']).toBe('no-store');
+      }
+      const malformed = await sync().set('Content-Type', 'application/json').send('{"entryIds":').expect(400);
+      expect(malformed.headers['cache-control']).toBe('no-store');
+      const campus = await auth(request(app.getHttpServer()).get('/game/campus'))
+        .set('Content-Type', 'application/json').send('{').expect(400);
+      expect(campus.headers['cache-control']).toBe('no-store');
+      expect(transaction).not.toHaveBeenCalled();
+    } finally {
+      capability.enabled = false;
+    }
+  });
+
+  it('无请求体或 JSON 空对象可以补建', async () => {
+    capability.enabled = true;
+    transaction.mockImplementation(async () => ({ built: [], landFull: false, campus: {} }) as never);
+    try {
+      await auth(request(app.getHttpServer()).post('/game/builds/sync')).expect(200);
+      await auth(request(app.getHttpServer()).post('/game/builds/sync')).send({}).expect(200);
+      expect(transaction).toHaveBeenCalledTimes(2);
+    } finally {
+      capability.enabled = false;
+      transaction.mockReset();
+      transaction.mockImplementation(async () => { throw new Error('should not open a transaction'); });
+    }
+  });
 });

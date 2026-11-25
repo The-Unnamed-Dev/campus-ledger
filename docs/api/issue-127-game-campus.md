@@ -12,7 +12,8 @@
 | 记账后补建 | `POST /game/builds/sync` | 把“今天创建、尚未建楼”的账目补建成 Lv1 楼，返回本次新建的楼 |
 
 - 鉴权：`Authorization: Bearer <token>`，归属只取自会话。
-- 两个接口都不接受查询参数；`sync` 无请求体（`{}` 可接受，其余一律 400）。
+- 两个接口都不接受查询参数；`sync` 无请求体，只额外容忍 `Content-Type: application/json` 的 `{}`；其他类型的请求体（如 `text/plain`、表单）、非空 JSON、畸形 JSON 一律 400 `VALIDATION_ERROR`。
+- 所有 `/game` 响应（含请求体解析失败的 400）都带 `Cache-Control: no-store`。
 - 前置条件：服务端 `GAME_ENABLED=true`。开关打开后的第一次访问写入启用时刻，早于该时刻创建的账目不会补建。
 - 建议调用时机：首页获得焦点时先 `sync` 再渲染（`sync` 已带回完整快照，无需再 `GET`）；记一笔成功、导入确认成功后再调一次 `sync`。重复、并发调用安全。
 
@@ -85,4 +86,6 @@ Authorization: Bearer <token>
 ## 联调状态
 
 - 本批只交付存档与建造；合成、拆除、同学、产币、赛季、兑换接口分别由 #129、#131、#135、#136 交付。
+- **跨月（#135 交付前）**：本批没有赛季结算。北京时间进入新月后，快照的 `season` 显示新月份，但存档仍记旧月份，楼不清空，`seasonScore` 计入地图上全部楼（含上月建的）。结算、清图和跨月存量由 #135 负责；#135 交付前若要跨月对外开放，需先定过渡行为。
+- 迁移：`20261125120000_game_campus`（5 张校园表）与 `20261125140000_ledger_entries_created_at_idx`（`ledger_entries (user_id, created_at, id)` 索引，补建只按当天创建时间范围扫描，历史账量增长不影响）。均为增量，旧版服务可继续读写账目。
 - 本地联调：启动后端前设置 `GAME_ENABLED=true`；迁移按[数据库迁移](../runbooks/数据库迁移.md)执行。
