@@ -2,8 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { ConflictException, HttpException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { AuthProblem } from '../auth/auth-error.js';
 import { SessionService, type Identity } from '../auth/session.service.js';
+import { currentBudgetCycles, type BudgetCycle } from '../budgets/budget-input.js';
+import { budgetPeriodKey, presentProgress, readSpentMinor } from '../budgets/budget-progress.js';
+import { BudgetReadPrismaService } from '../budgets/budget-read-prisma.service.js';
 import { ErrorCode } from '../common/errors/error-codes.js';
-import { Prisma } from '../generated/prisma/client.js';
+import { Prisma, type PrismaClient } from '../generated/prisma/client.js';
 import type { ReminderGroup } from '../generated/prisma/enums.js';
 import { businessDateAt } from '../ledger/business-date.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -37,17 +40,21 @@ type ReminderProducerInput = {
   budgetPercent?: number;
 };
 
+type BudgetAlertCandidate = { cycle: BudgetCycle; version: number; reached: number[] };
+
 @Injectable()
 export class RemindersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly sessions: SessionService,
     @Inject(REMINDER_CLOCK) private readonly now: () => Date,
+    private readonly budgetReads: BudgetReadPrismaService,
   ) {}
 
-  private async authorized<T>(identity: Identity, write: boolean, operation: (tx: Prisma.TransactionClient) => Promise<T>) {
+  private async authorized<T>(identity: Identity, write: boolean, operation: (tx: Prisma.TransactionClient) => Promise<T>,
+    client: PrismaClient = this.prisma) {
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      return await client.$transaction(async (tx) => {
         if (write) await this.sessions.authorizeWrite(tx, identity);
         else await this.sessions.authorizeRead(tx, identity);
         return operation(tx);
@@ -65,6 +72,63 @@ export class RemindersService {
 
   preferences(identity: Identity) {
     return this.authorized(identity, false, (tx) => this.read(tx, identity.userId));
+  }
+
+  dailyLedgerStatus(identity: Identity) {
+    return this.authorized(identity, false, async (tx) => {
+      // 创建审计与账目共同提交，删除账目后仍保留。重放只读原回执。
+      const latest = await tx.ledgerAudit.findFirst({
+        where: { userId: identity.userId, operation: 'create', source: { in: ['manual', 'installment', 'wechat'] } },
+        orderBy: { createdAt: 'desc' },
+        select: { createdAt: true },
+      });
+      return { lastRecordedAt: latest?.createdAt.toISOString() ?? null };
+    }, this.budgetReads);
+  }
+
+  async evaluateBudgetAlerts(identity: Identity) {
+    const { userId } = identity;
+    const cycles = currentBudgetCycles(this.now());
+    const candidates = await this.authorized(identity, false, async (tx) => {
+      const preferences = await this.read(tx, userId);
+      const reachedCycles: BudgetAlertCandidate[] = [];
+      if (!preferences.budgetEnabled) return reachedCycles;
+      const percentages = enabledBudgetPercentages(preferences);
+      for (const cycle of cycles) {
+        const key = budgetPeriodKey(userId, cycle);
+        const budget = await tx.budget.findUnique({ where: { userId_period_startOn: key } });
+        if (!budget || budget.amountMinor === 0n) continue;
+        const { ratioBps } = presentProgress(budget.amountMinor, await readSpentMinor(tx, userId, cycle));
+        const reached = percentages.filter((percent) => ratioBps !== null && ratioBps >= percent * 100);
+        if (reached.length) reachedCycles.push({ cycle, version: budget.version, reached });
+      }
+      return reachedCycles;
+    }, this.budgetReads);
+
+    if (candidates.length) {
+      // 聚合结束后再取写锁，避免慢查询阻塞同账号的记账、预算设置或登出。
+      await this.authorized(identity, true, async (tx) => {
+        const preferences = await this.read(tx, userId);
+        if (!preferences.budgetEnabled) return;
+        const enabledPercentages = enabledBudgetPercentages(preferences);
+        for (const { cycle, version, reached } of candidates) {
+          const key = budgetPeriodKey(userId, cycle);
+          const budget = await tx.budget.findUnique({ where: { userId_period_startOn: key }, select: { version: true } });
+          if (budget?.version !== version) continue;
+          const group = cycle.period === 'week' ? 'week_budget' : 'month_budget';
+          const label = cycle.period === 'week' ? '周预算' : '月预算';
+          for (const budgetPercent of reached) {
+            if (!enabledPercentages.includes(budgetPercent)) continue;
+            await this.enqueue({
+              userId, group, sourceKey: `budget:${cycle.start}:${budgetPercent}`, budgetPercent,
+              title: `${label}达到 ${budgetPercent}%`,
+              detail: `从 ${cycle.start} 开始的预算周期内，累计支出已达到预算的 ${budgetPercent}%。`,
+            }, tx);
+          }
+        }
+      });
+    }
+    return { evaluated: true };
   }
 
   savePreferences(identity: Identity, input: ReminderPreferences) {
@@ -145,9 +209,10 @@ export class RemindersService {
     });
   }
 
-  // Future producers supply a stable occurrence key. Even a confirmed event keeps its key,
+  // Producers supply a stable occurrence key. Even a confirmed event keeps its key,
   // so replaying the producer cannot put that same occurrence back in the queue.
-  async enqueue({ userId, group, sourceKey, title, detail, budgetPercent }: ReminderProducerInput) {
+  async enqueue({ userId, group, sourceKey, title, detail, budgetPercent }: ReminderProducerInput,
+    client: Prisma.TransactionClient = this.prisma) {
     if (!sourceKey.trim() || sourceKey.length > 512 || !title.trim() || title.length > 120 ||
         !detail.trim() || detail.length > 280 ||
         (budgetPercent !== undefined && (!isBudget(group) || !Number.isInteger(budgetPercent) ||
@@ -156,13 +221,13 @@ export class RemindersService {
     }
     const sourceKeyHash = createHash('sha256').update(sourceKey).digest('hex');
     try {
-      return await this.prisma.reminderEvent.create({
+      return await client.reminderEvent.create({
         data: { id: randomUUID().replaceAll('-', ''), userId, group, sourceKeyHash, title, detail, budgetPercent },
         select: { id: true },
       });
     } catch (error) {
       if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') throw error;
-      return this.prisma.reminderEvent.findUniqueOrThrow({
+      return client.reminderEvent.findUniqueOrThrow({
         where: { userId_group_sourceKeyHash: { userId, group, sourceKeyHash } }, select: { id: true },
       });
     }

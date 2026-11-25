@@ -9,6 +9,7 @@ import request from 'supertest';
 import { command, migrate } from '../../scripts/db/command.mjs';
 import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
 import { ledgerId, ledgerKey, seedLedgerHistory, snapshotLedgerHistory } from './ledger-fixture.mjs';
+import { reminderTriggerChecks } from './reminder-triggers.mjs';
 
 const migration = '20261123120000_reminder_settings';
 
@@ -88,13 +89,14 @@ export async function reminderChecks({ root, instance, check }) {
   const { AUTH_CONFIG } = await code('auth/auth-config.js');
   const { PasswordHasher } = await code('auth/password-hasher.js');
   const { PrismaService } = await code('prisma/prisma.service.js');
+  const { LEDGER_CAPABILITY } = await code('ledger/ledger-capability.js');
   const { RemindersService, REMINDER_CLOCK } = await code('reminders/reminders.service.js');
   const db = await instance.createDatabase();
   const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
   const deployed = await migrate({ root, env });
   assert.equal(deployed.code, 0, deployed.output);
   const runtime = {
-    NODE_ENV: 'test', DATABASE_URL: await instance.runtimeUrl(db),
+    NODE_ENV: 'test', DATABASE_URL: await instance.runtimeUrl(db), IMPORT_CONFIRM_ENABLED: 'true',
     DB_AUTH_RSA_PUBLIC_KEY: (await instance.query(db, "SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'"))[0].Value,
   };
   const previous = Object.fromEntries(Object.keys(runtime).map((key) => [key, process.env[key]]));
@@ -105,6 +107,7 @@ export async function reminderChecks({ root, instance, check }) {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(AUTH_CONFIG).useValue({ mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) })
       .overrideProvider(REMINDER_CLOCK).useValue(() => clock.now)
+      .overrideProvider(LEDGER_CAPABILITY).useValue({ mutationsEnabled: true, installmentsEnabled: true })
       .compile();
     app = module.createNestApplication();
     app.useLogger(false);
@@ -113,7 +116,8 @@ export async function reminderChecks({ root, instance, check }) {
     const api = request(app.getHttpServer());
     const password = 'test-only reminder fixture';
     const passwordHash = await app.get(PasswordHasher).hash(password);
-    const users = ['reminder_owner', 'reminder_peer'].map((account) => ({ id: ledgerId(), account, passwordHash }));
+    const users = ['reminder_owner', 'reminder_peer', 'reminder_daily', 'reminder_import']
+      .map((account) => ({ id: ledgerId(), account, passwordHash }));
     await app.get(PrismaService).user.createMany({ data: users });
     const tokens = [];
     for (const { account } of users) {
@@ -198,6 +202,7 @@ export async function reminderChecks({ root, instance, check }) {
       await put('preferences', { ...preferences, plannedExpenseEnabled: true }).expect(200);
       assert.equal(groupOf(await pending(), 'planned_expense').length, 1);
     });
+    await reminderTriggerChecks({ api, clock, check, instance, db, tokens: tokens.slice(2) });
   } finally {
     await app?.close();
     for (const [key, value] of Object.entries(previous)) {
