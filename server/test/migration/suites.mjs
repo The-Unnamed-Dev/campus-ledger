@@ -1,4 +1,4 @@
-const integrationGroups = ['migration', 'accounts', 'ledger', 'budget', 'import', 'reminders'];
+const integrationGroups = ['migration', 'accounts', 'ledger', 'budget', 'import', 'reminders', 'game'];
 const groups = [...integrationGroups, 'lifecycle'];
 
 export function selectSuites(args) {
@@ -24,6 +24,8 @@ export const migrationStages = [
   ['ledger', '#51 PRD 字段迁移恢复', async (ctx) => (await import('./issue51-prd-fields.mjs')).issue51MigrationChecks(ctx)],
   ['ledger', '分期迁移恢复', async (ctx) => (await import('./ledger-installments.mjs')).installmentMigrationChecks(ctx)],
   ['reminders', '提醒迁移恢复', async (ctx) => (await import('./reminders.mjs')).reminderMigrationChecks(ctx)],
+  ['game', '青禾校园迁移恢复', async (ctx) => (await import('./game.mjs')).gameMigrationChecks(ctx)],
+  ['game', '补建索引迁移恢复', async (ctx) => (await import('./game.mjs')).gameIndexMigrationChecks(ctx)],
 ];
 
 export const httpStages = [
@@ -46,4 +48,5 @@ export const httpStages = [
   ['ledger', '#51 PRD 展示字段与预置分类', async (ctx) => (await import('./issue51-prd-fields.mjs')).issue51PrdChecks(ctx)],
   ['ledger', '分期事务及账单', async (ctx) => (await import('./ledger-installments.mjs')).installmentChecks(ctx)],
   ['reminders', '提醒设置、分组和确认', async (ctx) => (await import('./reminders.mjs')).reminderChecks(ctx)],
+  ['game', '青禾校园存档与记账建造', async (ctx) => (await import('./game.mjs')).gameChecks(ctx)],
 ];

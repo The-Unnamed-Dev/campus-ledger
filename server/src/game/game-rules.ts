@@ -1,0 +1,66 @@
+import type { CategoryIcon } from '../generated/prisma/client.js';
+
+/** Spec 10 §2.3 规则版本；数值改动须同步 Spec 10 §10 并递增版本。 */
+export const GAME_RULES_VERSION = 'campus-v1';
+/** Spec 10 §3.2：固定 5 列 × 6 行。 */
+export const LAND = { columns: 5, rows: 6 } as const;
+/** Spec 10 §4.3：每个业务日最多建造 5 次。 */
+export const DAILY_BUILD_LIMIT = 5;
+export const INITIAL_COINS = 200n;
+export const VAULT_CAP = 1000;
+/** Spec 10 §10 等级分，下标为等级。 */
+const LEVEL_SCORE = [0, 1, 3, 8, 20, 50] as const;
+
+export const BUILDING_FAMILIES = [
+  'canteen', 'bike_shed', 'store', 'library', 'court', 'dorm', 'clinic', 'bank', 'work_center', 'post', 'club',
+] as const;
+export type BuildingFamily = (typeof BUILDING_FAMILIES)[number];
+
+/** Spec 10 §4.2：按分类图标决定楼种，未分类与 other 都是社团。 */
+const FAMILY_BY_ICON: Record<CategoryIcon, BuildingFamily> = {
+  food: 'canteen',
+  transport: 'bike_shed',
+  shopping: 'store',
+  study: 'library',
+  entertainment: 'court',
+  housing: 'dorm',
+  health: 'clinic',
+  salary: 'bank',
+  scholarship: 'work_center',
+  gift: 'post',
+  other: 'club',
+};
+
+export function familyOf(icon: CategoryIcon | null): BuildingFamily {
+  return icon === null ? 'club' : FAMILY_BY_ICON[icon];
+}
+
+export interface Tile { x: number; y: number }
+
+/** Spec 10 §3.3：按“行优先、从左到右”列出空格。 */
+export function freeTiles(occupied: readonly { tileX: number; tileY: number }[]): Tile[] {
+  const taken = new Set(occupied.map(({ tileX, tileY }) => `${tileX},${tileY}`));
+  const free: Tile[] = [];
+  for (let y = 0; y < LAND.rows; y += 1) {
+    for (let x = 0; x < LAND.columns; x += 1) {
+      if (!taken.has(`${x},${y}`)) free.push({ x, y });
+    }
+  }
+  return free;
+}
+
+/** 业务日在 Asia/Shanghai（固定 UTC+8，无夏令时）对应的 UTC 半开区间。 */
+export function businessDayBounds(day: string): { start: Date; end: Date } {
+  const start = new Date(`${day}T00:00:00+08:00`);
+  if (Number.isNaN(start.getTime())) throw new RangeError('INVALID_BUSINESS_DAY');
+  return { start, end: new Date(start.getTime() + 24 * 60 * 60 * 1000) };
+}
+
+/** Spec 10 §2.2：赛季 = 自然月。 */
+export function seasonOf(day: string): string {
+  return day.slice(0, 7);
+}
+
+export function seasonScore(levels: readonly number[]): number {
+  return levels.reduce((sum, level) => sum + (LEVEL_SCORE[level] ?? 0), 0);
+}

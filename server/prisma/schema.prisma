@@ -66,6 +66,10 @@ model User {
   reminderPreference ReminderPreference?
   reminderEvents     ReminderEvent[]
   reminderDeferrals  ReminderDeferral[]
+  gameCampus         GameCampus?
+  gameBuildings      GameBuilding[]
+  gameBuildSources   GameBuildSource[]
+  gameDailyQuotas    GameDailyQuota[]
 
   @@map("users")
 }
@@ -375,6 +379,7 @@ model LedgerEntry {
   audits       LedgerAudit[]
 
   @@index([userId, occurredOn, id])
+  @@index([userId, createdAt, id])
   @@index([categoryId, userId, direction])
   @@map("ledger_entries")
 }
@@ -664,4 +669,64 @@ model Announcement {
   @@index([publishedAt, id])
   @@index([targetId, publishedAt, id])
   @@map("announcements")
+}
+
+// #127 / Spec 10：青禾校园。只新增表，游戏只读账目与分类，不写账务数据。
+// 单行启用记录：首次在 GAME_ENABLED=true 下访问时写入，早于该时刻创建的账目不补建。
+model GameControl {
+  id        Int      @id
+  startedAt DateTime @map("started_at") @db.DateTime(3)
+
+  @@map("game_control")
+}
+
+model GameCampus {
+  userId       String   @id @map("user_id") @db.Char(32)
+  rulesVersion String   @map("rules_version") @db.VarChar(24)
+  season       String   @db.Char(7)
+  coins        BigInt   @default(0)
+  vaultMilli   BigInt   @default(0) @map("vault_milli")
+  settledAt    DateTime @map("settled_at") @db.DateTime(3)
+  createdAt    DateTime @map("created_at") @db.DateTime(3)
+  user         User     @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@map("game_campuses")
+}
+
+model GameBuilding {
+  id            String   @id @db.Char(32)
+  userId        String   @map("user_id") @db.Char(32)
+  family        String   @db.VarChar(16)
+  level         Int      @db.TinyInt
+  tileX         Int      @map("tile_x") @db.TinyInt
+  tileY         Int      @map("tile_y") @db.TinyInt
+  sourceEntryId String?  @map("source_entry_id") @db.Char(32)
+  createdAt     DateTime @map("created_at") @db.DateTime(3)
+  user          User     @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([userId, tileX, tileY])
+  @@unique([userId, sourceEntryId])
+  @@map("game_buildings")
+}
+
+// 账目一旦建过楼就永久记录，楼后来被合成删除或拆除也不会让同一账目再次建楼。
+model GameBuildSource {
+  userId      String   @map("user_id") @db.Char(32)
+  entryId     String   @map("entry_id") @db.Char(32)
+  businessDay DateTime @map("business_day") @db.Date
+  createdAt   DateTime @map("created_at") @db.DateTime(3)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([userId, entryId])
+  @@map("game_build_sources")
+}
+
+model GameDailyQuota {
+  userId      String   @map("user_id") @db.Char(32)
+  businessDay DateTime @map("business_day") @db.Date
+  used        Int      @db.TinyInt
+  user        User     @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([userId, businessDay])
+  @@map("game_daily_quotas")
 }

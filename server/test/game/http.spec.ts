@@ -1,0 +1,99 @@
+import { jest } from '@jest/globals';
+import { randomBytes } from 'node:crypto';
+import type { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { AppModule } from '../../src/app.module.js';
+import { SessionService } from '../../src/auth/session.service.js';
+import { configureApp } from '../../src/bootstrap.js';
+import { GAME_CAPABILITY } from '../../src/game/game-runtime.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+
+describe('青禾校园 HTTP 契约', () => {
+  let app: INestApplication;
+  const identity = { userId: 'trusted-owner', sessionId: 'trusted-session' };
+  const token = randomBytes(32).toString('base64url');
+  const capability = { enabled: false };
+  const transaction = jest.fn(async () => { throw new Error('should not open a transaction'); });
+  const sessions = { authenticate: jest.fn(async () => identity), authorizeWrite: jest.fn(async () => {}) };
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(SessionService).useValue(sessions)
+      .overrideProvider(PrismaService).useValue({ $transaction: transaction })
+      .overrideProvider(GAME_CAPABILITY).useValue(capability).compile();
+    app = module.createNestApplication();
+    app.useLogger(false);
+    configureApp(app);
+    await app.init();
+  });
+  afterAll(async () => app?.close());
+  beforeEach(() => jest.clearAllMocks());
+
+  const auth = (call: request.Test) => call.set('Authorization', `Bearer ${token}`);
+
+  it('未登录返回 401，不触达数据库', async () => {
+    await request(app.getHttpServer()).get('/game/campus').expect(401);
+    await request(app.getHttpServer()).post('/game/builds/sync').expect(401);
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('开关关闭时返回 503 GAME_UNAVAILABLE 与 no-store，客户端据此回退原首页', async () => {
+    for (const call of [() => request(app.getHttpServer()).get('/game/campus'),
+      () => request(app.getHttpServer()).post('/game/builds/sync')]) {
+      const response = await auth(call()).expect(503);
+      expect(response.body).toEqual({ error: { code: 'GAME_UNAVAILABLE', message: '青禾校园暂未开放' } });
+      expect(response.headers['cache-control']).toBe('no-store');
+    }
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('拒绝查询参数与非空请求体，客户端不能指定账目或归属', async () => {
+    capability.enabled = true;
+    try {
+      await auth(request(app.getHttpServer()).get('/game/campus?userId=other')).expect(400);
+      await auth(request(app.getHttpServer()).post('/game/builds/sync?entryId=x')).expect(400);
+      const body = await auth(request(app.getHttpServer()).post('/game/builds/sync')).send({ entryIds: ['x'] }).expect(400);
+      expect(body.body.error.code).toBe('VALIDATION_ERROR');
+      await auth(request(app.getHttpServer()).post('/game/builds/sync')).send([]).expect(400);
+      expect(transaction).not.toHaveBeenCalled();
+    } finally {
+      capability.enabled = false;
+    }
+  });
+
+  it('JSON 解析器不处理的请求体同样拒绝，解析失败的 400 也带 no-store', async () => {
+    capability.enabled = true;
+    try {
+      const sync = () => auth(request(app.getHttpServer()).post('/game/builds/sync'));
+      for (const [type, payload] of [['text/plain', 'entryId=x'], ['application/x-www-form-urlencoded', 'entryId=x'],
+        ['application/octet-stream', 'x'], ['text/plain', '{}']]) {
+        const response = await sync().set('Content-Type', type!).send(payload!).expect(400);
+        expect(response.body.error.code).toBe('VALIDATION_ERROR');
+        expect(response.headers['cache-control']).toBe('no-store');
+      }
+      const malformed = await sync().set('Content-Type', 'application/json').send('{"entryIds":').expect(400);
+      expect(malformed.headers['cache-control']).toBe('no-store');
+      const campus = await auth(request(app.getHttpServer()).get('/game/campus'))
+        .set('Content-Type', 'application/json').send('{').expect(400);
+      expect(campus.headers['cache-control']).toBe('no-store');
+      expect(transaction).not.toHaveBeenCalled();
+    } finally {
+      capability.enabled = false;
+    }
+  });
+
+  it('无请求体或 JSON 空对象可以补建', async () => {
+    capability.enabled = true;
+    transaction.mockImplementation(async () => ({ built: [], landFull: false, campus: {} }) as never);
+    try {
+      await auth(request(app.getHttpServer()).post('/game/builds/sync')).expect(200);
+      await auth(request(app.getHttpServer()).post('/game/builds/sync')).send({}).expect(200);
+      expect(transaction).toHaveBeenCalledTimes(2);
+    } finally {
+      capability.enabled = false;
+      transaction.mockReset();
+      transaction.mockImplementation(async () => { throw new Error('should not open a transaction'); });
+    }
+  });
+});
