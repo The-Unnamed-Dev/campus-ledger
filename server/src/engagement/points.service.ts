@@ -1,4 +1,4 @@
-import { ConflictException, HttpException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, HttpException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { AuthKeys, equalDigest, sha256 } from '../auth/auth-config.js';
 import { SessionService, type Identity } from '../auth/session.service.js';
 import { type PointsAccount, Prisma } from '../generated/prisma/client.js';
@@ -119,6 +119,35 @@ export class PointsService {
           state: complete.has(kind) ? 'completed' : kind === 'import' && pending > 0 ? 'pending' : 'incomplete' })),
         streak: { currentDays: currentStreak(days.map(item => dayText(item.businessDay)), day), lastActivityDay: days[0] ? dayText(days[0].businessDay) : null },
       };
+    }, true);
+  }
+
+  /** #111: read the durable result of this batch, never infer it from today's summary. */
+  importReward(identity: Identity, batchId: string) {
+    return this.transaction(identity, async tx => {
+      await this.active(tx);
+      const batch = await tx.importBatch.findFirst({ where: { id: batchId, userId: identity.userId, state: 'confirmed' }, select: { id: true } });
+      if (!batch) throw new NotFoundException();
+      const event = await tx.engagementEvent.findUnique({ where: { userId_kind_sourceId: { userId: identity.userId, kind: 'import', sourceId: batchId } } });
+      const base = { batchId, businessDay: event ? dayText(event.businessDay) : null, rulesVersion: event?.rulesVersion ?? null };
+      const unavailable = { ...base, state: 'unavailable', reward: null, rewardEntryId: null };
+      // Old confirmations and old consumers have no attribution evidence. No backfill or guessed winner.
+      if (!event) return unavailable;
+      if (!event.processedAt) return { ...base, state: 'pending', reward: null, rewardEntryId: null };
+      const raw = event.rewardResult;
+      if (!raw || Array.isArray(raw) || typeof raw !== 'object') return unavailable;
+      const result = raw as Record<string, unknown>;
+      if (Object.keys(result).sort().join(',') !== 'granted,reward,rewardEntryId' || typeof result['granted'] !== 'boolean') return unavailable;
+      if (!result['granted']) {
+        if (result['reward'] !== '0' || result['rewardEntryId'] !== null) return unavailable;
+        return { ...base, state: 'not_granted', reward: '0', rewardEntryId: null };
+      }
+      if (typeof result['reward'] !== 'string' || !/^[1-9][0-9]{0,18}$/.test(result['reward']) || BigInt(result['reward']) > MAX_POINTS ||
+        typeof result['rewardEntryId'] !== 'string' || !/^[a-f0-9]{32}$/.test(result['rewardEntryId'])) return unavailable;
+      const entry = await tx.pointEntry.findFirst({ where: { id: result['rewardEntryId'], userId: identity.userId,
+        reason: 'import', rewardKey: `import:${base.businessDay}`, businessDay: event.businessDay, rulesVersion: event.rulesVersion } });
+      if (!entry || entry.delta.toString() !== result['reward']) return unavailable;
+      return { ...base, state: 'granted', reward: result['reward'], rewardEntryId: entry.id };
     }, true);
   }
 
@@ -254,11 +283,24 @@ export class PointsService {
         if (!['ledger', 'import'].includes(current.kind)) throw new ServiceUnavailableException('任务事件类型不兼容');
         if (current.rulesVersion !== RULES) throw new ServiceUnavailableException('积分规则暂不兼容');
         const { now } = await this.active(tx, true), account = await this.account(tx, event.userId);
-        if (event.kind === 'import') await this.append(tx, account, 'import', dayText(event.businessDay), `import:${dayText(event.businessDay)}`, REWARD, now);
+        let rewardResult: Prisma.InputJsonObject | undefined;
+        if (current.kind === 'import') {
+          const day = dayText(current.businessDay), rewardKey = `import:${day}`;
+          const marker = current.rewardResult;
+          if (marker !== null && (typeof marker !== 'object' || Array.isArray(marker) || Object.keys(marker).join(',') !== 'eligible' || typeof marker['eligible'] !== 'boolean')) {
+            throw new ServiceUnavailableException('批次奖励资格需要核对');
+          }
+          const eligible = marker === null || (marker as { eligible: boolean }).eligible;
+          const prior = await tx.pointEntry.findUnique({ where: { userId_rewardKey: { userId: current.userId, rewardKey } } });
+          const entry = eligible ? await this.append(tx, account, 'import', day, rewardKey, REWARD, now) : undefined;
+          // Legacy source events lack first-batch evidence. Continue daily reward
+          // processing but leave attribution unknown instead of backfilling a guess.
+          if (marker !== null) rewardResult = { granted: !!entry && !prior, reward: entry && !prior ? entry.delta.toString() : '0', rewardEntryId: entry && !prior ? entry.id : null };
+        }
         const days = await tx.activityDay.findMany({ where: { userId: event.userId }, orderBy: { businessDay: 'asc' } });
         if (days.some(day => day.rulesVersion !== RULES)) throw new ServiceUnavailableException('积分规则暂不兼容');
         for (const day of streakMilestones(days.map(item => dayText(item.businessDay)))) await this.append(tx, account, 'streak', day, `streak:${day}`, REWARD, now);
-        await tx.engagementEvent.update({ where: { id: event.id }, data: { processedAt: now } });
+        await tx.engagementEvent.update({ where: { id: event.id }, data: { processedAt: now, ...(rewardResult ? { rewardResult } : {}) } });
       }, { isolationLevel: 'ReadCommitted', maxWait: 1500, timeout: 5000 });
       } catch (error) {
         const reason = error instanceof Prisma.PrismaClientKnownRequestError && /^P[0-9]{4}$/.test(error.code) ? error.code

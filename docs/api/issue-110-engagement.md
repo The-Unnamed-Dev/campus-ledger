@@ -2,9 +2,13 @@
 
 交付 issue [#110](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/110)，所属 Epic [#96](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/96)，任务及连续统计关联 #111，AI 额度对接 #112。规则唯一来源为 [Spec 09](../specs/spec_09_签到积分与任务契约.md)，本地准备与启用见[操作手册](../runbooks/签到积分验证与恢复.md)。实现入口为 `server/src/engagement/`；客户端接入为 `app/src/engagement/` 和首页。
 
+#110 按签到、积分账本及内部接口范围独立验收与关闭。真实问答接入后的额度及 AI 任务验收由 [#140（所属 #112）](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/140) 承接，见 [Spec 11 §6](../specs/spec_11_小禾消费问答契约.md#6-模型接入和上线前置)，不作为 #110 的关闭前置。
+
 ## 公开能力
 
 全部路由要求既有 Bearer 会话，归属由服务端取得，响应禁止缓存。不接受客户端的用户 ID、余额、奖励或任务成功事件。
+
+导入完成页按批次读取奖励结果，使用 [#111 批次奖励接口](issue-111-engagement-tasks.md#导入完成页的批次奖励)，不能用本页 summary 的当日完成状态判断原批是否获奖。
 
 | 方法与路径 | 请求与返回 |
 |---|---|

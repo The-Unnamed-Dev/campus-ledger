@@ -15,7 +15,8 @@ describe('积分接口鉴权、输入及统一出口', () => {
   const token = randomBytes(32).toString('base64url'), key = randomBytes(24).toString('base64url');
   const identity = { userId: 'a'.repeat(32), sessionId: 'b'.repeat(32) };
   const authenticate = jest.fn(async () => identity);
-  const points = { summary: jest.fn(async () => ({ balance: '0' })), checkIn: jest.fn(async () => ({ granted: true })), entries: jest.fn(async () => ({ items: [] })) };
+  const points = { summary: jest.fn(async () => ({ balance: '0' })), checkIn: jest.fn(async () => ({ granted: true })), entries: jest.fn(async () => ({ items: [] })),
+    importReward: jest.fn(async () => ({ state: 'pending' })) };
   const get = (path: string) => request(app.getHttpServer()).get(path).set('Authorization', `Bearer ${token}`);
   const post = (body: object, id = key) => request(app.getHttpServer()).post('/engagement/check-ins').set('Authorization', `Bearer ${token}`).set('Idempotency-Key', id).send(body);
   beforeAll(async () => {
@@ -47,5 +48,15 @@ describe('积分接口鉴权、输入及统一出口', () => {
     await request(app.getHttpServer()).get('/engagement/summary').expect(401);
     authenticate.mockRejectedValueOnce(new AuthProblem('AUTHENTICATION_FAILED'));
     await get('/engagement/summary').expect(401); expect(points.summary).not.toHaveBeenCalled();
+  });
+  it('批次奖励只读接口绑定可信身份、拒绝伪造查询和请求体', async () => {
+    const batchId = 'c'.repeat(32), path = `/engagement/imports/${batchId}`;
+    expect((await get(path).expect(200)).headers['cache-control']).toBe('no-store');
+    expect(points.importReward).toHaveBeenCalledWith(identity, batchId);
+    points.importReward.mockClear();
+    for (const invalid of [path + '?userId=other', path + '?reward=20', '/engagement/imports/invalid']) await get(invalid).expect(400);
+    await get(path).send({}).expect(400);
+    await request(app.getHttpServer()).get(path).expect(401);
+    expect(points.importReward).not.toHaveBeenCalled();
   });
 });

@@ -20,5 +20,11 @@ export async function recordActivity(tx: Prisma.TransactionClient, userId: strin
   const day = dayDate(businessDay(now));
   await tx.activityDay.upsert({ where: { userId_businessDay: { userId, businessDay: day } },
     create: { userId, businessDay: day, rulesVersion: RULES }, update: {} });
-  await tx.engagementEvent.create({ data: { id: engagementId(), userId, sourceId, kind, rulesVersion: RULES, businessDay: day, createdAt: now, nextAttemptAt: now } });
+  // The source already holds the user lock. Persist first-batch eligibility here,
+  // before asynchronous delivery can reorder events or retry a failed consumer.
+  const priorImport = kind === 'import' ? await tx.engagementEvent.findFirst({
+    where: { userId, kind: 'import', businessDay: day }, select: { id: true },
+  }) : undefined;
+  await tx.engagementEvent.create({ data: { id: engagementId(), userId, sourceId, kind, rulesVersion: RULES, businessDay: day, createdAt: now, nextAttemptAt: now,
+    ...(kind === 'import' ? { rewardResult: { eligible: !priorImport } } : {}) } });
 }

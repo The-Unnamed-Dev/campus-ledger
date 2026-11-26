@@ -20,6 +20,14 @@ export interface PointPage {
   items: PointItem[]; nextCursor: string | null;
   snapshot: { accountVersion: number; balance: string; lastSequence: string };
 }
+export interface ImportReward {
+  batchId: string;
+  businessDay: string | null;
+  rulesVersion: string | null;
+  state: 'pending' | 'granted' | 'not_granted' | 'unavailable';
+  reward: string | null;
+  rewardEntryId: string | null;
+}
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const integer = (value: unknown): value is string => typeof value === 'string' && /^(0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n;
 const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -27,6 +35,22 @@ const date = (value: unknown): value is string => typeof value === 'string' && /
   Number.isFinite(Date.parse(`${value}T00:00:00Z`)) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
 const timestamp = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value));
 const invalid = () => new ApiError('INVALID_RESPONSE', '积分数据暂时无法核对，请重试');
+
+export function parseImportReward(value: unknown, batchId: string): ImportReward {
+  if (!object(value) || value.batchId !== batchId || !/^[a-f0-9]{32}$/.test(batchId) ||
+    !['pending', 'granted', 'not_granted', 'unavailable'].includes(String(value.state))) throw invalid();
+  if (value.businessDay !== null && !date(value.businessDay)) throw invalid();
+  if (value.rulesVersion !== null && value.rulesVersion !== 'points-v1') throw invalid();
+  if (value.state !== 'unavailable' && (!date(value.businessDay) || value.rulesVersion !== 'points-v1')) throw invalid();
+  if (value.state === 'granted') {
+    if (!integer(value.reward) || value.reward === '0' || typeof value.rewardEntryId !== 'string' || !/^[a-f0-9]{32}$/.test(value.rewardEntryId)) throw invalid();
+  } else if (value.rewardEntryId !== null || value.reward !== (value.state === 'not_granted' ? '0' : null)) throw invalid();
+  return value as unknown as ImportReward;
+}
+
+export async function loadImportReward(client: ApiClient, batchId: string, signal: AbortSignal): Promise<ImportReward> {
+  return parseImportReward(await client.get<unknown>(`/engagement/imports/${batchId}`, { signal }), batchId);
+}
 
 export function parseSummary(value: unknown): EngagementSummary {
   if (!object(value) || !date(value.businessDay) || !date(value.trackingStartedOn) || value.rulesVersion !== 'points-v1' ||
