@@ -32,6 +32,7 @@ export const migrationStages = [
 
 export const httpStages = [
   ['ai', '小禾授权和出站数据', async (ctx) => (await import('./ai.mjs')).aiChecks(ctx)],
+  ['ai', '小禾真实问答与原操作恢复', async (ctx) => (await import('./ai-conversation.mjs')).aiConversationChecks(ctx)],
   ['engagement', '签到积分与真实活动', async (ctx) => (await import('./engagement.mjs')).engagementChecks(ctx)],
   ['accounts', '注册', async (ctx) => (await import('./registration.mjs')).registrationChecks(ctx)],
   ['accounts', '直接注册', async (ctx) => (await import('./direct-registration.mjs')).directRegistrationChecks(ctx)],

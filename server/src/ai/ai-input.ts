@@ -20,7 +20,7 @@ export const aiYearsRequired = () => new AiDecision({
   code: ErrorCode.AI_YEARS_REQUIRED, message: '请先确认本次对话可读取的年份',
 }, 403);
 
-function fields(value: unknown, expected: string[]): Record<string, unknown> {
+export function fields(value: unknown, expected: string[]): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value) ||
     Object.keys(value).length !== expected.length || !expected.every(key => Object.hasOwn(value, key))) {
     throw invalidAiRequest();
@@ -28,7 +28,7 @@ function fields(value: unknown, expected: string[]): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function revisionOf(value: unknown): string {
+export function revisionOf(value: unknown): string {
   if (typeof value !== 'string' || value.length !== 64 || !/^[0-9a-f]{64}$/.test(value)) throw invalidAiRequest();
   return value;
 }
