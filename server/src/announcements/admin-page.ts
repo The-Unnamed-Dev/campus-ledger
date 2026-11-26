@@ -228,8 +228,17 @@ export const adminPage = `<!doctype html>
   #user-management { margin-top:1.5rem; }
   #user-search { display:flex; align-items:end; flex-wrap:wrap; gap:.75rem; }
   #user-search label { margin:0; }
-  #user-detail form { margin:1rem 0; max-width:28rem; }
+  #user-rows { display:grid; gap:.5rem; margin-top:1rem; }
+  #user-rows li { border-top:1px solid var(--rule); padding:.75rem 0; }
   #user-rows button { margin-top:.5rem; }
+  /* 资料编辑以模态弹窗呈现；宽屏留边距，窄屏铺满可视区，不产生横向滚动。 */
+  #user-detail { width:min(32rem,calc(100vw - 2rem)); max-height:calc(100vh - 2rem); overflow:auto;
+    border:1px solid var(--rule); border-radius:.75rem; padding:1.5rem; background:white; color:var(--ink); }
+  #user-detail::backdrop { background:rgb(24 41 35 / .45); }
+  #user-detail h3 { margin:0 0 .75rem; font-size:1.2rem; overflow-wrap:anywhere; }
+  #user-detail form { margin:1rem 0; }
+  #user-detail ul { margin-top:.75rem; }
+  #user-detail li { font-size:.9rem; }
 </style>
 </head>
 <body>

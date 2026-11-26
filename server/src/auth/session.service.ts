@@ -10,6 +10,23 @@ const DUMMY_HASH = `scrypt$1$131072$8$1$${'0'.repeat(32)}$${'0'.repeat(128)}`;
 const invalid = (): AuthProblem => new AuthProblem('AUTHENTICATION_FAILED');
 const DAY = 86400000;
 
+/**
+ * 会话是否仍然有效——**鉴权与「在线状态」的唯一判据**。
+ *
+ * 管理台的在线状态必须由同一函数推导，不能另写一份「最近活动」判断：
+ * 两套判据一旦漂移，界面就会把已被撤销或已过期的会话显示成在线。
+ * 判据本身不取锁，调用方负责在事务快照内读取（见 checkSnapshot 的说明）。
+ */
+export function isSessionLive(user: {
+  id: string; enabled: boolean | number | bigint; securityVersion: number;
+} | undefined, session: {
+  userId: string; securityVersion: number; expiresAt: Date; lastUsedAt: Date; revokedAt: Date | null;
+} | undefined, now: Date): boolean {
+  if (!user || !session || session.userId !== user.id || Number(user.enabled) !== 1 || session.revokedAt ||
+    session.expiresAt <= now || session.lastUsedAt.getTime() + DAY <= now.getTime()) return false;
+  return session.securityVersion === user.securityVersion;
+}
+
 export interface Identity { userId: string; sessionId: string }
 
 @Injectable()
@@ -151,11 +168,8 @@ export class SessionService {
       id: string; userId: string; securityVersion: number;
       expiresAt: Date; lastUsedAt: Date; revokedAt: Date | null;
     } | undefined): Identity | null {
-    const now = this.clock();
-    if (!user || !session || session.userId !== user.id || Number(user.enabled) !== 1 ||
-      session.revokedAt || session.expiresAt <= now || session.lastUsedAt.getTime() + DAY <= now.getTime() ||
-      session.securityVersion !== user.securityVersion) return null;
-    return { userId: user.id, sessionId: session.id };
+    if (!isSessionLive(user, session, this.clock())) return null;
+    return { userId: user!.id, sessionId: session!.id };
   }
 
   async authorizeWrite(tx: AuthTransaction, identity: Identity): Promise<void> {

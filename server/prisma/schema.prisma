@@ -918,3 +918,23 @@ model AdminUserAudit {
   @@index([targetId, createdAt, id])
   @@map("admin_user_audits")
 }
+
+// #105：管理员角色的授予与收回。只追加，不提供修改或删除路径。
+// 与 admin_user_audits 分开：后者由管理台 HTTP 写操作产生，本表只由受控的发号脚本写入。
+// operator 记录执行脚本的运维身份（`script:<系统用户>`），不是 users 表的外键——
+// 授予/收回由开发者手动执行，不存在对应的登录用户，伪造一个用户 ID 会让审计说谎。
+model AdminRoleAudit {
+  id          String   @id @db.Char(32)
+  operator    String   @db.VarChar(64)
+  targetId    String   @map("target_id") @db.Char(32)
+  targetAccount String @map("target_account") @db.VarChar(32)
+  operation   String   @db.VarChar(16)
+  previousRole String  @map("previous_role") @db.VarChar(16)
+  role        String   @db.VarChar(16)
+  securityVersion Int @map("security_version")
+  reason      String   @db.VarChar(200)
+  createdAt   DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  @@index([targetId, createdAt, id])
+  @@map("admin_role_audits")
+}

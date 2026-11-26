@@ -20,7 +20,7 @@ function clearUserManagement() {
   selectedUser = undefined;
   userSearch.reset();
   userRows.replaceChildren();
-  userDetail.replaceChildren();
+  closeUserDialog(true);
   userMore.hidden = true;
   userRetry.hidden = true;
   userStatus.textContent = '';
@@ -37,10 +37,14 @@ function addUserRow(user) {
   const edit = element('button', '管理 ' + user.account);
   edit.type = 'button';
   edit.className = 'secondary';
-  edit.addEventListener('click', () => showUser(user));
-  row.append(element('strong', user.account),
-    element('small', (user.enabled ? '已启用' : '已停用') + ' · 注册于 ' + new Date(user.createdAt).toLocaleString()),
-    edit);
+  edit.addEventListener('click', () => showUser(user, edit));
+  const meta = [
+    user.enabled ? '已启用' : '已停用',
+    user.online ? '在线' : '离线',
+    user.role === 'admin' ? '管理员' : '普通用户',
+    '注册于 ' + new Date(user.createdAt).toLocaleString(),
+  ];
+  row.append(element('strong', user.account), element('small', meta.join(' · ')), edit);
   userRows.append(row);
 }
 
@@ -70,9 +74,27 @@ async function searchUsers(reset) {
   }
 }
 
-function showUser(user) {
+function closeUserDialog(immediate) {
+  selectedUser = undefined;
+  userDetail.replaceChildren();
+  if (immediate || !userDetail.close) return;
+  if (userDetail.open) userDetail.close();
+}
+
+// 焦点归还给触发弹窗的按钮：模态关闭后焦点不能落到 body 上，否则键盘用户会丢失位置。
+let dialogOpener;
+
+function showUser(user, opener) {
   selectedUser = user;
-  userDetail.replaceChildren(element('h3', user.account));
+  dialogOpener = opener ?? dialogOpener;
+  userDetail.replaceChildren();
+  const close = element('button', '关闭');
+  close.type = 'button';
+  close.className = 'secondary';
+  close.setAttribute('aria-label', '关闭资料窗口');
+  close.addEventListener('click', () => closeUserDialog());
+  userDetail.append(element('h3', user.account), close);
+
   const statusButton = element('button', user.enabled ? '停用账号' : '启用账号');
   statusButton.type = 'button';
   statusButton.className = 'secondary';
@@ -150,8 +172,15 @@ function showUser(user) {
     } finally { auditButton.disabled = false; }
   });
   userDetail.append(statusButton, confirmStatus, form, auditButton, audits);
-  userDetail.querySelector('h3').tabIndex = -1;
-  userDetail.querySelector('h3').focus();
+
+  if (userDetail.showModal) {
+    if (!userDetail.open) userDetail.showModal();
+  } else {
+    userDetail.hidden = false;
+  }
+  const heading = userDetail.querySelector('h3');
+  heading.tabIndex = -1;
+  heading.focus();
 }
 
 function changeUser(user, operation, payload) {
@@ -184,8 +213,7 @@ async function sendUserChange() {
     }, body: pending.payload }, active);
     pendingUserChanges.delete(active.userId);
     if (session !== active) return;
-    selectedUser = undefined;
-    userDetail.replaceChildren();
+    closeUserDialog(true);
     await searchUsers(true);
     if (session === active) userStatus.textContent = '已保存 · 记录 ' + receipt.id;
   } catch (error) {
@@ -202,6 +230,12 @@ async function sendUserChange() {
 userSearch?.addEventListener('submit', event => { event.preventDefault(); searchUsers(true); });
 userMore?.addEventListener('click', () => searchUsers(false));
 userRetry?.addEventListener('click', sendUserChange);
+// 关闭按钮与 Esc 都走同一个出口；点遮罩关闭时把焦点还给触发按钮。
+userDetail?.addEventListener('close', () => {
+  selectedUser = undefined;
+  userDetail.replaceChildren();
+  dialogOpener?.focus();
+});
 `;
 
 export const userManagementMarkup = `
@@ -209,6 +243,8 @@ export const userManagementMarkup = `
 <h2 id="users-heading">用户管理</h2>
 <form id="user-search">
   <label>账号前缀<input name="account" pattern="[a-z][a-z0-9_]{0,31}"></label>
+  <label>用户 ID<input name="id" pattern="[a-f0-9]{32}" maxlength="32"></label>
+  <label>昵称<input name="nickname" maxlength="20"></label>
   <label>注册日期起点（UTC）<input name="from" type="date"></label>
   <label>注册日期终点（UTC，不含）<input name="to" type="date"></label>
   <button>查找用户</button>
@@ -217,6 +253,6 @@ export const userManagementMarkup = `
 <button id="user-retry" class="secondary" hidden>核对待确认操作</button>
 <ul id="user-rows"></ul>
 <button id="user-more" class="secondary" hidden>加载更多用户</button>
-<div id="user-detail"></div>
+<dialog id="user-detail" aria-modal="true"></dialog>
 </section>
 `;
