@@ -1,61 +1,67 @@
 # #104 计划支出与预算联动
 
-关联 [#104](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/104)（US-605，EPIC-9）与 [Spec 13](../specs/spec_13_计划支出与预算联动契约.md)。本文是先行接口契约：计划支出的登记、修改、取消、转为实际支出，以及它如何进入预算与提醒。实现与全栈验收由后续 MR 交付，届时更新本文的可用范围。
+关联 [#104](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/104)（US-605，EPIC-9）。规范以 [Spec 13](../specs/spec_13_计划支出与预算联动契约.md) 为准。本文记录先行接口契约，接口可用性和全栈验收由实现 MR 交付。
 
-接口使用 `Authorization: Bearer <accessToken>`。带请求体时使用 `Content-Type: application/json`。成功响应为 `{ data }`，附带 `Cache-Control: no-store`。服务端使用会话账号作为所有者。
+接口使用 `Authorization: Bearer <accessToken>`，带请求体时使用 `Content-Type: application/json`。成功响应为 `{ data }`，带 `Cache-Control: no-store`。资源归属取自当前会话。计划接口不接受额外的查询参数或请求体字段。
+
+## 计划接口
 
 | 方法与路径 | 请求 | 成功响应的 `data` |
 | --- | --- | --- |
-| `GET /planned-expenses` | 无 | `200`，`{ items: [计划] }`，含已取消与已转换项，按计划日、创建时间、ID 升序 |
-| `POST /planned-expenses` | `{ id, name, amount, plannedOn, categoryId?, note? }` | 首次 `201`，重放 `200`，均返回首次建立的计划 |
-| `PATCH /planned-expenses/:id` | `{ version, name?, amount?, plannedOn?, categoryId?, note? }` | `200`，更新后的计划 |
-| `POST /planned-expenses/:id/convert` | `{ version, amount?, plannedOn?, categoryId?, note? }` | `200`，`{ planned, entry }`：转换后的计划与生成的账目 |
+| `GET /planned-expenses` | 无 | `200`，`{ items: [计划] }`，含终态，按计划日、创建时间、ID 升序 |
+| `POST /planned-expenses` | `{ id, name, amount, plannedOn, categoryId?, note? }` | 首次 `201`，同载荷重放 `200`，均返回首次创建的计划 |
+| `PATCH /planned-expenses/:id` | `{ version, name?, amount?, plannedOn?, categoryId?, note? }` | `200`，修改后或安全重放时的计划 |
+| `POST /planned-expenses/:id/convert` | `{ version, amount?, occurredOn?, categoryId?, note? }` | `200`，`{ planned, entry }`，转换后的计划和首次入账结果 |
 | `DELETE /planned-expenses/:id` | 无请求体，版本放 `x-planned-expense-version` 请求头 | `200`，`{ canceled: true, version }` |
-| `POST /reminders/planned-expenses/evaluate` | 无 | `200`，`{ evaluated: true, created: n }` |
+| `POST /reminders/planned-expenses/evaluate` | 无 | `200`，`{ evaluated: true, created: n }`，`created` 为本次新增的有效事件数 |
 
-字段约束见 [Spec 13 §2](../specs/spec_13_计划支出与预算联动契约.md#2-计划支出实体)。`amount` 使用两位小数的人民币元字符串。计划对象形如：
+计划对象示例，字段规则见 [Spec 13 §2](../specs/spec_13_计划支出与预算联动契约.md#2-计划支出实体)。
 
 ```json
-{"id":"4b3a1c8d9e2f4a6b8c0d1e2f3a4b5c6d","name":"手办","amount":"299.00","plannedOn":"2026-11-28","categoryId":null,"note":null,"status":"planned","convertedEntryId":null,"version":1}
+{
+  "id": "4b3a1c8d9e2f4a6b8c0d1e2f3a4b5c6d",
+  "name": "手办",
+  "amount": "299.00",
+  "plannedOn": "2026-11-28",
+  "categoryId": null,
+  "note": null,
+  "status": "planned",
+  "convertedEntryId": null,
+  "version": 1
+}
 ```
 
-## 写入与幂等
+创建结果未知时保留原 ID 与请求。修改、取消与转换使用列表返回的版本。修改和转换可以用显式 `null` 清空分类或备注。转换的 `occurredOn` 是账目实际业务日，省略时取原计划日。转换请求无需发送 `Idempotency-Key`，重试复用计划 ID、首次提交的版本及原载荷。成功响应中的 `entry` 沿用 [Spec 03](../specs/spec_03_记账模型与写入契约.md) 的账目形状。重放、并发与回执边界见 [Spec 13 §4](../specs/spec_13_计划支出与预算联动契约.md#4-转为实际支出)。
 
-1. **新建**必须提供客户端生成的 32 位小写十六进制 `id`。结果未知时用同一 ID 和原请求重试：同 ID 同规范化请求返回原创建快照（`200`），负载不同返回 `409 IDEMPOTENCY_CONFLICT`。
-2. **修改**以 `version` 做乐观锁。同一预期版本与同一规范化请求的重放返回当前对象且不推进版本；其余过期版本返回 `409 PLANNED_EXPENSE_VERSION_CONFLICT`。
-3. **取消**要求 `x-planned-expense-version` 请求头。已取消时返回当前版本、无副作用；已转换返回 `409 PLANNED_EXPENSE_STATE_CONFLICT`。
-4. **转换**要求 `version`。只有 `planned` 可以转换；已转换的重放返回原账目且不产生副作用，已取消返回状态冲突。账目写入使用派生幂等键 `planned:<计划 ID>`，重复提交不会产生第二笔账目。
+## 月预算
 
-## 预算联动
+新 App 通过 `GET /budgets?period=month&start=2026-11-01` 和请求头 `x-budget-include-planned: true` 请求计划占用。示例为 ¥1500 预算、¥420.50 实际支出及 ¥299 计划合计，以下为响应中的 `progress`。
 
-1. `GET /budgets` 的 `progress` 新增 `planned`，`remaining`/`ratioBps`/`overBudget` 按 `spent + planned` 计算，见 [Spec 07 §4](../specs/spec_07_预算进度查询契约.md) 与 [Spec 13 §3](../specs/spec_13_计划支出与预算联动契约.md#3-预算占用口径)。
-2. 计划日决定归属周期；改期即自动换月，客户端不需要触发任何重算。
-3. 取消后 `planned` 立即减少；转换后 `planned` 减少、`spent` 增加、`remaining` 不变。**同一笔金额不会同时出现在两个口径里。**
-4. 预算百分比阈值提醒仍只按实际支出触发，计划不会引起「预算已用 80%」这类告警。
+```json
+{
+  "spent": "420.50",
+  "remaining": "1079.50",
+  "ratioBps": 2803,
+  "overBudget": false,
+  "allocation": {
+    "planned": "299.00",
+    "remaining": "780.50",
+    "ratioBps": 4796,
+    "overBudget": false
+  }
+}
+```
+
+用 `allocation` 字段展示占用及余量，用 `spent` 展示实际支出。周预算、旧客户端与 [#102 阈值提醒](issue-102-reminder-triggers.md) 继续使用实际支出口径。若响应有 `progress` 但缺少 `allocation`，可继续显示实际支出进度并提示计划占用暂不可用。零预算、计划改期、取消、同月及跨月转换的取值见 [Spec 13 §3](../specs/spec_13_计划支出与预算联动契约.md#3-月预算占用)。
 
 ## 提醒
 
-- 生成窗口：`计划日 − plannedExpenseLeadDays ≤ 今天`，账号级提前量 `0～30`（默认 `3`），通过 `GET/PUT /reminders/preferences` 的 `plannedExpenseLeadDays` 读写。省略该字段表示保留现值。
-- 读取 `GET /reminders/pending`、确认 `PUT /reminders/groups/planned_expense/confirmation` 与关闭浮层沿用 [#101 的请求与响应](issue-101-reminders.md)。**确认只结束提醒**，不改变计划状态、不生成账目。
-- 改期、取消、转换都会撤回该计划未确认的提醒；已确认的事件保留为历史，不会重新入队。
-- 确认请求可安全重试；快照失效返回 `404 NOT_FOUND` 时，客户端丢弃本地快照并重新拉取待确认列表。
+- 通过 `GET/PUT /reminders/preferences` 读取和保存 `plannedExpenseLeadDays`。请求保留 [#101](issue-101-reminders.md) 的完整偏好和版本语义。省略新增字段保留该值。若旧服务拒绝带新字段的请求，重读偏好后按实际能力更新界面。
+- App 冷启动或恢复前台后先请求生成入口，再读取 `GET /reminders/pending`。生成失败仍读取待确认队列。
+- 确认 `PUT /reminders/groups/planned_expense/confirmation` 与关闭浮层复用 [#101](issue-101-reminders.md) 的请求和响应。确认只结束提醒。若批次返回 `404 NOT_FOUND`，丢弃当前快照，重新读取队列，并等用户确认更新后的条目。撤回和重放见 [Spec 13 §6](../specs/spec_13_计划支出与预算联动契约.md#6-到期提醒)。
 
-## 错误
+## 错误与部署
 
-- `400 VALIDATION_ERROR`：字段、日期、金额、版本或计划 ID 格式有误。
-- `401 AUTHENTICATION_FAILED`：按现有会话恢复流程处理。
-- `404 NOT_FOUND`：计划不存在或不归属本账号；确认批次含无效事件 ID 时同样返回。
-- `409 IDEMPOTENCY_CONFLICT`：同一创建 ID 的请求不同。
-- `409 PLANNED_EXPENSE_VERSION_CONFLICT`：版本过期，重读后请用户核对。
-- `409 PLANNED_EXPENSE_STATE_CONFLICT`：对已取消计划转换，或对已转换计划取消。
-- `503 SERVICE_UNAVAILABLE`：数据库不可用或写入失败，整体未生效；可按原请求重试，创建重试沿用原 ID。
+错误码、业务中断与恢复见 [Spec 13 §7](../specs/spec_13_计划支出与预算联动契约.md#7-错误与失败语义)。遇到 `409 IDEMPOTENCY_RESULT_UNAVAILABLE` 时引导核对账目。遇到 `503`、超时或断连时保留待确认写入及原请求。尚未接通接口时可完成表单及界面交互占位，只有服务端确认结果后才能展示保存成功。
 
-## 与记账的关系
-
-转换时生成的账目遵循 [Spec 03](../specs/spec_03_记账模型与写入契约.md)：金额、分类、业务日与备注取转换请求（缺省取计划行），方向固定为支出。转换不修改任何既有账目；之后的编辑与删除走账目接口，计划行保留 `convertedEntryId` 作为历史线索。
-
-## 部署与验证
-
-授权、混合部署与回滚见 [Spec 13 §8](../specs/spec_13_计划支出与预算联动契约.md#8-高风险决定)。迁移新增 `planned_expenses` 表与 `reminder_preferences.planned_expense_lead_days`，按[数据库迁移手册](../runbooks/数据库迁移.md)逐表授予运行时账号 DML 权限后再接流量。
-
-实现须在隔离 MySQL 上按 [Spec 13 §9](../specs/spec_13_计划支出与预算联动契约.md#9-验收与验证) 完成并发转换、改期与生成、事务失败回滚和预算一致性检查；App 全栈人工验收随实现 MR 记录。
+授权、混合部署和回滚见 [Spec 13 §8](../specs/spec_13_计划支出与预算联动契约.md#8-高风险决定与发布)。实现随 MR 提交真实 MySQL 和 App 全栈验收记录，覆盖 [Spec 13 §9](../specs/spec_13_计划支出与预算联动契约.md#9-验收与验证) 的相关场景。
