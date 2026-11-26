@@ -4,6 +4,7 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as Keychain from 'react-native-keychain';
 import type { ApiClient } from '../src/api/client';
+import { ApiError } from '../src/api/client';
 import { ReminderPresentation } from '../src/reminders/ReminderPresentation';
 import { useReminderGate } from '../src/reminders/presentationGate';
 import {
@@ -194,6 +195,38 @@ test('预算检查失败时仍展示既有待确认队列', async () => {
   const screen = await render(view(true));
   await screen.findByRole('header', { name: '订阅续费' });
   expect(screen.getByText('音乐会员')).toBeTruthy();
+});
+
+test('确认收到 404 后重读队列，重读失败时保留浮层并给重试入口', async () => {
+  mockGet.mockImplementation(async (path: string) => {
+    if (path === '/reminders/pending') return { groups: [subscription] };
+    return { groups: [] };
+  });
+  const notFound = new ApiError('NOT_FOUND', 'no', 404);
+  mockPut.mockRejectedValueOnce(notFound);
+  // 确认后重读：第一次 pending 返回仍有该组（重读成功），这里先让重读也失败一次验证入口。
+  // 用可变计数让「确认后重读」这一步抛错。
+  let pendingCalls = 0;
+  mockGet.mockImplementation(async (path: string) => {
+    if (path !== '/reminders/pending') return { groups: [] };
+    pendingCalls += 1;
+    if (pendingCalls === 2) throw new Error('refresh failed');
+    return { groups: [subscription] };
+  });
+  const screen = await render(view(true));
+  await screen.findByRole('header', { name: '订阅续费' });
+  await fireEvent.press(screen.getByRole('button', { name: '确认' }));
+  // 重读失败后浮层保留，展示错误与「重试读取」入口。
+  await screen.findByRole('alert', { name: '队列刷新失败，请重试读取。' });
+  expect(screen.getByRole('button', { name: '重试读取' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '确认' })).toBeNull();
+  // 重试读取成功后，恢复「确认」入口。
+  mockGet.mockImplementation(async (path: string) => (
+    path === '/reminders/pending' ? { groups: [subscription] } : { groups: [] }
+  ));
+  await fireEvent.press(screen.getByRole('button', { name: '重试读取' }));
+  await screen.findByRole('button', { name: '确认' });
+  expect(screen.queryByRole('button', { name: '重试读取' })).toBeNull();
 });
 
 test('首页不可展示浮层时跳过预算检查，但仍生成续费提醒', async () => {

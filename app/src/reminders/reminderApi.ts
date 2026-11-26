@@ -44,6 +44,21 @@ export function saveReminderPreferences(client: ApiClient, values: ReminderPrefe
   return client.put<ReminderPreferences>('/reminders/preferences', values, { signal });
 }
 
+/**
+ * 组装保存请求体。旧后端（#103 之前）不返回也不接受 `subscriptionLeadDays`，
+ * 此时省略该字段，否则旧版接口会因多余字段返回 400。`supportsLeadDays` 由读取端
+ * 根据「响应是否包含 subscriptionLeadDays」判定。
+ */
+export function buildReminderPreferencesPayload(
+  base: ReminderPreferences, customBudgetPercent: number | null,
+  leadDays: number, supportsLeadDays: boolean,
+): ReminderPreferences {
+  const payload: ReminderPreferences = { ...base, customBudgetPercent };
+  if (supportsLeadDays) payload.subscriptionLeadDays = leadDays;
+  else delete payload.subscriptionLeadDays;
+  return payload;
+}
+
 export function listPendingReminders(client: ApiClient, signal: AbortSignal) {
   return client.get<{ groups: PendingReminderGroup[] }>('/reminders/pending', { signal });
 }

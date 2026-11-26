@@ -12,7 +12,10 @@ import {
 import { useReminderGate } from './presentationGate';
 import { useReminderAppActive } from './ReminderPresentation';
 import { cacheReminderPreferences } from './reminderPreferences';
-import { readReminderPreferences, saveReminderPreferences, type ReminderPreferences } from './reminderApi';
+import {
+  buildReminderPreferencesPayload, readReminderPreferences, saveReminderPreferences,
+  type ReminderPreferences,
+} from './reminderApi';
 
 const notificationMessages: Record<NotificationStatus, string> = {
   ready: '系统通知已开启，默认静默显示在下拉通知栏。',
@@ -95,6 +98,8 @@ export function ReminderSettingsScreen() {
   const [conflict, setConflict] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [success, setSuccess] = useState(false);
+  // #103 之前的旧后端不返回 subscriptionLeadDays，也就不接受该字段写入。
+  const [supportsLeadDays, setSupportsLeadDays] = useState(true);
   const running = useRef(false);
 
   const load = useCallback(async () => {
@@ -113,7 +118,10 @@ export function ReminderSettingsScreen() {
       if (userId) cacheReminderPreferences(userId, result);
       setPreferences(result);
       setCustomPercent(result.customBudgetPercent?.toString() ?? '');
-      // 旧服务（#103 之前）不返回 subscriptionLeadDays，此时取默认 3，而不是让整页读取失败。
+      // 旧服务（#103 之前）不返回 subscriptionLeadDays，此时取默认 3，而不是让整页读取失败；
+      // 同时标记该字段不可写，保存时省略，避免旧版接口因多余字段返回 400。
+      const hasLeadDays = result.subscriptionLeadDays !== undefined;
+      setSupportsLeadDays(hasLeadDays);
       setLeadDays((result.subscriptionLeadDays ?? 3).toString());
     } catch {
       if (scope.current()) {
@@ -143,10 +151,11 @@ export function ReminderSettingsScreen() {
     setSuccess(false);
     setFeedback('');
     try {
-      const result = await saveReminderPreferences(scope.client, {
-        ...preferences, customBudgetPercent: customPercent === '' ? null : Number(customPercent),
-        subscriptionLeadDays: Number(leadDays),
-      }, scope.signal);
+      const payload = buildReminderPreferencesPayload(
+        preferences, customPercent === '' ? null : Number(customPercent),
+        Number(leadDays), supportsLeadDays,
+      );
+      const result = await saveReminderPreferences(scope.client, payload, scope.signal);
       if (!scope.current()) return;
       if (userId) cacheReminderPreferences(userId, result);
       setPreferences(result);
@@ -201,9 +210,13 @@ export function ReminderSettingsScreen() {
               setLeadDays(value);
               setFeedback('');
             }} keyboardType="number-pad" maxLength={2}
-              editable={!saving && preferences.subscriptionEnabled}
+              editable={!saving && supportsLeadDays && preferences.subscriptionEnabled}
               placeholder="例如 3" error={invalidLeadDays ? '请输入 0 到 30 的整数。' : undefined} />
-            <Text style={ui.caption}>单个订阅可以单独设置提前量，未设置时使用这里的值。</Text>
+            <Text style={ui.caption}>
+              {supportsLeadDays
+                ? '单个订阅可以单独设置提前量，未设置时使用这里的值。'
+                : '当前服务版本暂不支持设置提前量，将使用默认值。'}
+            </Text>
             <ReminderSwitch label="计划支出" value={preferences.plannedExpenseEnabled}
               disabled={saving} onChange={(value) => change('plannedExpenseEnabled', value)} />
           </Panel>

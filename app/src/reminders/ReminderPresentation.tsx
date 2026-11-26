@@ -76,6 +76,8 @@ function ReminderHost({ userId, homeReady, blocked }: { userId: string; homeRead
   const [selected, setSelected] = useState<PendingReminderGroup>();
   const [busy, setBusy] = useState<Operation>();
   const [error, setError] = useState('');
+  // 快照失效（确认收到 404）后重读队列失败时置真：浮层保留，只提供「重试读取」。
+  const [reloadFailed, setReloadFailed] = useState(false);
   const running = useRef(false);
   const localDays = useRef(new Map<ReminderGroup, string>());
   const loadedDays = useRef<Promise<void>>(undefined);
@@ -145,14 +147,48 @@ function ReminderHost({ userId, homeReady, blocked }: { userId: string; homeRead
     running.current = true;
     setBusy('confirm');
     setError('');
+    setReloadFailed(false);
     try {
       await confirmReminders(scope.client, selected, scope.signal);
       if (scope.current()) setSelected(undefined);
     } catch (failure) {
       if (scope.current()) {
-        // 快照失效（事件被撤回或替换、混合版本返回 404）时重读队列，让用户基于最新内容再确认。
-        if (failure instanceof ApiError && failure.status === 404) setSelected(undefined);
-        else setError('确认尚未同步，请重试。');
+        // 快照失效（事件被撤回或替换、混合版本返回 404）：主动重读队列，让用户基于
+        // 最新内容再确认；重读失败则保留浮层并给出重试入口，而不是静默消失。
+        if (failure instanceof ApiError && failure.status === 404) {
+          await reload();
+        } else {
+          setError('确认尚未同步，请重试。');
+        }
+      }
+    } finally {
+      running.current = false;
+      if (scope.current()) setBusy(undefined);
+    }
+  }
+
+  async function reload() {
+    let scope: ReturnType<typeof manager.scope>;
+    try {
+      scope = manager.scope();
+    } catch {
+      return;
+    }
+    setBusy('confirm');
+    setError('');
+    try {
+      if (homeReady) await evaluateBudgetAlerts(scope.client, scope.signal).catch(() => undefined);
+      await evaluateSubscriptionReminders(scope.client, scope.signal).catch(() => undefined);
+      const { groups } = await listPendingReminders(scope.client, scope.signal);
+      if (!scope.current()) return;
+      const now = reminderBusinessDate();
+      setReloadFailed(false);
+      // 重读成功：用最新快照替换当前浮层，让用户重新确认；无剩余条目则浮层消失。
+      setSelected(firstEligibleGroup(groups.filter(({ group }) => localDays.current.get(group) !== now), homeReady));
+    } catch {
+      if (scope.current()) {
+        setReloadFailed(true);
+        setError('队列刷新失败，请重试读取。');
       }
     } finally {
       running.current = false;
@@ -171,6 +207,7 @@ function ReminderHost({ userId, homeReady, blocked }: { userId: string; homeRead
     // can restore the same-day deferral even with the server still offline.
     await recordLocalDeferral(userId, selected.group, day).catch(() => undefined);
     setError('');
+    setReloadFailed(false);
     setSelected(undefined);
     running.current = false;
     setBusy(undefined);
@@ -186,8 +223,17 @@ function ReminderHost({ userId, homeReady, blocked }: { userId: string; homeRead
         <View style={styles.footer}>
           <Feedback text={error} error />
           <View style={styles.actions}>
-            <Button grow secondary title="关闭" onPress={close} busy={busy === 'close'} disabled={busy === 'confirm'} />
-            <Button grow title="确认" onPress={confirm} busy={busy === 'confirm'} disabled={busy === 'close'} />
+            {reloadFailed ? (
+              <>
+                <Button grow secondary title="关闭" onPress={close} busy={busy === 'close'} />
+                <Button grow title="重试读取" onPress={reload} busy={busy === 'confirm'} />
+              </>
+            ) : (
+              <>
+                <Button grow secondary title="关闭" onPress={close} busy={busy === 'close'} disabled={busy === 'confirm'} />
+                <Button grow title="确认" onPress={confirm} busy={busy === 'confirm'} disabled={busy === 'close'} />
+              </>
+            )}
           </View>
         </View>
       }

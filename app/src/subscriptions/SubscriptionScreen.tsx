@@ -153,11 +153,15 @@ export function SubscriptionScreen() {
     } catch (error) {
       if (!scope.current()) return;
       const code = error instanceof ApiError ? error.code : undefined;
-      setFormError(code === 'SUBSCRIPTION_VERSION_CONFLICT'
-        ? '订阅已在其他地方更新，请关闭后重新打开再保存。'
-        : code === 'IDEMPOTENCY_CONFLICT'
+      if (code === 'SUBSCRIPTION_VERSION_CONFLICT') {
+        // 冲突后立即重读列表，让 item.version 更新到最新；用户重开时不会再带旧版本。
+        setFormError('订阅已在其他地方更新，请关闭后重新打开再保存。');
+        await load().catch(() => undefined);
+      } else {
+        setFormError(code === 'IDEMPOTENCY_CONFLICT'
           ? '这次提交与上次内容不同，请关闭后重新登记。'
           : '订阅尚未保存，请重试。');
+      }
     } finally {
       running.current = false;
       if (scope.current()) setSaving(false);
@@ -212,9 +216,12 @@ export function SubscriptionScreen() {
     } catch (error) {
       if (!scope.current()) return;
       const code = error instanceof ApiError ? error.code : undefined;
-      setFormError(code === 'SUBSCRIPTION_VERSION_CONFLICT'
-        ? '订阅已在其他地方更新，请关闭后重新打开再恢复。'
-        : '恢复失败，请重试。');
+      if (code === 'SUBSCRIPTION_VERSION_CONFLICT') {
+        setFormError('订阅已在其他地方更新，请关闭后重新打开再恢复。');
+        await load().catch(() => undefined);
+      } else {
+        setFormError('恢复失败，请重试。');
+      }
     } finally {
       running.current = false;
       if (scope.current()) setSaving(false);
@@ -248,12 +255,12 @@ export function SubscriptionScreen() {
       {items && items.length > 0 ? (
         <Panel>
           {items.map((item, index) => {
-            const due = item.enabled ? dueState(item.nextRenewalOn, today()) : undefined;
+            const dueInfo = item.enabled ? dueState(item.nextRenewalOn, today()) : undefined;
             return (
             <Pressable
               key={item.id}
               accessibilityRole="button"
-              accessibilityLabel={`${item.name}，每期 ${item.amount} 元，${cycleLabel(item.cycle)}，下次续费 ${item.nextRenewalOn}${due ? `，${due.label}` : ''}${item.enabled ? '' : '，已停止提醒'}`}
+              accessibilityLabel={`${item.name}，每期 ${item.amount} 元，${cycleLabel(item.cycle)}，下次续费 ${item.nextRenewalOn}${dueInfo ? `，${dueInfo.label}` : ''}${item.enabled ? '' : '，已停止提醒'}`}
               accessibilityHint="打开订阅详情"
               onPress={() => openEdit(item)}
               style={[styles.row, index < items.length - 1 && styles.rowDivider]}
@@ -261,13 +268,13 @@ export function SubscriptionScreen() {
               <View style={styles.rowMain}>
                 <View style={styles.rowTitle}>
                   <Text style={[styles.rowName, !item.enabled && styles.rowNameOff]}>{item.name}</Text>
-                  {due?.urgent ? (
-                    <Text style={[styles.dueBadge, due.days < 0 && styles.dueBadgeLate]}>{due.label}</Text>
+                  {dueInfo?.urgent ? (
+                    <Text style={[styles.dueBadge, dueInfo.days < 0 && styles.dueBadgeLate]}>{dueInfo.label}</Text>
                   ) : null}
                 </View>
                 <Text style={styles.rowMeta}>
                   每期 ¥{item.amount} · {cycleLabel(item.cycle)} · 下次续费 {item.nextRenewalOn}
-                  {due && !due.urgent ? ` （${due.label}）` : ''}
+                  {dueInfo && !dueInfo.urgent ? ` （${dueInfo.label}）` : ''}
                 </Text>
                 <Text style={styles.rowMeta}>
                   {item.enabled
