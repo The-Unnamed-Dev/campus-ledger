@@ -1,4 +1,3 @@
-import { createHash, randomUUID } from 'node:crypto';
 import { ConflictException, HttpException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { AuthProblem } from '../auth/auth-error.js';
 import { SessionService, type Identity } from '../auth/session.service.js';
@@ -10,24 +9,25 @@ import { Prisma, type PrismaClient } from '../generated/prisma/client.js';
 import type { ReminderGroup } from '../generated/prisma/enums.js';
 import { businessDateAt } from '../ledger/business-date.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { enqueueReminder, isBudgetGroup } from './reminder-queue.js';
 import {
-  DEFAULT_REMINDER_PREFERENCES, MAX_CUSTOM_BUDGET_PERCENT, REMINDER_GROUPS,
-  enabledBudgetPercentages, invalidReminder, type ReminderPreferences,
+  advanceConfirmedOccurrences, formatSubscriptionDate, revokeInheritedOutsideWindow,
+  subscriptionReminderText,
+} from '../subscriptions/subscription-reminders.js';
+import {
+  DEFAULT_REMINDER_PREFERENCES, REMINDER_GROUPS, enabledBudgetPercentages, invalidReminder,
+  type ReminderPreferenceInput, type ReminderPreferences,
 } from './reminder-input.js';
 
 export const REMINDER_CLOCK = Symbol('REMINDER_CLOCK');
 
 const preferenceSelect = {
   dailyLedgerEnabled: true, budgetEnabled: true, subscriptionEnabled: true,
-  plannedExpenseEnabled: true, customBudgetPercent: true, version: true,
+  plannedExpenseEnabled: true, customBudgetPercent: true, subscriptionLeadDays: true, version: true,
 } as const;
 
-function isBudget(group: ReminderGroup): boolean {
-  return group === 'week_budget' || group === 'month_budget';
-}
-
 function enabled(group: ReminderGroup, preferences: ReminderPreferences): boolean {
-  if (isBudget(group)) return preferences.budgetEnabled;
+  if (isBudgetGroup(group)) return preferences.budgetEnabled;
   return group === 'subscription' ? preferences.subscriptionEnabled : preferences.plannedExpenseEnabled;
 }
 
@@ -131,11 +131,14 @@ export class RemindersService {
     return { evaluated: true };
   }
 
-  savePreferences(identity: Identity, input: ReminderPreferences) {
+  savePreferences(identity: Identity, input: ReminderPreferenceInput) {
     return this.authorized(identity, true, async (tx) => {
       const userId = identity.userId;
       const current = await this.read(tx, userId);
-      const { version: expectedVersion, ...values } = input;
+      const { version: expectedVersion, subscriptionLeadDays, ...rest } = input;
+      // Omitting the lead time means "keep the stored value", so clients released
+      // before #103 cannot reset it by saving the other toggles.
+      const values = subscriptionLeadDays === undefined ? rest : { ...rest, subscriptionLeadDays };
       // A replay of an already applied value has no side effect. A stale, different write
       // must not undo a later change made on another device.
       if (Object.entries(values).every(([key, value]) => current[key as keyof typeof values] === value)) return current;
@@ -145,9 +148,16 @@ export class RemindersService {
         });
       }
       const data = { ...values, version: current.version + 1 };
-      return tx.reminderPreference.upsert({
+      const saved = await tx.reminderPreference.upsert({
         where: { userId }, create: { userId, ...data }, update: data, select: preferenceSelect,
       });
+      // Shortening the default withdraws the occurrences that inherited it, in this transaction.
+      if (subscriptionLeadDays !== undefined && subscriptionLeadDays !== current.subscriptionLeadDays) {
+        await revokeInheritedOutsideWindow(tx, {
+          userId, today: businessDateAt(this.now()), leadDays: subscriptionLeadDays,
+        });
+      }
+      return saved;
     });
   }
 
@@ -166,17 +176,45 @@ export class RemindersService {
       const events = await tx.reminderEvent.findMany({
         where: {
           userId, confirmedAt: null,
-          OR: groups.map((group) => isBudget(group)
+          OR: groups.map((group) => isBudgetGroup(group)
             ? { group, OR: [{ budgetPercent: null }, { budgetPercent: { in: enabledBudgetPercentages(preferences) } }] }
             : { group }),
         },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        select: { id: true, group: true, title: true, detail: true },
+        select: { id: true, group: true, title: true, detail: true, createdAt: true },
       });
+
+      // Renewal occurrences live in their own table. A failure reading them must not hide
+      // the groups that #101 already serves.
+      let occurrences: { id: string; title: string; detail: string; createdAt: Date }[] = [];
+      if (groups.includes('subscription')) {
+        try {
+          const rows = await tx.subscriptionReminderEvent.findMany({
+            where: { userId, confirmedAt: null, subscription: { is: { enabled: true } } },
+            select: {
+              id: true, periodOn: true, createdAt: true,
+              subscription: { select: { name: true, amountMinor: true } },
+            },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          });
+          occurrences = rows.map((row) => ({
+            id: row.id,
+            createdAt: row.createdAt,
+            ...subscriptionReminderText(row.subscription, formatSubscriptionDate(row.periodOn), day),
+          }));
+        } catch {
+          occurrences = [];
+        }
+      }
+
       return {
         groups: groups.map((group) => ({
           group,
-          items: events.filter((event) => event.group === group)
+          items: [
+            ...events.filter((event) => event.group === group),
+            ...(group === 'subscription' ? occurrences : []),
+          ].sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime()
+            || (left.id < right.id ? -1 : 1))
             .map(({ id, title, detail }) => ({ id, title, detail })),
         })).filter(({ items }) => items.length),
       };
@@ -184,12 +222,61 @@ export class RemindersService {
   }
 
   confirm(identity: Identity, group: ReminderGroup, ids: string[]) {
+    const now = this.now();
     return this.authorized(identity, true, async (tx) => {
-      const where = { userId: identity.userId, group, id: { in: ids } };
-      if (await tx.reminderEvent.count({ where }) !== ids.length) throw new AuthProblem('NOT_FOUND');
-      await tx.reminderEvent.updateMany({
-        where: { ...where, confirmedAt: null }, data: { confirmedAt: this.now() },
+      const userId = identity.userId;
+      const unique = [...new Set(ids)];
+      if (group !== 'subscription') {
+        const events = await tx.reminderEvent.findMany({
+          where: { userId, group, id: { in: unique } }, select: { id: true },
+        });
+        if (events.length !== unique.length) throw new AuthProblem('NOT_FOUND');
+        await tx.reminderEvent.updateMany({
+          where: { userId, group, id: { in: unique }, confirmedAt: null }, data: { confirmedAt: now },
+        });
+        return { confirmed: true };
+      }
+
+      // A batch may carry #101 ids and renewal occurrence ids; validate all of them first so
+      // one stale id rejects the whole batch without confirming anything.
+      const legacy = await tx.reminderEvent.findMany({
+        where: { userId, group, id: { in: unique } }, select: { id: true, confirmedAt: true },
       });
+      const occurrences = await tx.subscriptionReminderEvent.findMany({
+        where: { userId, id: { in: unique } },
+        select: {
+          id: true, periodOn: true, confirmedAt: true, subscriptionId: true,
+          subscription: { select: { nextRenewalOn: true, enabled: true } },
+        },
+      });
+      const resolved = new Set([...legacy.map((row) => row.id), ...occurrences.map((row) => row.id)]);
+      if (resolved.size !== unique.length) throw new AuthProblem('NOT_FOUND');
+
+      const pendingOccurrences = occurrences.filter((row) => {
+        if (row.confirmedAt !== null) return false;
+        // Only an occurrence that still matches the subscription's current period may advance it.
+        return row.subscription.enabled
+          && formatSubscriptionDate(row.subscription.nextRenewalOn) === formatSubscriptionDate(row.periodOn);
+      });
+      if (pendingOccurrences.length !== occurrences.filter((row) => row.confirmedAt === null).length) {
+        throw new AuthProblem('NOT_FOUND');
+      }
+
+      await tx.reminderEvent.updateMany({
+        where: { userId, group, id: { in: unique }, confirmedAt: null }, data: { confirmedAt: now },
+      });
+      if (pendingOccurrences.length) {
+        await tx.subscriptionReminderEvent.updateMany({
+          where: { userId, id: { in: pendingOccurrences.map((row) => row.id) }, confirmedAt: null },
+          data: { confirmedAt: now },
+        });
+        await advanceConfirmedOccurrences(tx, {
+          userId,
+          occurrences: pendingOccurrences.map((row) => ({ subscriptionId: row.subscriptionId, periodOn: row.periodOn })),
+          today: businessDateAt(now),
+          now,
+        });
+      }
       return { confirmed: true };
     });
   }
@@ -213,23 +300,9 @@ export class RemindersService {
   // so replaying the producer cannot put that same occurrence back in the queue.
   async enqueue({ userId, group, sourceKey, title, detail, budgetPercent }: ReminderProducerInput,
     client: Prisma.TransactionClient = this.prisma) {
-    if (!sourceKey.trim() || sourceKey.length > 512 || !title.trim() || title.length > 120 ||
-        !detail.trim() || detail.length > 280 ||
-        (budgetPercent !== undefined && (!isBudget(group) || !Number.isInteger(budgetPercent) ||
-          budgetPercent < 1 || budgetPercent > MAX_CUSTOM_BUDGET_PERCENT))) {
-      throw invalidReminder();
-    }
-    const sourceKeyHash = createHash('sha256').update(sourceKey).digest('hex');
-    try {
-      return await client.reminderEvent.create({
-        data: { id: randomUUID().replaceAll('-', ''), userId, group, sourceKeyHash, title, detail, budgetPercent },
-        select: { id: true },
-      });
-    } catch (error) {
-      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') throw error;
-      return client.reminderEvent.findUniqueOrThrow({
-        where: { userId_group_sourceKeyHash: { userId, group, sourceKeyHash } }, select: { id: true },
-      });
-    }
+    const { id } = await enqueueReminder(client, {
+      userId, group, sourceKey, title, detail, ...(budgetPercent === undefined ? {} : { budgetPercent }),
+    });
+    return { id };
   }
 }

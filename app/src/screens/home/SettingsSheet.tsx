@@ -12,6 +12,7 @@ export function SettingsSheet({
   onChangePassword,
   onPhoneSecurity,
   onReminderSettings,
+  onSubscriptions,
   onLogout,
   returnFocus,
 }: {
@@ -21,6 +22,7 @@ export function SettingsSheet({
   onChangePassword: () => void;
   onPhoneSecurity?: () => void;
   onReminderSettings: () => void;
+  onSubscriptions: () => void;
   onLogout: () => void;
   returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
 }) {
@@ -42,6 +44,7 @@ export function SettingsSheet({
         <Button title="修改密码" secondary onPress={onChangePassword} />
       )}
       <Button title="提醒设置" secondary onPress={onReminderSettings} />
+      <Button title="订阅管理" secondary onPress={onSubscriptions} />
       {confirmLogout ? (
         <LogoutConfirm
           onCancel={() => setConfirmLogout(false)}

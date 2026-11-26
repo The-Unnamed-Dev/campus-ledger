@@ -139,7 +139,7 @@ export async function reminderChecks({ root, instance, check }) {
       await api.get('/reminders/pending').expect(401);
       const defaults = (await get('preferences').expect('Cache-Control', 'no-store').expect(200)).body.data;
       assert.deepEqual(defaults, { dailyLedgerEnabled: false, budgetEnabled: true, subscriptionEnabled: true,
-        plannedExpenseEnabled: true, customBudgetPercent: null, version: 0 });
+        plannedExpenseEnabled: true, customBudgetPercent: null, subscriptionLeadDays: 3, version: 0 });
       const updated = { ...defaults, dailyLedgerEnabled: true, customBudgetPercent: 120 };
       preferences = (await put('preferences', updated).expect(200)).body.data;
       assert.deepEqual(preferences, { ...updated, version: 1 });

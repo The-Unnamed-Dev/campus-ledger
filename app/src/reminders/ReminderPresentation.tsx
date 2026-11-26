@@ -1,6 +1,7 @@
 import { PropsWithChildren, useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, StyleSheet, Text, View } from 'react-native';
 import { API_BASE_URL } from '../api/config';
+import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
 import { Button, Feedback } from '../components/AccountUI';
 import { Sheet } from '../components/Sheet';
@@ -10,8 +11,8 @@ import { readLocalDeferrals, recordLocalDeferral } from './localDeferrals';
 import { startDailyReminder } from './dailyReminderScheduler';
 import { loadReminderPreferences } from './reminderPreferences';
 import {
-  confirmReminders, deferReminders, evaluateBudgetAlerts, firstEligibleGroup, listPendingReminders,
-  reminderBusinessDate, reminderGroupTitles, type PendingReminderGroup, type ReminderGroup,
+  confirmReminders, deferReminders, evaluateBudgetAlerts, evaluateSubscriptionReminders, firstEligibleGroup,
+  listPendingReminders, reminderBusinessDate, reminderGroupTitles, type PendingReminderGroup, type ReminderGroup,
 } from './reminderApi';
 
 export function useReminderAppActive() {
@@ -121,6 +122,9 @@ function ReminderHost({ userId, homeReady, blocked }: { userId: string; homeRead
         await evaluateBudgetAlerts(scope.client, scope.signal).catch(() => undefined);
         if (!current || !scope.current()) return;
       }
+      // #103：续费提醒与首页无关，前台恢复即按当前订阅与提前量生成。
+      await evaluateSubscriptionReminders(scope.client, scope.signal).catch(() => undefined);
+      if (!current || !scope.current()) return;
       const { groups } = await listPendingReminders(scope.client, scope.signal);
       if (current && scope.current()) {
         const now = reminderBusinessDate();
@@ -144,8 +148,12 @@ function ReminderHost({ userId, homeReady, blocked }: { userId: string; homeRead
     try {
       await confirmReminders(scope.client, selected, scope.signal);
       if (scope.current()) setSelected(undefined);
-    } catch {
-      if (scope.current()) setError('确认尚未同步，请重试。');
+    } catch (failure) {
+      if (scope.current()) {
+        // 快照失效（事件被撤回或替换、混合版本返回 404）时重读队列，让用户基于最新内容再确认。
+        if (failure instanceof ApiError && failure.status === 404) setSelected(undefined);
+        else setError('确认尚未同步，请重试。');
+      }
     } finally {
       running.current = false;
       if (scope.current()) setBusy(undefined);

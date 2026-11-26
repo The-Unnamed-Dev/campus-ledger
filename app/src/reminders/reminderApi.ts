@@ -6,6 +6,7 @@ export interface ReminderPreferences {
   subscriptionEnabled: boolean;
   plannedExpenseEnabled: boolean;
   customBudgetPercent: number | null;
+  subscriptionLeadDays: number;
   version: number;
 }
 
@@ -52,6 +53,16 @@ export function listPendingReminders(client: ApiClient, signal: AbortSignal) {
  */
 export function evaluateBudgetAlerts(client: ApiClient, signal: AbortSignal) {
   return client.post<{ evaluated: boolean }>('/reminders/budget-alerts/evaluate', undefined, { signal });
+}
+
+/**
+ * #103：按已登记订阅与提前量生成待确认的续费提醒。
+ * 服务端按「订阅 + 续费日」去重，可安全重复调用，不改订阅本身。
+ */
+export function evaluateSubscriptionReminders(client: ApiClient, signal: AbortSignal) {
+  return client.post<{ evaluated: boolean; created: number }>(
+    '/reminders/subscription-reminders/evaluate', undefined, { signal },
+  );
 }
 
 export async function confirmReminders(client: ApiClient, { group, items }: PendingReminderGroup, signal: AbortSignal) {

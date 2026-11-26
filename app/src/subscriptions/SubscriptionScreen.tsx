@@ -1,0 +1,339 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ApiError } from '../api/client';
+import { useSession } from '../auth/context';
+import { requestId } from '../auth/operations';
+import { Button, Feedback, Field, Page, Panel, ui } from '../components/AccountUI';
+import { Sheet } from '../components/Sheet';
+import { DatePickerSheet } from '../screens/ledger/LedgerSheets';
+import { colors, radius, spacing, typography } from '../theme/tokens';
+import {
+  cancelSubscription, createSubscription, cycleLabel, listSubscriptions, subscriptionCycles,
+  updateSubscription, type Subscription, type SubscriptionCycle, type SubscriptionDraft,
+} from './subscriptionApi';
+import { businessToday, DUE_SOON_DAYS, dueState } from './due';
+
+const today = () => businessToday();
+
+type Form = {
+  name: string;
+  amount: string;
+  cycle: SubscriptionCycle;
+  nextRenewalOn: string;
+  leadDays: string;
+  note: string;
+};
+
+type Editing = { mode: 'new' } | { mode: 'edit'; item: Subscription };
+
+const emptyForm = (): Form => ({
+  name: '', amount: '', cycle: 'monthly', nextRenewalOn: today(), leadDays: '', note: '',
+});
+
+function formOf(item: Subscription): Form {
+  return {
+    name: item.name, amount: item.amount, cycle: item.cycle, nextRenewalOn: item.nextRenewalOn,
+    leadDays: item.leadDays === null ? '' : String(item.leadDays), note: item.note ?? '',
+  };
+}
+
+const amountPattern = /^(0|[1-9][0-9]{0,9})(\.[0-9]{1,2})?$/;
+
+function validate(form: Form): string | undefined {
+  if (!form.name.trim() || form.name.trim().length > 60) return '名称需为 1 到 60 个字符。';
+  if (!amountPattern.test(form.amount) || Number(form.amount) <= 0) return '金额需为大于 0 的两位小数。';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(form.nextRenewalOn)) return '请选择下次续费日。';
+  if (form.leadDays !== '' && (!/^\d{1,2}$/.test(form.leadDays) || Number(form.leadDays) > 30)) {
+    return '提前量需为 0 到 30 的整数，或留空使用默认值。';
+  }
+  if (form.note.length > 120) return '备注不能超过 120 个字符。';
+  return undefined;
+}
+
+export function SubscriptionScreen() {
+  const { manager } = useSession();
+  const [items, setItems] = useState<Subscription[]>();
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [editing, setEditing] = useState<Editing>();
+  const [form, setForm] = useState<Form>(emptyForm);
+  const [formError, setFormError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [picking, setPicking] = useState(false);
+  // A create request keeps its id across retries with identical content, so a lost
+  // response cannot turn one registration into two subscriptions.
+  const createId = useRef({ id: requestId().slice(0, 32), signature: '' });
+  const running = useRef(false);
+
+  const load = useCallback(async () => {
+    let scope: ReturnType<typeof manager.scope>;
+    try {
+      scope = manager.scope();
+    } catch {
+      return;
+    }
+    setLoading(true);
+    setLoadError('');
+    try {
+      const { items: rows } = await listSubscriptions(scope.client, scope.signal);
+      if (!scope.current()) return;
+      setItems(rows);
+    } catch {
+      if (scope.current()) setLoadError('暂时无法读取订阅，请重试。');
+    } finally {
+      if (scope.current()) setLoading(false);
+    }
+  }, [manager]);
+  useEffect(() => { load(); }, [load]);
+
+  function openNew() {
+    setForm(emptyForm());
+    setFormError('');
+    setEditing({ mode: 'new' });
+  }
+
+  function openEdit(item: Subscription) {
+    setForm(formOf(item));
+    setFormError('');
+    setEditing({ mode: 'edit', item });
+  }
+
+  function closeForm() {
+    if (running.current) return;
+    setEditing(undefined);
+    setFormError('');
+  }
+
+  function change(patch: Partial<Form>) {
+    setForm((current) => ({ ...current, ...patch }));
+    setFormError('');
+  }
+
+  async function save() {
+    if (!editing || running.current) return;
+    const invalid = validate(form);
+    if (invalid) {
+      setFormError(invalid);
+      return;
+    }
+    let scope: ReturnType<typeof manager.scope>;
+    try {
+      scope = manager.scope();
+    } catch {
+      return;
+    }
+    const draft: SubscriptionDraft = {
+      name: form.name.trim(),
+      amount: form.amount,
+      cycle: form.cycle,
+      nextRenewalOn: form.nextRenewalOn,
+      leadDays: form.leadDays === '' ? null : Number(form.leadDays),
+      note: form.note.trim() === '' ? null : form.note.trim(),
+    };
+    running.current = true;
+    setSaving(true);
+    setFormError('');
+    try {
+      if (editing.mode === 'new') {
+        const signature = JSON.stringify(draft);
+        if (createId.current.signature !== signature) {
+          createId.current = { id: requestId().slice(0, 32), signature };
+        }
+        await createSubscription(scope.client, createId.current.id, draft, scope.signal);
+      } else {
+        await updateSubscription(
+          scope.client, editing.item.id, { version: editing.item.version, ...draft }, scope.signal,
+        );
+      }
+      if (!scope.current()) return;
+      setEditing(undefined);
+      await load();
+    } catch (error) {
+      if (!scope.current()) return;
+      const code = error instanceof ApiError ? error.code : undefined;
+      setFormError(code === 'SUBSCRIPTION_VERSION_CONFLICT'
+        ? '订阅已在其他地方更新，请关闭后重新打开再保存。'
+        : code === 'IDEMPOTENCY_CONFLICT'
+          ? '这次提交与上次内容不同，请关闭后重新登记。'
+          : '订阅尚未保存，请重试。');
+    } finally {
+      running.current = false;
+      if (scope.current()) setSaving(false);
+    }
+  }
+
+  function confirmCancel(item: Subscription) {
+    Alert.alert('停止提醒', `停止「${item.name}」的续费提醒？已确认的历史仍会保留。`, [
+      { text: '取消', style: 'cancel' },
+      {
+        text: '停止提醒',
+        style: 'destructive',
+        onPress: () => {
+          (async () => {
+            let scope: ReturnType<typeof manager.scope>;
+            try {
+              scope = manager.scope();
+            } catch {
+              return;
+            }
+            try {
+              await cancelSubscription(scope.client, item.id, item.version, scope.signal);
+              if (scope.current()) await load();
+            } catch {
+              if (scope.current()) setLoadError('停止提醒尚未同步，请重试。');
+            }
+          })().catch(() => undefined);
+        },
+      },
+    ]);
+  }
+
+  // 浮层当天关掉后不会再弹，这里兜住「我想知道哪个快到期了」这个诉求。
+  const dueCount = (items ?? []).filter(
+    (item) => item.enabled && dueState(item.nextRenewalOn, today()).days <= DUE_SOON_DAYS,
+  ).length;
+
+  return (
+    <Page>
+      {loading && !items ? <Feedback text="正在读取订阅…" /> : null}
+      {loadError ? <Feedback text={loadError} error /> : null}
+      {items && items.length === 0 ? (
+        <Panel>
+          <Text style={styles.empty}>还没有登记订阅。登记后，到期前会在打开 App 时提醒你确认。</Text>
+        </Panel>
+      ) : null}
+      {items && items.length > 0 && dueCount > 0 ? (
+        <View style={styles.notice}>
+          <Text style={styles.noticeText}>
+            近 {DUE_SOON_DAYS} 天有 {dueCount} 条订阅到期。到期前会在打开 App 时提醒你确认。
+          </Text>
+        </View>
+      ) : null}
+      {items && items.length > 0 ? (
+        <Panel>
+          {items.map((item, index) => {
+            const due = item.enabled ? dueState(item.nextRenewalOn, today()) : undefined;
+            return (
+            <Pressable
+              key={item.id}
+              accessibilityRole="button"
+              accessibilityLabel={`${item.name}，每期 ${item.amount} 元，${cycleLabel(item.cycle)}，下次续费 ${item.nextRenewalOn}${due ? `，${due.label}` : ''}${item.enabled ? '' : '，已停止提醒'}`}
+              accessibilityHint="打开订阅详情"
+              onPress={() => openEdit(item)}
+              style={[styles.row, index < items.length - 1 && styles.rowDivider]}
+            >
+              <View style={styles.rowMain}>
+                <View style={styles.rowTitle}>
+                  <Text style={[styles.rowName, !item.enabled && styles.rowNameOff]}>{item.name}</Text>
+                  {due?.urgent ? (
+                    <Text style={[styles.dueBadge, due.days < 0 && styles.dueBadgeLate]}>{due.label}</Text>
+                  ) : null}
+                </View>
+                <Text style={styles.rowMeta}>
+                  每期 ¥{item.amount} · {cycleLabel(item.cycle)} · 下次续费 {item.nextRenewalOn}
+                  {due && !due.urgent ? ` （${due.label}）` : ''}
+                </Text>
+                <Text style={styles.rowMeta}>
+                  {item.enabled
+                    ? `提前 ${item.leadDays ?? '默认'} 天提醒`
+                    : '已停止提醒'}
+                  {item.note ? ` · ${item.note}` : ''}
+                </Text>
+              </View>
+              <Text style={styles.rowArrow}>›</Text>
+            </Pressable>
+            );
+          })}
+        </Panel>
+      ) : null}
+      {!loading && items ? <Button title="登记订阅" onPress={openNew} /> : null}
+      {loading && items ? <Feedback text="正在刷新订阅…" /> : null}
+
+      <Sheet
+        visible={editing !== undefined}
+        title={editing?.mode === 'edit' ? '订阅详情' : '登记订阅'}
+        onClose={closeForm}
+        closable={!saving}
+        footer={(
+          <View style={styles.footer}>
+            {editing?.mode === 'edit' ? (
+              <Button title="停止提醒" secondary grow disabled={saving || !editing.item.enabled}
+                onPress={() => { closeForm(); confirmCancel(editing.item); }} />
+            ) : null}
+            <Button title="保存" grow busy={saving} onPress={() => { save(); }} />
+          </View>
+        )}
+      >
+        <Field label="名称" value={form.name} onChangeText={(value) => change({ name: value })}
+          maxLength={60} editable={!saving} placeholder="例如 视频会员" />
+        <Field label="每期金额（元）" value={form.amount} onChangeText={(value) => change({ amount: value })}
+          keyboardType="decimal-pad" maxLength={13} editable={!saving} placeholder="例如 25.00" />
+        <Text style={ui.caption}>续费周期</Text>
+        <View style={styles.cycles}>
+          {subscriptionCycles.map(({ value, label }) => (
+            <Pressable
+              key={value}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: form.cycle === value, disabled: saving }}
+              accessibilityLabel={label}
+              accessibilityHint="选择该续费周期"
+              disabled={saving}
+              onPress={() => change({ cycle: value })}
+              style={[styles.cycle, form.cycle === value && styles.cycleOn]}
+            >
+              <Text style={[styles.cycleText, form.cycle === value && styles.cycleTextOn]}>{label}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <Field label="下次续费日" value={form.nextRenewalOn} editable={false} />
+        <Button title="选择日期" secondary disabled={saving} onPress={() => setPicking(true)} />
+        <Field label="提前提醒（天）" value={form.leadDays} onChangeText={(value) => change({ leadDays: value })}
+          keyboardType="number-pad" maxLength={2} editable={!saving} placeholder="留空使用提醒设置中的默认值" />
+        <Field label="备注（选填）" value={form.note} onChangeText={(value) => change({ note: value })}
+          maxLength={120} editable={!saving} placeholder="例如 家庭版" />
+        <Feedback text={formError} error />
+      </Sheet>
+
+      <DatePickerSheet
+        visible={picking}
+        title="下次续费日"
+        value={form.nextRenewalOn}
+        min={today()}
+        max="2099-12-31"
+        onPick={(date) => { if (date) change({ nextRenewalOn: date }); }}
+        onClose={() => setPicking(false)}
+      />
+    </Page>
+  );
+}
+
+const styles = StyleSheet.create({
+  empty: { color: colors.textSecondary, fontSize: typography.body, lineHeight: 22 },
+  notice: {
+    backgroundColor: colors.primaryLow, borderRadius: radius.sm, paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+  },
+  noticeText: { color: colors.text, fontSize: typography.small, lineHeight: 18 },
+  rowTitle: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  dueBadge: {
+    color: colors.text, fontSize: typography.small, fontWeight: '600',
+    backgroundColor: colors.primaryLow, borderRadius: radius.sm, paddingHorizontal: 6, paddingVertical: 1,
+  },
+  dueBadgeLate: { backgroundColor: colors.dangerLow },
+  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.md, minHeight: 64 },
+  rowDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.borderHigh },
+  rowMain: { flex: 1, gap: 4 },
+  rowName: { color: colors.text, fontSize: typography.body, fontWeight: '600' },
+  rowNameOff: { color: colors.textSecondary, textDecorationLine: 'line-through' },
+  rowMeta: { color: colors.textSecondary, fontSize: typography.small },
+  rowArrow: { color: colors.textSecondary, fontSize: 22 },
+  cycles: { flexDirection: 'row', gap: spacing.sm },
+  cycle: {
+    flex: 1, alignItems: 'center', paddingVertical: spacing.sm, borderRadius: radius.sm,
+    borderWidth: 1, borderColor: colors.borderHigh,
+  },
+  cycleOn: { borderColor: colors.primaryHigh, backgroundColor: colors.primaryLow },
+  cycleText: { color: colors.textSecondary, fontSize: typography.small },
+  cycleTextOn: { color: colors.text, fontWeight: '600' },
+  footer: { flexDirection: 'row', gap: spacing.sm },
+});

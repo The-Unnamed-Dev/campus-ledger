@@ -89,6 +89,7 @@ export function ReminderSettingsScreen() {
   const userId = state.status === 'authenticated' ? state.userId : undefined;
   const [preferences, setPreferences] = useState<ReminderPreferences>();
   const [customPercent, setCustomPercent] = useState('');
+  const [leadDays, setLeadDays] = useState('3');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
@@ -112,6 +113,7 @@ export function ReminderSettingsScreen() {
       if (userId) cacheReminderPreferences(userId, result);
       setPreferences(result);
       setCustomPercent(result.customBudgetPercent?.toString() ?? '');
+      setLeadDays(result.subscriptionLeadDays.toString());
     } catch {
       if (scope.current()) {
         setPreferences(undefined);
@@ -125,9 +127,10 @@ export function ReminderSettingsScreen() {
 
   const invalidPercent = customPercent !== '' && (!/^\d{1,5}$/.test(customPercent) ||
     Number(customPercent) < 1 || Number(customPercent) > 10000);
+  const invalidLeadDays = !/^\d{1,2}$/.test(leadDays) || Number(leadDays) > 30;
 
   async function save() {
-    if (!preferences || invalidPercent || conflict || running.current) return;
+    if (!preferences || invalidPercent || invalidLeadDays || conflict || running.current) return;
     let scope: ReturnType<typeof manager.scope>;
     try {
       scope = manager.scope();
@@ -141,11 +144,13 @@ export function ReminderSettingsScreen() {
     try {
       const result = await saveReminderPreferences(scope.client, {
         ...preferences, customBudgetPercent: customPercent === '' ? null : Number(customPercent),
+        subscriptionLeadDays: Number(leadDays),
       }, scope.signal);
       if (!scope.current()) return;
       if (userId) cacheReminderPreferences(userId, result);
       setPreferences(result);
       setCustomPercent(result.customBudgetPercent?.toString() ?? '');
+      setLeadDays(result.subscriptionLeadDays.toString());
       setSuccess(true);
       setFeedback('提醒设置已保存。');
     } catch (error) {
@@ -191,12 +196,20 @@ export function ReminderSettingsScreen() {
           <Panel>
             <ReminderSwitch label="订阅续费" value={preferences.subscriptionEnabled}
               disabled={saving} onChange={(value) => change('subscriptionEnabled', value)} />
+            <Field label="续费提前提醒（天）" value={leadDays} onChangeText={(value) => {
+              setLeadDays(value);
+              setFeedback('');
+            }} keyboardType="number-pad" maxLength={2}
+              editable={!saving && preferences.subscriptionEnabled}
+              placeholder="例如 3" error={invalidLeadDays ? '请输入 0 到 30 的整数。' : undefined} />
+            <Text style={ui.caption}>单个订阅可以单独设置提前量，未设置时使用这里的值。</Text>
             <ReminderSwitch label="计划支出" value={preferences.plannedExpenseEnabled}
               disabled={saving} onChange={(value) => change('plannedExpenseEnabled', value)} />
           </Panel>
           <Feedback text={feedback} error={!success && !!feedback} />
           {conflict ? <Button title="重新读取设置" secondary onPress={load} /> : null}
-          <Button title="保存提醒设置" busy={saving} disabled={invalidPercent || conflict} onPress={save} />
+          <Button title="保存提醒设置" busy={saving} disabled={invalidPercent || invalidLeadDays || conflict}
+            onPress={save} />
         </>
       )}
     </Page>

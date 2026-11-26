@@ -66,6 +66,8 @@ model User {
   reminderPreference ReminderPreference?
   reminderEvents     ReminderEvent[]
   reminderDeferrals  ReminderDeferral[]
+  subscriptions      Subscription[]
+  subscriptionReminderEvents SubscriptionReminderEvent[]
   gameCampus         GameCampus?
   gameBuildings      GameBuilding[]
   gameBuildSources   GameBuildSource[]
@@ -89,6 +91,68 @@ enum ReminderGroup {
   planned_expense
 }
 
+// #103: renewal cadence of a registered subscription. Advance adds whole calendar
+// months/years and clamps to the target month's last day.
+enum SubscriptionCycle {
+  monthly
+  quarterly
+  yearly
+}
+
+model Subscription {
+  id            String             @id @db.Char(32)
+  userId        String             @map("user_id") @db.Char(32)
+  name          String             @db.VarChar(60)
+  amountMinor   BigInt             @map("amount_minor")
+  cycle         SubscriptionCycle
+  nextRenewalOn DateTime           @map("next_renewal_on") @db.Date
+  // #103: day-of-month captured from the renewal date. Advancing keeps this day so a
+  // monthly subscription registered on 01-31 goes 02-28 → 03-31 instead of drifting.
+  renewalDay    Int?               @map("renewal_day") @db.UnsignedSmallInt
+  // Empty means "use the account-level default from reminder_preferences".
+  leadDays      Int?               @map("lead_days") @db.UnsignedSmallInt
+  note          String?            @db.VarChar(120)
+  enabled       Boolean            @default(true)
+  version       Int
+  // #103: explicit renewal edits must move past the last confirmed occurrence.
+  lastConfirmedOn DateTime?        @map("last_confirmed_on") @db.Date
+  // #103: the create request is persisted with its first response so a retry with the
+  // same client id replays the original snapshot even after later edits.
+  createRequestHash String?        @map("create_request_hash") @db.Char(64)
+  createSnapshot    String?        @map("create_snapshot") @db.Text
+  // #103: last applied write (expected version + normalized request) for replay detection.
+  lastWriteVersion  Int?           @map("last_write_version")
+  lastWriteHash     String?        @map("last_write_hash") @db.Char(64)
+  canceledAt    DateTime?          @map("canceled_at") @db.DateTime(3)
+  createdAt     DateTime           @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt     DateTime           @updatedAt @map("updated_at") @db.DateTime(3)
+  user          User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  occurrences   SubscriptionReminderEvent[]
+
+  @@index([userId, enabled, nextRenewalOn], map: "subscriptions_user_enabled_renewal_idx")
+  @@map("subscriptions")
+}
+
+// #103: renewal occurrences live in their own table so a service version released before
+// this contract keeps running on the same schema without observing or confirming them.
+model SubscriptionReminderEvent {
+  id             String       @id @db.Char(32)
+  userId         String       @map("user_id") @db.Char(32)
+  subscriptionId String       @map("subscription_id") @db.Char(32)
+  periodOn       DateTime     @map("period_on") @db.Date
+  title          String       @db.VarChar(120)
+  detail         String       @db.VarChar(280)
+  confirmedAt    DateTime?    @map("confirmed_at") @db.DateTime(3)
+  createdAt      DateTime     @default(now()) @map("created_at") @db.DateTime(3)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  // One row per period: pending rows are removed on withdrawal, confirmed rows stay as history.
+  @@unique([userId, subscriptionId, periodOn], map: "subscription_reminder_events_period_key")
+  @@index([userId, confirmedAt, createdAt, id], map: "subscription_reminder_events_pending_idx")
+  @@map("subscription_reminder_events")
+}
+
 model ReminderPreference {
   userId                 String  @id @map("user_id") @db.Char(32)
   dailyLedgerEnabled      Boolean @default(false) @map("daily_ledger_enabled")
@@ -96,6 +160,9 @@ model ReminderPreference {
   subscriptionEnabled     Boolean @default(true) @map("subscription_enabled")
   plannedExpenseEnabled   Boolean @default(true) @map("planned_expense_enabled")
   customBudgetPercent     Int?    @map("custom_budget_percent") @db.UnsignedSmallInt
+  // #103: account-level default lead time for renewal reminders, unless the
+  // subscription carries its own lead_days.
+  subscriptionLeadDays    Int     @default(3) @map("subscription_lead_days") @db.UnsignedSmallInt
   version                 Int
   user                    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
