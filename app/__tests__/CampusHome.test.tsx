@@ -161,6 +161,10 @@ test('补建出新楼：先播放落地并显示标签，结束后移出队列',
   await waitFor(() => expect(view.getByText('新楼落成：书店！')).toBeTruthy());
   await fireEvent(view.getByLabelText(/青禾校园地图/), 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 450 } } });
   expect(view.getByTestId('arrival-b2')).toBeTruthy();
+  // 有楼的地块铺上清理后的地基，空地保持原样。
+  expect(view.getByTestId('pad-1')).toBeTruthy();
+  expect(view.getByTestId('pad-2')).toBeTruthy();
+  expect(view.queryByTestId('pad-3')).toBeNull();
   expect(view.getByText('餐饮 ¥12.5')).toBeTruthy();
   await waitFor(() => expect(view.queryByTestId('arrival-b2')).toBeNull(), { timeout: 5000 });
   expect(view.queryByText('餐饮 ¥12.5')).toBeNull();

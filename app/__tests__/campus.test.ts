@@ -46,6 +46,23 @@ describe('楼位表与镜头', () => {
     expect(nextSite(build(30))).toBeUndefined();
   });
 
+  it('盖楼后的地基对准楼位，平铺的篮球场本体落在地基内、四周留出路沿', () => {
+    for (const s of SITES) {
+      // 立起来的楼脚底可以略压前沿路沿，但必须在这块地基的范围附近。
+      expect(s.footX).toBeGreaterThan(s.pad.x);
+      expect(s.footX).toBeLessThan(s.pad.x + s.pad.width);
+      expect(s.footY).toBeGreaterThan(s.pad.y);
+      expect(s.footY).toBeLessThan(s.pad.y + s.pad.height + 40);
+      const court = buildingRect(s, 'court');
+      // 篮板立在后方可越出地基；球场本体是图片下部 51%。
+      const bodyTop = court.y + court.height * (1 - 0.51);
+      expect(court.x).toBeGreaterThanOrEqual(s.pad.x + 19);
+      expect(court.x + court.width).toBeLessThanOrEqual(s.pad.x + s.pad.width - 19);
+      expect(court.y + court.height).toBeLessThanOrEqual(s.pad.y + s.pad.height - 19);
+      expect(bodyTop).toBeGreaterThanOrEqual(s.pad.y + 19);
+    }
+  });
+
   it('双指缩放有上下限', () => {
     const cam = fitCamera(build(3), view);
     expect(zoomAt(cam, { x: 100, y: 100 }, 99, view).zoom).toBeLessThan(1);

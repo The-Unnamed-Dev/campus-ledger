@@ -9,6 +9,7 @@ import xiaohe from '../assets/xiaohe.jpg';
 import { FAMILY_ART, WORLD } from './campusLayout';
 import { Built, Building, entryLabel, Family } from './campus';
 import { Camera, buildingRect, clampCamera, fitCamera, paintOrder, siteOf, View as Viewport, zoomAt } from './camera';
+import { PADS } from './campusPads';
 
 const SPRITES: Record<Family, ImageSourcePropType> = {
   canteen: require('../assets/campus/canteen.webp'),
@@ -143,6 +144,10 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
         {view ? (
           <Animated.View style={[styles.world, world]} pointerEvents="none">
             <Image source={background} style={styles.background} fadeDuration={0} accessibilityIgnoresInvertColors />
+            {/* 地基先于所有楼画：盖楼后这块地的树和花被清理成铺砖，后排的楼可以压在前排地基上。 */}
+            {buildings.map(item => (
+              <Pad key={`pad-${item.id}`} building={item} order={arriving.get(item.id)?.index} reduced={reduced} />
+            ))}
             {sorted.map(item => {
               const pending = arriving.get(item.id);
               return pending
@@ -186,6 +191,28 @@ function Sprite({ building }: { building: Building }) {
       <Image source={SPRITES[building.family]} style={styles.fill} fadeDuration={0} accessibilityIgnoresInvertColors />
       {building.level > 1 ? <Text style={styles.level}>{`Lv${building.level}`}</Text> : null}
     </View>
+  );
+}
+
+/**
+ * 地基：已清理版底图中这块地的裁片（Codex 交付），盖在原底图上即为清理后的样子。
+ * 新楼的地基在楼落地时淡入，像是落地时把地整平；已有的楼直接显示。
+ */
+function Pad({ building, order, reduced }: { building: Building; order?: number; reduced: boolean }) {
+  const site = siteOf(building.tile);
+  const animate = order !== undefined && !reduced;
+  const opacity = useSharedValue(animate ? 0 : 1);
+  useEffect(() => {
+    if (!animate) { opacity.value = 1; return; }
+    opacity.value = withDelay((order ?? 0) * STAGGER + 180, withTiming(1, { duration: 220 }));
+  }, [animate, order, opacity]);
+  const style = useAnimatedStyle(() => ({ opacity: opacity.value }));
+  const { x, y, width, height } = site.pad;
+  return (
+    <Animated.View style={[styles.sprite, { left: x * BASE, top: y * BASE, width: width * BASE, height: height * BASE }, style]}
+      testID={`pad-${site.order}`}>
+      <Image source={PADS[site.order]} style={styles.fill} fadeDuration={0} accessibilityIgnoresInvertColors />
+    </Animated.View>
   );
 }
 

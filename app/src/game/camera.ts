@@ -14,12 +14,29 @@ export function siteOf(tile: { x: number; y: number }): Site {
   return site;
 }
 
+/**
+ * 平铺在地面上的楼（篮球场）不能像立起来的楼那样以脚底压在地块前沿：
+ * 缩小后让场地本体（图片下部 body 比例）在地基中居中，四周留出路沿；篮板立在后方可越出。
+ */
+const FLAT: Partial<Record<Family, { scale: number; body: number }>> = {
+  court: { scale: 0.8, body: 0.51 },
+};
+const FLAT_MARGIN = 20;
+
 /** 楼在世界中的外接框：脚底中心对准楼位，外圈小地块按 Codex 的上限缩小。 */
 export function buildingRect(site: Site, family: Family): Rect {
   const art = FAMILY_ART[family];
-  const width = site.widthCap === null ? art.width : Math.min(art.width, site.widthCap);
+  const base = site.widthCap === null ? art.width : Math.min(art.width, site.widthCap);
+  const flat = FLAT[family];
+  if (!flat) {
+    const height = base * art.aspect;
+    return { x: site.footX - base / 2, y: site.footY - height, width: base, height };
+  }
+  const { pad } = site;
+  const width = Math.min(base * flat.scale, pad.width - 2 * FLAT_MARGIN, (pad.height - 2 * FLAT_MARGIN) / (art.aspect * flat.body));
   const height = width * art.aspect;
-  return { x: site.footX - width / 2, y: site.footY - height, width, height };
+  const bottom = pad.y + pad.height / 2 + (height * flat.body) / 2;
+  return { x: pad.x + pad.width / 2 - width / 2, y: bottom - height, width, height };
 }
 
 /** 地块框（不含楼），用于把相邻空地也框进镜头。 */
