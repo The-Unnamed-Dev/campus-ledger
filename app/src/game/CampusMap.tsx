@@ -8,7 +8,7 @@ import background from '../assets/campus/background.webp';
 import xiaohe from '../assets/xiaohe.jpg';
 import { FAMILY_ART, WORLD } from './campusLayout';
 import { Built, Building, entryLabel, Family } from './campus';
-import { Camera, buildingRect, clampCamera, fitCamera, paintOrder, siteOf, View as Viewport, zoomAt } from './camera';
+import { Camera, bubbleOpacity, buildingRect, clampCamera, fitCamera, paintOrder, siteOf, View as Viewport, zoomAt } from './camera';
 import { PADS } from './campusPads';
 
 const SPRITES: Record<Family, ImageSourcePropType> = {
@@ -128,6 +128,10 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
     ],
   }));
 
+  const speech = useAnimatedStyle(() => ({
+    opacity: view ? bubbleOpacity({ x: camX.value, y: camY.value, zoom: zoom.value }, view) : 1,
+  }));
+
   const arriving = new Map(arrivals.map((item, index) => [item.building.id, { item, index }]));
   const sorted = paintOrder(buildings);
   const resetView = () => {
@@ -169,12 +173,12 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
         onPress={resetView} style={[styles.chrome, styles.reset]}>
         <Icon name="search" size={20} color={colors.bubble} />
       </Pressable>
-      <View style={styles.speech} pointerEvents="none">
+      <Animated.View style={[styles.speech, speech]} pointerEvents="none" testID="xiaohe-speech">
         <Image accessibilityIgnoresInvertColors source={xiaohe} style={styles.mascot} accessibilityLabel="小禾" accessibilityHint="校园向导" />
         <View style={styles.bubble}>
           <Text style={styles.bubbleText} accessibilityLiveRegion="polite">{bubble}</Text>
         </View>
-      </View>
+      </Animated.View>
     </View>
   );
 }

@@ -59,26 +59,38 @@ export function clampCamera(camera: Camera, view: View): Camera {
   return {
     zoom: camera.zoom,
     x: clamp(camera.x, WORLD.width, view.width / camera.zoom),
-    // 纵向只按未被遮住的高度取景：地图底边可以拖到气泡上方。
-    y: clamp(camera.y, WORLD.height, usableHeight(view) / camera.zoom),
+    // 地图始终铺满视口，四边都不露出地图外的底色；最南一排拖到底时小禾气泡淡出让开（见 bubbleOpacity）。
+    y: clamp(camera.y, WORLD.height, view.height / camera.zoom),
   };
+}
+
+/** 镜头离地图底边还剩这么多屏幕点以内时，小禾气泡淡出，让出最南一排楼。 */
+export const BUBBLE_FADE = 24;
+
+/** 小禾气泡的不透明度：镜头拖到地图底边附近时淡出；地图纵向无处可拖时始终显示。 */
+export function bubbleOpacity(camera: Camera, view: View) {
+  'worklet';
+  const range = (WORLD.height - view.height / camera.zoom) * camera.zoom;
+  if (range < BUBBLE_FADE * 2) return 1;
+  const left = range - camera.y * camera.zoom;
+  return Math.min(1, Math.max(0, left / BUBBLE_FADE));
 }
 
 const usableHeight = (view: View) => view.height - (view.bottom ?? 0);
 
-export const maxZoom = (view: View) => view.width / (CORE.width * 0.88);
-export const minZoom = (view: View) => Math.min(view.width / WORLD.width, usableHeight(view) / WORLD.height) * 0.85;
+/** 地图铺满整个视口（含气泡下方）的最小倍数：再缩小四周就会露出地图外的底色。 */
+export const minZoom = (view: View) => Math.max(view.width / WORLD.width, view.height / WORLD.height);
+export const maxZoom = (view: View) => Math.max(view.width / (CORE.width * 0.88), minZoom(view));
 
 /**
- * 默认镜头：框住全部已有楼与其相邻空地，楼少时限制最大放大；没有楼时停在中心广场；
- * 楼满 30 栋看全图。与评审稿不同，已有楼取实际占用的楼位（合成、拆除后可能不连续）。
+ * 默认镜头：框住全部已有楼与其相邻空地，楼少时限制最大放大；没有楼时停在中心广场。
+ * 与评审稿不同：已有楼取实际占用的楼位（合成、拆除后可能不连续）；地图始终铺满视口、不缩到露出四周底色，
+ * 楼多到一屏放不下时（满 30 栋）以它们为中心取景，其余靠拖动查看。
  */
 export function fitCamera(buildings: Pick<Building, 'family' | 'tile'>[], view: View): Camera {
   let target: Rect;
   if (buildings.length === 0) {
     target = { x: CORE.plaza.x - CORE.width * 0.47, y: CORE.plaza.y - CORE.width * 0.7, width: CORE.width * 0.94, height: CORE.width * 1.4 };
-  } else if (buildings.length >= SITES.length) {
-    target = { x: 0, y: 0, ...WORLD };
   } else {
     const occupied = new Map(buildings.map(item => [siteOf(item.tile).order, item.family]));
     const framed = new Set(occupied.keys());
@@ -98,12 +110,15 @@ export function fitCamera(buildings: Pick<Building, 'family' | 'tile'>[], view: 
       height: Math.min(WORLD.height, raw.y + raw.height + margin) - y,
     };
   }
-  const zoom = Math.min(view.width / target.width, usableHeight(view) / target.height, maxZoom(view));
-  return clampCamera({
-    x: target.x + target.width / 2 - view.width / (2 * zoom),
-    y: target.y + target.height / 2 - usableHeight(view) / (2 * zoom),
-    zoom,
-  }, view);
+  const zoom = Math.max(minZoom(view), Math.min(view.width / target.width, usableHeight(view) / target.height, maxZoom(view)));
+  const visible = usableHeight(view) / zoom;
+  // 放得下就在气泡上方的区域里居中；放不下（满 30 栋）就在整个视口居中，其余靠拖动。
+  const y = target.height <= visible
+    ? target.y + target.height / 2 - visible / 2
+    : target.y + target.height / 2 - view.height / (2 * zoom);
+  // 默认镜头不停在底边附近，免得小禾气泡一打开就淡出。
+  const rest = Math.max(0, WORLD.height - view.height / zoom - BUBBLE_FADE / zoom);
+  return clampCamera({ x: target.x + target.width / 2 - view.width / (2 * zoom), y: Math.min(y, rest), zoom }, view);
 }
 
 export const screenToWorld = (point: { x: number; y: number }, camera: Camera) =>

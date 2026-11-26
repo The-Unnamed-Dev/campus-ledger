@@ -1,6 +1,6 @@
 import { entryLabel, parseCampus, parseSync, xiaoheLine } from '../src/game/campus';
 import { SITES, WORLD } from '../src/game/campusLayout';
-import { buildingRect, fitCamera, nextSite, siteOf, zoomAt } from '../src/game/camera';
+import { bubbleOpacity, buildingRect, clampCamera, fitCamera, nextSite, siteOf, zoomAt } from '../src/game/camera';
 
 const view = { width: 390, height: 450, bottom: 86 };
 const usable = view.height - view.bottom;
@@ -20,7 +20,7 @@ describe('楼位表与镜头', () => {
     SITES.forEach(s => expect(siteOf({ x: s.x, y: s.y })).toBe(s));
   });
 
-  it.each([1, 3, 11, 15, 18, 29, 30])('%i 栋时默认镜头框住全部已有楼，且不被底部气泡遮住', n => {
+  it.each([1, 3, 11, 15, 18])('%i 栋时默认镜头框住全部已有楼，且不被底部气泡遮住', n => {
     const buildings = build(n);
     const cam = fitCamera(buildings, view);
     for (const b of buildings) {
@@ -32,11 +32,45 @@ describe('楼位表与镜头', () => {
     }
   });
 
-  it('楼越多镜头越远；空校园不放大单个地块', () => {
+  it.each([0, 1, 3, 11, 15, 18, 24, 29, 30])('%i 栋时默认镜头里地图铺满视口（含气泡下方），四周不露底色', n => {
+    for (const v of [view, { width: 411, height: 473, bottom: 86 }, { width: 600, height: 300, bottom: 86 }]) {
+      const cam = fitCamera(build(n), v);
+      expect(cam.x).toBeGreaterThanOrEqual(-0.01);
+      expect(cam.y).toBeGreaterThanOrEqual(-0.01);
+      expect(cam.x + v.width / cam.zoom).toBeLessThanOrEqual(WORLD.width + 0.01);
+      expect(cam.y + v.height / cam.zoom).toBeLessThanOrEqual(WORLD.height + 0.01);
+      // 默认镜头下小禾气泡完整显示。
+      expect(bubbleOpacity(cam, v)).toBe(1);
+    }
+  });
+
+  it('拖到哪里都不露出地图外的底色；拖到底时气泡淡出，最南一排完整露出', () => {
+    const phone = { width: 411, height: 473, bottom: 86 };
+    const cam = fitCamera(build(30), phone);
+    for (const [dx, dy] of [[-1e5, -1e5], [1e5, 1e5], [-1e5, 1e5], [1e5, -1e5]]) {
+      const moved = clampCamera({ ...cam, x: cam.x + dx, y: cam.y + dy }, phone);
+      expect(moved.x).toBeGreaterThanOrEqual(0);
+      expect(moved.y).toBeGreaterThanOrEqual(0);
+      expect(moved.x + phone.width / moved.zoom).toBeLessThanOrEqual(WORLD.width + 0.01);
+      expect(moved.y + phone.height / moved.zoom).toBeLessThanOrEqual(WORLD.height + 0.01);
+    }
+    const bottom = clampCamera({ ...cam, y: 1e5 }, phone);
+    expect(bubbleOpacity(bottom, phone)).toBe(0);
+    for (const order of [27, 28, 29, 30]) {
+      const r = buildingRect(SITES[order - 1], 'canteen');
+      expect(r.y).toBeGreaterThanOrEqual(bottom.y);
+      expect(r.y + r.height).toBeLessThanOrEqual(bottom.y + phone.height / bottom.zoom);
+    }
+  });
+
+  it('楼越多镜头越远；满 30 栋时铺满视口、以校园中心取景，不再缩成整张图', () => {
     const zooms = [0, 3, 15, 30].map(n => fitCamera(build(n), view).zoom);
     expect(zooms[1]).toBeGreaterThanOrEqual(zooms[2]);
     expect(zooms[2]).toBeGreaterThanOrEqual(zooms[3]);
-    expect(fitCamera(build(30), view).zoom).toBeCloseTo(Math.min(view.width / WORLD.width, usable / WORLD.height));
+    const full = fitCamera(build(30), view);
+    expect(full.zoom).toBeCloseTo(Math.max(view.width / WORLD.width, view.height / WORLD.height));
+    const centre = full.y + view.height / full.zoom / 2;
+    expect(Math.abs(centre - WORLD.height / 2)).toBeLessThan(WORLD.height * 0.05);
   });
 
   it('合成/拆除后楼位不连续也能取景；下一栋按行优先补空格', () => {
@@ -66,7 +100,8 @@ describe('楼位表与镜头', () => {
   it('双指缩放有上下限', () => {
     const cam = fitCamera(build(3), view);
     expect(zoomAt(cam, { x: 100, y: 100 }, 99, view).zoom).toBeLessThan(1);
-    expect(zoomAt(cam, { x: 100, y: 100 }, 0.0001, view).zoom).toBeGreaterThan(0.05);
+    // 缩到最小也铺满视口。
+    expect(zoomAt(cam, { x: 100, y: 100 }, 0.0001, view).zoom).toBeCloseTo(Math.max(view.width / WORLD.width, view.height / WORLD.height));
   });
 });
 
