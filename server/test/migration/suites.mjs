@@ -13,6 +13,7 @@ export function selectSuites(args) {
 // 加载所选套件，并保持全量入口原有的迁移、编译、业务检查顺序。
 export const migrationStages = [
   ['ai', '小禾授权迁移升级和恢复', async (ctx) => (await import('./ai.mjs')).aiMigrationChecks(ctx)],
+  ['engagement', '导入任务结果迁移恢复', async (ctx) => (await import('./import-task-migration.mjs')).importTaskMigrationChecks(ctx)],
   ['engagement', '积分迁移恢复', async (ctx) => (await import('./engagement-migration.mjs')).engagementMigrationChecks(ctx)],
   ['accounts', '注册迁移恢复', async (ctx) => (await import('./account-failures.mjs')).accountFailureChecks(ctx)],
   ['ledger', '分类迁移恢复', async (ctx) => (await import('./categories.mjs')).categoryMigrationChecks(ctx)],

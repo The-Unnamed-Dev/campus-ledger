@@ -3,6 +3,7 @@ import { Button, Feedback, Panel, ui } from '../../components/AccountUI';
 import type { ConfirmationRequest } from './importApi';
 import type { ConfirmationReview } from './importConfirmation';
 import type { useImportConfirmation } from './useImportConfirmation';
+import { ImportRewardFeedback } from './ImportRewardFeedback';
 
 type Props = {
   confirmation: ReturnType<typeof useImportConfirmation>;
@@ -87,6 +88,7 @@ export function ImportConfirmationPanel({
             已入账 {state.receipt.entries.length} 行
           </Text>
           {state.review ? <ReviewTotals review={state.review} /> : null}
+          <ImportRewardFeedback batchId={state.request.batchId} />
           {state.message ? <Feedback text={state.message} error /> : null}
           <Button
             title="查看账单"
@@ -131,6 +133,7 @@ export function ImportConfirmationPanel({
       return (
         <Panel>
           <Feedback text={state.message} error />
+          <ImportRewardFeedback batchId={state.request.batchId} />
           <Button title="查看现有账单" onPress={onLedger} disabled={busy} />
           <Button
             title="已核对账单"

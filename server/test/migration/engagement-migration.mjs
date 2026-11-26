@@ -6,6 +6,7 @@ import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
 import { ledgerId, seedLedgerHistory, snapshotLedgerHistory } from './ledger-fixture.mjs';
 
 const migration = '20261123120000_engagement';
+const resultMigration = '20261126110000_import_task_result';
 export async function engagementMigrationChecks({ root, base, instance, check }) {
   const scratch = await mkdtemp(join(base, '.work-engagement-ddl-'));
   const source = join(root, 'prisma/migrations'), config = join(scratch, 'prisma.config.ts');
@@ -16,7 +17,7 @@ export async function engagementMigrationChecks({ root, base, instance, check })
     await cp(join(base, 'fixtures/prisma.config.ts'), config);
     await cp(join(root, 'prisma/schema.prisma'), join(scratch, 'schema.prisma'));
     await mkdir(join(scratch, 'migrations'));
-    for (const name of await readdir(source)) if (name !== migration) await cp(join(source, name), join(scratch, 'migrations', name), { recursive: true });
+    for (const name of await readdir(source)) if (name !== migration && name !== resultMigration) await cp(join(source, name), join(scratch, 'migrations', name), { recursive: true });
     for (const boundary of [0, 1, Math.floor(steps.length / 2), steps.length]) {
       await check(`积分迁移：${boundary === 0 ? '带既有用户与账务升级' : `第 ${boundary} 条后失败及向前恢复`}，重复部署保全数据`, async () => {
         const db = await instance.createDatabase();
@@ -29,6 +30,7 @@ export async function engagementMigrationChecks({ root, base, instance, check })
           VALUES (?,?,100,'expense',?,'2026-11-01',?,?)`, [ledgerId(), fixture.userId, fixture.categoryId, fixture.now, fixture.now]);
         const original = await snapshotLedgerHistory(instance, db), ledger = await instance.query(db, 'SELECT * FROM ledger_entries');
         await mkdir(dirname(candidate));
+        await cp(join(source, resultMigration), join(scratch, 'migrations', resultMigration), { recursive: true });
         try {
           await writeFile(candidate, boundary === 0 ? sql : `${steps.slice(0, boundary).join(';\n')};\nINVALID_ENGAGEMENT_DDL;\n${steps.slice(boundary).join(';\n')};`);
           const result = await run();
@@ -44,6 +46,8 @@ export async function engagementMigrationChecks({ root, base, instance, check })
           }
           assert.equal(await snapshotLedgerHistory(instance, db), original);
           assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_entries'), ledger);
+          // Following migrations are pending after resolving this injected failure.
+          const upgraded = await run(); assert.equal(upgraded.code, 0, upgraded.output);
           const history = await instance.query(db, 'SELECT * FROM _prisma_migrations ORDER BY id');
           assert.equal((await run()).code, 0);
           assert.deepEqual(await instance.query(db, 'SELECT * FROM _prisma_migrations ORDER BY id'), history);
@@ -57,6 +61,9 @@ export async function engagementMigrationChecks({ root, base, instance, check })
         } finally {
           assert.equal(dirname(dirname(candidate)), join(scratch, 'migrations'), '拒绝清理未知迁移路径');
           await rm(dirname(candidate), { recursive: true, force: true });
+          const resultDirectory = join(scratch, 'migrations', resultMigration);
+          assert.equal(dirname(resultDirectory), join(scratch, 'migrations'));
+          await rm(resultDirectory, { recursive: true, force: true });
         }
       });
     }

@@ -192,9 +192,11 @@ model EngagementEvent {
   businessDay DateTime @map("business_day") @db.Date
   createdAt   DateTime @map("created_at") @db.DateTime(3)
   processedAt DateTime? @map("processed_at") @db.DateTime(3)
+  rewardResult Json? @map("reward_result")
   nextAttemptAt DateTime @default(now()) @map("next_attempt_at") @db.DateTime(3)
   user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   @@unique([userId, kind, sourceId])
+  @@index([userId, kind, businessDay])
   @@index([processedAt, nextAttemptAt, createdAt])
   @@map("engagement_events")
 }

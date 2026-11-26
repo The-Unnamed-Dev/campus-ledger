@@ -205,11 +205,13 @@ export async function engagementChecks({ root, instance, check }) {
       const { zip, workbook, ROW } = await import('../imports/xlsx-fixture.ts');
       const row = [...ROW]; row[8] = '420000000000000000000000009601';
       const bytes = zip(workbook({ rows: [row] }));
-      const upload = () => request(app.getHttpServer()).post('/imports').set('Authorization', `Bearer ${tokens[0]}`)
-        .set('Idempotency-Key', ledgerKey()).set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(bytes);
+      const upload = (file = bytes) => request(app.getHttpServer()).post('/imports').set('Authorization', `Bearer ${tokens[0]}`)
+        .set('Idempotency-Key', ledgerKey()).set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(file);
       const created = (await upload().expect(201)).body.data;
       assert.equal((await get().expect(200)).body.data.tasks.find(task => task.kind === 'import').state, 'incomplete');
       const batch = await prisma.importBatch.findUniqueOrThrow({ where: { id: created.id } });
+      const rewardPath = `/engagement/imports/${batch.id}`;
+      await get(rewardPath).expect(404);
       const confirmationKey = ledgerKey();
       const confirm = () => request(app.getHttpServer()).post(`/imports/${batch.id}/confirm`).set('Authorization', `Bearer ${tokens[0]}`)
         .set('Idempotency-Key', confirmationKey).send({ version: batch.version });
@@ -228,16 +230,80 @@ export async function engagementChecks({ root, instance, check }) {
         assert.equal(await prisma.pointEntry.count({ where: { userId: users[0], reason: 'import' } }), 0);
       } finally { process.env.ENGAGEMENT_ENABLED = 'true'; delete process.env.ENGAGEMENT_CONSUMER_ENABLED; }
       assert.equal((await get('/engagement/summary', 1).expect(200)).body.data.streak.currentDays, 1);
+      await get(rewardPath, 1).expect(404);
+      const pending = (await get(rewardPath).expect(200)).body.data;
+      assert.deepEqual(pending, { batchId: batch.id, businessDay: day, rulesVersion: 'points-v1', state: 'pending', reward: null, rewardEntryId: null });
       assert.equal(await prisma.engagementEvent.count({ where: { userId: users[0], kind: 'import' } }), 1);
       assert.equal((await get().expect(200)).body.data.tasks.find(task => task.kind === 'import').state, 'pending');
-      await points.sweep(); await peer.get(PointsService).sweep();
+      // Deliver a later eligible batch first: it must never steal the first source batch's daily reward.
+      const laterRow = [...row]; laterRow[8] = '420000000000000000000000009603';
+      const later = (await upload(zip(workbook({ rows: [laterRow] }))).expect(201)).body.data;
+      const laterBatch = await prisma.importBatch.findUniqueOrThrow({ where: { id: later.id } });
+      await request(app.getHttpServer()).post(`/imports/${later.id}/confirm`).set('Authorization', `Bearer ${tokens[0]}`)
+        .set('Idempotency-Key', ledgerKey()).send({ version: laterBatch.version }).expect(201);
+      await prisma.engagementEvent.updateMany({ where: { userId: users[0], kind: 'import', sourceId: batch.id },
+        data: { nextAttemptAt: new Date(Date.now() + 600000) } });
+      await points.sweep();
+      assert.equal((await get(`/engagement/imports/${later.id}`).expect(200)).body.data.state, 'not_granted');
+      assert.equal((await get(rewardPath).expect(200)).body.data.state, 'pending');
+      assert.equal(await prisma.pointEntry.count({ where: { userId: users[0], reason: 'import' } }), 0);
+      await prisma.engagementEvent.updateMany({ where: { userId: users[0], kind: 'import', sourceId: batch.id }, data: { nextAttemptAt: new Date(0) } });
+      await instance.query(db, `CREATE TRIGGER import_task_result_failure BEFORE UPDATE ON engagement_events FOR EACH ROW
+        BEGIN IF NEW.kind='import' AND NEW.reward_result IS NOT NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='FIXTURE_FAILURE'; END IF; END`);
+      try {
+        await points.sweep();
+        assert.equal(await prisma.pointEntry.count({ where: { userId: users[0], reason: 'import' } }), 0);
+        assert.equal((await balance()).balance, '20');
+        assert.equal((await get(rewardPath).expect(200)).body.data.state, 'pending');
+      } finally { await instance.query(db, 'DROP TRIGGER import_task_result_failure'); }
+      await prisma.engagementEvent.updateMany({ where: { userId: users[0], kind: 'import', processedAt: null }, data: { nextAttemptAt: new Date(0) } });
+      await Promise.all([points.sweep(), peer.get(PointsService).sweep()]);
+      const granted = (await get(rewardPath).expect(200)).body.data;
+      assert.equal(granted.state, 'granted'); assert.equal(granted.reward, '20');
+      const originalReward = await prisma.pointEntry.findUniqueOrThrow({ where: { id: granted.rewardEntryId } });
+      assert.equal(originalReward.userId, users[0]); assert.equal(originalReward.delta.toString(), granted.reward);
+      await points.sweep();
+      assert.deepEqual((await get(rewardPath).expect(200)).body.data, granted);
       assert.equal((await balance()).balance, '40');
       assert.equal((await get().expect(200)).body.data.tasks.find(task => task.kind === 'import').state, 'completed');
       const duplicate = (await upload().expect(201)).body.data;
       const duplicateBatch = await prisma.importBatch.findUniqueOrThrow({ where: { id: duplicate.id } });
       await request(app.getHttpServer()).post(`/imports/${duplicate.id}/confirm`).set('Authorization', `Bearer ${tokens[0]}`)
         .set('Idempotency-Key', ledgerKey()).send({ version: duplicateBatch.version }).expect(409);
-      assert.equal(await prisma.engagementEvent.count({ where: { userId: users[0], kind: 'import' } }), 1);
+      assert.equal(await prisma.engagementEvent.count({ where: { userId: users[0], kind: 'import' } }), 2);
+      // Another eligible batch on the same day has a durable zero-new-reward result.
+      const secondRow = [...row]; secondRow[8] = '420000000000000000000000009602';
+      const second = (await upload(zip(workbook({ rows: [secondRow] }))).expect(201)).body.data;
+      const secondBatch = await prisma.importBatch.findUniqueOrThrow({ where: { id: second.id } });
+      await request(app.getHttpServer()).post(`/imports/${second.id}/confirm`).set('Authorization', `Bearer ${tokens[0]}`)
+        .set('Idempotency-Key', ledgerKey()).send({ version: secondBatch.version }).expect(201);
+      await points.sweep();
+      assert.deepEqual((await get(`/engagement/imports/${second.id}`).expect(200)).body.data,
+        { batchId: second.id, businessDay: day, rulesVersion: 'points-v1', state: 'not_granted', reward: '0', rewardEntryId: null });
+      assert.deepEqual((await get(rewardPath).expect(200)).body.data, granted);
+      assert.equal((await balance()).balance, '40');
+      // Cross-day replay and expiring full import receipts cannot change this batch's attribution.
+      clock = new Date(dayDate(day).getTime() + 86400000 + 3600000);
+      try {
+        await confirm().expect(201);
+        assert.deepEqual((await get(rewardPath).expect(200)).body.data, granted);
+        await instance.query(db, "UPDATE import_operations SET receipt=NULL,receipt_expires_at=NULL WHERE user_id=? AND operation='confirm' AND batch_id=?", [users[0], batch.id]);
+        await confirm().expect(409);
+        assert.deepEqual((await get(rewardPath).expect(200)).body.data, granted);
+      } finally { clock = undefined; }
+      // Mixed-version/old consumers and corrupt evidence are unknown, never a guessed winner or zero.
+      const event = await prisma.engagementEvent.findUniqueOrThrow({ where: { userId_kind_sourceId: { userId: users[0], kind: 'import', sourceId: batch.id } } });
+      try {
+        await instance.query(db, 'UPDATE engagement_events SET reward_result=NULL WHERE id=?', [event.id]);
+        assert.equal((await get(rewardPath).expect(200)).body.data.state, 'unavailable');
+        await prisma.engagementEvent.update({ where: { id: event.id }, data: { rewardResult: { privateFixture: 'must-not-leak' } } });
+        const unavailable = (await get(rewardPath).expect(200)).body.data;
+        assert.equal(unavailable.state, 'unavailable'); assert.equal(unavailable.reward, null);
+        assert.ok(!JSON.stringify(unavailable).includes('must-not-leak'));
+        await prisma.engagementEvent.update({ where: { id: event.id }, data: { rewardResult: { granted: true, reward: '999', rewardEntryId: granted.rewardEntryId } } });
+        assert.equal((await get(rewardPath).expect(200)).body.data.state, 'unavailable');
+      } finally { await prisma.engagementEvent.update({ where: { id: event.id }, data: { rewardResult: event.rewardResult } }); }
+      assert.deepEqual((await get(rewardPath).expect(200)).body.data, granted);
     });
     await check('激励：完整持久活动事实不受投递顺序影响，7/14 天各奖一次', async () => {
       const dates = Array.from({ length: 14 }, (_, i) => new Date(dayDate(day).getTime() - (13 - i) * 86400000));
