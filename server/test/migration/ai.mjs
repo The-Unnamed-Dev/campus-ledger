@@ -204,6 +204,30 @@ export async function aiChecks({ root, instance, check }) {
       assert.deepEqual(followup.input.conversation.history, [{ question: '过去两年', answer: '上一年和今年的回答' }]);
     });
 
+    await check('小禾出站载荷局部遮盖登录邮箱、付款手机号、换行后的交易单号和登录令牌', async () => {
+      const actor = await account('ai_redaction');
+      const categoryId = ledgerId();
+      const merchant = '青禾便利店，付款手机号：+8613800000000';
+      const note = '晚餐，交易单号：\nTEST-ORDER-137，登录令牌：TEST-TOKEN-137';
+      const entryId = ledgerId();
+      await prisma.category.create({ data: { id: categoryId, userId: actor.identity.userId,
+        direction: 'expense', name: '登录邮箱：fixture@example.test', icon: 'food' } });
+      await prisma.ledgerEntry.create({ data: {
+        id: entryId, userId: actor.identity.userId, categoryId, occurredOn: new Date('2026-11-03T00:00:00Z'),
+        direction: 'expense', amountMinor: 1800n, merchant, note, createdAt: clock.date, updatedAt: clock.date,
+      } });
+      const active = await foreground(actor, await consent(actor));
+      const prepared = await reader.prepare(actor.identity, active, '晚餐多少钱？', []);
+      const seen = await reader.handoff(prepared, input => ({ response: Promise.resolve(input) }));
+      assert.deepEqual(seen.ledger.entries, [{
+        date: '2026-11-03', direction: 'expense', amount: '18.00', scene: null,
+        category: '登录邮箱：[已遮盖]', merchant: '青禾便利店，付款手机号：[已遮盖]',
+        note: '晚餐，交易单号：\n[已遮盖]，登录令牌：[已遮盖]',
+      }]);
+      const original = await prisma.ledgerEntry.findUniqueOrThrow({ where: { id: entryId }, select: { merchant: true, note: true } });
+      assert.deepEqual(original, { merchant, note });
+    });
+
     await check('小禾后台换新会话及北京时间跨年拒绝旧会话和旧历史', async () => {
       const oldRevision = foregroundRevision;
       const ended = (await put(owner, 'foreground/end', { revision: oldRevision }).expect(200)).body.data;
@@ -226,6 +250,26 @@ export async function aiChecks({ root, instance, check }) {
       } finally {
         clock.date = new Date('2026-11-20T02:00:00Z');
       }
+    });
+
+    await check('小禾进入后台时，结束和前台启动按两种提交顺序安全恢复', async () => {
+      const actor = await account('ai_foreground_race');
+      const state = await consent(actor);
+      const closed = (await put(actor, 'foreground/end', { revision: state.foreground.revision }).expect(200)).body.data;
+      const delayedOpen = await put(actor, 'foreground', {
+        revision: state.foreground.revision, consentRevision: state.revision,
+      }).expect(409);
+      assert.equal(delayedOpen.body.error.code, 'AI_AUTHORIZATION_CONFLICT');
+      const active = await foreground(actor, closed);
+      const stale = await put(actor, 'foreground/end', { revision: closed.foreground.revision }).expect(409);
+      assert.equal(stale.body.error.code, 'AI_AUTHORIZATION_CONFLICT');
+      const current = (await get(actor).expect(200)).body.data.foreground;
+      assert.equal(current.active, true);
+      assert.equal(current.revision, active);
+      const prepared = await reader.prepare(actor.identity, active, '账单', []);
+      const ended = (await put(actor, 'foreground/end', { revision: current.revision }).expect(200)).body.data.foreground;
+      assert.equal(ended.active, false);
+      await rejectsCode(reader.handoff(prepared, () => assert.fail('sent after foreground end')), 'AI_AUTHORIZATION_CONFLICT');
     });
 
     await check('小禾另一实例撤权在先时拦住已读取但尚未交给传输的请求', async () => {
