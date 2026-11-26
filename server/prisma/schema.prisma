@@ -77,6 +77,7 @@ model User {
   engagementEvents  EngagementEvent[]
   pointReservations PointReservation[]
   aiConsent         AiConsent?
+  aiConversations   AiConversation[]
 
   @@map("users")
 }
@@ -295,6 +296,60 @@ model AiForegroundScope {
   session         AuthSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
   @@map("ai_foreground_scopes")
+}
+
+enum AiOperationState {
+  preparing
+  sending
+  succeeded
+  failed
+  cancelled
+  unknown
+}
+
+model AiConversation {
+  id                 String                @id @db.Char(32)
+  userId             String                @map("user_id") @db.Char(32)
+  sessionId          String                @map("session_id") @db.Char(32)
+  foregroundRevision String                @map("foreground_revision") @db.Char(64)
+  createdAt          DateTime              @default(now()) @map("created_at") @db.DateTime(3)
+  user               User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  operations         AiQuestionOperation[]
+
+  @@unique([userId, sessionId, foregroundRevision], map: "ai_conversations_user_scope_key")
+  @@index([userId, createdAt, id], map: "ai_conversations_user_created_idx")
+  @@map("ai_conversations")
+}
+
+model AiQuestionOperation {
+  id               String           @id @db.Char(32)
+  conversationId   String           @map("conversation_id") @db.Char(32)
+  operationKey     String           @map("operation_key") @db.VarChar(36)
+  position         Int              @db.UnsignedInt
+  question         String           @db.Text
+  startOn          String?          @map("start_on") @db.Char(10)
+  endOn            String?          @map("end_on") @db.Char(10)
+  state            AiOperationState
+  reason           String?          @db.VarChar(32)
+  createdAt        DateTime         @map("created_at") @db.DateTime(3)
+  expiresAt        DateTime         @map("expires_at") @db.DateTime(3)
+  completedAt      DateTime?        @map("completed_at") @db.DateTime(3)
+  answer           String?          @db.MediumText
+  consentRevision  String?          @map("consent_revision") @db.Char(64)
+  businessMonth    String?          @map("business_month") @db.Char(7)
+  authorizedYears  Json?            @map("authorized_years")
+  providerId       String?          @map("provider_id") @db.VarChar(32)
+  modelName        String?          @map("model_name") @db.VarChar(64)
+  configVersion    String?          @map("config_version") @db.VarChar(40)
+  sendClaimedAt    DateTime?        @map("send_claimed_at") @db.DateTime(3)
+  inputTokens     Int?             @map("input_tokens") @db.UnsignedInt
+  outputTokens    Int?             @map("output_tokens") @db.UnsignedInt
+  conversation     AiConversation   @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, operationKey], map: "ai_question_operations_key")
+  @@unique([conversationId, position], map: "ai_question_operations_position")
+  @@index([conversationId, state, expiresAt], map: "ai_question_operations_active")
+  @@map("ai_question_operations")
 }
 
 model AuthChallenge {

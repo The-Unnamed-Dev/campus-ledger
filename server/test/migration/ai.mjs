@@ -11,10 +11,20 @@ import { command, migrate } from '../../scripts/db/command.mjs';
 import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
 import { ledgerId, seedLedgerHistory, snapshotLedgerHistory } from './ledger-fixture.mjs';
 
-const migration = '20261126120000_ai_consent';
+const consentMigration = '20261126120000_ai_consent';
+const conversationMigration = '20261126130000_ai_conversations';
 
 export async function aiMigrationChecks({ root, base, instance, check }) {
-  await check('小禾授权随既有账号和账本升级，第一条 DDL 失败后可恢复', async () => {
+  for (const [migration, existingTables, label] of [
+    [consentMigration, 0, '小禾授权'],
+    [conversationMigration, 2, '小禾问答会话'],
+  ]) {
+    await aiUpgrade({ root, base, instance, check }, migration, existingTables, label);
+  }
+}
+
+async function aiUpgrade({ root, base, instance, check }, migration, existingTables, label) {
+  await check(`${label}随既有账号和账本升级，第一条 DDL 失败后可恢复`, async () => {
     const scratch = await mkdtemp(join(base, '.work-ai-'));
     const source = join(root, 'prisma/migrations');
     const target = join(scratch, 'migrations');
@@ -43,13 +53,17 @@ export async function aiMigrationChecks({ root, base, instance, check }) {
       await insert(id);
       const baselineHistory = await snapshotLedgerHistory(instance, db);
       const baselineEntries = await instance.query(db, 'SELECT * FROM ledger_entries');
-      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, 0);
+      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, existingTables);
+      if (existingTables) {
+        await instance.query(db, 'INSERT INTO ai_consents VALUES (?,?,?,?)',
+          [fixture.userId, 1, 'a'.repeat(64), fixture.now]);
+      }
 
       const sql = await readFile(join(source, migration, 'migration.sql'), 'utf8');
       await mkdir(dirname(candidate));
       await writeFile(candidate, sql.slice(0, sql.indexOf(';') + 1) + '\nINVALID_AI_DDL;\n');
       assert.notEqual((await deploy()).code, 0);
-      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, 1);
+      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, existingTables + 1);
       await assertFailedHistoryBlocksDeploy(instance, db, deploy);
 
       await writeFile(candidate, sql);
@@ -59,11 +73,19 @@ export async function aiMigrationChecks({ root, base, instance, check }) {
       assert.equal(recovered.code, 0, recovered.output);
       const upgraded = await deploy();
       assert.equal(upgraded.code, 0, upgraded.output);
-      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, 2);
+      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, existingTables + 2);
       assert.equal((await deploy()).code, 0);
       assert.equal(await snapshotLedgerHistory(instance, db), baselineHistory);
       assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_entries'), baselineEntries);
-      assert.equal(Number((await instance.query(db, 'SELECT COUNT(*) AS n FROM ai_consents'))[0].n), 0);
+      const consents = await instance.query(db, 'SELECT user_id, granted, revision FROM ai_consents');
+      assert.equal(consents.length, existingTables ? 1 : 0);
+      if (existingTables) {
+        assert.equal(consents[0].user_id, fixture.userId);
+        assert.equal(Number(consents[0].granted), 1);
+        assert.equal(consents[0].revision, 'a'.repeat(64));
+        await instance.query(db, 'UPDATE ai_consents SET granted=0 WHERE user_id=?', [fixture.userId]);
+        assert.equal(Number((await instance.query(db, 'SELECT granted FROM ai_consents'))[0].granted), 0);
+      }
       await insert(ledgerId());
       assert.equal((await instance.query(db, 'SELECT id FROM ledger_entries WHERE user_id = ?', [fixture.userId])).length, 2);
     } finally {
