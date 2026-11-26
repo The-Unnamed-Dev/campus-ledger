@@ -45,7 +45,7 @@ import { CampusMap } from '../../game/CampusMap';
 import { CampusBar, Drawer } from '../../game/CampusParts';
 import { xiaoheLine } from '../../game/campus';
 import { listSubscriptions } from '../../subscriptions/subscriptionApi';
-import { businessToday, DUE_SOON_DAYS, dueState } from '../../subscriptions/due';
+import { businessToday, DUE_SOON_DAYS, dueSummary } from '../../subscriptions/due';
 
 type SheetKind = 'profile' | 'settings' | 'budget' | 'points';
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
@@ -65,6 +65,7 @@ export function HomeScreen({ navigation }: Props) {
   const [todayItems, setTodayItems] = useState<{ id: string; amount: string; direction: 'income' | 'expense' }[]>([]);
   // 浮层当天关掉后不会再弹；这条计数保证「不点进订阅页也能看到有东西要到期」。
   const [dueSubscriptions, setDueSubscriptions] = useState(0);
+  const [overdueSubscriptions, setOverdueSubscriptions] = useState(0);
 
   const loadSummary = useCallback(async () => {
     let scope: ReturnType<typeof manager.scope>;
@@ -104,9 +105,10 @@ export function HomeScreen({ navigation }: Props) {
       const { items } = await listSubscriptions(scope.client, scope.signal);
       if (!scope.current()) return;
       const businessDay = businessToday();
-      setDueSubscriptions(items.filter(
-        (item) => item.enabled && dueState(item.nextRenewalOn, businessDay).days <= DUE_SOON_DAYS,
-      ).length);
+      // 已逾期与即将到期分开计数，首页横幅只提示即将到期，逾期项由订阅页单独呈现。
+      const { dueSoon, overdue } = dueSummary(items, businessDay);
+      setDueSubscriptions(dueSoon + overdue);
+      setOverdueSubscriptions(overdue);
     } catch {
       // 首页是概览，读不到订阅时保持安静，不挡住其它内容。
       if (scope.current()) setDueSubscriptions(0);
@@ -258,13 +260,15 @@ export function HomeScreen({ navigation }: Props) {
           {dueSubscriptions > 0 ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`${dueSubscriptions} 条订阅将在 ${DUE_SOON_DAYS} 天内到期，打开订阅管理`}
+              accessibilityLabel={`${dueSubscriptions} 条订阅需要处理${overdueSubscriptions > 0 ? `，其中 ${overdueSubscriptions} 条已逾期` : ''}，打开订阅管理`}
               accessibilityHint="进入订阅管理查看并确认"
               onPress={() => navigation.navigate('Subscriptions')}
               style={styles.dueBanner}
             >
               <Text style={styles.dueBannerText}>
-                {dueSubscriptions} 条订阅将在 {DUE_SOON_DAYS} 天内到期
+                {overdueSubscriptions > 0
+                  ? `${overdueSubscriptions} 条订阅已逾期，${dueSubscriptions - overdueSubscriptions} 条将在 ${DUE_SOON_DAYS} 天内到期`
+                  : `${dueSubscriptions} 条订阅将在 ${DUE_SOON_DAYS} 天内到期`}
               </Text>
               <Text style={styles.dueBannerAction}>去查看 ›</Text>
             </Pressable>

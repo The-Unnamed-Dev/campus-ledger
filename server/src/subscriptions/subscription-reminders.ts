@@ -293,14 +293,26 @@ export async function revokeInheritedOutsideWindow(
   return count;
 }
 
-/** Resumes a disabled subscription at the first period on/after today that is still unconfirmed. */
+/**
+ * Resumes a disabled subscription at the first period on/after today that is still unconfirmed.
+ *
+ * The loop is bounded by `advanceRenewalOn` itself, which throws once a period would leave the
+ * year 9999. There is no arbitrary step cap: a subscription that was parked a long time ago
+ * still has a valid next period as long as it is representable, so capping the steps would
+ * misreport a legitimate historical date as a conflict. The `advanceRenewalOn` invariant that
+ * every period is strictly later than the previous one is asserted here, so a regression that
+ * made dates stop advancing would fail fast instead of looping.
+ */
 export function resumeRenewalOn(
   from: string, cycle: SubscriptionCycle, renewalDay: number | null, today: string, lastConfirmedOn: string | null,
 ): string {
   let candidate = from;
-  for (let guard = 0; guard < 2400; guard += 1) {
+  for (;;) {
     if (candidate >= today && (lastConfirmedOn === null || candidate > lastConfirmedOn)) return candidate;
-    candidate = advanceRenewalOn(candidate, cycle, renewalDay);
+    const next = advanceRenewalOn(candidate, cycle, renewalDay);
+    if (next <= candidate) {
+      throw new RenewalDateOutOfRange('renewal date stopped advancing');
+    }
+    candidate = next;
   }
-  throw new RenewalDateOutOfRange('no representable renewal period');
 }

@@ -12,7 +12,7 @@ import {
   releaseCreateAnchor, subscriptionCycles, updateSubscription,
   type CreateAnchor, type Subscription, type SubscriptionCycle, type SubscriptionDraft,
 } from './subscriptionApi';
-import { businessToday, DUE_SOON_DAYS, dueState } from './due';
+import { businessToday, DUE_SOON_DAYS, dueState, dueSummary } from './due';
 
 const today = () => businessToday();
 
@@ -190,24 +190,58 @@ export function SubscriptionScreen() {
     ]);
   }
 
-  // 浮层当天关掉后不会再弹，这里兜住「我想知道哪个快到期了」这个诉求。
-  const dueCount = (items ?? []).filter(
-    (item) => item.enabled && dueState(item.nextRenewalOn, today()).days <= DUE_SOON_DAYS,
-  ).length;
+  async function resume(item: Subscription) {
+    if (running.current) return;
+    running.current = true;
+    setSaving(true);
+    setFormError('');
+    let scope: ReturnType<typeof manager.scope>;
+    try {
+      scope = manager.scope();
+    } catch {
+      running.current = false;
+      setSaving(false);
+      return;
+    }
+    try {
+      // 重新启用：服务端跳过已过去的期次，落在今天之后第一个未确认的续费日。
+      await updateSubscription(scope.client, item.id, { version: item.version, enabled: true }, scope.signal);
+      if (!scope.current()) return;
+      setEditing(undefined);
+      await load();
+    } catch (error) {
+      if (!scope.current()) return;
+      const code = error instanceof ApiError ? error.code : undefined;
+      setFormError(code === 'SUBSCRIPTION_VERSION_CONFLICT'
+        ? '订阅已在其他地方更新，请关闭后重新打开再恢复。'
+        : '恢复失败，请重试。');
+    } finally {
+      running.current = false;
+      if (scope.current()) setSaving(false);
+    }
+  }
+
+  // 浮层当天关掉后不会再弹，这里兜住「我想知道哪个快到期了」这个诉求；
+  // 已逾期与即将到期分开计数，避免把逾期项也算进「将在 N 天内到期」。
+  const due = dueSummary(items ?? [], today());
 
   return (
     <Page>
       {loading && !items ? <Feedback text="正在读取订阅…" /> : null}
       {loadError ? <Feedback text={loadError} error /> : null}
+      {loadError ? <Button title="重试" secondary onPress={() => { load().catch(() => undefined); }} /> : null}
       {items && items.length === 0 ? (
         <Panel>
           <Text style={styles.empty}>还没有登记订阅。登记后，到期前会在打开 App 时提醒你确认。</Text>
         </Panel>
       ) : null}
-      {items && items.length > 0 && dueCount > 0 ? (
+      {items && items.length > 0 && (due.dueSoon > 0 || due.overdue > 0) ? (
         <View style={styles.notice}>
           <Text style={styles.noticeText}>
-            近 {DUE_SOON_DAYS} 天有 {dueCount} 条订阅到期。到期前会在打开 App 时提醒你确认。
+            {due.dueSoon > 0 ? `${due.dueSoon} 条订阅将在 ${DUE_SOON_DAYS} 天内到期` : ''}
+            {due.dueSoon > 0 && due.overdue > 0 ? '，' : ''}
+            {due.overdue > 0 ? `${due.overdue} 条订阅已逾期` : ''}
+            。到期前会在打开 App 时提醒你确认。
           </Text>
         </View>
       ) : null}
@@ -258,10 +292,13 @@ export function SubscriptionScreen() {
         closable={!saving}
         footer={(
           <View style={styles.footer}>
-            {editing?.mode === 'edit' ? (
-              <Button title="停止提醒" secondary grow disabled={saving || !editing.item.enabled}
+            {editing?.mode === 'edit' ? (editing.item.enabled ? (
+              <Button title="停止提醒" secondary grow disabled={saving}
                 onPress={() => { closeForm(); confirmCancel(editing.item); }} />
-            ) : null}
+            ) : (
+              <Button title="恢复提醒" secondary grow busy={saving}
+                onPress={() => { resume(editing.item); }} />
+            )) : null}
             <Button title="保存" grow busy={saving} onPress={() => { save(); }} />
           </View>
         )}
@@ -300,7 +337,6 @@ export function SubscriptionScreen() {
         visible={picking}
         title="下次续费日"
         value={form.nextRenewalOn}
-        min={today()}
         max="2099-12-31"
         onPick={(date) => { if (date) change({ nextRenewalOn: date }); }}
         onClose={() => setPicking(false)}

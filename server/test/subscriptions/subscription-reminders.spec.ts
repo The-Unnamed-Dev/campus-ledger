@@ -231,4 +231,14 @@ describe('恢复启用的起始期', () => {
   test('保留日号推进', () => {
     expect(resumeRenewalOn('2026-01-31', 'monthly', 31, '2026-03-01', null)).toBe('2026-03-31');
   });
+
+  test('长期停用仍有合法下一期，不因步数上限误判冲突', () => {
+    // 停用了近两百年，只要目标期次仍可表示，就应直接落在今天，而不是耗尽步数后抛错。
+    expect(resumeRenewalOn('1826-01-01', 'monthly', 1, '2026-12-01', null)).toBe('2026-12-01');
+  });
+
+  test('推进越过 9999 年才报不可表示，而非中途冲突', () => {
+    expect(() => resumeRenewalOn('9999-12-01', 'yearly', 1, '9999-12-31', null))
+      .toThrow(RenewalDateOutOfRange);
+  });
 });

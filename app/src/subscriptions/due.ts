@@ -20,3 +20,21 @@ export function dueState(
   if (days <= DUE_SOON_DAYS) return { days, label: `${days} 天后到期`, urgent: true };
   return { days, label: `${days} 天后`, urgent: false };
 }
+
+/**
+ * 订阅到期概览：把「已逾期」和「即将到期」分开计数，避免把逾期项也算进
+ * 「将在 7 天内到期」。首页横幅与订阅页提示条共用同一口径。
+ */
+export function dueSummary(
+  items: ReadonlyArray<{ enabled: boolean; nextRenewalOn: string }>, businessDay: string,
+): { overdue: number; dueSoon: number } {
+  let overdue = 0;
+  let dueSoon = 0;
+  for (const item of items) {
+    if (!item.enabled) continue;
+    const days = dueState(item.nextRenewalOn, businessDay).days;
+    if (days < 0) overdue += 1;
+    else if (days <= DUE_SOON_DAYS) dueSoon += 1;
+  }
+  return { overdue, dueSoon };
+}
