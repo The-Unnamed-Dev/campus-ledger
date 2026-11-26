@@ -129,6 +129,7 @@ export async function aiConversationChecks({ root, instance, check }) {
 
     let conversation, firstKey, ownerRevision;
     await check('问答新会话和原操作隔离，双实例重复只发一次并恢复持久答复', async () => {
+      const testBearer = 'fixture-bearer-not-a-real-credential';
       await client.get('/ai/conversations').expect(401);
       const initial = (await get(owner, 'consent').expect(200)).body.data;
       await put(owner, 'conversations/current', { foregroundRevision: initial.foreground.revision }).expect(403);
@@ -138,11 +139,17 @@ export async function aiConversationChecks({ root, instance, check }) {
       assert.equal(await openConversation(owner, ownerRevision, peerClient), conversation);
       await get(other, `conversations/${conversation}/operations`, peerClient).expect(404);
       await ask(otherLogin, conversation, id(), '篡改会话', peerClient).expect(404);
+      const invalidRange = await put(owner, questionPath(conversation, id()), {
+        question: '本月共花了多少？', dateRange: { startOn: '2026-11-10', endOn: '2026-11-02' },
+      }).expect(400);
+      assert.equal(invalidRange.body.error.code, 'VALIDATION_ERROR');
+      assert.equal(invalidRange.body.error.message, '小禾问答请求参数无效');
 
       for (const [actor, merchant, amountMinor] of [[owner, '青禾便利店', 1800n], [other, '他人的测试商户', 39900n]]) {
         await prisma.ledgerEntry.create({ data: {
           id: id(), userId: actor.userId, direction: 'expense', occurredOn: new Date('2026-11-03'),
-          amountMinor, merchant, note: '付款人：测试名字', createdAt: clock.now, updatedAt: clock.now,
+          amountMinor, merchant, note: `付款人：测试名字，Authorization: Bearer ${testBearer}，买牛奶`,
+          createdAt: clock.now, updatedAt: clock.now,
         } });
       }
 
@@ -159,7 +166,9 @@ export async function aiConversationChecks({ root, instance, check }) {
         await op(otherLogin, conversation, firstKey, peerClient).expect(404);
         assert.equal(upstream.requests.length, 1);
         assert.equal(upstream.requests[0].slot, 1);
-        assert.match(upstream.requests[0].raw, /付款人：\[已遮盖\]/);
+        assert.equal(upstream.requests[0].input.ledger.entries[0].note,
+          '付款人：[已遮盖]，Authorization: Bearer [已遮盖]，买牛奶');
+        assert.ok(!upstream.requests[0].raw.includes(testBearer));
         assert.equal(upstream.requests[0].input.ledger.entries[0].amount, '18.00');
         assert.ok(!upstream.requests[0].raw.includes(owner.userId));
         assert.ok(!upstream.requests[0].raw.includes('他人的测试商户'));

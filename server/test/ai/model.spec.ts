@@ -1,6 +1,6 @@
 
 import { describe, expect, it, jest } from '@jest/globals';
-import { conversationCursorOf, operationCursorOf, parseQuestion } from '../../src/ai/ai-conversation-input.js';
+import { conversationCursorOf, operationCursorOf, parseConversationOpen, parseQuestion } from '../../src/ai/ai-conversation-input.js';
 import { AI_ENDPOINT, AiModelClient, serializeModelRequest } from '../../src/ai/ai-model-client.js';
 import { AI_MODEL, AI_PROVIDER, EnvironmentAiModelCredentials } from '../../src/ai/ai-model-credentials.js';
 
@@ -27,7 +27,7 @@ describe('小禾请求参数', () => {
     expect(conversationCursorOf({ before: 'a'.repeat(32) })).toBe('a'.repeat(32));
     expect(operationCursorOf({ before: '7' })).toBe(7);
     for (const query of [{ before: '0' }, { before: ['1', '2'] }, { before: '4294967296' }, { token: 'x' }]) {
-      expect(() => operationCursorOf(query)).toThrow();
+      expect(() => operationCursorOf(query)).toThrow('小禾问答请求参数无效');
     }
   });
 
@@ -40,7 +40,14 @@ describe('小禾请求参数', () => {
     { question: '问答', userId: '伪造' },
     { question: '问答', dateRange: { startOn: '2026-02-29', endOn: '2026-03-01' } },
     { question: '问答', dateRange: { startOn: '2026-03-01', endOn: '2026-02-28' } },
-  ])('拒绝非法输入 %#', body => expect(() => parseQuestion(body)).toThrow());
+  ])('拒绝非法输入并提示问答参数错误 %#', body => {
+    expect(() => parseQuestion(body)).toThrow('小禾问答请求参数无效');
+  });
+
+  it('会话创建的请求体和前台版本无效时提示问答参数错误', () => {
+    expect(() => parseConversationOpen({})).toThrow('小禾问答请求参数无效');
+    expect(() => parseConversationOpen({ foregroundRevision: 'invalid' })).toThrow('小禾问答请求参数无效');
+  });
 });
 
 describe('同济 AGI Responses', () => {

@@ -27,21 +27,22 @@ export function operationKeyOf(value: string): string {
 }
 
 export function parseConversationOpen(body: unknown): string {
-  return revisionOf(fields(body, ['foregroundRevision']).foregroundRevision);
+  const { foregroundRevision } = fields(body, ['foregroundRevision'], invalidConversationRequest);
+  return revisionOf(foregroundRevision, invalidConversationRequest);
 }
 
 export function parseQuestion(body: unknown): AiQuestion {
   const hasRange = body !== null && typeof body === 'object' && Object.hasOwn(body, 'dateRange');
-  const data = fields(body, hasRange ? ['question', 'dateRange'] : ['question']);
+  const data = fields(body, hasRange ? ['question', 'dateRange'] : ['question'], invalidConversationRequest);
   if (typeof data.question !== 'string' || data.question.length > 4000) throw invalidConversationRequest();
   const question = data.question.trim().normalize('NFC');
   if (question.length === 0 || question.length > 4000 || question.includes('\0') || /\p{Cs}/u.test(question) || containsAiApiKey(question)) {
     throw invalidConversationRequest();
   }
   if (!hasRange) return { question };
-  const { startOn, endOn } = fields(data.dateRange, ['startOn', 'endOn']);
+  const { startOn, endOn } = fields(data.dateRange, ['startOn', 'endOn'], invalidConversationRequest);
   if (typeof startOn !== 'string' || typeof endOn !== 'string') throw invalidConversationRequest();
-  const { dateRange } = selectBillDates([], { startOn, endOn });
+  const { dateRange } = selectBillDates([], { startOn, endOn }, invalidConversationRequest);
   return { question, dateRange: dateRange ?? undefined };
 }
 
@@ -49,7 +50,7 @@ function optionalCursor(query: unknown): string | undefined {
   if (query === null || typeof query !== 'object' || Array.isArray(query)) throw invalidConversationRequest();
   const keys = Object.keys(query);
   if (keys.length === 0) return;
-  const { before } = fields(query, ['before']);
+  const { before } = fields(query, ['before'], invalidConversationRequest);
   if (typeof before !== 'string') throw invalidConversationRequest();
   return before;
 }

@@ -4,7 +4,7 @@ import { invalidAiRequest } from './ai-input.js';
 
 export interface BillDateRange { startOn: string; endOn: string }
 
-export function selectBillDates(allowed: readonly number[], requested?: BillDateRange) {
+export function selectBillDates(allowed: readonly number[], requested?: BillDateRange, invalidRequest = invalidAiRequest) {
   if (requested !== undefined) {
     let startOn: string;
     let endOn: string;
@@ -12,9 +12,9 @@ export function selectBillDates(allowed: readonly number[], requested?: BillDate
       startOn = parseBusinessDate(requested.startOn);
       endOn = parseBusinessDate(requested.endOn);
     } catch {
-      throw invalidAiRequest();
+      throw invalidRequest();
     }
-    if (startOn.length !== 10 || endOn.length !== 10 || startOn > endOn) throw invalidAiRequest();
+    if (startOn.length !== 10 || endOn.length !== 10 || startOn > endOn) throw invalidRequest();
     const first = Number(startOn.slice(0, 4));
     const last = Number(endOn.slice(0, 4));
     const dateRange = { startOn, endOn };
