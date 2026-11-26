@@ -1,0 +1,102 @@
+import { ApiClient, ApiError } from '../api/client';
+import { FAMILY_ART } from './campusLayout';
+
+// Spec 10 §12 快照与补建结果（#127 docs/api/issue-127-game-campus.md）。
+export type Family = keyof typeof FAMILY_ART;
+export interface Building { id: string; family: Family; level: number; tile: { x: number; y: number } }
+export interface CampusSnapshot {
+  rulesVersion: string;
+  businessDay: string;
+  season: string;
+  seasonScore: number;
+  coins: number;
+  land: { columns: number; rows: number };
+  buildings: Building[];
+  quota: { used: number; limit: number };
+  streakDays: number;
+}
+export interface BuiltEntry { direction: 'income' | 'expense'; amount: string; categoryName: string | null }
+export interface Built { building: Building; entry: BuiltEntry }
+export interface SyncResult { built: Built[]; landFull: boolean; campus: CampusSnapshot }
+
+export const COLUMNS = 5;
+export const ROWS = 6;
+
+const object = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+const count = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const date = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+const invalid = () => new ApiError('INVALID_RESPONSE', '校园数据暂时无法核对，请重试');
+
+function building(value: unknown): Building {
+  if (!object(value) || typeof value.id !== 'string' || value.id.length === 0 ||
+    typeof value.family !== 'string' || !Object.prototype.hasOwnProperty.call(FAMILY_ART, value.family) ||
+    !count(value.level) || value.level < 1 || value.level > 5 || !object(value.tile) ||
+    !count(value.tile.x) || value.tile.x >= COLUMNS || !count(value.tile.y) || value.tile.y >= ROWS) throw invalid();
+  return { id: value.id, family: value.family as Family, level: value.level, tile: { x: value.tile.x, y: value.tile.y } };
+}
+
+export function parseCampus(value: unknown): CampusSnapshot {
+  if (!object(value) || value.rulesVersion !== 'campus-v1' || !date(value.businessDay) ||
+    typeof value.season !== 'string' || !/^\d{4}-\d{2}$/.test(value.season) ||
+    !count(value.seasonScore) || !count(value.coins) || !count(value.streakDays) ||
+    !object(value.land) || value.land.columns !== COLUMNS || value.land.rows !== ROWS ||
+    !object(value.quota) || !count(value.quota.used) || !count(value.quota.limit) ||
+    !Array.isArray(value.buildings) || value.buildings.length > COLUMNS * ROWS) throw invalid();
+  const buildings = value.buildings.map(building);
+  const tiles = new Set(buildings.map(item => item.tile.y * COLUMNS + item.tile.x));
+  if (tiles.size !== buildings.length || new Set(buildings.map(item => item.id)).size !== buildings.length) throw invalid();
+  return {
+    rulesVersion: value.rulesVersion, businessDay: value.businessDay as string, season: value.season,
+    seasonScore: value.seasonScore, coins: value.coins, streakDays: value.streakDays,
+    land: { columns: COLUMNS, rows: ROWS }, buildings,
+    quota: { used: value.quota.used, limit: value.quota.limit },
+  };
+}
+
+export function parseSync(value: unknown): SyncResult {
+  if (!object(value) || typeof value.landFull !== 'boolean' || !Array.isArray(value.built)) throw invalid();
+  const campus = parseCampus(value.campus);
+  const built = value.built.map(item => {
+    if (!object(item) || !object(item.entry) || !['income', 'expense'].includes(String(item.entry.direction)) ||
+      typeof item.entry.amount !== 'string' || !/^\d{1,13}\.\d{2}$/.test(item.entry.amount) ||
+      !(item.entry.categoryName === null || typeof item.entry.categoryName === 'string')) throw invalid();
+    const placed = building(item.building);
+    // 本次新建的楼必须已在返回的快照里，否则动画会落在空地上。
+    if (!campus.buildings.some(existing => existing.id === placed.id)) throw invalid();
+    return { building: placed, entry: {
+      direction: item.entry.direction as BuiltEntry['direction'], amount: item.entry.amount,
+      categoryName: item.entry.categoryName as string | null,
+    } };
+  });
+  return { built, landFull: value.landFull, campus };
+}
+
+/** 补建并取回完整快照；接口天然幂等，重复、并发调用安全。 */
+export async function syncCampus(client: ApiClient, signal: AbortSignal) {
+  return parseSync(await client.post<unknown>('/game/builds/sync', undefined, { signal }));
+}
+
+/** 楼顶小标签：“餐饮 ¥12.5”，收入带加号。 */
+export function entryLabel(entry: BuiltEntry) {
+  const amount = entry.amount.replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
+  return `${entry.categoryName ?? '未分类'} ${entry.direction === 'income' ? '+' : ''}¥${amount}`;
+}
+
+export function seasonLabel(season: string) {
+  return `${Number(season.slice(5, 7))}月赛季`;
+}
+
+/** 地图上小禾的气泡：提示今日配额、地块已满或新楼落成。 */
+export function xiaoheLine(campus: CampusSnapshot, notice: 'quotaFull' | 'landFull' | null, arrivals: Built[]) {
+  if (notice === 'landFull') return '校园 30 块地都盖满啦，这笔账先记下了，腾出空地后今天还能补盖。';
+  if (notice === 'quotaFull') return `今天的 ${campus.quota.limit} 栋楼已经盖满啦！这笔账照常记下，明天记账接着盖。`;
+  if (arrivals.length) {
+    const names = [...new Set(arrivals.map(item => FAMILY_ART[item.building.family].name))].join('、');
+    return `新楼落成：${names}！`;
+  }
+  if (campus.buildings.length === 0) return '记一笔账，校园里就会盖起第一栋楼。';
+  const left = campus.quota.limit - campus.quota.used;
+  return left > 0 ? `今天还能盖 ${left} 栋楼，记一笔就开工。` : '今天的楼盖满啦，明天记账继续盖。';
+}

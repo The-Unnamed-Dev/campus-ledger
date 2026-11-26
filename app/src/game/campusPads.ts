@@ -1,0 +1,36 @@
+// 由 .document-work/game-assets/app-export/export.py 生成，勿手改。
+import type { ImageSourcePropType } from 'react-native';
+
+/** 楼位序号 → 地基图（React Native 的 require 必须是静态路径）。 */
+export const PADS: Record<number, ImageSourcePropType> = {
+  1: require('../assets/campus/pads/pad-01.webp'),
+  2: require('../assets/campus/pads/pad-02.webp'),
+  3: require('../assets/campus/pads/pad-03.webp'),
+  4: require('../assets/campus/pads/pad-04.webp'),
+  5: require('../assets/campus/pads/pad-05.webp'),
+  6: require('../assets/campus/pads/pad-06.webp'),
+  7: require('../assets/campus/pads/pad-07.webp'),
+  8: require('../assets/campus/pads/pad-08.webp'),
+  9: require('../assets/campus/pads/pad-09.webp'),
+  10: require('../assets/campus/pads/pad-10.webp'),
+  11: require('../assets/campus/pads/pad-11.webp'),
+  12: require('../assets/campus/pads/pad-12.webp'),
+  13: require('../assets/campus/pads/pad-13.webp'),
+  14: require('../assets/campus/pads/pad-14.webp'),
+  15: require('../assets/campus/pads/pad-15.webp'),
+  16: require('../assets/campus/pads/pad-16.webp'),
+  17: require('../assets/campus/pads/pad-17.webp'),
+  18: require('../assets/campus/pads/pad-18.webp'),
+  19: require('../assets/campus/pads/pad-19.webp'),
+  20: require('../assets/campus/pads/pad-20.webp'),
+  21: require('../assets/campus/pads/pad-21.webp'),
+  22: require('../assets/campus/pads/pad-22.webp'),
+  23: require('../assets/campus/pads/pad-23.webp'),
+  24: require('../assets/campus/pads/pad-24.webp'),
+  25: require('../assets/campus/pads/pad-25.webp'),
+  26: require('../assets/campus/pads/pad-26.webp'),
+  27: require('../assets/campus/pads/pad-27.webp'),
+  28: require('../assets/campus/pads/pad-28.webp'),
+  29: require('../assets/campus/pads/pad-29.webp'),
+  30: require('../assets/campus/pads/pad-30.webp'),
+};
