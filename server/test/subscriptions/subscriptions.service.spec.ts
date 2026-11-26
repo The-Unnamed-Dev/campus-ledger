@@ -138,6 +138,23 @@ describe('订阅修改', () => {
     expect(subs[0]!.version).toBe(2);
   });
 
+  test('确认推进版本后，旧的修改请求重放按版本冲突拒绝', async () => {
+    const { service, subs } = harness([row()]);
+    await service.update(identity, 'a'.repeat(32), { expectedVersion: 1, name: '改名' });
+    // 确认续费只推进 version 与续费日，不写 lastWrite*；这里复现确认后的行状态。
+    subs[0]!.version = 3;
+    await expect(service.update(identity, 'a'.repeat(32), { expectedVersion: 1, name: '改名' }))
+      .rejects.toMatchObject({ response: { code: ErrorCode.SUBSCRIPTION_VERSION_CONFLICT } });
+  });
+
+  test('停用推进版本后，旧的修改请求重放按版本冲突拒绝', async () => {
+    const { service } = harness([row()]);
+    await service.update(identity, 'a'.repeat(32), { expectedVersion: 1, name: '改名' });
+    await expect(service.cancel(identity, 'a'.repeat(32), 2)).resolves.toEqual({ canceled: true, version: 3 });
+    await expect(service.update(identity, 'a'.repeat(32), { expectedVersion: 1, name: '改名' }))
+      .rejects.toMatchObject({ response: { code: ErrorCode.SUBSCRIPTION_VERSION_CONFLICT } });
+  });
+
   test('空操作不改版本也不换提醒 ID', async () => {
     const { service, subs, occ } = harness(
       [row()],

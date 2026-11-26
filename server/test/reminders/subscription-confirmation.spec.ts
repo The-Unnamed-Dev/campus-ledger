@@ -118,6 +118,24 @@ describe('订阅确认', () => {
     expect(occ[0]!.confirmedAt).toBeNull();
   });
 
+  test('新表不可读时，仅含旧条目的批次仍可独立确认', async () => {
+    const { service, legacy, failOccurrenceRead } = harness({
+      reminderEvents: [legacyEvent({ group: 'subscription', title: '旧订阅提醒' })],
+    });
+    failOccurrenceRead();
+    await expect(service.confirm(identity, 'subscription', [legacyId])).resolves.toEqual({ confirmed: true });
+    expect(legacy[0]!.confirmedAt).toBeInstanceOf(Date);
+  });
+
+  test('新表不可读时，混合批次整批失败且不确认旧条目', async () => {
+    const { service, legacy, failOccurrenceRead } = harness({
+      occurrences: [occurrence()], reminderEvents: [legacyEvent({ group: 'subscription' })],
+    });
+    failOccurrenceRead();
+    await expect(service.confirm(identity, 'subscription', [legacyId, occurrenceId])).rejects.toThrow();
+    expect(legacy[0]!.confirmedAt).toBeNull();
+  });
+
   test('旧存储事件与新事件混合提交时同时生效', async () => {
     const { service, subs, occ, legacy } = harness({
       occurrences: [occurrence()], reminderEvents: [legacyEvent({ group: 'subscription', title: '旧订阅提醒' })],

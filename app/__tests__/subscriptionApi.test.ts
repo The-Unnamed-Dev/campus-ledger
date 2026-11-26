@@ -1,6 +1,7 @@
 import { ApiClient } from '../src/api/client';
 import {
-  cancelSubscription, createSubscription, cycleLabel, listSubscriptions, updateSubscription,
+  cancelSubscription, createSubscription, cycleLabel, listSubscriptions, nextCreateAnchor,
+  releaseCreateAnchor, updateSubscription,
 } from '../src/subscriptions/subscriptionApi';
 
 const item = {
@@ -73,4 +74,34 @@ test('周期文案与值一一对应', () => {
   expect(cycleLabel('monthly')).toBe('每月');
   expect(cycleLabel('quarterly')).toBe('每季度');
   expect(cycleLabel('yearly')).toBe('每年');
+});
+
+describe('登记锚点', () => {
+  let seq = 0;
+  const nextId = () => `id-${++seq}`;
+
+  beforeEach(() => { seq = 0; });
+
+  test('内容相同沿用 id，结果未知的重试不会变成第二条订阅', () => {
+    const first = nextCreateAnchor({ id: 'keep', signature: '{"name":"视频会员"}' }, '{"name":"视频会员"}', nextId);
+    expect(first.id).toBe('keep');
+    const retry = nextCreateAnchor(first, '{"name":"视频会员"}', nextId);
+    expect(retry.id).toBe('keep');
+  });
+
+  test('内容变化换新 id', () => {
+    const first = nextCreateAnchor({ id: 'old', signature: 'A' }, 'B', nextId);
+    expect(first).toEqual({ id: 'id-1', signature: 'B' });
+  });
+
+  test('登记成功后作废锚点，两次独立登记即使内容相同也发出不同 id', () => {
+    let anchor: ReturnType<typeof nextCreateAnchor> = { id: 'base', signature: '' };
+    anchor = nextCreateAnchor(anchor, 'A', nextId);
+    const firstId = anchor.id;
+    anchor = releaseCreateAnchor(nextId);
+
+    anchor = nextCreateAnchor(anchor, 'A', nextId);
+    expect(anchor.id).not.toBe(firstId);
+    expect(anchor.id).toBe('id-3');
+  });
 });

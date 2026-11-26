@@ -161,9 +161,12 @@ export class SubscriptionsService {
         where: { id, userId: identity.userId }, select: rowSelect,
       });
       if (!current) throw new AuthProblem('NOT_FOUND');
-      // Version unchanged since this exact request was applied: report success without
-      // bumping the version or reissuing the occurrence id.
-      if (current.lastWriteVersion === patch.expectedVersion && current.lastWriteHash === requestHash) {
+      // Replay means this exact request was the last write AND the subscription has not
+      // moved since. A confirmation or cancel that advanced the version invalidates it,
+      // so replaying the old patch must conflict instead of reporting success.
+      if (current.lastWriteVersion === patch.expectedVersion &&
+          current.lastWriteHash === requestHash &&
+          current.version === patch.expectedVersion + 1) {
         return present(current);
       }
       if (current.version !== patch.expectedVersion || current.version === MAX_SUBSCRIPTION_VERSION) {

@@ -8,8 +8,9 @@ import { Sheet } from '../components/Sheet';
 import { DatePickerSheet } from '../screens/ledger/LedgerSheets';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 import {
-  cancelSubscription, createSubscription, cycleLabel, listSubscriptions, subscriptionCycles,
-  updateSubscription, type Subscription, type SubscriptionCycle, type SubscriptionDraft,
+  cancelSubscription, createSubscription, cycleLabel, listSubscriptions, nextCreateAnchor,
+  releaseCreateAnchor, subscriptionCycles, updateSubscription,
+  type CreateAnchor, type Subscription, type SubscriptionCycle, type SubscriptionDraft,
 } from './subscriptionApi';
 import { businessToday, DUE_SOON_DAYS, dueState } from './due';
 
@@ -62,7 +63,7 @@ export function SubscriptionScreen() {
   const [picking, setPicking] = useState(false);
   // A create request keeps its id across retries with identical content, so a lost
   // response cannot turn one registration into two subscriptions.
-  const createId = useRef({ id: requestId().slice(0, 32), signature: '' });
+  const createId = useRef<CreateAnchor>({ id: requestId().slice(0, 32), signature: '' });
   const running = useRef(false);
 
   const load = useCallback(async () => {
@@ -136,10 +137,11 @@ export function SubscriptionScreen() {
     try {
       if (editing.mode === 'new') {
         const signature = JSON.stringify(draft);
-        if (createId.current.signature !== signature) {
-          createId.current = { id: requestId().slice(0, 32), signature };
-        }
+        createId.current = nextCreateAnchor(createId.current, signature, () => requestId().slice(0, 32));
         await createSubscription(scope.client, createId.current.id, draft, scope.signal);
+        // 本次登记已经落地，下一次登记是另一条订阅，必须换新 id；否则内容相同的
+        // 独立登记会被服务端当成重放，界面关闭但列表里不会多出这一条。
+        createId.current = releaseCreateAnchor(() => requestId().slice(0, 32));
       } else {
         await updateSubscription(
           scope.client, editing.item.id, { version: editing.item.version, ...draft }, scope.signal,

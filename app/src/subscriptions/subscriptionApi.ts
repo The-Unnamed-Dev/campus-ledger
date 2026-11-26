@@ -38,6 +38,25 @@ export interface SubscriptionPatch extends Partial<SubscriptionDraft> {
   enabled?: boolean;
 }
 
+export interface CreateAnchor {
+  id: string;
+  signature: string;
+}
+
+/**
+ * 登记锚点：内容相同就沿用 id，让结果未知的重试不会变成第二条订阅；内容一变就换新 id。
+ * 登记成功后必须调用 releaseCreateAnchor 作废锚点——否则下一次独立登记即使内容完全相同，
+ * 也会带着旧 id 被服务端当成重放，界面关闭但列表里不会多出这一条。
+ */
+export function nextCreateAnchor(current: CreateAnchor, signature: string, nextId: () => string): CreateAnchor {
+  return current.signature === signature ? current : { id: nextId(), signature };
+}
+
+/** 上一条订阅已经落地，下一次登记是新的实体。 */
+export function releaseCreateAnchor(nextId: () => string): CreateAnchor {
+  return { id: nextId(), signature: '' };
+}
+
 export function listSubscriptions(client: ApiClient, signal: AbortSignal) {
   return client.get<{ items: Subscription[] }>('/subscriptions', { signal });
 }

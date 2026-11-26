@@ -242,6 +242,14 @@ export class RemindersService {
       const legacy = await tx.reminderEvent.findMany({
         where: { userId, group, id: { in: unique } }, select: { id: true, confirmedAt: true },
       });
+      // Purely legacy batch: confirm it without touching the new table, so an unreadable
+      // renewal store cannot block the entries that #101 already serves.
+      if (legacy.length === unique.length) {
+        await tx.reminderEvent.updateMany({
+          where: { userId, group, id: { in: unique }, confirmedAt: null }, data: { confirmedAt: now },
+        });
+        return { confirmed: true };
+      }
       const occurrences = await tx.subscriptionReminderEvent.findMany({
         where: { userId, id: { in: unique } },
         select: {
