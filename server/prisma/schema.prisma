@@ -76,6 +76,7 @@ model User {
   activityDays      ActivityDay[]
   engagementEvents  EngagementEvent[]
   pointReservations PointReservation[]
+  aiConsent         AiConsent?
 
   @@map("users")
 }
@@ -269,9 +270,31 @@ model AuthSession {
   lastUsedAt      DateTime  @map("last_used_at") @db.DateTime(3)
   revokedAt       DateTime? @map("revoked_at") @db.DateTime(3)
   user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  aiForegroundScope AiForegroundScope?
 
   @@index([userId, revokedAt])
   @@map("auth_sessions")
+}
+
+model AiConsent {
+  userId    String   @id @map("user_id") @db.Char(32)
+  granted   Boolean
+  revision  String   @db.Char(64)
+  updatedAt DateTime @map("updated_at") @db.DateTime(3)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("ai_consents")
+}
+
+model AiForegroundScope {
+  sessionId       String      @id @map("session_id") @db.Char(32)
+  revision        String      @db.Char(64)
+  consentRevision String      @map("consent_revision") @db.Char(64)
+  active          Boolean
+  additionalYears Json        @map("additional_years")
+  session         AuthSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@map("ai_foreground_scopes")
 }
 
 model AuthChallenge {
