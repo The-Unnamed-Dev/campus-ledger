@@ -48,6 +48,13 @@ export interface AppConfig {
   /** 就绪探测的时间预算；超出即判为不就绪。 */
   readonly dbReadyTimeoutMs: number;
   readonly db: DatabaseSettings;
+  /**
+   * 管理端入口路径；未配置表示未部署管理端，`GET /admin` 返回 404。
+   *
+   * 必须是同源绝对路径（ADR-03 §2.2）：后端不启用 CORS，跨源托管会让管理端的
+   * 鉴权请求全部失败。因此这里拒绝完整 URL，而不是替部署方猜一个来源。
+   */
+  readonly adminConsoleUrl?: string;
 }
 
 export const APP_CONFIG = Symbol('APP_CONFIG');
@@ -160,6 +167,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
   for (const name of ['ENGAGEMENT_ENABLED', 'ENGAGEMENT_CHECK_INS_ENABLED', 'ENGAGEMENT_RESERVATIONS_ENABLED', 'ENGAGEMENT_CONSUMER_ENABLED']) {
     if (source[name] !== undefined && !['true', 'false'].includes(source[name])) issues.push(`${name} 只允许 true 或 false`);
   }
+  const adminConsoleUrl = readAdminConsoleUrl(source, issues);
   if (issues.length > 0 || parsed === undefined) {
     throw new ConfigValidationError(issues.length > 0 ? issues : ['DATABASE_URL 不可用']);
   }
@@ -180,7 +188,47 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       socketTimeoutMs,
       ...(authRsaPublicKey === undefined ? {} : { authRsaPublicKey }),
     },
+    ...(adminConsoleUrl === undefined ? {} : { adminConsoleUrl }),
   };
+}
+
+/**
+ * 校验管理端入口路径。
+ *
+ * 为什么要求「同源绝对路径」而不是允许完整 URL：
+ * 后端没有 CORS，管理端与 API 必须同源（ADR-03 §2.2）。接受完整 URL 会让人
+ * 以为跨源可用，配完才发现所有鉴权请求被浏览器拦掉；这里直接拒绝，把问题
+ * 留在启动阶段而不是第一次登录时。
+ *
+ * 拒绝 `//host`：浏览器把它解析成协议相对的**跨源**地址，是与意图相反的值。
+ */
+function readAdminConsoleUrl(source: NodeJS.ProcessEnv, issues: string[]): string | undefined {
+  const raw = source['ADMIN_CONSOLE_URL'];
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const value = raw.trim();
+  if (!value.startsWith('/') || value.startsWith('//')) {
+    issues.push('ADMIN_CONSOLE_URL 必须是以单个 / 开头的同源绝对路径（如 /admin/），不接受完整 URL 或 // 开头');
+    return undefined;
+  }
+  if (hasWhitespaceOrControl(value)) {
+    issues.push('ADMIN_CONSOLE_URL 不得包含空白或控制字符');
+    return undefined;
+  }
+  return value;
+}
+
+/**
+ * 是否含空白或 C0/C1 控制字符。
+ *
+ * 不用正则字符类：`[\u0000-\u001f]` 会触发 no-control-regex，
+ * 而这条规则要防的正是「在源码里藏控制字符」，不该被 lint 豁免绕过。
+ */
+function hasWhitespaceOrControl(value: string): boolean {
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f) || /\s/.test(character)) return true;
+  }
+  return false;
 }
 
 function isNodeEnv(value: string): value is NodeEnv {

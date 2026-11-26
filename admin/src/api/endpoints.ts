@@ -1,0 +1,88 @@
+/**
+ * 管理端用到的后端接口。
+ *
+ * 契约来源：docs/api/issue-106-announcements.md。这里的类型是**契约的镜像**，
+ * 字段名与可空性必须与服务端一致；服务端契约变更时同步改这里，不要就地加可选字段掩盖漂移。
+ *
+ * 刻意没有「按账号发布」的入口：管理端只发全员公告（ADR-03 §2.3）。
+ * 后端仍支持定向公告（供 #105 的系统自动写入），但那不是管理端界面该调用的能力。
+ */
+import { type ApiClient } from './client';
+
+export interface LoginResult {
+  token: string;
+  expiresAt: string;
+}
+
+export interface Identity {
+  userId: string;
+}
+
+/** 发布回执与发布记录项共用的审计字段。全员公告的目标字段为 null。 */
+export interface AnnouncementReceipt {
+  id: string;
+  title: string;
+  body: string;
+  publishedAt: string;
+  publisherId: string;
+  targetId: string | null;
+  targetAccount: string | null;
+}
+
+export interface AnnouncementPage {
+  items: AnnouncementReceipt[];
+  /** 下一页游标；null 表示已到末页。 */
+  nextBefore: string | null;
+}
+
+/** 管理端提交的载荷：只有这三项，`account` 不在其中。 */
+export interface AnnouncementDraft {
+  title: string;
+  body: string;
+}
+
+export interface Endpoints {
+  login(account: string, password: string, idempotencyKey: string): Promise<LoginResult>;
+  me(): Promise<Identity>;
+  logout(): Promise<void>;
+  publish(draft: AnnouncementDraft, idempotencyKey: string): Promise<AnnouncementReceipt>;
+  history(before?: string): Promise<AnnouncementPage>;
+}
+
+/**
+ * 发布请求体。
+ *
+ * 单独导出并单独测试：issue 的验收要求是「请求体不含 account」，
+ * 这条要求必须在可被断言的位置表达，而不是散落在组件里的对象字面量。
+ */
+export function publishBody(draft: AnnouncementDraft): { audience: 'all'; title: string; body: string } {
+  return { audience: 'all', title: draft.title, body: draft.body };
+}
+
+export function createEndpoints(client: ApiClient): Endpoints {
+  return {
+    login: (account, password, idempotencyKey) =>
+      client.request<LoginResult>('/auth/login', {
+        method: 'POST',
+        body: { account, password },
+        idempotencyKey,
+      }),
+    me: () => client.request<Identity>('/auth/me'),
+    logout: async () => {
+      // 登出失败不影响本地状态：令牌本来就只在内存里，丢掉即可。
+      await client.request<unknown>('/auth/logout', { method: 'POST' }).catch(() => undefined);
+    },
+    publish: (draft, idempotencyKey) =>
+      client.request<AnnouncementReceipt>('/admin/announcements', {
+        method: 'POST',
+        body: publishBody(draft),
+        idempotencyKey,
+      }),
+    history: (before) =>
+      client.request<AnnouncementPage>(
+        before === undefined
+          ? '/admin/announcements'
+          : `/admin/announcements?before=${encodeURIComponent(before)}`,
+      ),
+  };
+}

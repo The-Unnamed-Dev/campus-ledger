@@ -1,0 +1,450 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it } from 'vitest';
+import { AdminApp } from '../../src/components/AdminApp';
+
+const ADMIN_ID = 'a'.repeat(32);
+const ADMIN_TOKEN = 't'.repeat(43);
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+interface Call {
+  url: string;
+  method: string;
+  headers: Headers;
+  body: unknown;
+}
+
+interface BackendOptions {
+  /** 登录是否成功；false 时返回 401。 */
+  loginOk?: boolean;
+  /**
+   * 普通账号：`/auth/me` 仍返回 200（真实后端就是这样），
+   * 但管理接口返回 403 / ADMIN_REQUIRED。
+   */
+  admin?: boolean;
+  historyPages?: Array<{ items: unknown[]; nextBefore: string | null }>;
+  publish?: (call: Call) => Response | Promise<Response>;
+}
+
+function backend(options: BackendOptions = {}) {
+  const calls: Call[] = [];
+  const pages = options.historyPages ?? [{ items: [], nextBefore: null }];
+  const isAdmin = options.admin !== false;
+  let pageIndex = 0;
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const call: Call = {
+      url,
+      method,
+      headers: new Headers(init?.headers),
+      body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+    };
+    calls.push(call);
+
+    if (url.endsWith('/auth/login')) {
+      return options.loginOk === false
+        ? jsonResponse({ error: { code: 'AUTHENTICATION_FAILED', message: '账号或密码不正确' } }, 401)
+        : jsonResponse({ data: { token: ADMIN_TOKEN, expiresAt: '2026-11-24T00:00:00.000Z' } });
+    }
+    if (url.endsWith('/auth/me')) return jsonResponse({ data: { userId: ADMIN_ID } });
+    if (url.endsWith('/auth/logout')) return jsonResponse({ data: { loggedOut: true } });
+
+    // 管理接口：普通账号一律 403，与真实后端的 requireAdmin 一致。
+    if (url.includes('/admin/announcements') && !isAdmin) {
+      return jsonResponse({ error: { code: 'ADMIN_REQUIRED', message: '需要管理员权限' } }, 403);
+    }
+    if (url.includes('/admin/announcements') && method === 'GET') {
+      const page = pages[Math.min(pageIndex, pages.length - 1)]!;
+      pageIndex += 1;
+      return jsonResponse({ data: page });
+    }
+    if (url.endsWith('/admin/announcements') && method === 'POST') {
+      if (options.publish) return options.publish(call);
+      return jsonResponse(
+        {
+          data: {
+            id: 'r'.repeat(32),
+            title: (call.body as { title: string }).title,
+            body: (call.body as { body: string }).body,
+            publishedAt: '2026-11-23T00:00:00.000Z',
+            publisherId: ADMIN_ID,
+            targetId: null,
+            targetAccount: null,
+          },
+        },
+        201,
+      );
+    }
+    throw new Error(`未预期的请求：${method} ${url}`);
+  };
+  return { calls, fetchImpl };
+}
+
+async function signIn(user: ReturnType<typeof userEvent.setup>) {
+  await user.type(await screen.findByLabelText('账号'), 'admin_a');
+  await user.type(screen.getByLabelText('密码'), 'fixture-password');
+  await user.click(screen.getByRole('button', { name: buttonName('登录') }));
+}
+
+/**
+ * 按可见文案定位按钮。
+ *
+ * 两处 antd 细节需要放宽匹配：
+ * - 两个中文字符之间会插入空格（「登录」渲染为「登 录」）；
+ * - loading 状态下图标带 aria-label="loading"，可访问名变成「loading 刷新」。
+ * 因此用「含该文案」而非精确匹配，避免测试绑定到 antd 的排版与动效细节。
+ */
+function buttonName(label: string): RegExp {
+  return new RegExp(label.split('').join('\\s*'));
+}
+
+describe('AdminApp 登录', () => {
+  it('登录成功后进入公告管理界面', async () => {
+    const user = userEvent.setup();
+    const { fetchImpl } = backend();
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+
+    await signIn(user);
+
+    expect(await screen.findByRole('heading', { name: /公告管理/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: buttonName('退出登录') })).toBeInTheDocument();
+  });
+
+  it('登录失败显示服务端文案且停留在登录页', async () => {
+    const user = userEvent.setup();
+    const { fetchImpl } = backend({ loginOk: false });
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+
+    await signIn(user);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('账号或密码不正确');
+    expect(screen.queryByRole('button', { name: buttonName('退出登录') })).not.toBeInTheDocument();
+  });
+
+  it('普通账号被拒绝，不进入管理界面', async () => {
+    // 验收标准：普通账号访问管理端入口被拒绝（403 或无权限提示）。
+    // 真实后端对 /auth/me 一律 200，403 来自管理接口——登录路径必须先用
+    // 管理接口确认权限，否则普通账号会先看到管理界面再被踢出。
+    const user = userEvent.setup();
+    const { fetchImpl } = backend({ admin: false });
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+
+    await signIn(user);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('需要管理员权限');
+    expect(screen.queryByRole('heading', { name: /公告管理/ })).not.toBeInTheDocument();
+    // 停在登录页，且没有留下可用令牌（退出登录按钮不存在即证明未进入管理态）。
+    expect(screen.queryByRole('button', { name: buttonName('退出登录') })).not.toBeInTheDocument();
+  });
+
+  it('登录请求带幂等键，令牌只用于后续请求的 Authorization 头', async () => {
+    const user = userEvent.setup();
+    const { calls, fetchImpl } = backend();
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+
+    await signIn(user);
+    await screen.findByRole('heading', { name: /公告管理/ });
+
+    const login = calls.find((call) => call.url.endsWith('/auth/login'))!;
+    expect(login.headers.get('idempotency-key')).toMatch(/^[A-Za-z0-9_-]{22,128}$/);
+    expect(login.url).not.toContain(ADMIN_TOKEN);
+
+    const me = calls.find((call) => call.url.endsWith('/auth/me'))!;
+    expect(me.headers.get('authorization')).toBe(`Bearer ${ADMIN_TOKEN}`);
+    expect(me.url).not.toContain(ADMIN_TOKEN);
+  });
+});
+
+describe('AdminApp 发布公告', () => {
+  it('界面没有可见范围选择控件，也没有目标账号输入', async () => {
+    // 验收标准：管理端不出现可见范围选择控件。
+    const user = userEvent.setup();
+    const { fetchImpl } = backend();
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+    await signIn(user);
+    await screen.findByRole('heading', { name: /公告管理/ });
+
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/可见范围/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/目标账号/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+  });
+
+  it('发布请求固定 audience=all 且不含 account', async () => {
+    // 验收标准：发布的公告对所有用户可见，请求体不含 account。
+    const user = userEvent.setup();
+    const { calls, fetchImpl } = backend();
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+    await signIn(user);
+    await screen.findByRole('heading', { name: /公告管理/ });
+
+    await user.type(screen.getByLabelText(/标题/), '维护通知');
+    await user.type(screen.getByLabelText(/正文/), '周五 20:00 维护');
+    await user.click(screen.getByRole('button', { name: buttonName('发布公告') }));
+
+    await waitFor(() => {
+      expect(calls.some((call) => call.method === 'POST' && call.url.endsWith('/admin/announcements'))).toBe(true);
+    });
+
+    const post = calls.find((call) => call.method === 'POST' && call.url.endsWith('/admin/announcements'))!;
+    expect(post.body).toEqual({ audience: 'all', title: '维护通知', body: '周五 20:00 维护' });
+    expect(Object.keys(post.body as object)).not.toContain('account');
+    expect(post.headers.get('idempotency-key')).toMatch(/^[A-Za-z0-9_-]{22,128}$/);
+  });
+
+  it('发布成功展示回执编号并清空表单', async () => {
+    const user = userEvent.setup();
+    const { fetchImpl } = backend();
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+    await signIn(user);
+    await screen.findByRole('heading', { name: /公告管理/ });
+
+    await user.type(screen.getByLabelText(/标题/), '维护通知');
+    await user.type(screen.getByLabelText(/正文/), '周五维护');
+    await user.click(screen.getByRole('button', { name: buttonName('发布公告') }));
+
+    expect(await screen.findByText(/已发布/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/标题/)).toHaveValue('');
+    expect(screen.getByLabelText(/正文/)).toHaveValue('');
+  });
+
+  it('结果未确认时保留内容并复用同一幂等键', async () => {
+    const user = userEvent.setup();
+    const publishKeys: string[] = [];
+    let attempts = 0;
+    const { fetchImpl } = backend({
+      publish: (call) => {
+        publishKeys.push(call.headers.get('idempotency-key') ?? '');
+        attempts += 1;
+        if (attempts === 1) {
+          return jsonResponse({ error: { code: 'SERVICE_UNAVAILABLE', message: '服务暂时不可用' } }, 503);
+        }
+        return jsonResponse(
+          {
+            data: {
+              id: 'r'.repeat(32),
+              title: '维护通知',
+              body: '周五维护',
+              publishedAt: '2026-11-23T00:00:00.000Z',
+              publisherId: ADMIN_ID,
+              targetId: null,
+              targetAccount: null,
+            },
+          },
+          201,
+        );
+      },
+    });
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+    await signIn(user);
+    await screen.findByRole('heading', { name: /公告管理/ });
+
+    await user.type(screen.getByLabelText(/标题/), '维护通知');
+    await user.type(screen.getByLabelText(/正文/), '周五维护');
+    await user.click(screen.getByRole('button', { name: buttonName('发布公告') }));
+
+    expect(await screen.findByText(/发布结果未确认/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/标题/)).toHaveValue('维护通知');
+
+    await user.click(screen.getByRole('button', { name: buttonName('发布公告') }));
+    expect(await screen.findByText(/已发布/)).toBeInTheDocument();
+
+    expect(publishKeys).toHaveLength(2);
+    expect(publishKeys[1]).toBe(publishKeys[0]);
+  });
+
+  it('空标题不发请求', async () => {
+    const user = userEvent.setup();
+    const { calls, fetchImpl } = backend();
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+    await signIn(user);
+    await screen.findByRole('heading', { name: /公告管理/ });
+
+    await user.type(screen.getByLabelText(/正文/), '只有正文');
+    await user.click(screen.getByRole('button', { name: buttonName('发布公告') }));
+
+    expect(await screen.findByText('标题和正文都不能为空')).toBeInTheDocument();
+    expect(calls.filter((call) => call.method === 'POST' && call.url.endsWith('/admin/announcements'))).toHaveLength(0);
+  });
+});
+
+describe('AdminApp 发布记录', () => {
+  it('展示审计字段与全员标记', async () => {
+    const user = userEvent.setup();
+    const { fetchImpl } = backend({
+      historyPages: [
+        {
+          items: [
+            {
+              id: 'i'.repeat(32),
+              title: '系统维护',
+              body: '周五 20:00 维护',
+              publishedAt: '2026-11-23T00:00:00.000Z',
+              publisherId: ADMIN_ID,
+              targetId: null,
+              targetAccount: null,
+            },
+          ],
+          nextBefore: null,
+        },
+      ],
+    });
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+    await signIn(user);
+
+    const item = await screen.findByRole('listitem');
+    expect(within(item).getByText('系统维护')).toBeInTheDocument();
+    expect(within(item).getByText('全员')).toBeInTheDocument();
+    expect(within(item).getByText(/发布者/)).toHaveTextContent(ADMIN_ID);
+    expect(within(item).getByText(/周五 20:00 维护/)).toBeInTheDocument();
+  });
+
+  it('空记录显示空状态', async () => {
+    const user = userEvent.setup();
+    const { fetchImpl } = backend({ historyPages: [{ items: [], nextBefore: null }] });
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+    await signIn(user);
+
+    expect(await screen.findByText('暂无发布记录')).toBeInTheDocument();
+  });
+
+  it('有下一页时显示「加载更多」，点击后用游标请求并追加', async () => {
+    const user = userEvent.setup();
+    const { calls, fetchImpl } = backend({
+      historyPages: [
+        {
+          items: [
+            {
+              id: 'b'.repeat(32),
+              title: '第二条',
+              body: '正文二',
+              publishedAt: '2026-11-22T00:00:00.000Z',
+              publisherId: ADMIN_ID,
+              targetId: null,
+              targetAccount: null,
+            },
+          ],
+          nextBefore: 'cursor-1',
+        },
+        {
+          items: [
+            {
+              id: 'c'.repeat(32),
+              title: '第一条',
+              body: '正文一',
+              publishedAt: '2026-11-21T00:00:00.000Z',
+              publisherId: ADMIN_ID,
+              targetId: null,
+              targetAccount: null,
+            },
+          ],
+          nextBefore: null,
+        },
+      ],
+    });
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+    await signIn(user);
+    await screen.findByText('第二条');
+
+    await user.click(screen.getByRole('button', { name: buttonName('加载更多') }));
+
+    expect(await screen.findByText('第一条')).toBeInTheDocument();
+    const cursorCall = calls.filter(
+      (call) => call.method === 'GET' && call.url.includes('/admin/announcements?before='),
+    );
+    expect(cursorCall[0]?.url).toContain('before=cursor-1');
+    // 末页后按钮消失。
+    expect(screen.queryByRole('button', { name: buttonName('加载更多') })).not.toBeInTheDocument();
+  });
+
+  it('记录加载失败显示错误而不是空列表', async () => {
+    const user = userEvent.setup();
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/login')) {
+        return jsonResponse({ data: { token: ADMIN_TOKEN, expiresAt: 'x' } });
+      }
+      if (url.endsWith('/auth/me')) return jsonResponse({ data: { userId: ADMIN_ID } });
+      if (url.endsWith('/auth/logout')) return jsonResponse({ data: { loggedOut: true } });
+      return jsonResponse({ error: { code: 'SERVICE_UNAVAILABLE', message: '服务暂时不可用' } }, 503);
+    };
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+    await signIn(user);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('服务暂时不可用');
+  });
+
+  it('刷新按钮重新拉取首屏', async () => {
+    const user = userEvent.setup();
+    const { calls, fetchImpl } = backend();
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+    await signIn(user);
+    await screen.findByText('暂无发布记录');
+
+    const before = calls.filter((call) => call.method === 'GET' && call.url.endsWith('/admin/announcements')).length;
+    await user.click(screen.getByRole('button', { name: buttonName('刷新') }));
+
+    await waitFor(() => {
+      const after = calls.filter((call) => call.method === 'GET' && call.url.endsWith('/admin/announcements')).length;
+      expect(after).toBe(before + 1);
+    });
+  });
+});
+
+describe('AdminApp 会话失效', () => {
+  it('发布时 401 会退出到登录页并提示', async () => {
+    const user = userEvent.setup();
+    const { fetchImpl } = backend({
+      publish: () => jsonResponse({ error: { code: 'AUTHENTICATION_FAILED', message: '身份验证失败' } }, 401),
+    });
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+    await signIn(user);
+    await screen.findByRole('heading', { name: /公告管理/ });
+
+    await user.type(screen.getByLabelText(/标题/), '维护通知');
+    await user.type(screen.getByLabelText(/正文/), '周五维护');
+    await user.click(screen.getByRole('button', { name: buttonName('发布公告') }));
+
+    // 登录页的提示是 role="status"（polite）：它不是对当前输入的即时校验错误，
+    // 而是「上一次会话为什么结束」的说明，抢读会打断读屏用户。
+    expect(await screen.findByRole('status')).toHaveTextContent('登录状态已失效');
+    expect(screen.getByRole('button', { name: buttonName('登录') })).toBeInTheDocument();
+  });
+
+  it('退出登录回到登录页并清空发布记录', async () => {
+    const user = userEvent.setup();
+    const { fetchImpl } = backend({
+      historyPages: [
+        {
+          items: [
+            {
+              id: 'd'.repeat(32),
+              title: '旧公告',
+              body: '正文',
+              publishedAt: '2026-11-23T00:00:00.000Z',
+              publisherId: ADMIN_ID,
+              targetId: null,
+              targetAccount: null,
+            },
+          ],
+          nextBefore: null,
+        },
+      ],
+    });
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+    await signIn(user);
+    await screen.findByText('旧公告');
+
+    await user.click(screen.getByRole('button', { name: buttonName('退出登录') }));
+
+    expect(await screen.findByRole('button', { name: buttonName('登录') })).toBeInTheDocument();
+    expect(screen.queryByText('旧公告')).not.toBeInTheDocument();
+  });
+});

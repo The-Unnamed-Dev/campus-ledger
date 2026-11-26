@@ -1,6 +1,6 @@
 import {
-  Body, Controller, Get, Header, Headers,
-  Injectable, Module, Post, Query, Req, Res,
+  Body, Controller, Get, Headers, Inject,
+  Injectable, Module, NotFoundException, Post, Query, Req, Res,
 } from '@nestjs/common';
 import { IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 import { AuthModule } from '../auth/auth.module.js';
@@ -11,7 +11,7 @@ import { sha256 } from '../auth/auth-config.js';
 import { requestKey } from '../auth/registration.dto.js';
 import { Public, type AuthenticatedRequest } from '../auth/session.guard.js';
 import { SessionService, type Identity } from '../auth/session.service.js';
-import { adminPage, adminPageCsp } from './admin-page.js';
+import { APP_CONFIG, type AppConfig } from '../config/env.js';
 
 class PublishAnnouncement {
   @IsIn(['all', 'account'])
@@ -40,6 +40,11 @@ class AnnouncementPage {
 
 const content = { id: true, title: true, body: true, publishedAt: true } as const;
 const audit = { ...content, publisherId: true, targetId: true, targetAccount: true } as const;
+
+/** Express 响应对象中本控制器用到的最小面：只做重定向。 */
+interface RedirectResponse {
+  redirect(status: number, url: string): void;
+}
 
 function identity(request: AuthenticatedRequest): Identity {
   if (!request.identity) throw unavailable();
@@ -115,13 +120,27 @@ class Announcements {
 
 @Controller()
 class AnnouncementController {
-  constructor(private readonly announcements: Announcements) {}
+  constructor(
+    private readonly announcements: Announcements,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+  ) {}
 
+  /**
+   * 管理端入口。
+   *
+   * 管理界面是独立前端（ADR-03），server 不再返回任何管理页 HTML：
+   * 配置了 ADMIN_CONSOLE_URL 就跳过去，没配置就是「本环境没有部署管理端」。
+   *
+   * 为什么未配置时返回 404 而不是 302 到 `/`：跳到站点根路径会让运维以为
+   * 管理端在别处，也把「未部署」伪装成「入口坏了」。404 的语义是准确的。
+   */
   @Public()
   @Get('admin')
-  @Header('Content-Security-Policy', adminPageCsp)
-  page(@Res() response: { type(value: string): { send(value: string): void } }) {
-    response.type('html').send(adminPage);
+  page(@Res() response: RedirectResponse): void {
+    const target = this.config.adminConsoleUrl;
+    if (target === undefined) throw new NotFoundException('管理端未在本环境部署');
+    // 302 而非 301：入口地址可能随部署调整，永久缓存会让旧地址长期生效。
+    response.redirect(302, target);
   }
 
   @Post('admin/announcements')

@@ -77,9 +77,9 @@ describe('announcement HTTP routes', () => {
   const list = (actor: string, path = '/announcements') =>
     request(app.getHttpServer()).get(path).set('Authorization', bearer(actor));
 
-  it('serves a CSP-protected sign-in page and refuses anonymous or ordinary admin requests', async () => {
-    await request(app.getHttpServer()).get('/admin').expect('Content-Type', /html/)
-      .expect('Content-Security-Policy', /script-src 'sha256-/).expect(200);
+  it('refuses anonymous or ordinary admin requests', async () => {
+    // 管理页已迁移到独立前端（ADR-03）：这里不再断言 HTML，页面入口的
+    // 跳转与 404 语义由 admin-console.spec.ts 覆盖。
     await request(app.getHttpServer()).get('/announcements').expect(401);
     await list(alice, '/admin/announcements').expect(403);
     await post(alice, draft).expect(403);
