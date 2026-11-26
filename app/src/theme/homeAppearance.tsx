@@ -14,13 +14,17 @@ const HomeAppearanceContext = createContext<{
   saveFailed: false,
 });
 
-export function HomeAppearanceProvider({ children }: PropsWithChildren) {
+export function HomeAppearanceProvider({
+  children,
+  loadPreference = true,
+}: PropsWithChildren<{ loadPreference?: boolean }>) {
   const [appearance, setAppearance] = useState<HomeAppearance>('dark');
   const [saveFailed, setSaveFailed] = useState(false);
   const selection = useRef(0);
   const writes = useRef(Promise.resolve());
 
   useEffect(() => {
+    if (!loadPreference || selection.current !== 0) return;
     let active = true;
     Keychain.getGenericPassword({ service }).then(saved => {
       if (active && selection.current === 0 && saved && saved.password === 'light') {
@@ -28,7 +32,7 @@ export function HomeAppearanceProvider({ children }: PropsWithChildren) {
       }
     }).catch(() => undefined);
     return () => { active = false; };
-  }, []);
+  }, [loadPreference]);
 
   function selectAppearance(next: HomeAppearance) {
     const request = ++selection.current;

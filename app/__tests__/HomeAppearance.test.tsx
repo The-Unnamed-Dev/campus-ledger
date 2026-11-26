@@ -47,3 +47,12 @@ test('重新进入 App 时恢复已保存的亮色偏好', async () => {
   ).toBe(true));
   expect(Keychain.setGenericPassword).not.toHaveBeenCalled();
 });
+
+test('会话恢复期间延迟读取首页偏好', async () => {
+  const view = await render(
+    <HomeAppearanceProvider loadPreference={false}><AppearanceControl /></HomeAppearanceProvider>,
+  );
+  expect(Keychain.getGenericPassword).not.toHaveBeenCalled();
+  await view.rerender(<HomeAppearanceProvider><AppearanceControl /></HomeAppearanceProvider>);
+  await waitFor(() => expect(Keychain.getGenericPassword).toHaveBeenCalledWith({ service }));
+});
