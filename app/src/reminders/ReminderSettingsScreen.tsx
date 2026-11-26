@@ -113,7 +113,8 @@ export function ReminderSettingsScreen() {
       if (userId) cacheReminderPreferences(userId, result);
       setPreferences(result);
       setCustomPercent(result.customBudgetPercent?.toString() ?? '');
-      setLeadDays(result.subscriptionLeadDays.toString());
+      // 旧服务（#103 之前）不返回 subscriptionLeadDays，此时取默认 3，而不是让整页读取失败。
+      setLeadDays((result.subscriptionLeadDays ?? 3).toString());
     } catch {
       if (scope.current()) {
         setPreferences(undefined);
@@ -150,7 +151,7 @@ export function ReminderSettingsScreen() {
       if (userId) cacheReminderPreferences(userId, result);
       setPreferences(result);
       setCustomPercent(result.customBudgetPercent?.toString() ?? '');
-      setLeadDays(result.subscriptionLeadDays.toString());
+      setLeadDays((result.subscriptionLeadDays ?? 3).toString());
       setSuccess(true);
       setFeedback('提醒设置已保存。');
     } catch (error) {

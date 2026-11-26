@@ -1,6 +1,6 @@
 # #103 订阅登记与续费提醒
 
-关联 [#103](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/103)（US-604）与 [Spec 12](../specs/spec_12_订阅与续费提醒契约.md)。本文为先行接口契约。订阅登记、续费事件及新增偏好字段待后续实现 MR 交付，届时更新本文的可用范围和联调入口。
+关联 [#103](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/103)（US-604）与 [Spec 12](../specs/spec_12_订阅与续费提醒契约.md)。接口已随实现 MR 交付，可用范围与联调入口如下。运行时账号需对 `subscriptions` 与 `subscription_reminder_events` 有逐表 DML 权限，否则接口统一返回 `503`。
 
 接口使用 `Authorization: Bearer <accessToken>`。带请求体时使用 `Content-Type: application/json`。成功响应为 `{ data }`，附带 `Cache-Control: no-store`。服务端使用会话账号作为所有者。
 
@@ -53,10 +53,10 @@
 
 `GET /reminders/preferences` 新增 `subscriptionLeadDays`（`0`～`30`，默认 `3`）。`PUT /reminders/preferences` 在 #101 完整偏好和版本外接受该可选字段，省略时保留现值。该值只对 `leadDays=null` 的订阅生效。其变化按 [Spec 12 §3](../specs/spec_12_订阅与续费提醒契约.md#3-提醒生成) 处理既有事件，沿用偏好版本冲突规则。
 
-连接旧服务时，若 GET 缺少该字段，客户端暂不提供默认提前量修改。混合部署发生写入失败时先重读偏好，保留用户尚未保存的提前量。新接口在旧服务上不可用时，App 仍可使用既有提醒功能。
+连接旧服务时，若 GET 缺少 `subscriptionLeadDays`，客户端按默认 `3` 兜底展示，整页读取不因此失败，原有开关保持可用；保存时再按用户填写的值回写。混合部署发生写入失败时先重读偏好，保留用户尚未保存的提前量。新接口在旧服务上不可用时，App 仍可使用既有提醒功能。
 
 ## 部署与验证
 
 授权、混合部署和回滚按 [Spec 12 §5](../specs/spec_12_订阅与续费提醒契约.md#5-高风险决定) 执行。迁移后由数据库维护者逐表补齐新增表所需的 DML 权限，再启动或切换新服务。操作入口见[数据库迁移手册](../runbooks/数据库迁移.md)。
 
-实现交付时在本地隔离 MySQL 按 [Spec 12 §7](../specs/spec_12_订阅与续费提醒契约.md#7-验收与验证) 完成测试，可从 `npm run preflight:db:groups -- migration reminders` 进入相关套件。App 全栈人工验收随实现 MR 记录。
+实现已交付并在隔离 MySQL 按 [Spec 12 §7](../specs/spec_12_订阅与续费提醒契约.md#7-验收与验证) 完成验证，可从 `npm run preflight:db:groups -- migration reminders` 进入相关套件。Android 全栈人工验收的环境、产品依据与结果见[订阅续费验证与恢复](../runbooks/订阅续费验证与恢复.md)。

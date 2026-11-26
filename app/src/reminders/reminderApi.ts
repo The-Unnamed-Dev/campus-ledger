@@ -6,7 +6,8 @@ export interface ReminderPreferences {
   subscriptionEnabled: boolean;
   plannedExpenseEnabled: boolean;
   customBudgetPercent: number | null;
-  subscriptionLeadDays: number;
+  /** #103 之前部署的旧服务不返回该字段，读取端需按默认 3 兜底。 */
+  subscriptionLeadDays?: number;
   version: number;
 }
 
