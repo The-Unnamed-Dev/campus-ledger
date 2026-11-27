@@ -302,7 +302,10 @@ export const adminPage = `<!doctype html>
   .actions { display:flex; gap:.75rem; align-items:center; flex-wrap:wrap; }
   .history-actions { justify-content:space-between; margin-bottom:1.45rem; }
   #open-composer { padding:.65rem 2rem; }
-  #login { width:100%; max-width:25rem; margin:auto; padding:1.75rem; background:var(--surface); border:1px solid var(--line); border-radius:6px; }
+  /* 登录卡片在**视口**正中，不跟随顶栏高度偏移；窄屏时限制高度并允许内部滚动。 */
+  #login { position:fixed; inset:0; margin:auto; width:min(25rem,calc(100vw - 2rem)); height:max-content;
+    max-height:calc(100dvh - 2rem); overflow:auto; padding:1.75rem; background:var(--surface);
+    border:1px solid var(--line); border-radius:6px; }
   #composer { display:flex; flex-direction:column; border-left:1px solid #b8b8b5; background:var(--paper); min-width:0; }
   .drawer-header { display:flex; align-items:center; justify-content:space-between; gap:1rem; border-bottom:1px solid var(--line); padding:1.35rem clamp(1rem,2vw,2rem); }
   .drawer-header h2 { font-size:1.9rem; line-height:1.2; margin:0; }
