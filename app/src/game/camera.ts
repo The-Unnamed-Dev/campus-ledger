@@ -1,9 +1,10 @@
 // 镜头与楼位几何，移植自 Codex 静态评审稿 campus-scene-review-v3/camera.mjs（用户 11-25 通过）。
 // 坐标单位是底图世界像素；镜头 { x, y } 为视口左上角对应的世界坐标，zoom 为“屏幕点 / 世界像素”。
-import { CORE, FAMILY_ART, SITES, Site, WORLD } from './campusLayout';
+import { CORE, FAMILY_ART, Rect, SITES, Site, WORLD } from './campusLayout';
+
+export type { Rect };
 import type { Building, Family } from './campus';
 
-export interface Rect { x: number; y: number; width: number; height: number }
 /** bottom：视口底部被浮层（小禾气泡）遮住的高度，取景时让开。 */
 export interface View { width: number; height: number; bottom?: number }
 export interface Camera { x: number; y: number; zoom: number }
@@ -14,35 +15,22 @@ export function siteOf(tile: { x: number; y: number }): Site {
   return site;
 }
 
-/**
- * 平铺在地面上的楼（篮球场）不能像立起来的楼那样以脚底压在地块前沿：
- * 缩小后让场地本体（图片下部 body 比例）在地基中居中，四周留出路沿；篮板立在后方可越出。
- */
-const FLAT: Partial<Record<Family, { scale: number; body: number }>> = {
-  court: { scale: 0.8, body: 0.51 },
-};
-const FLAT_MARGIN = 20;
-
-/** 楼在世界中的外接框：脚底中心对准楼位，外圈小地块按 Codex 的上限缩小。 */
-export function buildingRect(site: Site, family: Family): Rect {
+/** 楼种 family 放在这个楼位时的显示宽度：不超过原宽、楼位宽度上限，楼高不超过楼位高度上限（与矢量版 CAMPUS.widthFor 一致）。 */
+export function widthFor(site: Site, family: Family) {
   const art = FAMILY_ART[family];
-  const base = site.widthCap === null ? art.width : Math.min(art.width, site.widthCap);
-  const flat = FLAT[family];
-  if (!flat) {
-    const height = base * art.aspect;
-    return { x: site.footX - base / 2, y: site.footY - height, width: base, height };
-  }
-  const { pad } = site;
-  const width = Math.min(base * flat.scale, pad.width - 2 * FLAT_MARGIN, (pad.height - 2 * FLAT_MARGIN) / (art.aspect * flat.body));
-  const height = width * art.aspect;
-  const bottom = pad.y + pad.height / 2 + (height * flat.body) / 2;
-  return { x: pad.x + pad.width / 2 - width / 2, y: bottom - height, width, height };
+  return Math.min(art.width, site.maxWidth, site.maxHeight === null ? Infinity : site.maxHeight / art.aspect);
+}
+
+/** 楼在世界中的外接框（楼体本身，不含影子）：脚底中心对准楼位。 */
+export function buildingRect(site: Site, family: Family): Rect {
+  const width = widthFor(site, family);
+  const height = width * FAMILY_ART[family].aspect;
+  return { x: site.footX - width / 2, y: site.footY - height, width, height };
 }
 
 /** 地块框（不含楼），用于把相邻空地也框进镜头。 */
 export function plotRect(site: Site): Rect {
-  const building = site.plotWidth * 0.8;
-  return { x: site.footX - site.plotWidth / 2, y: site.footY - building * 0.65, width: site.plotWidth, height: building * 0.7 };
+  return site.plot;
 }
 
 export function union(rects: Rect[]): Rect {
@@ -93,22 +81,28 @@ export function fitCamera(buildings: Pick<Building, 'family' | 'tile'>[], view: 
     target = { x: CORE.plaza.x - CORE.width * 0.47, y: CORE.plaza.y - CORE.width * 0.7, width: CORE.width * 0.94, height: CORE.width * 1.4 };
   } else {
     const occupied = new Map(buildings.map(item => [siteOf(item.tile).order, item.family]));
-    const framed = new Set(occupied.keys());
-    for (const order of occupied.keys()) for (const next of SITES[order - 1].neighbors) framed.add(next);
-    const rects = [...framed].flatMap(order => {
-      const site = SITES[order - 1];
-      const family = occupied.get(order);
-      return family ? [plotRect(site), buildingRect(site, family)] : [plotRect(site)];
-    });
-    const margin = CORE.width * 0.045;
-    const raw = union(rects);
-    const x = Math.max(0, raw.x - margin);
-    const y = Math.max(0, raw.y - margin);
-    target = {
-      x, y,
-      width: Math.min(WORLD.width, raw.x + raw.width + margin) - x,
-      height: Math.min(WORLD.height, raw.y + raw.height + margin) - y,
+    const frame = (withNeighbors: boolean): Rect => {
+      const framed = new Set(occupied.keys());
+      if (withNeighbors) for (const order of occupied.keys()) for (const next of SITES[order - 1].neighbors) framed.add(next);
+      const rects = [...framed].flatMap(order => {
+        const site = SITES[order - 1];
+        const family = occupied.get(order);
+        return family ? [plotRect(site), buildingRect(site, family)] : [plotRect(site)];
+      });
+      const margin = CORE.width * 0.045;
+      const raw = union(rects);
+      const x = Math.max(0, raw.x - margin);
+      const y = Math.max(0, raw.y - margin);
+      return {
+        x, y,
+        width: Math.min(WORLD.width, raw.x + raw.width + margin) - x,
+        height: Math.min(WORLD.height, raw.y + raw.height + margin) - y,
+      };
     };
+    // 连同相邻空地一起框不下时，先保证已有的楼都在气泡上方。
+    const fits = (rect: Rect) => rect.width <= view.width / minZoom(view) && rect.height <= usableHeight(view) / minZoom(view);
+    target = frame(true);
+    if (!fits(target)) target = frame(false);
   }
   const zoom = Math.max(minZoom(view), Math.min(view.width / target.width, usableHeight(view) / target.height, maxZoom(view)));
   const visible = usableHeight(view) / zoom;

@@ -241,6 +241,7 @@ export function HomeScreen({ navigation }: Props) {
                 bubble={game.campus ? xiaoheLine(game.campus, game.notice, game.arrivals) : '正在进入青禾校园…'}
                 onSettings={() => open('settings')}
                 settingsRef={settingsRef}
+                active={focused}
               />
               <AskBar />
               <Drawer title="预算与统计">
