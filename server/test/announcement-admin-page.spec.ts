@@ -10,6 +10,12 @@ class Element {
   hidden = false;
   disabled = false;
   children: Element[] = [];
+  attributes = new Map<string, string>();
+  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+  toggleAttribute(name: string, enabled: boolean) {
+    if (enabled) this.attributes.set(name, '');
+    else this.attributes.delete(name);
+  }
   private handlers = new Map<string, Handler>();
   private label = { hidden: false };
 
@@ -54,6 +60,11 @@ function browser(fetch: Fetch) {
     ['#login', login], ['#panel', panel], ['#publish', publish], ['#status', status], ['#history', history],
     ['#history-status', new Element()], ['#empty', new Element()], ['#refresh', refresh], ['#more', more], ['#logout', logout],
   ]);
+  // 重排版新增的工作区控件：顶栏页签、公告列、用户区与发布抽屉。
+  for (const id of ['workspace-nav', 'announcements-tab', 'users-tab', 'columns', 'user-management',
+    'composer', 'open-composer', 'compose-view', 'records-view', 'dismiss-composer', 'close-composer']) {
+    elements.set('#' + id, new Element());
+  }
   runInNewContext(adminPage.match(/<script>([\s\S]*)<\/script>/)![1]!, {
     document: { querySelector: (selector: string) => elements.get(selector), createElement: () => new Element() },
     Headers, FormData: class {
@@ -65,7 +76,7 @@ function browser(fetch: Fetch) {
     crypto, fetch,
   });
   return {
-    panel, status, more, refresh, logout, publish,
+    panel, status, more, refresh, logout, publish, elements,
     entries: () => history.children.map((item) => item.children[0]!.textContent),
     signIn: (account: string) => {
       login.elements.account!.value = account;
@@ -83,6 +94,26 @@ function auth(path: string, options: RequestInit): Response | undefined {
 }
 
 describe('announcement admin page', () => {
+  it('默认停在记录列表，抽屉开关保留草稿，页签可切换用户区', async () => {
+    const view = browser(async (path, options) => auth(path, options) ?? page([]));
+    const control = (id: string) => view.elements.get('#' + id)!;
+    await view.signIn('admin_a');
+    expect(control('columns').hidden).toBe(false);
+    expect(control('user-management').hidden).toBe(true);
+    expect(control('composer').hidden).toBe(true);
+    control('open-composer').fire('click');
+    expect(control('open-composer').attributes.get('aria-expanded')).toBe('true');
+    view.publish.elements.title!.value = '保留草稿';
+    control('close-composer').fire('click');
+    expect(control('composer').hidden).toBe(true);
+    control('users-tab').fire('click');
+    expect(control('columns').hidden).toBe(true);
+    expect(control('user-management').hidden).toBe(false);
+    control('announcements-tab').fire('click');
+    control('open-composer').fire('click');
+    expect(view.publish.elements.title!.value).toBe('保留草稿');
+  });
+
   it('restores the same administrator’s targeted draft after a 401 and reuses its original key', async () => {
     const attempts: Array<{ key: string | null; body: RequestInit['body'] }> = [];
     const view = browser(async (path, options) => {
