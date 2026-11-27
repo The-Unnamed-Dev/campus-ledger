@@ -1,34 +1,26 @@
-import { ComponentProps, ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Image, ImageSourcePropType, LayoutChangeEvent, PanResponder, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
-import Animated, { Easing, SharedValue, useAnimatedStyle, useSharedValue, withDelay, withSequence, withSpring, withTiming } from 'react-native-reanimated';
+import { ComponentProps, ComponentRef, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Image, LayoutChangeEvent, PanResponder, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
+import Animated, {
+  cancelAnimation, Easing, SharedValue, useAnimatedStyle, useSharedValue, withDelay, withRepeat, withSequence, withSpring, withTiming,
+} from 'react-native-reanimated';
+import Svg, { Ellipse } from 'react-native-svg';
 import { useMotionReduced } from '../motion/MotionProvider';
 import { Icon } from '../components/Icon';
 import { useHomeAppearance } from '../theme/homeAppearance';
 import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { colors, radius, spacing, typography } from '../theme/tokens';
-import background from '../assets/campus/background.webp';
 import xiaohe from '../assets/xiaohe.jpg';
 import { FAMILY_ART, WORLD } from './campusLayout';
-import { Built, Building, entryLabel, Family } from './campus';
-import { Camera, bubbleOpacity, buildingRect, clampCamera, fitCamera, paintOrder, siteOf, View as Viewport, zoomAt } from './camera';
-import { PADS } from './campusPads';
-
-const SPRITES: Record<Family, ImageSourcePropType> = {
-  canteen: require('../assets/campus/canteen.webp'),
-  bike_shed: require('../assets/campus/bike_shed.webp'),
-  dorm: require('../assets/campus/dorm.webp'),
-  clinic: require('../assets/campus/clinic.webp'),
-  library: require('../assets/campus/library.webp'),
-  bank: require('../assets/campus/bank.webp'),
-  store: require('../assets/campus/store.webp'),
-  court: require('../assets/campus/court.webp'),
-  post: require('../assets/campus/post.webp'),
-  work_center: require('../assets/campus/work_center.webp'),
-  club: require('../assets/campus/club.webp'),
-};
+import { Built, Building, entryLabel } from './campus';
+import { Camera, bubbleOpacity, buildingRect, clampCamera, fitCamera, paintOrder, siteOf, View as Viewport, widthFor, zoomAt } from './camera';
+import { BUILDING_ART, GLOW, GROUND, Mode, SCENERY } from './campusArt';
+import { Walker } from './Walker';
+import { CAST, KIDS, objectZ, Occluder } from './walkers';
 
 // 世界层按 BASE 缩小布局，避免创建 2172×2896 点的超大视图；镜头缩放再乘 zoom / BASE。
 const BASE = 0.25;
+/** 盖在所有东西上面的层：云影、夜间路灯光晕。 */
+const TOP_Z = 100000;
 const DROP = 220;        // 落地动画的起始高度（世界像素）
 const STAGGER = 260;     // 多栋楼依次落地的间隔
 const LABEL_MS = 3600;   // 楼顶标签停留时间
@@ -46,7 +38,7 @@ function summary(buildings: Building[]) {
   return `青禾校园地图，共 ${buildings.length} 栋楼：${[...counts].map(([name, n]) => `${name} ${n} 栋`).join('，')}`;
 }
 
-export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSettings, settingsRef }: {
+export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSettings, settingsRef, active = true }: {
   buildings: Building[];
   arrivals: Built[];
   onSettle: (ids: string[]) => void;
@@ -54,10 +46,14 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
   bubble: string;
   onSettings: () => void;
   settingsRef?: ComponentProps<typeof Pressable>['ref'];
+  /** 首页在前台时同学才走动、云才飘。 */
+  active?: boolean;
 }) {
   const reduced = useMotionReduced();
   const light = useHomeAppearance().appearance === 'light';
   const chromeIconColor = light ? lightHomeColors.text : colors.bubble;
+  // 亮色首页配白天的校园，暗色首页配夜晚（亮窗、路灯）。
+  const mode: Mode = light ? 'day' : 'night';
   const [view, setView] = useState<Viewport>();
   const viewRef = useRef<Viewport | undefined>(undefined);
   const origin = useRef({ x: 0, y: 0 });
@@ -138,6 +134,14 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
 
   const arriving = new Map(arrivals.map((item, index) => [item.building.id, { item, index }]));
   const sorted = paintOrder(buildings);
+  // 同学竖着走时要在这些东西前后换层：独立图层的景物 + 已盖的楼。
+  const occluders = useMemo<Occluder[]>(() => [
+    ...SCENERY.map(item => ({ y: item.y, x0: item.x0, x1: item.x1 })),
+    ...buildings.map(item => {
+      const rect = spriteRect(item, 'day');
+      return { y: siteOf(item.tile).footY, x0: rect.x, x1: rect.x + rect.width };
+    }),
+  ], [buildings]);
   const resetView = () => {
     if (!view) return;
     touched.current = false;
@@ -151,17 +155,21 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
         accessibilityHint="单指拖动查看校园，双指缩放；也可用“回到默认视角”按钮" {...responder.panHandlers}>
         {view ? (
           <Animated.View style={[styles.world, world]} pointerEvents="none">
-            <Image source={background} style={styles.background} fadeDuration={0} accessibilityIgnoresInvertColors />
-            {/* 地基先于所有楼画：盖楼后这块地的树和花被清理成铺砖，后排的楼可以压在前排地基上。 */}
-            {buildings.map(item => (
-              <Pad key={`pad-${item.id}`} building={item} order={arriving.get(item.id)?.index} reduced={reduced} />
-            ))}
+            {/* 地面图里已含影子和永远在最后面的景物；其余东西按脚底 y 用 zIndex 排前后（靠下的在前）。 */}
+            <Image source={GROUND[mode]} style={styles.background} fadeDuration={0} accessibilityIgnoresInvertColors testID={`campus-ground-${mode}`} />
+            <Scenery mode={mode} />
             {sorted.map(item => {
               const pending = arriving.get(item.id);
               return pending
-                ? <Arrival key={item.id} building={item} order={pending.index} reduced={reduced} />
-                : <Sprite key={item.id} building={item} />;
+                ? <Arrival key={item.id} building={item} order={pending.index} reduced={reduced} mode={mode} />
+                : <Sprite key={item.id} building={item} mode={mode} />;
             })}
+            {CAST.map((item, index) => (
+              <Walker key={index} kid={KIDS[item.kid]} start={item.start} night={mode === 'night'} scale={BASE}
+                occluders={occluders} active={active} reduced={reduced} testID={`walker-${index}`} />
+            ))}
+            <Cloud active={active} reduced={reduced} />
+            {mode === 'night' ? <Glows /> : null}
           </Animated.View>
         ) : null}
         {view ? arrivals.map((item, index) => (
@@ -187,45 +195,76 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
   );
 }
 
-function rectOf(building: Building) {
-  const rect = buildingRect(siteOf(building.tile), building.family);
+/** 楼图片在世界中的位置（含影子、超出楼体的部分）：按楼位宽度把楼种原宽的图片框等比缩放。 */
+function spriteRect(building: Building, mode: Mode) {
+  const site = siteOf(building.tile);
+  const width = widthFor(site, building.family);
+  const box = BUILDING_ART[building.family].box[mode];
+  return { x: site.footX + box.left * width, y: site.footY + box.top * width, width: box.width * width, height: box.height * width };
+}
+
+function layoutOf(rect: { x: number; y: number; width: number; height: number }) {
   return { left: rect.x * BASE, top: rect.y * BASE, width: rect.width * BASE, height: rect.height * BASE };
 }
 
-function Sprite({ building }: { building: Building }) {
-  const rect = rectOf(building);
+function Sprite({ building, mode }: { building: Building; mode: Mode }) {
   return (
-    <View style={[styles.sprite, rect]}>
-      <Image source={SPRITES[building.family]} style={styles.fill} fadeDuration={0} accessibilityIgnoresInvertColors />
+    <View style={[styles.sprite, layoutOf(spriteRect(building, mode)), { zIndex: objectZ(siteOf(building.tile).footY) }]} testID={`building-${building.id}`}>
+      <Image source={BUILDING_ART[building.family][mode]} style={styles.fill} fadeDuration={0} accessibilityIgnoresInvertColors />
       {building.level > 1 ? <Text style={styles.level}>{`Lv${building.level}`}</Text> : null}
     </View>
   );
 }
 
-/**
- * 地基：已清理版底图中这块地的裁片（Codex 交付），盖在原底图上即为清理后的样子。
- * 新楼的地基在楼落地时淡入，像是落地时把地整平；已有的楼直接显示。
- */
-function Pad({ building, order, reduced }: { building: Building; order?: number; reduced: boolean }) {
-  const site = siteOf(building.tile);
-  const animate = order !== undefined && !reduced;
-  const opacity = useSharedValue(animate ? 0 : 1);
+/** 需要与楼、同学互相遮挡的景物（树、路灯、院墙……），其余的已烘进地面图。 */
+const Scenery = memo(function SceneryLayer({ mode }: { mode: Mode }) {
+  return SCENERY.map((item, index) => (
+    <Image key={index} source={item[mode]} fadeDuration={0} accessibilityIgnoresInvertColors
+      style={[styles.sprite, layoutOf(item.rect), { zIndex: objectZ(item.y) }]} />
+  ));
+});
+
+/** 夜间路灯光晕，盖在所有东西上面。 */
+function Glows() {
+  const { box } = GLOW;
+  return GLOW.lamps.map(([x, y]) => (
+    <Image key={`${x},${y}`} source={GLOW.source} fadeDuration={0} accessibilityIgnoresInvertColors
+      style={[styles.sprite, layoutOf({ x: x + box.left, y: y + box.top, width: box.width, height: box.height }), { zIndex: TOP_Z + 1 }]} />
+  ));
+}
+
+/** 云影：两团淡淡的阴影一分钟飘过整个校园（与矢量版一致）。 */
+const CLOUD = { x: -220, y: 340, width: 1380, height: 540 };
+const CLOUD_MS = 60000;
+function Cloud({ active, reduced }: { active: boolean; reduced: boolean }) {
+  const t = useSharedValue(0.35);
   useEffect(() => {
-    if (!animate) { opacity.value = 1; return; }
-    opacity.value = withDelay((order ?? 0) * STAGGER + 180, withTiming(1, { duration: 220 }));
-  }, [animate, order, opacity]);
-  const style = useAnimatedStyle(() => ({ opacity: opacity.value }));
-  const { x, y, width, height } = site.pad;
+    if (!active || reduced) return;
+    // 从当前位置接着飘到头，再从头循环。
+    const start = t.value % 1;
+    t.value = start;
+    t.value = withTiming(1, { duration: CLOUD_MS * (1 - start), easing: Easing.linear }, done => {
+      if (!done) return;
+      t.value = 0;
+      t.value = withRepeat(withTiming(1, { duration: CLOUD_MS, easing: Easing.linear }), -1, false);
+    });
+    return () => cancelAnimation(t);
+  }, [active, reduced, t]);
+  const style = useAnimatedStyle(() => ({
+    transform: [{ translateX: (-900 + 3500 * t.value) * BASE }, { translateY: (-300 + 2200 * t.value) * BASE }],
+  }));
   return (
-    <Animated.View style={[styles.sprite, { left: x * BASE, top: y * BASE, width: width * BASE, height: height * BASE }, style]}
-      testID={`pad-${site.order}`}>
-      <Image source={PADS[site.order]} style={styles.fill} fadeDuration={0} accessibilityIgnoresInvertColors />
+    <Animated.View pointerEvents="none" style={[styles.sprite, layoutOf(CLOUD), { zIndex: TOP_Z }, style]}>
+      <Svg width="100%" height="100%" viewBox={`${CLOUD.x} ${CLOUD.y} ${CLOUD.width} ${CLOUD.height}`}>
+        <Ellipse cx={400} cy={600} rx={600} ry={240} fill="#1d2440" opacity={0.07} />
+        <Ellipse cx={760} cy={700} rx={380} ry={170} fill="#1d2440" opacity={0.05} />
+      </Svg>
     </Animated.View>
   );
 }
 
 /** 新楼：从上方落下并回弹；“移除动画”开启时直接出现。 */
-function Arrival({ building, order, reduced }: { building: Building; order: number; reduced: boolean }) {
+function Arrival({ building, order, reduced, mode }: { building: Building; order: number; reduced: boolean; mode: Mode }) {
   const lift = useSharedValue(reduced ? 0 : -DROP * BASE);
   const opacity = useSharedValue(reduced ? 1 : 0);
   useEffect(() => {
@@ -238,8 +277,9 @@ function Arrival({ building, order, reduced }: { building: Building; order: numb
   }, [reduced, order, lift, opacity]);
   const style = useAnimatedStyle(() => ({ opacity: opacity.value, transform: [{ translateY: lift.value }] }));
   return (
-    <Animated.View style={[styles.sprite, rectOf(building), style]} testID={`arrival-${building.id}`}>
-      <Image source={SPRITES[building.family]} style={styles.fill} fadeDuration={0} accessibilityIgnoresInvertColors />
+    <Animated.View style={[styles.sprite, layoutOf(spriteRect(building, mode)), { zIndex: objectZ(siteOf(building.tile).footY) }, style]}
+      testID={`arrival-${building.id}`}>
+      <Image source={BUILDING_ART[building.family][mode]} style={styles.fill} fadeDuration={0} accessibilityIgnoresInvertColors />
     </Animated.View>
   );
 }
