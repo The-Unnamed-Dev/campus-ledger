@@ -135,6 +135,35 @@ describe('同济 AGI Responses', () => {
     });
   });
 
+  it.each([1500, -1, 0.5, '1'])('推理用量 %s 无效时保留有效答案并标记异常用量', async reasoning => {
+    const { run } = mockClient(async () => Response.json({
+      model: AI_MODEL, status: 'completed', output: [text('答案')],
+      usage: {
+        input_tokens: 10, input_tokens_details: { cached_tokens: 0 }, output_tokens: 1,
+        output_tokens_details: { reasoning_tokens: reasoning }, total_tokens: 11,
+      },
+    }));
+    await expect(run()).resolves.toEqual({
+      kind: 'answer', text: '答案', usage: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 1, invalid: true },
+    });
+  });
+
+  it.each([
+    ['unapproved-model', 'completed'],
+    ['unapproved-model', 'incomplete'],
+    [undefined, 'completed'],
+  ])('报告模型 %s 无法核对时，保留计数并标记异常用量 (%s)', async (model, status) => {
+    const { run } = mockClient(async () => Response.json({
+      model, status, output: [text('答案')],
+      usage: { input_tokens: 10, input_tokens_details: { cached_tokens: 0 }, output_tokens: 1, total_tokens: 11 },
+    }));
+    await expect(run()).resolves.toEqual({
+      kind: 'failure', reason: 'invalid_answer', usage: {
+        inputTokens: 10, cachedInputTokens: 0, outputTokens: 1, invalid: true,
+      },
+    });
+  });
+
   it('原操作剩余时限先到时中止响应流读取', async () => {
     const send = jest.fn<typeof fetch>().mockImplementation(async (_url, options) => {
       const signal = options?.signal;

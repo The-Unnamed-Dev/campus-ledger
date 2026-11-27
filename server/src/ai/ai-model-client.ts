@@ -52,20 +52,25 @@ function tokenCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 }
 
-function usageOf(value: unknown): AiModelUsage | undefined {
-  if (value === undefined || value === null) return;
+function usageOf(value: unknown, modelMismatch: boolean): AiModelUsage | undefined {
+  if (value == null) return modelMismatch ? { invalid: true } : undefined;
   const usage = object(value);
   if (!usage) return { invalid: true };
-  const input = usage?.input_tokens;
-  const output = usage?.output_tokens;
-  const details = object(usage.input_tokens_details);
-  const cached = details?.cached_tokens;
+  const input = usage.input_tokens;
+  const output = usage.output_tokens;
+  const inputDetails = object(usage.input_tokens_details);
+  const outputDetails = object(usage.output_tokens_details);
+  const cached = inputDetails?.cached_tokens;
+  const reasoning = outputDetails?.reasoning_tokens;
   const total = usage.total_tokens;
   const inputTokens = tokenCount(input) ? input : undefined;
   const outputTokens = tokenCount(output) ? output : undefined;
   const cachedInputTokens = tokenCount(cached) && inputTokens !== undefined && cached <= inputTokens ? cached : undefined;
-  const invalid = (input != null && inputTokens === undefined) || (output != null && outputTokens === undefined) ||
-    (usage.input_tokens_details != null && !details) || (cached != null && cachedInputTokens === undefined) ||
+  const invalid = modelMismatch ||
+    (input != null && inputTokens === undefined) || (output != null && outputTokens === undefined) ||
+    (usage.input_tokens_details != null && !inputDetails) || (cached != null && cachedInputTokens === undefined) ||
+    (usage.output_tokens_details != null && !outputDetails) ||
+    (reasoning != null && (!tokenCount(reasoning) || outputTokens === undefined || reasoning > outputTokens)) ||
     (total != null && (!tokenCount(total) ||
       (inputTokens !== undefined && outputTokens !== undefined && total !== inputTokens + outputTokens))) ||
     (inputTokens !== undefined && inputTokens > AI_MAX_INPUT_TOKENS) ||
@@ -139,7 +144,9 @@ export class AiModelClient {
     try {
       const response = await request;
       const body = await boundedJson(response);
-      const usage = usageOf(body?.usage);
+      const modelMatches = body?.model === credential.model;
+      const modelMismatch = !modelMatches && (body?.model != null || body?.status === 'completed');
+      const usage = usageOf(body?.usage, modelMismatch);
       if (response.status === 401 || response.status === 403) return failure('credentials_rejected', usage);
       if (response.status === 429) return failure('provider_limit', usage);
       if (response.status === 408 || response.status === 499 || response.status >= 500 ||
@@ -157,7 +164,7 @@ export class AiModelClient {
         return failure('invalid_answer', usage);
       }
       if (body.status !== 'completed') return failure('outcome_unknown', usage, true);
-      const answer = body.model === credential.model ? assistantText(body) : undefined;
+      const answer = modelMatches ? assistantText(body) : undefined;
       if (!answer || answer.includes(credential.key) || containsAiApiKey(answer)) return failure('invalid_answer', usage);
       return { kind: 'answer', text: answer, usage };
     } catch {

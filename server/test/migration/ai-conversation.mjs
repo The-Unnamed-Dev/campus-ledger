@@ -526,6 +526,55 @@ export async function aiConversationChecks({ root, instance, check }) {
       }
     });
 
+    await check('异常推理计数或模型不符时保留预算，下一轮超过上限则拒绝外发', async () => {
+      const actor = await account('ai_anomalous_usage');
+      await setConsent(actor, true, peerClient);
+      const previousBudget = process.env.AI_MODEL_DAILY_BUDGET_YUAN;
+      const previousResponse = upstream.respond;
+      const cases = [
+        {
+          at: '2026-12-01T03:00:00Z', status: 'succeeded', reason: null,
+          model, outputDetails: { reasoning_tokens: 1500 },
+        },
+        { at: '2026-12-02T03:00:00Z', status: 'failed', reason: 'invalid_answer', model: 'unapproved-model' },
+      ];
+      process.env.AI_MODEL_DAILY_BUDGET_YUAN = '3';
+      try {
+        for (const fixture of cases) {
+          clock.now = new Date(fixture.at);
+          const conversation = await openConversation(actor, await foreground(actor, peerClient), peerClient);
+          upstream.respond = async () => {
+            const body = await answer().json();
+            body.model = fixture.model;
+            body.usage = {
+              input_tokens: 10, input_tokens_details: { cached_tokens: 0 }, output_tokens: 1,
+              output_tokens_details: fixture.outputDetails, total_tokens: 11,
+            };
+            return globalThis.Response.json(body);
+          };
+          const key = id();
+          const initialRequests = upstream.requests.length;
+          const result = (await ask(actor, conversation, key, '核对异常用量', peerClient).expect(200)).body.data;
+          assert.equal(result.status, fixture.status);
+          assert.equal(result.reason, fixture.reason);
+          const operation = await prisma.aiQuestionOperation.findUniqueOrThrow({
+            where: { conversationId_operationKey: { conversationId: conversation, operationKey: key } },
+          });
+          const call = await usageStore.forOperation(operation.id);
+          assert.equal(call.usageStatus, 'invalid');
+          assert.equal(call.quotePoints, 0n);
+          assert.equal(call.estimatedCost, null);
+          assert.equal(call.budgetCharge, 2_129_920_000n);
+          const denied = (await ask(actor, conversation, id(), '费用门禁已达上限', peerClient).expect(200)).body.data;
+          assert.equal(denied.reason, 'budget_limit');
+          assert.equal(upstream.requests.length, initialRequests + 1);
+        }
+      } finally {
+        process.env.AI_MODEL_DAILY_BUDGET_YUAN = previousBudget;
+        upstream.respond = previousResponse;
+      }
+    });
+
     if (runLive) {
       await check('真实同济 AGI 使用三把配置密钥完成合成首问、追问与原操作查询', async () => {
         for (const name of keyNames) {
