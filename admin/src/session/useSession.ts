@@ -88,11 +88,13 @@ export function useSession(options: SessionOptions = {}): UseSession {
 
   const signOut = useCallback(
     async (reason: string): Promise<void> => {
+      // 先取出令牌再清空：撤销会话必须带着即将失效的那个令牌。
+      // 顺序反了的话登出请求会是无凭据的，服务端 401，会话一直留到自然过期。
       const token = stable.client.getToken();
       stable.client.setToken(null);
       setUserId(null);
       setNotice(reason);
-      if (token !== null) await stable.endpoints.logout();
+      if (token !== null) await stable.endpoints.logout(token);
     },
     [stable],
   );

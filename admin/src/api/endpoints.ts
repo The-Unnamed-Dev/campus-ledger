@@ -44,7 +44,14 @@ export interface AnnouncementDraft {
 export interface Endpoints {
   login(account: string, password: string, idempotencyKey: string): Promise<LoginResult>;
   me(): Promise<Identity>;
-  logout(): Promise<void>;
+  /**
+   * 撤销会话。
+   *
+   * 必须传入要撤销的那个令牌：调用方在登出时已经把它从内存里清掉了，
+   * 如果这里依赖实例令牌，请求会不带 Authorization，服务端返回 401，
+   * 会话留在服务端直到自然过期。
+   */
+  logout(token: string): Promise<void>;
   publish(draft: AnnouncementDraft, idempotencyKey: string): Promise<AnnouncementReceipt>;
   history(before?: string): Promise<AnnouncementPage>;
 }
@@ -68,9 +75,12 @@ export function createEndpoints(client: ApiClient): Endpoints {
         idempotencyKey,
       }),
     me: () => client.request<Identity>('/auth/me'),
-    logout: async () => {
-      // 登出失败不影响本地状态：令牌本来就只在内存里，丢掉即可。
-      await client.request<unknown>('/auth/logout', { method: 'POST' }).catch(() => undefined);
+    logout: async (token) => {
+      // 登出失败不影响本地状态：令牌已经从内存里丢掉，界面不必等它。
+      // 但请求本身必须带令牌，否则服务端不会撤销会话。
+      await client
+        .request<unknown>('/auth/logout', { method: 'POST', token })
+        .catch(() => undefined);
     },
     publish: (draft, idempotencyKey) =>
       client.request<AnnouncementReceipt>('/admin/announcements', {

@@ -215,11 +215,23 @@ describe('createEndpoints', () => {
     expect(calls[0]!.url).toBe(`${BASE}/admin/announcements`);
   });
 
+  it('登出请求携带调用方给出的令牌，即使实例令牌已被清空', async () => {
+    // 回归：登出时令牌先从内存清掉，再发请求。若登出依赖实例令牌，
+    // 请求会没有 Authorization，服务端 401，会话不会被撤销。
+    const { calls, impl } = recordingFetch(() => jsonResponse({ data: { loggedOut: true } }));
+    const client = new ApiClient({ baseUrl: BASE, fetchImpl: impl });
+    const endpoints = createEndpoints(client);
+    client.setToken(null);
+    await endpoints.logout('t'.repeat(43));
+    expect(calls[0]!.url).toBe(`${BASE}/auth/logout`);
+    expect(new Headers(calls[0]!.init.headers).get('authorization')).toBe(`Bearer ${'t'.repeat(43)}`);
+  });
+
   it('登出失败被吞掉：本地已清令牌，不应因服务端不可达而卡住', async () => {
     const { impl } = recordingFetch(() => {
       throw new TypeError('Failed to fetch');
     });
     const endpoints = createEndpoints(new ApiClient({ baseUrl: BASE, fetchImpl: impl }));
-    await expect(endpoints.logout()).resolves.toBeUndefined();
+    await expect(endpoints.logout('t'.repeat(43))).resolves.toBeUndefined();
   });
 });

@@ -56,6 +56,14 @@ export interface RequestOptions {
   body?: unknown;
   /** 写操作必填。重试必须复用同一个键。 */
   idempotencyKey?: string;
+  /**
+   * 显式指定本次请求使用的令牌。
+   *
+   * 唯一的用途是登出：撤销会话时必须带着**即将被清掉的那个**令牌，
+   * 否则服务端收到的是一个无凭据的请求，返回 401，会话留在服务端不撤销。
+   * 传 `null` 表示本次请求不带令牌（覆盖实例上已设置的令牌）。
+   */
+  token?: string | null;
   /** 覆盖默认超时，登录等交互路径需要更短或更长的预算。 */
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -121,7 +129,9 @@ export class ApiClient {
     const headers = new Headers();
     headers.set('Accept', 'application/json');
     if (options.body !== undefined) headers.set('Content-Type', 'application/json');
-    if (this.token !== null) headers.set('Authorization', `Bearer ${this.token}`);
+    // 显式 token 优先于实例令牌；`null` 表示明确不带令牌。
+    const token = options.token === undefined ? this.token : options.token;
+    if (token !== null) headers.set('Authorization', `Bearer ${token}`);
     if (options.idempotencyKey !== undefined) headers.set('Idempotency-Key', options.idempotencyKey);
 
     // 超时与外部取消合并：任一触发都要中断请求，避免界面永久停在「正在发布」。

@@ -418,6 +418,24 @@ describe('AdminApp 会话失效', () => {
     expect(screen.getByRole('button', { name: buttonName('登录') })).toBeInTheDocument();
   });
 
+  it('退出登录时向服务端撤销会话，请求携带原令牌', async () => {
+    // 回归：登出必须先取出令牌再清空内存。顺序反了，/auth/logout 会是无凭据请求，
+    // 服务端 401，会话留在服务端直到自然过期——令牌就不再「可撤销」。
+    const user = userEvent.setup();
+    const { calls, fetchImpl } = backend();
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+    await signIn(user);
+    await screen.findByText('暂无发布记录');
+
+    await user.click(screen.getByRole('button', { name: buttonName('退出登录') }));
+    await screen.findByRole('button', { name: buttonName('登录') });
+
+    const logout = calls.find((call) => call.url.endsWith('/auth/logout'));
+    expect(logout).toBeDefined();
+    expect(logout?.method).toBe('POST');
+    expect(logout?.headers.get('authorization')).toBe(`Bearer ${ADMIN_TOKEN}`);
+  });
+
   it('退出登录回到登录页并清空发布记录', async () => {
     const user = userEvent.setup();
     const { fetchImpl } = backend({
