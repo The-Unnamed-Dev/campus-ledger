@@ -23,6 +23,8 @@ import { ImportScreen } from '../screens/imports/ImportScreen';
 import { LedgerScreen } from '../screens/ledger/LedgerScreen';
 import { CalendarScreen } from '../screens/calendar/CalendarScreen';
 import type { CalendarSelection } from '../screens/calendar/calendar';
+import { useHomeAppearance } from '../theme/homeAppearance';
+import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { colors } from '../theme/tokens';
 import { ReminderSettingsScreen } from '../reminders/ReminderSettingsScreen';
 import { SubscriptionScreen } from '../subscriptions/SubscriptionScreen';
@@ -46,6 +48,7 @@ export type RootStackParamList = {
 };
 const Stack = createNativeStackNavigator<RootStackParamList>();
 export function RootNavigator() {
+  const lightHome = useHomeAppearance().appearance === 'light';
   const { manager, state } = useSession();
   const phoneMode = phoneAuthEnabled();
   const [reset, setReset] = useState<ResetSecret>();
@@ -143,7 +146,13 @@ export function RootNavigator() {
           <Stack.Screen
             name="Home"
             component={HomeScreen}
-            options={{ title: '首页' }}
+            options={{
+              title: '首页',
+              statusBarStyle: lightHome ? 'dark' : 'light',
+              contentStyle: {
+                backgroundColor: lightHome ? lightHomeColors.background : darkHomeColors.background,
+              },
+            }}
           />
           <Stack.Screen
             name="ReminderSettings"

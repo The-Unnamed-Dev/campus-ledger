@@ -14,6 +14,7 @@ import {
   EMPTY,
   Hud,
   Period,
+  periodName,
   QuestList,
   Scene,
   Segmented,
@@ -22,6 +23,8 @@ import {
   Toast,
 } from '../../components/HomeParts';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
+import { useHomeAppearance } from '../../theme/homeAppearance';
+import { darkHomeColors, lightHomeColors } from '../../theme/homeColors';
 import { colors, spacing } from '../../theme/tokens';
 import {
   clearAvatarCache,
@@ -52,6 +55,8 @@ type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
 
 export function HomeScreen({ navigation }: Props) {
   const focused = useIsFocused();
+  const { appearance } = useHomeAppearance();
+  const homeColors = appearance === 'light' ? lightHomeColors : darkHomeColors;
   const { manager, state } = useSession();
   const { profile, load, action, revision, loadFailed } = useHomeProfile();
   const [period, setPeriod] = useState<Period>('month');
@@ -180,6 +185,7 @@ export function HomeScreen({ navigation }: Props) {
     <>
       <Segmented
         label="预算周期"
+        colorScheme={appearance}
         options={[
           { value: 'month', label: '月' },
           { value: 'week', label: '周' },
@@ -200,7 +206,8 @@ export function HomeScreen({ navigation }: Props) {
 
   return (
     <LinearGradient
-      colors={[colors.surface, colors.background, colors.backgroundDeep]}
+      colors={[homeColors.background, homeColors.backgroundEnd]}
+      locations={[0.25, 1]}
       style={styles.flex}
     >
       <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
@@ -210,7 +217,7 @@ export function HomeScreen({ navigation }: Props) {
               profile ? (
                 <HomeAvatar profile={profile} revision={revision} />
               ) : (
-                <View style={styles.avatarPlaceholder} />
+                <View style={[styles.avatarPlaceholder, appearance === 'light' && styles.lightAvatarPlaceholder]} />
               )
             }
             name={name}
@@ -253,8 +260,8 @@ export function HomeScreen({ navigation }: Props) {
           )}
           {game.status === 'error' ? (
             <>
-              <Feedback text={game.campus ? '校园暂未同步，记账不受影响' : '青禾校园暂时无法读取，已显示原首页'} error />
-              <Button title="重试校园" secondary onPress={() => { game.refresh('focus').catch(() => undefined); }} />
+              <Feedback colorScheme={appearance} text={game.campus ? '校园暂未同步，记账不受影响' : '青禾校园暂时无法读取，已显示原首页'} error />
+              <Button title="重试校园" colorScheme={appearance} secondary onPress={() => { game.refresh('focus').catch(() => undefined); }} />
             </>
           ) : null}
           {dueSubscriptions > 0 ? (
@@ -276,19 +283,20 @@ export function HomeScreen({ navigation }: Props) {
           <QuestList onImport={() => navigation.navigate('ImportBills')}
             tasks={engagement.summary?.tasks} busy={engagement.busy} pending={engagement.pending}
             onCheckIn={engagement.summary ? () => { engagement.checkIn(); } : undefined} />
-          <Feedback text={engagement.error || engagement.message || (!engagement.summary ? '正在读取积分和今日任务' : '')} error={!!engagement.error} />
-          {engagement.error ? <Button title="重试积分和任务" secondary onPress={() => { engagement.reload(); }} /> : null}
+          <Feedback colorScheme={appearance} text={engagement.error || engagement.message || (!engagement.summary ? '正在读取积分和今日任务' : '')} error={!!engagement.error} />
+          {engagement.error ? <Button title="重试积分和任务" colorScheme={appearance} secondary onPress={() => { engagement.reload(); }} /> : null}
           {loadFailed ? (
             <>
-              <Feedback text="个人资料暂时不可用" error />
+              <Feedback colorScheme={appearance} text="个人资料暂时不可用" error />
               <Button
                 title="重试"
+                colorScheme={appearance}
                 secondary
                 onPress={() => action.run(async () => { await load(); })}
               />
             </>
           ) : null}
-          <Feedback text={action.message || state.notice} error={action.failed} />
+          <Feedback colorScheme={appearance} text={action.message || state.notice} error={action.failed} />
         </ScrollView>
         <TabBar
           onImport={() => navigation.navigate('ImportBills')}
@@ -320,6 +328,9 @@ export function HomeScreen({ navigation }: Props) {
           visible
           onClose={close}
           account={account}
+          budgetTitle={`设置${periodName(period)}预算`}
+          budgetReady={budget.state.status === 'ready'}
+          onAdjustBudget={() => setSheet('budget')}
           onPhoneSecurity={openPhoneSecurity}
           onReminderSettings={() => {
             close();
@@ -345,7 +356,7 @@ export function HomeScreen({ navigation }: Props) {
         <BudgetSheet
           visible
           view={sheetBudget}
-          onClose={close}
+          onClose={() => opener.current === settingsRef ? open('settings') : close()}
           onSaved={message => {
             close();
             showToast(message);
@@ -370,7 +381,7 @@ export function HomeScreen({ navigation }: Props) {
         onAbandon={recorder.abandon}
         onInstallmentSaved={recorder.onInstallmentSaved}
       />
-      <Toast text={toast} />
+      <Toast text={toast} colorScheme={appearance} />
     </LinearGradient>
   );
 }
@@ -396,4 +407,5 @@ const styles = StyleSheet.create({
     borderRadius: 100,
     backgroundColor: colors.surfaceHigh,
   },
+  lightAvatarPlaceholder: { backgroundColor: lightHomeColors.surfaceMuted },
 });

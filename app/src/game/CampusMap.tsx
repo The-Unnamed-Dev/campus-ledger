@@ -3,6 +3,8 @@ import { Image, ImageSourcePropType, LayoutChangeEvent, PanResponder, Pressable,
 import Animated, { Easing, SharedValue, useAnimatedStyle, useSharedValue, withDelay, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import { useMotionReduced } from '../motion/MotionProvider';
 import { Icon } from '../components/Icon';
+import { useHomeAppearance } from '../theme/homeAppearance';
+import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 import background from '../assets/campus/background.webp';
 import xiaohe from '../assets/xiaohe.jpg';
@@ -54,6 +56,8 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
   settingsRef?: ComponentProps<typeof Pressable>['ref'];
 }) {
   const reduced = useMotionReduced();
+  const light = useHomeAppearance().appearance === 'light';
+  const chromeIconColor = light ? lightHomeColors.text : colors.bubble;
   const [view, setView] = useState<Viewport>();
   const viewRef = useRef<Viewport | undefined>(undefined);
   const origin = useRef({ x: 0, y: 0 });
@@ -141,7 +145,7 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
   };
 
   return (
-    <View style={[styles.frame, { height }]}>
+    <View style={[styles.frame, light && styles.lightFrame, { height }]}>
       <View ref={frame} style={StyleSheet.absoluteFill} onLayout={onLayout}
         accessible accessibilityRole="image" accessibilityLabel={summary(buildings)}
         accessibilityHint="单指拖动查看校园，双指缩放；也可用“回到默认视角”按钮" {...responder.panHandlers}>
@@ -166,17 +170,17 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
       </View>
       <Settler arrivals={arrivals} onSettle={onSettle} reduced={reduced} />
       <Pressable ref={settingsRef} accessibilityRole="button" accessibilityLabel="设置" accessibilityHint="打开设置"
-        onPress={onSettings} style={[styles.chrome, styles.gear]}>
-        <Icon name="gear" size={22} color={colors.bubble} />
+        onPress={onSettings} style={[styles.chrome, styles.gear, light && styles.lightChrome]}>
+        <Icon name="gear" size={22} color={chromeIconColor} />
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="回到默认视角" accessibilityHint="镜头重新框住全部楼和相邻空地"
-        onPress={resetView} style={[styles.chrome, styles.reset]}>
-        <Icon name="search" size={20} color={colors.bubble} />
+        onPress={resetView} style={[styles.chrome, styles.reset, light && styles.lightChrome]}>
+        <Icon name="search" size={20} color={chromeIconColor} />
       </Pressable>
       <Animated.View style={[styles.speech, speech]} pointerEvents="none" testID="xiaohe-speech">
-        <Image accessibilityIgnoresInvertColors source={xiaohe} style={styles.mascot} accessibilityLabel="小禾" accessibilityHint="校园向导" />
-        <View style={styles.bubble}>
-          <Text style={styles.bubbleText} accessibilityLiveRegion="polite">{bubble}</Text>
+        <Image accessibilityIgnoresInvertColors source={xiaohe} style={[styles.mascot, light && styles.lightMascot]} accessibilityLabel="小禾" accessibilityHint="校园向导" />
+        <View style={[styles.bubble, light && styles.lightBubble]}>
+          <Text style={[styles.bubbleText, light && styles.lightBubbleText]} accessibilityLiveRegion="polite">{bubble}</Text>
         </View>
       </Animated.View>
     </View>
@@ -283,7 +287,8 @@ function Settler({ arrivals, onSettle, reduced }: { arrivals: Built[]; onSettle:
 }
 
 const styles = StyleSheet.create({
-  frame: { marginHorizontal: -spacing.md, overflow: 'hidden', backgroundColor: colors.backgroundDeep, borderBottomWidth: 2, borderBottomColor: colors.border },
+  frame: { marginHorizontal: -spacing.md, overflow: 'hidden', backgroundColor: darkHomeColors.surface, borderBottomWidth: 2, borderBottomColor: colors.border },
+  lightFrame: { backgroundColor: lightHomeColors.surfaceMuted, borderBottomColor: lightHomeColors.border },
   world: { position: 'absolute', left: 0, top: 0, width: WORLD.width * BASE, height: WORLD.height * BASE, transformOrigin: 'left top' },
   background: { position: 'absolute', left: 0, top: 0, width: WORLD.width * BASE, height: WORLD.height * BASE },
   sprite: { position: 'absolute' },
@@ -304,6 +309,7 @@ const styles = StyleSheet.create({
     position: 'absolute', width: 42, height: 42, borderRadius: radius.md, backgroundColor: colors.scrim,
     borderWidth: 1, borderColor: colors.borderHigh, alignItems: 'center', justifyContent: 'center',
   },
+  lightChrome: { backgroundColor: lightHomeColors.sceneControl, borderColor: lightHomeColors.border },
   gear: { right: spacing.md, top: spacing.md },
   reset: { right: spacing.md, top: spacing.md + 50 },
   speech: { position: 'absolute', left: spacing.md, right: spacing.md, bottom: spacing.md, flexDirection: 'row', alignItems: 'flex-end', gap: spacing.sm },
@@ -313,4 +319,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.md + 2, padding: spacing.sm,
   },
   bubbleText: { color: colors.bubbleInk, fontSize: typography.caption, fontWeight: '600' },
+  lightMascot: { borderColor: lightHomeColors.goldBorder },
+  lightBubble: { backgroundColor: lightHomeColors.sceneBubble, borderColor: lightHomeColors.border },
+  lightBubbleText: { color: lightHomeColors.text },
 });

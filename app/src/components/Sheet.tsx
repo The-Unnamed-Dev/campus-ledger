@@ -14,6 +14,8 @@ import Animated from 'react-native-reanimated';
 import { useModalMotion } from '../motion/primitives';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useHomeAppearance } from '../theme/homeAppearance';
+import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { colors, font, radius, spacing, typography } from '../theme/tokens';
 import { useReminderGate } from '../reminders/presentationGate';
 
@@ -29,6 +31,7 @@ export function Sheet({
   returnFocus,
   footer,
   blocksReminders = true,
+  appearance,
   children,
 }: PropsWithChildren<{
   visible: boolean;
@@ -38,7 +41,14 @@ export function Sheet({
   returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
   footer?: ReactNode;
   blocksReminders?: boolean;
+  appearance?: 'homeSettings';
 }>) {
+  const { appearance: homeAppearance } = useHomeAppearance();
+  const settings = appearance === 'homeSettings';
+  const light = settings && homeAppearance === 'light';
+  const settingsGradient = light
+    ? [lightHomeColors.surface, lightHomeColors.backgroundEnd]
+    : [darkHomeColors.settingsBackground, darkHomeColors.settingsBackground];
   const { present, panelStyle, backdropStyle, onShow } = useModalMotion(visible);
   // 退出动画期间弹层仍在屏上，提醒浮层须等它完全移除后再出现。
   useReminderGate('overlay', blocksReminders && present);
@@ -74,12 +84,12 @@ export function Sheet({
           onPress={closable ? onClose : undefined}
         />
         <AnimatedGradient
-          colors={[colors.surfaceHigh, colors.background]}
-          style={[styles.sheet, panelStyle]}
+          colors={settings ? settingsGradient : [colors.surfaceHigh, colors.background]}
+          style={[styles.sheet, light && styles.lightSheet, panelStyle]}
         >
           <View accessibilityViewIsModal style={styles.content}>
-            <View style={styles.grab} />
-            <Text accessibilityRole="header" style={styles.title}>
+            <View style={[styles.grab, light && styles.lightGrab]} />
+            <Text accessibilityRole="header" style={[styles.title, light && styles.lightTitle]}>
               {title}
             </Text>
             <ScrollView
@@ -109,6 +119,9 @@ const styles = StyleSheet.create({
     borderTopColor: colors.primary,
   },
   content: { maxHeight: '100%' },
+  lightSheet: { borderTopColor: lightHomeColors.goldBorder },
+  lightGrab: { backgroundColor: lightHomeColors.border },
+  lightTitle: { color: lightHomeColors.text },
   flex: { flexGrow: 0, flexShrink: 1 },
   grab: {
     width: 40,
