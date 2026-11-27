@@ -36,6 +36,26 @@ function answer(text = '本月在青禾便利店支出18.00元。') {
   });
 }
 
+function streamReply(text, usage, reasoning) {
+  const item = { id: 'frame-item', type: 'message', role: 'assistant' };
+  const events = [{ type: 'response.created', response: { model } }];
+  if (text) events.push({ type: 'response.output_item.added', item },
+    { type: 'response.output_text.delta', item_id: item.id, delta: text });
+  if (reasoning) events.push({ type: 'response.reasoning_text.delta', delta: reasoning });
+  events.push({ type: 'response.completed', response: { model, status: text ? 'completed' : 'incomplete', usage,
+    output: text ? [{ ...item, content: [{ type: 'output_text', text }] }] : [{ type: 'reasoning' }],
+    ...(text ? {} : { incomplete_details: { reason: 'max_output_tokens' } }) } });
+  return new globalThis.Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''),
+    { headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+function decodeEvents(wire) {
+  return wire.trim().split('\n\n').map(frame => {
+    const [event, data] = frame.split('\n');
+    return { name: event.slice(7), payload: JSON.parse(data.slice(6)) };
+  });
+}
+
 export async function aiConversationChecks({ root, instance, check }) {
   const load = file => import(pathToFileURL(resolve(root, 'dist', file)).href);
   const { AppModule } = await load('app.module.js');
@@ -47,6 +67,10 @@ export async function aiConversationChecks({ root, instance, check }) {
   const { AiConversationStore } = await load('ai/ai-conversation.store.js');
   const { AiModelUsageStore } = await load('ai/ai-model-usage.store.js');
   const { AiTokenPricing } = await load('ai/ai-token-pricing.js');
+  const { AUTH_CONFIG } = await load('auth/auth-config.js');
+  const { ENGAGEMENT_CLOCK } = await load('engagement/activity.js');
+  const { EngagementWorker } = await load('engagement/engagement.module.js');
+  const pointsAuth = { mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) };
   const clock = { now: new Date('2026-11-26T05:00:00.000Z') };
   const apps = [];
   const db = await instance.createDatabase();
@@ -54,11 +78,12 @@ export async function aiConversationChecks({ root, instance, check }) {
   for (const name of keyNames) delete migrationEnv[name];
   const applied = await migrate({ root, env: migrationEnv });
   assert.equal(applied.code, 0, applied.output);
+  await instance.query(db, "UPDATE engagement_control SET started_at = '2026-11-01 00:00:00' WHERE id = 1");
   const env = {
     NODE_ENV: 'test', DATABASE_URL: await instance.runtimeUrl(db),
     DB_AUTH_RSA_PUBLIC_KEY: (await instance.query(db, "SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'"))[0].Value,
     AI_MODEL_ENABLED: 'true', AI_MODEL_ACTIVE_SLOT: '1', AI_MODEL_CONFIG_VERSION: 'isolated-v1',
-    AI_MODEL_DAILY_BUDGET_YUAN: '20',
+    AI_MODEL_DAILY_BUDGET_YUAN: '20', ENGAGEMENT_ENABLED: 'true', ENGAGEMENT_RESERVATIONS_ENABLED: 'true',
     ...Object.fromEntries(keyNames.map((key, index) => [key, fixtureKeys[index]])),
   };
   const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
@@ -79,6 +104,9 @@ export async function aiConversationChecks({ root, instance, check }) {
   const open = async (fetcher = stub) => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(AI_CLOCK).useValue(() => clock.now)
+      .overrideProvider(ENGAGEMENT_CLOCK).useValue(async () => clock.now)
+      .overrideProvider(EngagementWorker).useValue({})
+      .overrideProvider(AUTH_CONFIG).useValue(pointsAuth)
       .overrideProvider(AI_FETCH).useValue(fetcher).compile();
     const app = module.createNestApplication();
     apps.push(app);
@@ -93,11 +121,17 @@ export async function aiConversationChecks({ root, instance, check }) {
     const peer = await open();
     const prisma = peer.get(PrismaService);
     const usageStore = peer.get(AiModelUsageStore);
-    const client = request(app.getHttpServer());
+    let client = request(app.getHttpServer());
     const peerClient = request(peer.getHttpServer());
 
-    async function account(name, userId = id()) {
-      if (name) await prisma.user.create({ data: { id: userId, account: name, passwordHash: 'fixture' } });
+    async function account(name, userId = id(), points = 1000n) {
+      if (name) {
+        await prisma.user.create({ data: { id: userId, account: name, passwordHash: 'fixture' } });
+        await prisma.pointsAccount.create({ data: { userId, balance: points, sequence: 1n, version: 1 } });
+        await prisma.pointEntry.create({ data: { id: id(), userId, sequence: 1n, rulesVersion: 'points-v1',
+          businessDay: new Date('2026-11-01'), createdAt: clock.now, reason: 'checkin', rewardKey: 'fixture-start',
+          delta: points, balanceAfter: points } });
+      }
       const token = randomBytes(32).toString('base64url');
       const now = new Date();
       await prisma.authSession.create({ data: {
@@ -110,6 +144,8 @@ export async function aiConversationChecks({ root, instance, check }) {
     const owner = await account('ai_question_owner');
     const otherLogin = await account(null, owner.userId);
     const other = await account('ai_question_other');
+    const balance = async actor => (await client.get('/engagement/summary')
+      .set('Authorization', `Bearer ${actor.token}`).expect(200)).body.data.account;
     const get = (actor, path, target = client) => target.get(`/ai/${path}`).set('Authorization', `Bearer ${actor.token}`);
     const put = (actor, path, body, target = client) => target.put(`/ai/${path}`).set('Authorization', `Bearer ${actor.token}`).send(body);
     const questionPath = (conversation, key) => `conversations/${conversation}/operations/${key}`;
@@ -253,6 +289,7 @@ export async function aiConversationChecks({ root, instance, check }) {
       assert.equal(timedCall.estimatedCost, null);
       assert.ok(timedCall.budgetCharge > 0n);
       assert.ok(timedCall.leaseUntil > clock.now);
+      await ask(owner, conversation, id(), '上个模型调用仍可能在途', peerClient).expect(409);
       clock.now = new Date(clock.now.getTime() + 90_001);
     });
 
@@ -379,6 +416,7 @@ export async function aiConversationChecks({ root, instance, check }) {
       const key = id();
       const count = upstream.requests.length;
       upstream.respond = async () => answer();
+      const originalBalance = (await balance(owner)).balance;
       await instance.query(db, `CREATE TRIGGER ai_fixture_answer_failure BEFORE UPDATE ON ai_question_operations
         FOR EACH ROW BEGIN IF NEW.state = 'succeeded' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fixture'; END IF; END`);
       try {
@@ -394,13 +432,18 @@ export async function aiConversationChecks({ root, instance, check }) {
       assert.equal(call.dispatch, 'sent');
       assert.equal(call.usageStatus, 'complete');
       assert.equal(call.estimatedCost, 603_120n);
+      assert.equal((await balance(owner)).balance, originalBalance);
+      assert.notEqual((await balance(owner)).reserved, '0');
       await app.close();
       apps.splice(apps.indexOf(app), 1);
       const recovered = await open();
       const afterRestart = request(recovered.getHttpServer());
+      client = afterRestart;
       clock.now = new Date(clock.now.getTime() + 90_001);
       assert.equal((await op(owner, newConversation, key, afterRestart).expect(200)).body.data.status, 'unknown');
       assert.equal((await ask(owner, newConversation, key, '回答提交失败', afterRestart).expect(200)).body.data.status, 'unknown');
+      assert.equal((await balance(owner)).balance, originalBalance);
+      assert.equal((await balance(owner)).reserved, '0');
       assert.equal(upstream.requests.length, count + 1);
       assert.equal((await ask(owner, newConversation, id(), '用户主动的新问答', afterRestart).expect(200)).body.data.status, 'succeeded');
       assert.equal(upstream.requests.at(-1).input.conversation.history.length, 0);
@@ -575,6 +618,250 @@ export async function aiConversationChecks({ root, instance, check }) {
       }
     });
 
+    await check('#140 流式首问原子结算、平台承担差额、跨会话防重与不足拦截', async () => {
+      clock.now = new Date('2026-12-04T07:00:00Z');
+      const actor = await account('ai_points_30', id(), 30n);
+      const otherSession = await account(null, actor.userId);
+      const unfunded = await account('ai_points_29', id(), 29n);
+      await setConsent(actor, true);
+      await setConsent(unfunded, true);
+      const [live, second, low] = await Promise.all([
+        foreground(actor).then(revision => openConversation(actor, revision)),
+        foreground(otherSession, peerClient).then(revision => openConversation(otherSession, revision, peerClient)),
+        foreground(unfunded).then(revision => openConversation(unfunded, revision)),
+      ]);
+      const before = upstream.requests.length;
+      assert.equal((await ask(unfunded, low, id(), '余额只有29').expect(200)).body.data.reason, 'points_insufficient');
+      assert.equal(upstream.requests.length, before);
+      const ready = gate(), resume = gate();
+      const original = upstream.respond;
+      const operationKey = id();
+      upstream.respond = async () => {
+        ready.release();
+        await resume.ready;
+        return streamReply('本月测试支出18元。', { input_tokens: 139000, input_tokens_details: { cached_tokens: 0 }, output_tokens: 100 });
+      };
+      try {
+        const send = async () => put(actor, questionPath(live, operationKey) + '/stream', { question: '测试流式收费' })
+          .buffer(true).expect('Content-Type', /text\/event-stream/).expect(200);
+        const running = send();
+        try {
+          await waitFor(ready.ready);
+          assert.equal((await balance(actor)).reserved, '1');
+          await ask(otherSession, second, id(), '另一设备重叠请求', peerClient).expect(409);
+          assert.equal((await op(actor, live, operationKey, peerClient).expect(200)).body.data.status, 'pending');
+        } finally { resume.release(); }
+        const frames = decodeEvents((await running).text);
+        assert.ok(frames.some(frame => frame.name === 'delta' && frame.payload.text.includes('测试')));
+        const terminal = frames.at(-1);
+        assert.equal(terminal.name, 'result');
+        assert.equal(terminal.payload.status, 'succeeded');
+        assert.deepEqual(terminal.payload.points, { businessDay: '2026-12-04', quoted: '42', charged: '30', covered: '12' });
+        assert.equal((await balance(actor)).balance, '20');
+        assert.equal((await balance(actor)).reserved, '0');
+        const summary = (await client.get('/engagement/summary').set('Authorization', `Bearer ${actor.token}`).expect(200)).body.data;
+        assert.equal(summary.tasks.find(task => task.kind === 'ai').state, 'completed');
+        assert.deepEqual(await prisma.pointEntry.findMany({ where: { userId: actor.userId }, orderBy: { sequence: 'asc' },
+          select: { delta: true, reason: true } }), [
+          { delta: 30n, reason: 'checkin' }, { delta: -30n, reason: 'ai_cost' }, { delta: 20n, reason: 'ai' },
+        ]);
+        assert.deepEqual((await op(actor, live, operationKey).expect(200)).body.data, terminal.payload);
+        assert.deepEqual(decodeEvents((await send()).text), [terminal]);
+        assert.equal((await ask(actor, live, id(), '首问奖励后仍不足30').expect(200)).body.data.reason, 'points_insufficient');
+        assert.equal(upstream.requests.length, before + 1);
+      } finally { upstream.respond = original; }
+    });
+
+    await check('#140 可信输出上限未产出正文仍结算，推理片段标明未完成并保留本人恢复', async () => {
+      const actor = await account('ai_points_partial', id(), 40n);
+      await setConsent(actor, true);
+      const conversationId = await openConversation(actor, await foreground(actor));
+      const key = id();
+      const original = upstream.respond;
+      upstream.respond = async () => streamReply(undefined, { input_tokens: 84, input_tokens_details: { cached_tokens: 0 },
+        output_tokens: 48, output_tokens_details: { reasoning_tokens: 48 } }, '合成测试推理片段');
+      try {
+        const result = await put(actor, questionPath(conversationId, key) + '/stream', { question: '输出上限测试' })
+          .buffer(true).expect(200);
+        const frames = decodeEvents(result.text);
+        assert.equal(frames.length, 1);
+        assert.equal(frames[0].name, 'result');
+        const terminal = frames[0].payload;
+        assert.equal(terminal.status, 'failed');
+        assert.equal(terminal.reason, 'output_limit');
+        assert.equal(terminal.answer.text, '合成测试推理片段');
+        assert.equal(terminal.answer.kind, 'reasoning');
+        assert.equal(terminal.points.charged, '1');
+        assert.equal((await balance(actor)).balance, '39');
+        assert.equal((await balance(actor)).reserved, '0');
+        assert.equal(await prisma.pointEntry.count({ where: { userId: actor.userId, reason: 'ai' } }), 0);
+        assert.deepEqual((await op(actor, conversationId, key).expect(200)).body.data, terminal);
+        await op(other, conversationId, key).expect(404);
+      } finally { upstream.respond = original; }
+    });
+
+    await check('#140 首个片段之后撤权，晚到正文被拦截且释放预留', async () => {
+      const actor = await account('ai_stream_revoke');
+      await setConsent(actor, true);
+      const conversationId = await openConversation(actor, await foreground(actor));
+      const key = id();
+      const original = upstream.respond;
+      const item = { id: 'auth-check-item', type: 'message', role: 'assistant' };
+      const firstSeen = gate();
+      let send, end;
+      upstream.respond = async () => new globalThis.Response(new globalThis.ReadableStream({
+        start(controller) {
+          const encoder = new globalThis.TextEncoder();
+          send = event => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+          end = () => controller.close();
+          send({ type: 'response.created', response: { model } });
+          send({ type: 'response.output_item.added', item });
+          send({ type: 'response.output_text.delta', item_id: item.id, delta: '撤权前正文' });
+        },
+      }), { headers: { 'Content-Type': 'text/event-stream' } });
+      try {
+        const running = put(actor, questionPath(conversationId, key) + '/stream', { question: '撤权前后' })
+          .buffer(true).parse((response, done) => {
+            let wire = '';
+            response.setEncoding('utf8');
+            response.on('data', chunk => {
+              wire += chunk;
+              if (wire.includes('撤权前正文')) firstSeen.release();
+            });
+            response.on('end', () => done(null, wire));
+          }).expect(200).then(result => result.body);
+        await waitFor(firstSeen.ready);
+        await setConsent(actor, false, peerClient);
+        send({ type: 'response.output_text.delta', item_id: item.id, delta: '撤权后不能显示' });
+        send({ type: 'response.completed', response: { model, status: 'completed', output: [{ ...item,
+          content: [{ type: 'output_text', text: '撤权前正文撤权后不能显示' }] }],
+        usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 0 }, output_tokens: 10 } } });
+        end();
+        const frames = decodeEvents(await running);
+        assert.deepEqual(frames.filter(frame => frame.name === 'delta').map(frame => frame.payload.text), ['撤权前正文']);
+        const terminal = frames.at(-1).payload;
+        assert.equal(terminal.reason, 'authorization_lost');
+        assert.equal(terminal.answer, null);
+        assert.equal(terminal.points, undefined);
+        assert.equal((await balance(actor)).reserved, '0');
+        assert.equal((await balance(actor)).balance, '1000');
+      } finally { upstream.respond = original; }
+    });
+
+    await check('#140 跨业务日按预留日期归属、随后请求不抢发首问奖励', async () => {
+      clock.now = new Date('2026-12-04T15:59:59Z');
+      const actor = await account('ai_points_midnight');
+      await setConsent(actor, true);
+      const conversationId = await openConversation(actor, await foreground(actor));
+      const original = upstream.respond;
+      upstream.respond = async () => {
+        clock.now = new Date('2026-12-04T16:00:01Z');
+        return answer();
+      };
+      try {
+        const first = (await ask(actor, conversationId, id(), '午夜前预留').expect(200)).body.data;
+        assert.equal(first.points.businessDay, '2026-12-04');
+        const second = (await ask(actor, conversationId, id(), '次日问答').expect(200)).body.data;
+        assert.equal(second.points.businessDay, '2026-12-05');
+        const third = (await ask(actor, conversationId, id(), '同日追问').expect(200)).body.data;
+        assert.equal(third.points.businessDay, '2026-12-05');
+        assert.equal((await balance(actor)).balance, '1037');
+        assert.equal(await prisma.pointEntry.count({ where: { userId: actor.userId, reason: 'ai' } }), 2);
+      } finally { upstream.respond = original; }
+    });
+
+    await check('#140 答复写入跨截止时间，回滚扣分和奖励并保留上游用量', async () => {
+      clock.now = new Date('2026-12-06T06:00:00Z');
+      const actor = await account('ai_points_write_deadline');
+      await setConsent(actor, true);
+      const conversationId = await openConversation(actor, await foreground(actor));
+      const key = id();
+      const original = upstream.respond;
+      upstream.respond = async () => answer();
+      // The trigger signals that the final write has started, then waits for the test to pass the deadline.
+      const ready = 'ai_fixture_answer_write_started';
+      const resume = 'ai_fixture_answer_write_resume';
+      await instance.query(db, `CREATE TRIGGER ai_fixture_answer_deadline BEFORE UPDATE ON ai_question_operations
+        FOR EACH ROW BEGIN IF NEW.state = 'succeeded' THEN
+          DO GET_LOCK('${ready}', 0);
+          DO GET_LOCK('${resume}', 4);
+          DO RELEASE_LOCK('${resume}');
+          DO RELEASE_LOCK('${ready}');
+        END IF; END`);
+      try {
+        const [lock] = await instance.query(db, 'SELECT GET_LOCK(?, 0) AS acquired', [resume]);
+        assert.equal(Number(lock.acquired), 1);
+        const running = ask(actor, conversationId, key, '最终写入跨截止时间').expect(200).then(result => result.body.data);
+        try {
+          const started = Date.now();
+          for (;;) {
+            const [state] = await instance.query(db, 'SELECT IS_USED_LOCK(?) AS holder', [ready]);
+            if (state.holder !== null) break;
+            assert.ok(Date.now() - started < 3500, '未进入答复写入');
+            await new Promise(resolve => setTimeout(resolve, 10));
+          }
+          clock.now = new Date(clock.now.getTime() + 90_001);
+        } finally {
+          await instance.query(db, 'SELECT RELEASE_LOCK(?)', [resume]);
+        }
+        const result = await running;
+        assert.equal(result.status, 'unknown');
+        assert.equal(result.reason, 'outcome_unknown');
+        assert.equal(result.answer, null);
+        assert.equal(result.points, undefined);
+        assert.deepEqual((await op(actor, conversationId, key).expect(200)).body.data, result);
+        assert.deepEqual((await ask(actor, conversationId, key, '最终写入跨截止时间').expect(200)).body.data, result);
+        const saved = await prisma.aiQuestionOperation.findUniqueOrThrow({
+          where: { conversationId_operationKey: { conversationId, operationKey: key } },
+        });
+        const reservation = await prisma.pointReservation.findUniqueOrThrow({
+          where: { userId_operationId: { userId: actor.userId, operationId: saved.id } },
+        });
+        assert.equal(reservation.state, 'released');
+        assert.equal((await balance(actor)).reserved, '0');
+        assert.equal((await balance(actor)).balance, '1000');
+        assert.equal(await prisma.pointEntry.count({ where: { userId: actor.userId, reason: { in: ['ai_cost', 'ai'] } } }), 0);
+        const call = await usageStore.forOperation(saved.id);
+        assert.equal(call.dispatch, 'sent');
+        assert.equal(call.usageStatus, 'complete');
+      } finally {
+        upstream.respond = original;
+        await instance.query(db, 'DROP TRIGGER ai_fixture_answer_deadline');
+      }
+    });
+
+    await check('#140 截断终态不重复正文时，流式结果和原操作保留已验证的内容及实扣', async () => {
+      const actor = await account('ai_points_truncated_text');
+      await setConsent(actor, true);
+      const conversationId = await openConversation(actor, await foreground(actor));
+      const key = id();
+      const item = { id: 'fixture-partial', type: 'message', role: 'assistant' };
+      const original = upstream.respond;
+      const events = [
+        { type: 'response.created', response: { model } },
+        { type: 'response.output_item.added', item },
+        { type: 'response.output_text.delta', item_id: item.id, delta: '已生成的支出小结。' },
+        { type: 'response.incomplete', response: {
+          model, status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [],
+          usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 0 }, output_tokens: 4096 },
+        } },
+      ];
+      upstream.respond = async () => new globalThis.Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''),
+        { headers: { 'Content-Type': 'text/event-stream' } });
+      try {
+        const wire = (await put(actor, questionPath(conversationId, key) + '/stream', { question: '保留截断正文' })
+          .buffer(true).expect(200)).text;
+        const frames = decodeEvents(wire);
+        assert.equal(frames[0].payload.text, '已生成的支出小结。');
+        const terminal = frames.at(-1).payload;
+        assert.equal(terminal.reason, 'output_limit');
+        assert.equal(terminal.answer.text, '已生成的支出小结。');
+        assert.ok(BigInt(terminal.points.charged) > 0n);
+        assert.deepEqual((await op(actor, conversationId, key).expect(200)).body.data, terminal);
+        assert.equal(await prisma.pointEntry.count({ where: { userId: actor.userId, reason: 'ai' } }), 0);
+      } finally { upstream.respond = original; }
+    });
+
     if (runLive) {
       await check('真实同济 AGI 使用三把配置密钥完成合成首问、追问与原操作查询', async () => {
         for (const name of keyNames) {
@@ -583,7 +870,7 @@ export async function aiConversationChecks({ root, instance, check }) {
         }
         const calls = [];
         delete process.env.AI_MODEL_ACTIVE_SLOT;
-        clock.now = new Date('2026-11-30T04:23:00Z');
+        clock.now = new Date('2026-12-07T04:23:00Z');
         await prisma.aiModelBudget.update({ where: { environment: 'test' }, data: { lastSlot: 0 } });
         const live = await open((url, options) => {
           calls.push(keyNames.findIndex(name => options.headers.Authorization === `Bearer ${process.env[name]}`) + 1);

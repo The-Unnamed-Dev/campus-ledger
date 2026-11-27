@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+import { PointsService } from '../engagement/points.service.js';
 import type { AiModelDispatch, AiQuestionOperation, Prisma } from '../generated/prisma/client.js';
 import { businessDateAt } from '../ledger/business-date.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -12,7 +13,7 @@ import { AiTokenPricing, defaultTokenPrice, pointsForCost, projectCostRates, pro
 type Tx = Prisma.TransactionClient;
 type BudgetEnvironment = 'development' | 'test' | 'production';
 export type AiUsageScope = 'current_year' | 'additional_years';
-export type AiAdmissionFailure = 'budget_limit' | 'capacity_limit' | 'unavailable' | 'deadline';
+export type AiAdmissionFailure = 'budget_limit' | 'capacity_limit' | 'unavailable' | 'deadline' | 'points_insufficient';
 type Admission = { credential: AiModelCredential; claimedAt: Date } | { reason: AiAdmissionFailure };
 type Observation =
   | { dispatch: 'not_sent' }
@@ -32,11 +33,13 @@ export class AiModelUsageStore {
   constructor(
     private readonly prisma: PrismaService,
     private readonly pricing: AiTokenPricing,
+    private readonly points: PointsService,
     @Inject(AI_CLOCK) private readonly now: () => Date,
   ) {}
 
   async claim(tx: Tx, operation: AiQuestionOperation, snapshot: AiInputAuthorization,
-    candidates: readonly AiModelCredential[]): Promise<Admission> {
+    candidates: readonly AiModelCredential[], requestBytes: number): Promise<Admission> {
+    if (!await this.points.hasQuestionMinimum(tx, snapshot.identity.userId)) return { reason: 'points_insufficient' };
     const environment = process.env.NODE_ENV;
     const cap = projectDailyBudget();
     const rates = projectCostRates();
@@ -84,6 +87,13 @@ export class AiModelUsageStore {
       return { reason: 'budget_limit' };
     }
 
+    // Admission uses an estimate. User settlement and the platform budget use their own metering rules.
+    const estimatedInputTokens = Math.ceil(requestBytes / 4);
+    const inputRate = Math.max(price.rates.cached, price.rates.uncached);
+    const estimate = pointsForCost(BigInt(estimatedInputTokens) * BigInt(inputRate));
+    const reserved = await this.points.reserveQuestion(tx, snapshot.identity.userId, operation.id, estimate, operation.expiresAt);
+    if (reserved !== 'reserved') return { reason: reserved === 'insufficient' ? 'points_insufficient' : reserved };
+
     const scope: AiUsageScope = snapshot.years.length === 1 ? 'current_year' : 'additional_years';
     await tx.aiModelCall.create({ data: {
       operationId: operation.id, environment, model: credential.model, provider: credential.provider,
@@ -95,6 +105,15 @@ export class AiModelUsageStore {
     await tx.aiModelBudget.update({ where: { environment }, data: { lastSlot: credential.slot } });
     if (occupied * 5n < cap * 4n && (occupied + reserve) * 5n >= cap * 4n) this.logger.warn('AI_MODEL_BUDGET_THRESHOLD');
     return { credential, claimedAt: now };
+  }
+
+  async hasLiveCall(tx: Tx, userId: string, now: Date): Promise<boolean> {
+    const rows = await tx.$queryRaw<Array<{ operation_id: string }>>`
+      SELECT mc.operation_id FROM ai_model_calls mc
+      JOIN ai_question_operations op ON op.id = mc.operation_id
+      JOIN ai_conversations conv ON conv.id = op.conversation_id
+      WHERE conv.user_id = ${userId} AND mc.lease_until > ${now} LIMIT 1`;
+    return rows.length > 0;
   }
 
   async observe(operationId: string, observation: Observation): Promise<void> {

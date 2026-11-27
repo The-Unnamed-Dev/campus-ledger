@@ -1,6 +1,7 @@
 
 const MASK = '[已遮盖]';
-const API_KEY = /\bsk-[A-Za-z0-9_-]{20,}/;
+export const AI_API_KEY_MIN_LENGTH = 23;
+const API_KEY = new RegExp(String.raw`\bsk-[A-Za-z0-9_-]{${AI_API_KEY_MIN_LENGTH - 3},}`);
 const API_KEY_REDACTION = new RegExp(API_KEY.source, 'g');
 const CONTACT_LABEL = '(?:付款|支付)(?:人|方)?(?:手机号(?:码)?|电话|邮箱)|(?:登录|登陆|联系)?(?:电子邮箱|邮箱|手机号(?:码)?|电话)';
 const LABEL = `${CONTACT_LABEL}|(?:付款|支付)(?:人|方)(?:姓名|名称|[账帐][号户])?|(?:付款|支付)(?:[账帐][号户]|卡号)|交易(?:单号|编号|号)|商户(?:单号|订单号)|(?:用户|登录|登陆)(?:[账帐][号户]|标识|ID)|[账帐][号户](?:标识)?|银行卡号|(?:登录|登陆|访问|授权)?(?:令牌|密码)|API[ _-]?(?:KEY|密钥)`;
