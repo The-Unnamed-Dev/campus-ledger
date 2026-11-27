@@ -1,5 +1,5 @@
 import { ComponentRef, RefObject, useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import LinearGradient from 'react-native-linear-gradient';
@@ -44,6 +44,8 @@ import { useCampus } from '../../game/useCampus';
 import { CampusMap } from '../../game/CampusMap';
 import { CampusBar, Drawer } from '../../game/CampusParts';
 import { xiaoheLine } from '../../game/campus';
+import { listSubscriptions } from '../../subscriptions/subscriptionApi';
+import { businessToday, DUE_SOON_DAYS, dueSummary } from '../../subscriptions/due';
 
 type SheetKind = 'profile' | 'settings' | 'budget' | 'points';
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
@@ -61,6 +63,9 @@ export function HomeScreen({ navigation }: Props) {
   const screen = useWindowDimensions();
   const [totals, setTotals] = useState<{ income: string; expense: string; balance: string }>();
   const [todayItems, setTodayItems] = useState<{ id: string; amount: string; direction: 'income' | 'expense' }[]>([]);
+  // 浮层当天关掉后不会再弹；这条计数保证「不点进订阅页也能看到有东西要到期」。
+  const [dueSubscriptions, setDueSubscriptions] = useState(0);
+  const [overdueSubscriptions, setOverdueSubscriptions] = useState(0);
 
   const loadSummary = useCallback(async () => {
     let scope: ReturnType<typeof manager.scope>;
@@ -89,9 +94,31 @@ export function HomeScreen({ navigation }: Props) {
     }
   }, [manager, period]);
 
+  const loadDueSubscriptions = useCallback(async () => {
+    let scope: ReturnType<typeof manager.scope>;
+    try {
+      scope = manager.scope();
+    } catch {
+      return;
+    }
+    try {
+      const { items } = await listSubscriptions(scope.client, scope.signal);
+      if (!scope.current()) return;
+      const businessDay = businessToday();
+      // 已逾期与即将到期分开计数，首页横幅只提示即将到期，逾期项由订阅页单独呈现。
+      const { dueSoon, overdue } = dueSummary(items, businessDay);
+      setDueSubscriptions(dueSoon + overdue);
+      setOverdueSubscriptions(overdue);
+    } catch {
+      // 首页是概览，读不到订阅时保持安静，不挡住其它内容。
+      if (scope.current()) setDueSubscriptions(0);
+    }
+  }, [manager]);
+
   useFocusEffect(useCallback(() => {
     loadSummary().catch(() => undefined);
-  }, [loadSummary]));
+    loadDueSubscriptions().catch(() => undefined);
+  }, [loadSummary, loadDueSubscriptions]));
   // 弹层打开期间若重新读取失败，继续使用最近一次成功读取的周期数据，避免弹层消失、输入丢失；
   // 版本若已过期，再次保存会得到冲突提示，不会覆盖他人修改。
   const lastBudget = useRef<BudgetView | undefined>(undefined);
@@ -230,6 +257,22 @@ export function HomeScreen({ navigation }: Props) {
               <Button title="重试校园" secondary onPress={() => { game.refresh('focus').catch(() => undefined); }} />
             </>
           ) : null}
+          {dueSubscriptions > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${dueSubscriptions} 条订阅需要处理${overdueSubscriptions > 0 ? `，其中 ${overdueSubscriptions} 条已逾期` : ''}，打开订阅管理`}
+              accessibilityHint="进入订阅管理查看并确认"
+              onPress={() => navigation.navigate('Subscriptions')}
+              style={styles.dueBanner}
+            >
+              <Text style={styles.dueBannerText}>
+                {overdueSubscriptions > 0
+                  ? `${overdueSubscriptions} 条订阅已逾期，${dueSubscriptions - overdueSubscriptions} 条将在 ${DUE_SOON_DAYS} 天内到期`
+                  : `${dueSubscriptions} 条订阅将在 ${DUE_SOON_DAYS} 天内到期`}
+              </Text>
+              <Text style={styles.dueBannerAction}>去查看 ›</Text>
+            </Pressable>
+          ) : null}
           <QuestList onImport={() => navigation.navigate('ImportBills')}
             tasks={engagement.summary?.tasks} busy={engagement.busy} pending={engagement.pending}
             onCheckIn={engagement.summary ? () => { engagement.checkIn(); } : undefined} />
@@ -282,6 +325,10 @@ export function HomeScreen({ navigation }: Props) {
             close();
             navigation.navigate('ReminderSettings');
           }}
+          onSubscriptions={() => {
+            close();
+            navigation.navigate('Subscriptions');
+          }}
           onChangePassword={() => {
             if (!account) {
               showToast('账号尚未读取，请稍后重试');
@@ -331,6 +378,18 @@ export function HomeScreen({ navigation }: Props) {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { padding: spacing.md, gap: spacing.md, flexGrow: 1 },
+  dueBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderRadius: 10,
+    backgroundColor: colors.primaryLow,
+  },
+  dueBannerText: { color: colors.text, fontSize: 13, flexShrink: 1 },
+  dueBannerAction: { color: colors.text, fontSize: 13, fontWeight: '600' },
   avatarPlaceholder: {
     width: 52,
     height: 52,
