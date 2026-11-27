@@ -32,7 +32,7 @@ async function waitFor(promise) {
 function answer(text = '本月在青禾便利店支出18.00元。') {
   return globalThis.Response.json({
     model, status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
-    usage: { input_tokens: 319, output_tokens: 27 },
+    usage: { input_tokens: 319, input_tokens_details: { cached_tokens: 128 }, output_tokens: 27 },
   });
 }
 
@@ -45,6 +45,8 @@ export async function aiConversationChecks({ root, instance, check }) {
   const { AiLedgerInputService } = await load('ai/ai-ledger-input.service.js');
   const { AI_FETCH } = await load('ai/ai-model-client.js');
   const { AiConversationStore } = await load('ai/ai-conversation.store.js');
+  const { AiModelUsageStore } = await load('ai/ai-model-usage.store.js');
+  const { AiTokenPricing } = await load('ai/ai-token-pricing.js');
   const clock = { now: new Date('2026-11-26T05:00:00.000Z') };
   const apps = [];
   const db = await instance.createDatabase();
@@ -56,6 +58,7 @@ export async function aiConversationChecks({ root, instance, check }) {
     NODE_ENV: 'test', DATABASE_URL: await instance.runtimeUrl(db),
     DB_AUTH_RSA_PUBLIC_KEY: (await instance.query(db, "SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'"))[0].Value,
     AI_MODEL_ENABLED: 'true', AI_MODEL_ACTIVE_SLOT: '1', AI_MODEL_CONFIG_VERSION: 'isolated-v1',
+    AI_MODEL_DAILY_BUDGET_YUAN: '20',
     ...Object.fromEntries(keyNames.map((key, index) => [key, fixtureKeys[index]])),
   };
   const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
@@ -89,6 +92,7 @@ export async function aiConversationChecks({ root, instance, check }) {
     const app = await open();
     const peer = await open();
     const prisma = peer.get(PrismaService);
+    const usageStore = peer.get(AiModelUsageStore);
     const client = request(app.getHttpServer());
     const peerClient = request(peer.getHttpServer());
 
@@ -243,6 +247,13 @@ export async function aiConversationChecks({ root, instance, check }) {
       assert.equal(timedFact.providerId, 'tongji-agi');
       assert.equal(timedFact.modelName, model);
       assert.equal(timedFact.inputTokens, null);
+      const timedCall = await usageStore.forOperation(timedFact.id);
+      assert.equal(timedCall.dispatch, 'possible');
+      assert.equal(timedCall.usageStatus, 'missing');
+      assert.equal(timedCall.estimatedCost, null);
+      assert.ok(timedCall.budgetCharge > 0n);
+      assert.ok(timedCall.leaseUntil > clock.now);
+      clock.now = new Date(clock.now.getTime() + 90_001);
     });
 
     await check('另一实例先取消时不会发送，已经发送的迟到答复不能覆盖取消', async () => {
@@ -261,6 +272,33 @@ export async function aiConversationChecks({ root, instance, check }) {
         release.release();
       }
       assert.equal((await beforeResult).status, 'cancelled');
+      assert.equal(upstream.requests.length, count);
+
+      const store = app.get(AiConversationStore);
+      const claim = store.claim.bind(store);
+      const claimed = gate(), handoff = gate();
+      const beforeHandoff = id();
+      store.claim = async (...args) => {
+        const slot = await claim(...args);
+        claimed.release();
+        await handoff.ready;
+        return slot;
+      };
+      const reserved = ask(owner, conversation, beforeHandoff, '分配席位后传输前取消').expect(200).then(result => result.body.data);
+      try {
+        await waitFor(claimed.ready);
+        assert.equal((await cancel(owner, conversation, beforeHandoff).expect(200)).body.data.status, 'cancelled');
+      } finally {
+        store.claim = claim;
+        handoff.release();
+      }
+      assert.equal((await reserved).status, 'cancelled');
+      const beforeHandoffFact = await prisma.aiQuestionOperation.findUniqueOrThrow({
+        where: { conversationId_operationKey: { conversationId: conversation, operationKey: beforeHandoff } },
+      });
+      const unused = await usageStore.forOperation(beforeHandoffFact.id);
+      assert.equal(unused.dispatch, 'not_sent');
+      assert.equal(unused.budgetCharge, 0n);
       assert.equal(upstream.requests.length, count);
 
       const after = id();
@@ -299,6 +337,10 @@ export async function aiConversationChecks({ root, instance, check }) {
         conversationId_operationKey: { conversationId: conversation, operationKey: key },
       } });
       assert.equal(persisted.inputTokens, 319);
+      const charged = await usageStore.forOperation(persisted.id);
+      assert.equal(charged.dispatch, 'sent');
+      assert.equal(charged.cachedInputTokens, 128);
+      assert.equal(charged.budgetCharge, 603_120n);
       await ask(owner, conversation, id(), '已撤权', peerClient).expect(403);
       assert.equal((await op(owner, conversation, firstKey).expect(200)).body.data.status, 'succeeded');
     });
@@ -318,6 +360,13 @@ export async function aiConversationChecks({ root, instance, check }) {
         await ask(owner, candidate, key, '发送资格结果未确认').expect(503);
       } finally { store.claim = actual; }
       assert.equal((await op(owner, candidate, key, peerClient).expect(200)).body.data.status, 'pending');
+      const claimed = await prisma.aiQuestionOperation.findUniqueOrThrow({
+        where: { conversationId_operationKey: { conversationId: candidate, operationKey: key } },
+      });
+      const call = await usageStore.forOperation(claimed.id);
+      assert.equal(call.dispatch, 'possible');
+      assert.equal(call.observedAt, null);
+      assert.ok(call.budgetCharge > 0n);
       clock.now = new Date(clock.now.getTime() + 90_001);
       assert.equal((await ask(owner, candidate, key, '发送资格结果未确认', peerClient).expect(200)).body.data.status, 'unknown');
       assert.equal(upstream.requests.length, count);
@@ -338,6 +387,13 @@ export async function aiConversationChecks({ root, instance, check }) {
         await instance.query(db, 'DROP TRIGGER ai_fixture_answer_failure');
       }
       assert.equal((await op(owner, newConversation, key, peerClient).expect(200)).body.data.status, 'pending');
+      const persisted = await prisma.aiQuestionOperation.findUniqueOrThrow({
+        where: { conversationId_operationKey: { conversationId: newConversation, operationKey: key } },
+      });
+      const call = await usageStore.forOperation(persisted.id);
+      assert.equal(call.dispatch, 'sent');
+      assert.equal(call.usageStatus, 'complete');
+      assert.equal(call.estimatedCost, 603_120n);
       await app.close();
       apps.splice(apps.indexOf(app), 1);
       const recovered = await open();
@@ -350,6 +406,126 @@ export async function aiConversationChecks({ root, instance, check }) {
       assert.equal(upstream.requests.at(-1).input.conversation.history.length, 0);
     });
 
+    await check('跨实例三个槽位轮换，满载停止外发，重放只保留一条用量', async () => {
+      const pool = await open();
+      const poolClient = request(pool.getHttpServer());
+      const actors = [];
+      const active = process.env.AI_MODEL_ACTIVE_SLOT;
+      delete process.env.AI_MODEL_ACTIVE_SLOT;
+      clock.now = new Date('2026-11-27T04:23:00Z');
+      for (let i = 0; i < 4; i += 1) {
+        const actor = await account(`ai_pool_${i}`);
+        const target = i % 2 === 0 ? poolClient : peerClient;
+        await setConsent(actor, true, target);
+        actors.push({ actor, target, conversation: await openConversation(actor, await foreground(actor, target), target), key: id() });
+      }
+      const started = gate(), response = gate();
+      const initialCalls = upstream.requests.length;
+      upstream.respond = async () => {
+        if (upstream.requests.length === initialCalls + 3) started.release();
+        await response.ready;
+        return answer();
+      };
+      const activeActors = actors.slice(0, 3);
+      const running = activeActors.map(({ actor, target, conversation: activeConversation, key }) =>
+        ask(actor, activeConversation, key, '合成并发问答', target).expect(200).then(value => value.body.data));
+      try {
+        await waitFor(started.ready);
+        assert.deepEqual(upstream.requests.slice(initialCalls).map(row => row.slot).sort(), [1, 2, 3]);
+        const fourth = actors[3];
+        const result = (await ask(fourth.actor, fourth.conversation, fourth.key, '合成并发问答', fourth.target).expect(200)).body.data;
+        assert.equal(result.reason, 'capacity_limit');
+        assert.equal(upstream.requests.length, initialCalls + 3);
+        const first = actors[0];
+        assert.equal((await ask(first.actor, first.conversation, first.key, '合成并发问答', peerClient).expect(200)).body.data.status,
+          'pending');
+      } finally {
+        response.release();
+        process.env.AI_MODEL_ACTIVE_SLOT = active;
+        await Promise.all(running);
+      }
+      for (const { actor, target, conversation: activeConversation, key } of activeActors) {
+        assert.equal((await op(actor, activeConversation, key, target).expect(200)).body.data.status, 'succeeded');
+      }
+      const window = { environment: 'test', from: new Date('2026-11-27T04:00:00Z'), to: new Date('2026-11-27T05:00:00Z'),
+        model, scope: 'current_year' };
+      const [report] = await usageStore.summarize(window);
+      assert.equal(report.dispatch, 'sent');
+      assert.equal(report.usageStatus, 'complete');
+      assert.equal(report._count._all, 3);
+      assert.equal(report._sum.cachedInputTokens, 384);
+      assert.deepEqual(await usageStore.summarize({ ...window, environment: 'development' }), []);
+      assert.deepEqual(await usageStore.summarize({ ...window, scope: 'additional_years' }), []);
+    });
+
+    await check('请求前锁定价表，项目预算跨实例生效，缺用量的有效答复免扣', async () => {
+      const pool = await open();
+      const poolClient = request(pool.getHttpServer());
+      const pricing = pool.get(AiTokenPricing);
+      const original = pricing.resolve.bind(pricing);
+      const makeConversation = async (name, target) => {
+        const actor = await account(name);
+        await setConsent(actor, true, target);
+        return { actor, target, conversation: await openConversation(actor, await foreground(actor, target), target) };
+      };
+      const first = await makeConversation('ai_budget_first', poolClient);
+      const second = await makeConversation('ai_budget_second', peerClient);
+      const initialCalls = upstream.requests.length;
+      const version = 'fixture-admin-custom-1';
+      const started = gate(), response = gate();
+      const key = id();
+      const active = process.env.AI_MODEL_ACTIVE_SLOT;
+      delete process.env.AI_MODEL_ACTIVE_SLOT;
+      process.env.AI_MODEL_DAILY_BUDGET_YUAN = '3';
+      clock.now = new Date('2026-11-28T03:00:00Z');
+      pricing.resolve = () => ({ version, rates: { cached: 1, uncached: 100_000, output: 1_000_000 } });
+      upstream.respond = async () => { started.release(); await response.ready; return answer(); };
+      const running = ask(first.actor, first.conversation, key, '冻结当时价格', poolClient).expect(200).then(value => value.body.data);
+      try {
+        await waitFor(started.ready);
+        pricing.resolve = original;
+        const blocked = (await ask(second.actor, second.conversation, id(), '预算暂时占满', peerClient).expect(200)).body.data;
+        assert.equal(blocked.reason, 'budget_limit');
+        assert.equal(upstream.requests.length, initialCalls + 1);
+      } finally {
+        pricing.resolve = original;
+        response.release();
+        assert.equal((await running).status, 'succeeded');
+      }
+      const lookup = async (conversationId, operationKey) => {
+        const fact = await prisma.aiQuestionOperation.findUniqueOrThrow({ where: { conversationId_operationKey: { conversationId, operationKey } } });
+        return usageStore.forOperation(fact.id);
+      };
+      try {
+        const priced = await lookup(first.conversation, key);
+        assert.equal(priced.priceVersion, version);
+        assert.equal(priced.quotePoints, 5n);
+        assert.equal(priced.estimatedCost, 603_120n);
+        assert.ok(!Object.hasOwn(priced, 'credentialLeaseKey'));
+        upstream.respond = async () => {
+          const body = await answer().json();
+          delete body.usage.input_tokens_details;
+          return globalThis.Response.json(body);
+        };
+        const missingKey = id();
+        const missing = (await ask(second.actor, second.conversation, missingKey, '缺缓存用量', peerClient).expect(200)).body.data;
+        assert.equal(missing.status, 'succeeded');
+        const missingUsage = await lookup(second.conversation, missingKey);
+        assert.equal(missingUsage.usageStatus, 'missing');
+        assert.equal(missingUsage.quotePoints, 0n);
+        assert.equal(missingUsage.estimatedCost, null);
+        assert.ok(missingUsage.budgetCharge > 2_000_000_000n);
+        assert.equal((await ask(second.actor, second.conversation, id(), '预算不足', peerClient).expect(200)).body.data.reason,
+          'budget_limit');
+        await usageStore.observe(missingUsage.operationId, { dispatch: 'sent', terminal: true,
+          usage: { inputTokens: 1, outputTokens: 1, cachedInputTokens: 0 } });
+        assert.deepEqual(await lookup(second.conversation, missingKey), missingUsage);
+      } finally {
+        process.env.AI_MODEL_ACTIVE_SLOT = active;
+        process.env.AI_MODEL_DAILY_BUDGET_YUAN = '20';
+      }
+    });
+
     if (runLive) {
       await check('真实同济 AGI 使用三把配置密钥完成合成首问、追问与原操作查询', async () => {
         for (const name of keyNames) {
@@ -357,8 +533,11 @@ export async function aiConversationChecks({ root, instance, check }) {
           process.env[name] = previous[name];
         }
         const calls = [];
+        delete process.env.AI_MODEL_ACTIVE_SLOT;
+        clock.now = new Date('2026-11-30T04:23:00Z');
+        await prisma.aiModelBudget.update({ where: { environment: 'test' }, data: { lastSlot: 0 } });
         const live = await open((url, options) => {
-          calls.push({ slot: process.env.AI_MODEL_ACTIVE_SLOT });
+          calls.push(keyNames.findIndex(name => options.headers.Authorization === `Bearer ${process.env[name]}`) + 1);
           return globalThis.fetch(url, options);
         });
         const liveClient = request(live.getHttpServer());
@@ -371,7 +550,6 @@ export async function aiConversationChecks({ root, instance, check }) {
         ];
         for (const [index, question] of prompts.entries()) {
           const slot = String(index + 1);
-          process.env.AI_MODEL_ACTIVE_SLOT = slot;
           const operationKey = id();
           const result = (await ask(owner, liveConversation, operationKey, question, liveClient).expect(200)).body.data;
           assert.equal(result.status, 'succeeded', `真实调用槽位 ${slot} 未成功，状态 ${result.status}，类别 ${result.reason}`);
@@ -388,9 +566,15 @@ export async function aiConversationChecks({ root, instance, check }) {
           assert.ok(fact.inputTokens > 0);
           assert.ok(fact.outputTokens > 0);
           assert.equal(fact.configVersion, `isolated-v1:${slot}`);
-          console.log(`[ai-live] slot=${slot} status=succeeded transport_calls=${calls.length} recovered=true usage=${fact.inputTokens}/${fact.outputTokens}`);
+          const metered = await usageStore.forOperation(fact.id);
+          assert.equal(metered.usageStatus, 'complete');
+          assert.ok(metered.cachedInputTokens >= 0 && metered.cachedInputTokens <= metered.inputTokens);
+          const quote = (BigInt(metered.inputTokens - metered.cachedInputTokens) * 1500n +
+            BigInt(metered.cachedInputTokens) * 30n + BigInt(metered.outputTokens) * 6000n + 9_999_999n) / 10_000_000n;
+          assert.equal(metered.quotePoints, quote);
+          console.log(`[ai-live] slot=${slot} status=succeeded recovered=true input=${metered.inputTokens} cached=${metered.cachedInputTokens} output=${metered.outputTokens} points=${metered.quotePoints}`);
         }
-        assert.deepEqual(calls.map(call => call.slot), ['1', '2', '3']);
+        assert.deepEqual(calls, [1, 2, 3]);
       });
     }
   } finally {

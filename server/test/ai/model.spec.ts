@@ -4,7 +4,7 @@ import { conversationCursorOf, operationCursorOf, parseConversationOpen, parseQu
 import { AI_ENDPOINT, AiModelClient, serializeModelRequest } from '../../src/ai/ai-model-client.js';
 import { AI_MODEL, AI_PROVIDER, EnvironmentAiModelCredentials } from '../../src/ai/ai-model-credentials.js';
 
-const credential = { provider: AI_PROVIDER, model: AI_MODEL, key: 'fixture-key-for-ai-test', version: 'v1:1' } as const;
+const credential = { provider: AI_PROVIDER, model: AI_MODEL, slot: 1, key: 'fixture-key-for-ai-test', version: 'v1:1' } as const;
 const ledger = {
   ledger: { currency: 'CNY' as const, businessDate: '2026-11-26', years: [2026], dateRange: null,
     currentMonthBudget: null, entries: [] },
@@ -54,9 +54,11 @@ describe('同济 AGI Responses', () => {
   it('一次非流式 HTTPS 请求，保留必要上下文，解析答案和真实用量', async () => {
     const { run, send } = mockClient(async () => Response.json({
       model: AI_MODEL, status: 'completed', output: [{ type: 'reasoning' }, text('  本月18.00元。 ')],
-      usage: { input_tokens: 0, output_tokens: 21 },
+      usage: { input_tokens: 0, input_tokens_details: { cached_tokens: 0 }, output_tokens: 21 },
     }));
-    await expect(run()).resolves.toEqual({ kind: 'answer', text: '本月18.00元。', usage: { inputTokens: 0, outputTokens: 21 } });
+    await expect(run()).resolves.toEqual({
+      kind: 'answer', text: '本月18.00元。', usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 21 },
+    });
     expect(send).toHaveBeenCalledTimes(1);
     const [url, init] = send.mock.calls[0] ?? [];
     expect(url).toBe(AI_ENDPOINT);
@@ -112,7 +114,25 @@ describe('同济 AGI Responses', () => {
     const { run } = mockClient(async () => Response.json({
       model: AI_MODEL, status: 'completed', output: [text('答案')], usage: { input_tokens: 8, output_tokens: -1 },
     }));
-    await expect(run()).resolves.toMatchObject({ kind: 'answer', usage: { inputTokens: 8, outputTokens: undefined } });
+    await expect(run()).resolves.toMatchObject({
+      kind: 'answer', usage: { inputTokens: 8, outputTokens: undefined, invalid: true },
+    });
+  });
+
+  it('保留未完成调用的缓存和包含推理的输出，拒绝自相矛盾的用量', async () => {
+    const usage = { input_tokens: 1872, input_tokens_details: { cached_tokens: 1536 },
+      output_tokens: 64, output_tokens_details: { reasoning_tokens: 64 }, total_tokens: 1936 };
+    const failed = mockClient(async () => Response.json({ status: 'incomplete', usage }));
+    await expect(failed.run()).resolves.toMatchObject({
+      reason: 'invalid_answer', usage: { inputTokens: 1872, cachedInputTokens: 1536, outputTokens: 64 },
+    });
+    const contradictory = mockClient(async () => Response.json({
+      model: AI_MODEL, status: 'completed', output: [text('答案')],
+      usage: { ...usage, input_tokens_details: { cached_tokens: 1873 }, total_tokens: 1 },
+    }));
+    await expect(contradictory.run()).resolves.toMatchObject({
+      kind: 'answer', usage: { inputTokens: 1872, outputTokens: 64, invalid: true },
+    });
   });
 
   it('原操作剩余时限先到时中止响应流读取', async () => {
@@ -158,19 +178,25 @@ describe('服务端默认凭据配置', () => {
     try {
       Object.assign(process.env, env);
       const source = new EnvironmentAiModelCredentials();
-      const first = source.select();
+      const [first] = source.candidates();
       expect(first?.version).toBe('fixture:1');
       process.env.AI_MODEL_ACTIVE_SLOT = '2';
-      expect(source.select()).toMatchObject({ key: env.AI_MODEL_DEFAULT_KEY_2, version: 'fixture:2' });
+      expect(source.candidates()).toMatchObject([{ key: env.AI_MODEL_DEFAULT_KEY_2, version: 'fixture:2' }]);
       process.env.AI_MODEL_ACTIVE_SLOT = '3';
-      expect(source.select()).toMatchObject({ key: env.AI_MODEL_DEFAULT_KEY_3, version: 'fixture:3' });
+      expect(source.candidates()).toMatchObject([{ key: env.AI_MODEL_DEFAULT_KEY_3, version: 'fixture:3' }]);
       expect(first?.key).toBe(env.AI_MODEL_DEFAULT_KEY_1);
       process.env.AI_MODEL_ACTIVE_SLOT = '4';
-      expect(source.select()).toBeNull();
+      expect(source.candidates()).toEqual([]);
+      delete process.env.AI_MODEL_ACTIVE_SLOT;
+      expect(source.candidates().map(key => key.slot)).toEqual([1, 2, 3]);
+      process.env.AI_MODEL_DEFAULT_KEY_3 = env.AI_MODEL_DEFAULT_KEY_1;
+      expect(source.candidates().map(key => key.slot)).toEqual([1, 2]);
+      process.env.AI_MODEL_ACTIVE_SLOT = '3';
+      expect(source.candidates().map(key => key.slot)).toEqual([3]);
       Object.assign(process.env, env, { AI_MODEL_ENABLED: 'false' });
-      expect(source.select()).toBeNull();
+      expect(source.candidates()).toEqual([]);
       Object.assign(process.env, env, { NODE_ENV: 'production' });
-      expect(source.select()).toBeNull();
+      expect(source.candidates()).toEqual([]);
     } finally {
       for (const [key, value] of Object.entries(original)) {
         if (value === undefined) delete process.env[key];

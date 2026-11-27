@@ -10,9 +10,10 @@ import { AiDecision, parseYearList } from './ai-input.js';
 import { AiLedgerInputService, type AiInputAuthorization, type AiStoredTurn } from './ai-ledger-input.service.js';
 import { AiModelCredentials } from './ai-model-credentials.js';
 import type { AiModelFailure, AiModelUsage } from './ai-model-client.js';
+import { type AiAdmissionFailure, AiModelUsageStore } from './ai-model-usage.store.js';
 
 type Tx = Prisma.TransactionClient;
-export type AiOperationFailure = AiModelFailure | 'authorization_lost' | 'years_required' | 'unavailable' | 'deadline';
+export type AiOperationFailure = AiModelFailure | AiAdmissionFailure | 'authorization_lost' | 'years_required';
 type OperationOutcome = { reason: AiOperationFailure; usage?: AiModelUsage };
 
 const PAGE_SIZE = 20;
@@ -24,6 +25,10 @@ function id() {
 
 function dateRange(row: AiQuestionOperation) {
   return row.startOn !== null && row.endOn !== null ? { startOn: row.startOn, endOn: row.endOn } : null;
+}
+
+function reportedTokens(usage?: AiModelUsage) {
+  return { inputTokens: usage?.inputTokens, outputTokens: usage?.outputTokens };
 }
 
 function conversationView(row: AiConversation) {
@@ -54,6 +59,7 @@ export class AiConversationStore {
     private readonly authorization: AiAuthorizationService,
     private readonly ledger: AiLedgerInputService,
     private readonly credentials: AiModelCredentials,
+    private readonly modelUsage: AiModelUsageStore,
     @Inject(AI_CLOCK) private readonly now: () => Date,
   ) {}
 
@@ -178,21 +184,28 @@ export class AiConversationStore {
 
   claim(identity: Identity, operation: AiQuestionOperation, snapshot: AiInputAuthorization) {
     return this.authorization.write(identity, async tx => {
-      const now = this.now();
-      const credential = this.credentials.select();
-      if (!credential) {
-        await this.setFailure(tx, operation, { reason: 'unavailable' }, now);
+      const current = await tx.aiQuestionOperation.findUnique({ where: { id: operation.id }, select: { state: true } });
+      if (current?.state !== 'preparing') return null;
+      const candidates = this.credentials.candidates();
+      const admission = candidates.length === 0 ? { reason: 'unavailable' as const } :
+        await this.modelUsage.claim(tx, operation, snapshot, candidates);
+      if ('reason' in admission) {
+        const now = this.now();
+        await this.setFailure(tx, operation, { reason: admission.reason }, now);
+        await this.expire(tx, operation.conversationId, now);
         return null;
       }
+      const { credential, claimedAt } = admission;
       const updated = await tx.aiQuestionOperation.updateMany({
-        where: { id: operation.id, state: 'preparing', expiresAt: { gt: now } },
+        where: { id: operation.id, state: 'preparing', expiresAt: { gt: claimedAt } },
         data: {
-          state: 'sending', configVersion: credential.version, sendClaimedAt: now,
+          state: 'sending', configVersion: credential.version, sendClaimedAt: claimedAt,
           providerId: credential.provider, modelName: credential.model,
           consentRevision: snapshot.consentRevision, businessMonth: snapshot.month, authorizedYears: [...snapshot.years],
         },
       });
-      return updated.count === 1 ? credential : null;
+      if (updated.count !== 1) throw new ServiceUnavailableException();
+      return credential;
     });
   }
 
@@ -222,7 +235,7 @@ export class AiConversationStore {
       const now = this.now();
       const changed = await tx.aiQuestionOperation.updateMany({
         where: { id: operation.id, state: 'sending', expiresAt: { gt: now } },
-        data: { state: 'succeeded', answer, completedAt: now, ...usage },
+        data: { state: 'succeeded', answer, completedAt: now, ...reportedTokens(usage) },
       });
       if (changed.count === 0) {
         await this.expire(tx, operation.conversationId, now);
@@ -278,7 +291,7 @@ export class AiConversationStore {
       where: { id: operation.id, state: { in: ['preparing', 'sending'] }, expiresAt: { gt: now } },
       data: {
         state: outcome.reason === 'outcome_unknown' ? 'unknown' : 'failed',
-        reason: outcome.reason, completedAt: now, ...outcome.usage,
+        reason: outcome.reason, completedAt: now, ...reportedTokens(outcome.usage),
       },
     });
   }
@@ -287,7 +300,7 @@ export class AiConversationStore {
     if (usage) {
       await tx.aiQuestionOperation.updateMany({
         where: { id: operationId, state: { in: ['cancelled', 'unknown', 'failed'] }, inputTokens: null, outputTokens: null },
-        data: usage,
+        data: reportedTokens(usage),
       });
     }
   }

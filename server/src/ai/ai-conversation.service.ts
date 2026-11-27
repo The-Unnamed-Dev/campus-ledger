@@ -11,6 +11,7 @@ import { AiDecision } from './ai-input.js';
 import { AiHandoffUnknown, type AiInputAuthorization, AiLedgerInputService } from './ai-ledger-input.service.js';
 import { AI_REQUEST_BYTES, AiModelClient, type AiModelOutcome, serializeModelRequest } from './ai-model-client.js';
 import { AiModelCredentials } from './ai-model-credentials.js';
+import { AiModelUsageStore } from './ai-model-usage.store.js';
 import { redactLedgerText } from './ai-redaction.js';
 
 function failureReason(error: unknown): AiOperationFailure {
@@ -34,6 +35,7 @@ export class AiConversationService {
     private readonly ledger: AiLedgerInputService,
     private readonly client: AiModelClient,
     private readonly credentials: AiModelCredentials,
+    private readonly modelUsage: AiModelUsageStore,
     @Inject(AI_CLOCK) private readonly now: () => Date,
   ) {}
 
@@ -75,11 +77,19 @@ export class AiConversationService {
         tx => this.store.canHandoff(tx, operation),
       );
     } catch (error) {
+      await this.modelUsage.observe(operation.id, error instanceof AiHandoffUnknown
+        ? { dispatch: 'possible', terminal: false } : { dispatch: 'not_sent' });
       return this.store.finish(operation, { reason: failureReason(error) });
     } finally {
       if (!cancellation.signal.aborted) cancellation.abort();
     }
 
+    const terminal = outcome.kind === 'answer' || outcome.reason !== 'outcome_unknown';
+    await this.modelUsage.observe(operation.id, {
+      dispatch: terminal || (outcome.kind === 'failure' && outcome.responded) ? 'sent' : 'possible',
+      terminal,
+      usage: outcome.usage,
+    });
     if (outcome.kind === 'failure') {
       if (outcome.reason === 'credentials_rejected') this.credentials.rejected(credential);
       const reason = cancellation.signal.reason === 'authorization_lost' ? 'authorization_lost' : outcome.reason;

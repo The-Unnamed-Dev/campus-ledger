@@ -10,15 +10,17 @@ import { AiConversationService } from './ai-conversation.service.js';
 import { AiConversationStore } from './ai-conversation.store.js';
 import { AI_FETCH, AiModelClient } from './ai-model-client.js';
 import { AiModelCredentials, EnvironmentAiModelCredentials } from './ai-model-credentials.js';
+import { AiModelUsageStore } from './ai-model-usage.store.js';
+import { AiTokenPricing } from './ai-token-pricing.js';
 
 @Module({
   imports: [AuthModule],
   controllers: [AiController, AiConversationController],
   providers: [AiAuthorizationService, AiReadPrismaService, AiLedgerInputService,
-    AiConversationStore, AiConversationService, AiModelClient,
+    AiConversationStore, AiConversationService, AiModelClient, AiModelUsageStore, AiTokenPricing,
     { provide: AiModelCredentials, useClass: EnvironmentAiModelCredentials },
     { provide: AI_FETCH, useValue: globalThis.fetch },
     { provide: AI_CLOCK, useValue: (): Date => new Date() }],
-  exports: [AiLedgerInputService],
+  exports: [AiLedgerInputService, AiModelUsageStore],
 })
 export class AiModule {}
