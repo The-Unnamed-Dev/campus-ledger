@@ -39,27 +39,30 @@ export class AiConversationService {
     @Inject(AI_CLOCK) private readonly now: () => Date,
   ) {}
 
-  async ask(identity: Identity, conversationId: string, operationKey: string, input: AiQuestion) {
+  async ask(identity: Identity, conversationId: string, operationKey: string, input: AiQuestion,
+    publish?: (text: string) => void) {
     const { isNew, conversation, operation } = await this.store.accept(identity, conversationId, operationKey, input);
     if (!isNew) return operationView(operation);
-    if (!this.credentials.enabled()) return this.store.finish(operation, { reason: 'unavailable' });
+    if (!this.credentials.enabled()) return this.store.finish(identity.userId, operation, { reason: 'unavailable' });
 
     const knownIds = [identity.userId, identity.sessionId, conversationId, operationKey, operation.id];
     const redact = (value: string) => redactLedgerText(value, knownIds) ?? '';
     let prepared;
     let body: string;
+    let requestBytes: number;
     try {
       const turns = await this.store.turns(identity, conversation, operation);
       prepared = await this.ledger.prepare(identity, conversation.foregroundRevision, redact(input.question),
         turns.map(turn => ({ ...turn, question: redact(turn.question), answer: redact(turn.answer) })), input.dateRange);
-      body = serializeModelRequest(prepared.input);
-      if (Buffer.byteLength(body, 'utf8') > AI_REQUEST_BYTES) throw aiInputTooLarge();
+      body = serializeModelRequest(prepared.input, publish !== undefined);
+      requestBytes = Buffer.byteLength(body, 'utf8');
+      if (requestBytes > AI_REQUEST_BYTES) throw aiInputTooLarge();
     } catch (error) {
-      return this.store.finish(operation, { reason: failureReason(error) });
+      return this.store.finish(identity.userId, operation, { reason: failureReason(error) });
     }
 
     // A failed acknowledgement of the claim can mean it committed. Surface the original key for recovery.
-    const credential = await this.store.claim(identity, operation, prepared.authorization);
+    const credential = await this.store.claim(identity, operation, prepared.authorization, requestBytes);
     if (!credential) return this.store.get(identity, conversationId, operationKey);
 
     const cancellation = new AbortController();
@@ -70,7 +73,15 @@ export class AiConversationService {
         () => {
           const remainingMs = operation.expiresAt.getTime() - this.now().getTime();
           if (remainingMs <= 0) throw new Error('Operation expired before transport handoff');
-          const started = this.client.start(credential, body, remainingMs, cancellation.signal);
+          const forward = publish && (async (text: string) => {
+            try {
+              const active = await this.store.checkInFlight(identity, operation, prepared.authorization, () => publish(text));
+              if (!active) cancellation.abort();
+            } catch (error) {
+              cancellation.abort(failureReason(error));
+            }
+          });
+          const started = this.client.start(credential, body, remainingMs, cancellation.signal, forward);
           void this.watch(identity, operation, prepared.authorization, cancellation);
           return started;
         },
@@ -79,12 +90,12 @@ export class AiConversationService {
     } catch (error) {
       await this.modelUsage.observe(operation.id, error instanceof AiHandoffUnknown
         ? { dispatch: 'possible', terminal: false } : { dispatch: 'not_sent' });
-      return this.store.finish(operation, { reason: failureReason(error) });
+      return this.store.finish(identity.userId, operation, { reason: failureReason(error) });
     } finally {
       if (!cancellation.signal.aborted) cancellation.abort();
     }
 
-    const terminal = outcome.kind === 'answer' || outcome.reason !== 'outcome_unknown';
+    const terminal = outcome.kind !== 'failure' || outcome.reason !== 'outcome_unknown';
     await this.modelUsage.observe(operation.id, {
       dispatch: terminal || (outcome.kind === 'failure' && outcome.responded) ? 'sent' : 'possible',
       terminal,
@@ -93,14 +104,14 @@ export class AiConversationService {
     if (outcome.kind === 'failure') {
       if (outcome.reason === 'credentials_rejected') this.credentials.rejected(credential);
       const reason = cancellation.signal.reason === 'authorization_lost' ? 'authorization_lost' : outcome.reason;
-      return this.store.finish(operation, { reason, usage: outcome.usage });
+      return this.store.finish(identity.userId, operation, { reason, usage: outcome.usage });
     }
 
     try {
-      return await this.store.saveAnswer(identity, operation, prepared.authorization, outcome.text, outcome.usage);
+      return await this.store.saveAnswer(identity, operation, prepared.authorization, outcome);
     } catch (error) {
       if (error instanceof AuthProblem || error instanceof AiDecision) {
-        return this.store.finish(operation, { reason: failureReason(error), usage: outcome.usage });
+        return this.store.finish(identity.userId, operation, { reason: failureReason(error), usage: outcome.usage });
       }
       // Never replace an uncertain answer commit with a new write. Poll the original operation.
       throw error;

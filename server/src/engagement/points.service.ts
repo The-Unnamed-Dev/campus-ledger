@@ -7,6 +7,7 @@ import { ENGAGEMENT_CLOCK, type EngagementClock } from './activity.js';
 import { businessDay, currentStreak, dayDate, dayText, engagementId, invalidEngagement, MAX_POINTS, nextReset, REWARD, RULES, streakMilestones } from './rules.js';
 
 const conflict = (code: string, message: string) => new ConflictException({ code, message });
+const QUESTION_MINIMUM = 30n;
 type Snapshot = { accountVersion: number; balance: string; lastSequence: string };
 type Cursor = { snapshot: Snapshot; last: string };
 
@@ -220,47 +221,94 @@ export class PointsService {
     }, true);
   }
 
-  /** Internal #112 seam: no HTTP transport accepts arbitrary balance mutations. */
+  /** Internal #110 entry retained for existing callers. */
   reserveAnswer(identity: Identity, operationId: string) {
     if (!/^[a-f0-9]{32}$/.test(operationId)) throw invalidEngagement();
     return this.transaction(identity, async tx => {
-      if (process.env['ENGAGEMENT_RESERVATIONS_ENABLED'] === 'false') throw new ServiceUnavailableException();
-      const { now } = await this.active(tx), userId = identity.userId;
-      const prior = await tx.pointReservation.findUnique({ where: { userId_operationId: { userId, operationId } } });
-      if (prior) {
-        const expired = prior.state === 'pending' && prior.expiresAt <= now;
-        if (expired) await this.release(tx, userId, operationId);
-        return { created: false, state: expired ? 'released' : prior.state, expiresAt: prior.expiresAt.toISOString(), amount: prior.amount.toString() };
-      }
-      const account = await this.account(tx, userId);
-      if (account.balance - account.reserved < REWARD) throw conflict('POINTS_INSUFFICIENT', '积分不足，请先完成今日任务');
-      if (account.version >= 2147483647) throw new ServiceUnavailableException();
-      const row = await tx.pointReservation.create({ data: { userId, operationId, businessDay: dayDate(businessDay(now)),
-        amount: REWARD, rulesVersion: RULES, state: 'pending', expiresAt: new Date(now.getTime() + 120000) } });
-      await tx.pointsAccount.update({ where: { userId }, data: { reserved: { increment: REWARD }, version: { increment: 1 } } });
-      return { created: true, state: row.state, expiresAt: row.expiresAt.toISOString(), amount: row.amount.toString() };
+      const reservation = await this.reserve(tx, identity.userId, operationId, REWARD, REWARD);
+      if (reservation === 'insufficient') throw conflict('POINTS_INSUFFICIENT', '积分不足，请先完成今日任务');
+      if (reservation === 'deadline') throw new ServiceUnavailableException();
+      return reservation;
     });
   }
 
-  // #112 persists its authorized, validated answer in THIS transaction.
+  async hasQuestionMinimum(tx: Prisma.TransactionClient, userId: string): Promise<boolean> {
+    const account = await tx.pointsAccount.findUnique({ where: { userId }, select: { balance: true, reserved: true } });
+    return account !== null && account.balance - account.reserved >= QUESTION_MINIMUM;
+  }
+
+  /** Called under the same user lock and transaction that grants model sending. */
+  async reserveQuestion(tx: Prisma.TransactionClient, userId: string, operationId: string, estimate: bigint, deadline: Date) {
+    const reservation = await this.reserve(tx, userId, operationId, estimate > 0n ? estimate : 1n, QUESTION_MINIMUM, deadline);
+    if (typeof reservation === 'string') return reservation;
+    if (!reservation.created || reservation.state !== 'pending') throw new ServiceUnavailableException();
+    return 'reserved' as const;
+  }
+
+  private async reserve(tx: Prisma.TransactionClient, userId: string, operationId: string, amount: bigint,
+    minimum: bigint, deadline?: Date) {
+    if (process.env['ENGAGEMENT_RESERVATIONS_ENABLED'] === 'false') throw new ServiceUnavailableException();
+    const { now } = await this.active(tx);
+    const expiresAt = new Date(Math.min(now.getTime() + 120000, deadline?.getTime() ?? Infinity));
+    if (expiresAt <= now) return 'deadline' as const;
+    const prior = await tx.pointReservation.findUnique({ where: { userId_operationId: { userId, operationId } } });
+    if (prior) {
+      const expired = prior.state === 'pending' && prior.expiresAt <= now;
+      if (expired) await this.release(tx, userId, operationId);
+      return { created: false, state: expired ? 'released' : prior.state, expiresAt: prior.expiresAt.toISOString(), amount: prior.amount.toString() };
+    }
+    const account = await this.account(tx, userId);
+    const available = account.balance - account.reserved;
+    if (available < minimum || available < amount) return 'insufficient' as const;
+    if (account.version >= 2147483647) throw new ServiceUnavailableException();
+    const row = await tx.pointReservation.create({ data: { userId, operationId, businessDay: dayDate(businessDay(now)),
+      amount, rulesVersion: RULES, state: 'pending', expiresAt } });
+    await tx.pointsAccount.update({ where: { userId }, data: { reserved: { increment: amount }, version: { increment: 1 } } });
+    return { created: true, state: row.state, expiresAt: row.expiresAt.toISOString(), amount: row.amount.toString() };
+  }
+
   async settleAnswer(tx: Prisma.TransactionClient, identity: Identity, operationId: string) {
     if (!/^[a-f0-9]{32}$/.test(operationId)) throw invalidEngagement();
     await this.sessions.authorizeWrite(tx, identity);
-    const { now } = await this.active(tx), userId = identity.userId;
-    const row = await tx.pointReservation.findUnique({ where: { userId_operationId: { userId, operationId } } });
-    if (!row || row.state === 'released' || (row.state === 'pending' && row.expiresAt <= now)) throw conflict('POINTS_RESERVATION_EXPIRED', '问答额度已释放，请重新发起提问');
+    await this.settleQuestion(tx, identity.userId, operationId, undefined, true);
+  }
+
+  /** The caller persists the checked answer and this receipt in the same transaction. */
+  async settleQuestion(tx: Prisma.TransactionClient, userId: string, operationId: string, quote: bigint | undefined,
+    grantReward: boolean) {
+    const { now } = await this.active(tx);
+    const key = { userId_operationId: { userId, operationId } };
+    const row = await tx.pointReservation.findUnique({ where: key });
+    if (!row || row.state === 'released' || (row.state === 'pending' && row.expiresAt <= now)) {
+      throw conflict('POINTS_RESERVATION_EXPIRED', '问答额度已释放，请重新发起提问');
+    }
     if (row.state === 'settled') return;
     if (row.rulesVersion !== RULES) throw new ServiceUnavailableException('积分规则暂不兼容');
     const account = await this.account(tx, userId);
+    const originalVersion = account.version;
     account.reserved -= row.amount;
-    await this.append(tx, account, 'ai_cost', dayText(row.businessDay), `ai_cost:${operationId}`, -row.amount, now);
-    await this.append(tx, account, 'ai', dayText(row.businessDay), `ai:${dayText(row.businessDay)}`, REWARD, now);
-    await tx.pointReservation.update({ where: { userId_operationId: { userId, operationId } }, data: { state: 'settled' } });
+    const quoted = quote ?? row.amount;
+    if (quoted < 0n || quoted > MAX_POINTS) throw new ServiceUnavailableException('问答积分报价需要核对');
+    const available = account.balance - account.reserved;
+    const charged = quoted < available ? quoted : available;
+    const day = dayText(row.businessDay);
+    if (charged > 0n) await this.append(tx, account, 'ai_cost', day, `ai_cost:${operationId}`, -charged, now);
+    if (grantReward) await this.append(tx, account, 'ai', day, `ai:${day}`, REWARD, now);
+    if (account.version === originalVersion) {
+      if (originalVersion >= 2147483647) throw new ServiceUnavailableException();
+      await tx.pointsAccount.update({ where: { userId }, data: { reserved: account.reserved, version: { increment: 1 } } });
+    }
+    await tx.pointReservation.update({ where: key, data: { state: 'settled' } });
+    return { businessDay: day, quoted: quoted.toString(), charged: charged.toString(), covered: (quoted - charged).toString() };
   }
 
   releaseAnswer(identity: Identity, operationId: string) {
     if (!/^[a-f0-9]{32}$/.test(operationId)) throw invalidEngagement();
     return this.transaction(identity, tx => this.release(tx, identity.userId, operationId));
+  }
+
+  releaseQuestion(tx: Prisma.TransactionClient, userId: string, operationId: string) {
+    return this.release(tx, userId, operationId);
   }
 
   private async release(tx: Prisma.TransactionClient, userId: string, operationId: string) {

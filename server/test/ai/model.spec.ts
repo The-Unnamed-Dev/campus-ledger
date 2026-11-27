@@ -51,6 +51,50 @@ describe('小禾请求参数', () => {
 });
 
 describe('同济 AGI Responses', () => {
+  it('流式正文早于终态发布，始终在终态计量', async () => {
+    let upstream!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start(controller) { upstream = controller; } });
+    const client = new AiModelClient(async () => new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
+    const encoder = new TextEncoder();
+    const send = (event: object) => upstream.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\r\n\r\n`));
+    let first!: () => void;
+    const arrived = new Promise<void>(resolve => { first = resolve; });
+    const visible: string[] = [];
+    let finished = false;
+    const run = client.start(credential, serializeModelRequest(ledger, true), 10_000, new AbortController().signal, async delta => {
+      visible.push(delta);
+      first();
+    }).response.then(result => { finished = true; return result; });
+    send({ type: 'response.created', response: { model: AI_MODEL } });
+    send({ type: 'response.output_item.added', item: { id: 'item', type: 'message', role: 'assistant' } });
+    send({ type: 'response.output_text.delta', item_id: 'item', delta: '本月' });
+    await arrived;
+    expect(visible).toEqual(['本月']);
+    expect(finished).toBe(false);
+    send({ type: 'response.output_text.delta', item_id: 'item', delta: '18 元。' });
+    send({ type: 'response.completed', response: { model: AI_MODEL, status: 'completed', output: [text('本月18 元。')],
+      usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 20 }, output_tokens: 10 } } });
+    upstream.close();
+    await expect(run).resolves.toEqual({ kind: 'answer', text: '本月18 元。',
+      usage: { inputTokens: 100, cachedInputTokens: 20, outputTokens: 10 } });
+    expect(visible.join('')).toBe('本月18 元。');
+  });
+
+  it('凭据横跨几个流式片段时不向客户端泄漏', async () => {
+    const events = [
+      { type: 'response.created', response: { model: AI_MODEL } },
+      { type: 'response.output_item.added', item: { id: 'item', type: 'message', role: 'assistant' } },
+      { type: 'response.output_text.delta', item_id: 'item', delta: '内容 ' + credential.key.slice(0, 7) },
+      { type: 'response.output_text.delta', item_id: 'item', delta: credential.key.slice(7) + '。' },
+      { type: 'response.completed', response: { model: AI_MODEL, status: 'completed', output: [text(credential.key)] } },
+    ];
+    const wire = events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
+    const client = new AiModelClient(async () => new Response(wire, { headers: { 'Content-Type': 'text/event-stream' } }));
+    const publish = jest.fn<(delta: string) => Promise<void>>().mockResolvedValue(undefined);
+    const result = await client.start(credential, serializeModelRequest(ledger, true), 10_000, new AbortController().signal, publish).response;
+    expect(result).toMatchObject({ kind: 'failure', reason: 'invalid_answer' });
+    expect(publish.mock.calls).toEqual([['内容 ']]);
+  });
   it('一次非流式 HTTPS 请求，保留必要上下文，解析答案和真实用量', async () => {
     const { run, send } = mockClient(async () => Response.json({
       model: AI_MODEL, status: 'completed', output: [{ type: 'reasoning' }, text('  本月18.00元。 ')],

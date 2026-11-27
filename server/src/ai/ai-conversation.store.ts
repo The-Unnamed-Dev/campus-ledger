@@ -2,6 +2,7 @@
 import { Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import type { Identity } from '../auth/session.service.js';
+import { PointsService } from '../engagement/points.service.js';
 import type { AiConversation, AiQuestionOperation, Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AI_CLOCK, AiAuthorizationService } from './ai-authorization.service.js';
@@ -9,12 +10,13 @@ import { type AiQuestion, unknownConversation } from './ai-conversation-input.js
 import { AiDecision, parseYearList } from './ai-input.js';
 import { AiLedgerInputService, type AiInputAuthorization, type AiStoredTurn } from './ai-ledger-input.service.js';
 import { AiModelCredentials } from './ai-model-credentials.js';
-import type { AiModelFailure, AiModelUsage } from './ai-model-client.js';
+import type { AiModelFailure, AiModelOutcome, AiModelUsage } from './ai-model-client.js';
 import { type AiAdmissionFailure, AiModelUsageStore } from './ai-model-usage.store.js';
 
 type Tx = Prisma.TransactionClient;
-export type AiOperationFailure = AiModelFailure | AiAdmissionFailure | 'authorization_lost' | 'years_required';
+export type AiOperationFailure = AiModelFailure | AiAdmissionFailure | 'authorization_lost' | 'years_required' | 'output_limit';
 type OperationOutcome = { reason: AiOperationFailure; usage?: AiModelUsage };
+type ModelReply = Exclude<AiModelOutcome, { kind: 'failure' }>;
 
 const PAGE_SIZE = 20;
 const DEADLINE_MS = 90_000;
@@ -45,10 +47,16 @@ function basis(row: AiQuestionOperation) {
 
 export function operationView(row: AiQuestionOperation) {
   const status = row.state === 'preparing' || row.state === 'sending' ? 'pending' : row.state;
+  const receipt = row.pointsSettlement;
+  const stored = receipt !== null && typeof receipt === 'object' && !Array.isArray(receipt) ? receipt : undefined;
+  const partial = row.reason === 'output_limit' && stored !== undefined && row.answer !== null;
+  const reasoning = stored?.content === 'reasoning';
   return {
     operationId: row.operationKey, position: row.position, status, reason: row.reason, question: row.question,
     dateRange: dateRange(row), createdAt: row.createdAt, expiresAt: row.expiresAt, completedAt: row.completedAt,
-    answer: status === 'succeeded' ? { text: row.answer, basis: basis(row) } : null,
+    answer: status === 'succeeded' || partial ? { text: row.answer, basis: basis(row), ...(reasoning && { kind: 'reasoning' }) } : null,
+    ...(stored && { points: { businessDay: stored.businessDay, quoted: stored.quoted,
+      charged: stored.charged, covered: stored.covered }, model: row.modelName }),
   };
 }
 
@@ -60,6 +68,7 @@ export class AiConversationStore {
     private readonly ledger: AiLedgerInputService,
     private readonly credentials: AiModelCredentials,
     private readonly modelUsage: AiModelUsageStore,
+    private readonly points: PointsService,
     @Inject(AI_CLOCK) private readonly now: () => Date,
   ) {}
 
@@ -106,8 +115,10 @@ export class AiConversationStore {
     return this.authorization.write(identity, async tx => {
       const conversation = await this.conversation(tx, identity, conversationId);
       const operation = await this.operation(tx, conversation, operationKey);
-      if (conversation.sessionId !== identity.sessionId && operation.state !== 'succeeded') throw unknownConversation();
-      await this.expire(tx, conversationId, this.now());
+      if (conversation.sessionId !== identity.sessionId && operation.state !== 'succeeded' && operation.pointsSettlement === null) {
+        throw unknownConversation();
+      }
+      await this.expire(tx, identity.userId, this.now());
       return operationView(await this.operation(tx, conversation, operationKey));
     });
   }
@@ -117,11 +128,12 @@ export class AiConversationStore {
       const conversation = await this.conversation(tx, identity, conversationId, true);
       const operation = await this.operation(tx, conversation, operationKey);
       const now = this.now();
-      await this.expire(tx, conversationId, now);
-      await tx.aiQuestionOperation.updateMany({
+      await this.expire(tx, identity.userId, now);
+      const cancelled = await tx.aiQuestionOperation.updateMany({
         where: { id: operation.id, state: { in: ['preparing', 'sending'] }, expiresAt: { gt: now } },
         data: { state: 'cancelled', completedAt: now },
       });
+      if (cancelled.count) await this.points.releaseQuestion(tx, identity.userId, operation.id);
       return operationView(await this.operation(tx, conversation, operationKey));
     });
   }
@@ -130,7 +142,7 @@ export class AiConversationStore {
     return this.authorization.write(identity, async tx => {
       const conversation = await this.conversation(tx, identity, conversationId, true);
       const now = this.now();
-      await this.expire(tx, conversationId, now);
+      await this.expire(tx, identity.userId, now);
       const dates = { startOn: input.dateRange?.startOn ?? null, endOn: input.dateRange?.endOn ?? null };
       const previous = await tx.aiQuestionOperation.findUnique({
         where: { conversationId_operationKey: { conversationId, operationKey } },
@@ -144,9 +156,11 @@ export class AiConversationStore {
 
       await this.authorization.requireScope(tx, identity, conversation.foregroundRevision);
       const active = await tx.aiQuestionOperation.findFirst({
-        where: { conversationId, state: { in: ['preparing', 'sending'] } }, select: { id: true },
+        where: { conversation: { userId: identity.userId }, state: { in: ['preparing', 'sending'] } }, select: { id: true },
       });
-      if (active) throw new AiDecision({ code: 'REQUEST_IN_PROGRESS', message: '请等待当前问答完成或取消' }, 409);
+      if (active || await this.modelUsage.hasLiveCall(tx, identity.userId, now)) {
+        throw new AiDecision({ code: 'REQUEST_IN_PROGRESS', message: '请等待当前问答完成' }, 409);
+      }
 
       const tail = await tx.aiQuestionOperation.findFirst({
         where: { conversationId }, orderBy: { position: 'desc' }, select: { position: true },
@@ -182,17 +196,17 @@ export class AiConversationStore {
     });
   }
 
-  claim(identity: Identity, operation: AiQuestionOperation, snapshot: AiInputAuthorization) {
+  claim(identity: Identity, operation: AiQuestionOperation, snapshot: AiInputAuthorization, requestBytes: number) {
     return this.authorization.write(identity, async tx => {
       const current = await tx.aiQuestionOperation.findUnique({ where: { id: operation.id }, select: { state: true } });
       if (current?.state !== 'preparing') return null;
       const candidates = this.credentials.candidates();
       const admission = candidates.length === 0 ? { reason: 'unavailable' as const } :
-        await this.modelUsage.claim(tx, operation, snapshot, candidates);
+        await this.modelUsage.claim(tx, operation, snapshot, candidates, requestBytes);
       if ('reason' in admission) {
         const now = this.now();
-        await this.setFailure(tx, operation, { reason: admission.reason }, now);
-        await this.expire(tx, operation.conversationId, now);
+        await this.setFailure(tx, identity.userId, operation, { reason: admission.reason }, now);
+        await this.expire(tx, identity.userId, now);
         return null;
       }
       const { credential, claimedAt } = admission;
@@ -218,39 +232,57 @@ export class AiConversationStore {
     }
   }
 
-  checkInFlight(identity: Identity, operation: AiQuestionOperation, snapshot: AiInputAuthorization) {
+  checkInFlight(identity: Identity, operation: AiQuestionOperation, snapshot: AiInputAuthorization, publish?: () => void) {
     return this.authorization.write(identity, async tx => {
       await this.ledger.authorizeResult(tx, snapshot);
       const current = await tx.aiQuestionOperation.findUnique({
         where: { id: operation.id }, select: { state: true, expiresAt: true },
       });
-      return current?.state === 'sending' && current.expiresAt > this.now();
+      const active = current?.state === 'sending' && current.expiresAt > this.now();
+      if (active) publish?.();
+      return active;
     });
   }
 
-  saveAnswer(identity: Identity, operation: AiQuestionOperation, snapshot: AiInputAuthorization,
-    answer: string, usage?: AiModelUsage) {
+  saveAnswer(identity: Identity, operation: AiQuestionOperation, snapshot: AiInputAuthorization, reply: ModelReply) {
     return this.authorization.write(identity, async tx => {
       await this.ledger.authorizeResult(tx, snapshot);
       const now = this.now();
-      const changed = await tx.aiQuestionOperation.updateMany({
-        where: { id: operation.id, state: 'sending', expiresAt: { gt: now } },
-        data: { state: 'succeeded', answer, completedAt: now, ...reportedTokens(usage) },
-      });
-      if (changed.count === 0) {
-        await this.expire(tx, operation.conversationId, now);
-        await this.updateTerminalUsage(tx, operation.id, usage);
+      const current = await tx.aiQuestionOperation.findUniqueOrThrow({ where: { id: operation.id } });
+      if (current.state !== 'sending' || current.expiresAt <= now) {
+        await this.expire(tx, identity.userId, now);
+        await this.updateTerminalUsage(tx, operation.id, reply.usage);
+        return operationView(await tx.aiQuestionOperation.findUniqueOrThrow({ where: { id: operation.id } }));
       }
-      return operationView(await tx.aiQuestionOperation.findUniqueOrThrow({ where: { id: operation.id } }));
+      const quote = await this.modelUsage.quote(tx, operation.id);
+      if (!quote || quote.quotePoints === null) throw new ServiceUnavailableException();
+      if (reply.kind === 'incomplete' && quote.usageStatus !== 'complete') {
+        await this.setFailure(tx, identity.userId, operation, { reason: 'output_limit', usage: reply.usage }, now);
+        return operationView(await tx.aiQuestionOperation.findUniqueOrThrow({ where: { id: operation.id } }));
+      }
+      const complete = reply.kind === 'answer';
+      const receipt = await this.points.settleQuestion(tx, identity.userId, operation.id, quote.quotePoints, complete);
+      if (!receipt) throw new ServiceUnavailableException();
+      const completedAt = this.now();
+      if (operation.expiresAt <= completedAt) throw new ServiceUnavailableException();
+
+      const row = await tx.aiQuestionOperation.update({
+        where: { id: operation.id },
+        data: { state: complete ? 'succeeded' : 'failed', reason: complete ? null : 'output_limit',
+          answer: reply.text ?? null, completedAt, ...reportedTokens(reply.usage),
+          pointsSettlement: { ...receipt, content: !complete && reply.reasoning ? 'reasoning' : 'answer' } },
+      });
+      return operationView(row);
     });
   }
 
-  async finish(operation: AiQuestionOperation, outcome: OperationOutcome) {
+  async finish(userId: string, operation: AiQuestionOperation, outcome: OperationOutcome) {
     try {
       return await this.prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
         const now = this.now();
-        await this.setFailure(tx, operation, outcome, now);
-        await this.expire(tx, operation.conversationId, now);
+        await this.setFailure(tx, userId, operation, outcome, now);
+        await this.expire(tx, userId, now);
         await this.updateTerminalUsage(tx, operation.id, outcome.usage);
         return operationView(await tx.aiQuestionOperation.findUniqueOrThrow({ where: { id: operation.id } }));
       }, { isolationLevel: 'ReadCommitted', maxWait: 1500, timeout: 5000 });
@@ -275,25 +307,29 @@ export class AiConversationStore {
     return row;
   }
 
-  private async expire(tx: Tx, conversationId: string, now: Date) {
-    await tx.aiQuestionOperation.updateMany({
-      where: { conversationId, state: 'preparing', expiresAt: { lte: now } },
-      data: { state: 'failed', reason: 'deadline', completedAt: now },
+  private async expire(tx: Tx, userId: string, now: Date) {
+    const rows = await tx.aiQuestionOperation.findMany({
+      where: { conversation: { userId }, state: { in: ['preparing', 'sending'] }, expiresAt: { lte: now } },
+      select: { id: true, state: true },
     });
-    await tx.aiQuestionOperation.updateMany({
-      where: { conversationId, state: 'sending', expiresAt: { lte: now } },
-      data: { state: 'unknown', reason: 'outcome_unknown', completedAt: now },
-    });
+    for (const row of rows) {
+      await tx.aiQuestionOperation.update({ where: { id: row.id }, data: {
+        state: row.state === 'preparing' ? 'failed' : 'unknown',
+        reason: row.state === 'preparing' ? 'deadline' : 'outcome_unknown', completedAt: now,
+      } });
+      await this.points.releaseQuestion(tx, userId, row.id);
+    }
   }
 
-  private async setFailure(tx: Tx, operation: AiQuestionOperation, outcome: OperationOutcome, now: Date) {
-    await tx.aiQuestionOperation.updateMany({
+  private async setFailure(tx: Tx, userId: string, operation: AiQuestionOperation, outcome: OperationOutcome, now: Date) {
+    const changed = await tx.aiQuestionOperation.updateMany({
       where: { id: operation.id, state: { in: ['preparing', 'sending'] }, expiresAt: { gt: now } },
       data: {
         state: outcome.reason === 'outcome_unknown' ? 'unknown' : 'failed',
         reason: outcome.reason, completedAt: now, ...reportedTokens(outcome.usage),
       },
     });
+    if (changed.count) await this.points.releaseQuestion(tx, userId, operation.id);
   }
 
   private async updateTerminalUsage(tx: Tx, operationId: string, usage?: AiModelUsage) {
