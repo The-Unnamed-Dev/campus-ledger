@@ -216,7 +216,11 @@ async function sendUserChange() {
     if (session !== active) return;
     closeUserDialog();
     await searchUsers(true);
-    if (session === active) userStatus.textContent = '已保存 · 记录 ' + receipt.id;
+    if (session === active) {
+      userStatus.textContent = '已保存 · 记录 ' + receipt.id;
+      // 刷新会替换掉触发弹窗的按钮，焦点不能落在已脱离文档的节点上；落到状态行更稳。
+      userStatus.focus?.();
+    }
   } catch (error) {
     if ([400, 404, 409].includes(error.status)) pendingUserChanges.delete(active.userId);
     if (session === active) userStatus.textContent = pendingUserChanges.has(active.userId)
@@ -251,7 +255,7 @@ export const userManagementMarkup = `
   <label>注册日期终点（UTC，不含）<input name="to" type="date"></label>
   <button>查找用户</button>
 </form>
-<p id="user-status" role="status"></p>
+<p id="user-status" role="status" tabindex="-1"></p>
 <button id="user-retry" class="secondary" hidden>核对待确认操作</button>
 <ul id="user-rows"></ul>
 <button id="user-more" class="secondary" hidden>加载更多用户</button>
