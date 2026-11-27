@@ -27,7 +27,9 @@ export async function reminderMigrationChecks({ root, base, instance, check }) {
     await cp(join(root, 'prisma/schema.prisma'), join(scratch, 'schema.prisma'));
     await mkdir(target);
     for (const name of await readdir(source)) {
-      if (name !== migration) await cp(join(source, name), join(target, name), { recursive: true });
+      // 只复制早于 reminder_settings 的迁移：晚于它的订阅、小禾对话等迁移依赖本迁移
+      // 建出的 reminder_preferences / reminder_events，隔离重放时这些表尚不存在。
+      if (name === 'migration_lock.toml' || name < migration) await cp(join(source, name), join(target, name), { recursive: true });
     }
     for (const boundary of [0, ...statements.map((_, index) => index + 1)]) {
       await check(boundary === 0 ? '提醒表随既有账号与账目升级，重复部署不变' :
