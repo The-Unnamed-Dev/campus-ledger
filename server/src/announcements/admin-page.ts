@@ -275,7 +275,8 @@ export const adminPage = `<!doctype html>
   :root { color-scheme:light; --ink:#171c1b; --muted:#50575a; --line:#c9c8c5; --paper:#f4f2f0; --surface:#faf9f7; --accent:#195956; --selection:#dce8e3; --bar:5rem; }
   * { box-sizing:border-box; }
   [hidden] { display:none !important; }
-  body { margin:0; font:1.0625rem/1.55 system-ui,sans-serif; color:var(--ink); background:var(--paper); }
+  /* body 撑满视口、main 吃掉顶栏之外的全部高度：登录卡片的居中不再依赖顶栏的固定高度。 */
+  body { margin:0; min-height:100dvh; display:flex; flex-direction:column; font:1.0625rem/1.55 system-ui,sans-serif; color:var(--ink); background:var(--paper); }
   .topbar { display:flex; align-items:center; gap:clamp(1.25rem,4vw,4rem); min-height:var(--bar); background:var(--accent); color:white; padding:.625rem clamp(1rem,2.5vw,2.5rem); }
   .brand { display:flex; align-items:center; gap:1.45rem; white-space:nowrap; }
   .brand strong { font-size:1.9rem; letter-spacing:.02em; }
@@ -284,15 +285,16 @@ export const adminPage = `<!doctype html>
   nav button, #logout { font-size:1.125rem; color:white; background:transparent; border-color:transparent; padding:.65rem 1.55rem; }
   nav button[aria-pressed="true"] { background:var(--paper); color:var(--accent); }
   #logout { margin-left:auto; font-size:1rem; padding:.5rem .75rem; }
-  /* 登录态尚未建立时，把登录卡片在可视区居中；面板出现后 main 仍是普通纵向布局。 */
-  main { width:100%; display:flex; flex-direction:column; min-height:calc(100dvh - var(--bar)); }
-  #panel { width:100%; }
+  /* 登录态尚未建立时，把登录卡片在顶栏以下的剩余空间里水平、垂直居中。 */
+  main { width:100%; flex:1; display:flex; flex-direction:column; }
+  #panel { width:100%; flex:1; display:flex; flex-direction:column; }
   h1, h2, h3, p { margin-top:0; }
   h1 { margin:0; font-size:2rem; letter-spacing:.01em; }
   h2 { margin-bottom:1rem; font-size:1.3rem; }
-  #columns { display:grid; grid-template-columns:minmax(0,1fr); min-height:calc(100dvh - var(--bar)); }
+  #columns { display:grid; grid-template-columns:minmax(0,1fr); flex:1; min-height:0; }
   #columns[data-composing] { grid-template-columns:minmax(0,66fr) minmax(24rem,34fr); }
   .history-workspace, #user-management { min-width:0; padding:1.45rem clamp(1rem,2.3vw,2.25rem) 2rem; }
+  #user-management { flex:1; }
   .history-workspace h1 { margin-left:.4rem; }
   .subnav { display:flex; gap:1rem; border-bottom:1px solid var(--line); margin:0 0 1.6rem; }
   .subnav button { color:var(--muted); background:transparent; border:0; border-bottom:3px solid transparent; border-radius:0; padding:.8rem 1.5rem .65rem; }
