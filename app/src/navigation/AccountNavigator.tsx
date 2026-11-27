@@ -27,6 +27,7 @@ import { useHomeAppearance } from '../theme/homeAppearance';
 import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { colors } from '../theme/tokens';
 import { ReminderSettingsScreen } from '../reminders/ReminderSettingsScreen';
+import { SubscriptionScreen } from '../subscriptions/SubscriptionScreen';
 
 export type RootStackParamList = {
   Login: { account?: string; notice?: string } | undefined;
@@ -34,6 +35,7 @@ export type RootStackParamList = {
   Forgot: undefined;
   Home: undefined;
   ReminderSettings: undefined;
+  Subscriptions: undefined;
   ImportBills: undefined;
   Ledger: { openAdd?: boolean } | undefined;
   DailyLedger: { date: string };
@@ -157,6 +159,16 @@ export function RootNavigator() {
             component={ReminderSettingsScreen}
             options={{
               title: '提醒设置',
+              headerShown: true,
+              headerStyle: { backgroundColor: colors.backgroundDeep },
+              headerTintColor: colors.text,
+            }}
+          />
+          <Stack.Screen
+            name="Subscriptions"
+            component={SubscriptionScreen}
+            options={{
+              title: '订阅管理',
               headerShown: true,
               headerStyle: { backgroundColor: colors.backgroundDeep },
               headerTintColor: colors.text,

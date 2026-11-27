@@ -5,6 +5,7 @@ import type { ReminderGroup } from '../generated/prisma/enums.js';
 export const REMINDER_GROUPS = ['week_budget', 'month_budget', 'subscription', 'planned_expense'] as const;
 export const BUDGET_PRESETS = [80, 100] as const;
 export const MAX_CUSTOM_BUDGET_PERCENT = 10000;
+export const MAX_SUBSCRIPTION_LEAD_DAYS = 30;
 const MAX_CONFIRMATION_ITEMS = 500;
 const MAX_VERSION = 2147483647;
 
@@ -14,7 +15,16 @@ export interface ReminderPreferences {
   subscriptionEnabled: boolean;
   plannedExpenseEnabled: boolean;
   customBudgetPercent: number | null;
+  subscriptionLeadDays: number;
   version: number;
+}
+
+/**
+ * `subscriptionLeadDays` is optional on input so clients released before #103 keep
+ * working: omitting it preserves the stored value instead of resetting it.
+ */
+export interface ReminderPreferenceInput extends Omit<ReminderPreferences, 'subscriptionLeadDays'> {
+  subscriptionLeadDays?: number;
 }
 
 export const DEFAULT_REMINDER_PREFERENCES: Readonly<ReminderPreferences> = {
@@ -23,6 +33,7 @@ export const DEFAULT_REMINDER_PREFERENCES: Readonly<ReminderPreferences> = {
   subscriptionEnabled: true,
   plannedExpenseEnabled: true,
   customBudgetPercent: null,
+  subscriptionLeadDays: 3,
   version: 0,
 };
 
@@ -39,19 +50,38 @@ function readObject(body: unknown, keys: readonly string[]): Record<string, unkn
   return body as Record<string, unknown>;
 }
 
-export function readPreferences(body: unknown): ReminderPreferences {
-  const { dailyLedgerEnabled, budgetEnabled, subscriptionEnabled, plannedExpenseEnabled, customBudgetPercent, version } =
-    readObject(body, Object.keys(DEFAULT_REMINDER_PREFERENCES));
+const PREFERENCE_REQUIRED_KEYS = [
+  'dailyLedgerEnabled', 'budgetEnabled', 'subscriptionEnabled', 'plannedExpenseEnabled', 'customBudgetPercent', 'version',
+] as const;
+
+function readPreferenceObject(body: unknown): Record<string, unknown> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalidReminder();
+  const allowed = new Set<string>([...PREFERENCE_REQUIRED_KEYS, 'subscriptionLeadDays']);
+  if (Object.keys(body).some((key) => !allowed.has(key)) ||
+      PREFERENCE_REQUIRED_KEYS.some((key) => !Object.hasOwn(body, key))) throw invalidReminder();
+  return body as Record<string, unknown>;
+}
+
+export function readPreferences(body: unknown): ReminderPreferenceInput {
+  const values = readPreferenceObject(body);
+  const { dailyLedgerEnabled, budgetEnabled, subscriptionEnabled, plannedExpenseEnabled, customBudgetPercent, version,
+    subscriptionLeadDays } = values;
   if (typeof dailyLedgerEnabled !== 'boolean' || typeof budgetEnabled !== 'boolean' ||
       typeof subscriptionEnabled !== 'boolean' || typeof plannedExpenseEnabled !== 'boolean' ||
       typeof version !== 'number' || !Number.isInteger(version) || version < 0 || version > MAX_VERSION ||
       (customBudgetPercent !== null && (typeof customBudgetPercent !== 'number' ||
         !Number.isInteger(customBudgetPercent) || customBudgetPercent < 1 ||
-        customBudgetPercent > MAX_CUSTOM_BUDGET_PERCENT))) {
+        customBudgetPercent > MAX_CUSTOM_BUDGET_PERCENT)) ||
+      (subscriptionLeadDays !== undefined && (typeof subscriptionLeadDays !== 'number' ||
+        !Number.isInteger(subscriptionLeadDays) || subscriptionLeadDays < 0 ||
+        subscriptionLeadDays > MAX_SUBSCRIPTION_LEAD_DAYS))) {
     throw invalidReminder();
   }
   const custom = customBudgetPercent === 80 || customBudgetPercent === 100 ? null : customBudgetPercent;
-  return { dailyLedgerEnabled, budgetEnabled, subscriptionEnabled, plannedExpenseEnabled, customBudgetPercent: custom, version };
+  return {
+    dailyLedgerEnabled, budgetEnabled, subscriptionEnabled, plannedExpenseEnabled, customBudgetPercent: custom,
+    ...(subscriptionLeadDays === undefined ? {} : { subscriptionLeadDays }), version,
+  };
 }
 
 export function readReminderGroup(value: string): ReminderGroup {
@@ -78,6 +108,8 @@ export function readDeferralDay(body: unknown): string {
   }
 }
 
-export function enabledBudgetPercentages(preferences: ReminderPreferences): number[] {
+export function enabledBudgetPercentages(
+  preferences: Pick<ReminderPreferences, 'customBudgetPercent'>,
+): number[] {
   return preferences.customBudgetPercent === null ? [...BUDGET_PRESETS] : [...BUDGET_PRESETS, preferences.customBudgetPercent];
 }
