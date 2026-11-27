@@ -15,6 +15,7 @@ export default tseslint.config(
       AbortController: 'readonly',
       setInterval: 'readonly',
       TextDecoder: 'readonly',
+      structuredClone: 'readonly',
     } },
   },
   {

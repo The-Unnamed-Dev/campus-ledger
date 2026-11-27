@@ -23,21 +23,27 @@ class ElementStub {
   fire(event: string) { this.events.get(event)?.({ preventDefault: () => undefined }); }
   showModal() { this.open = true; this.hidden = false; }
   close() { this.open = false; this.events.get('close')?.(); }
+  reset() { for (const child of this.children) { child.value = ''; } }
 }
 
 /** 每次 showUser 都从零构建弹窗，按标签定位比按下标更稳。 */
 const byTag = (parent: ElementStub, tag: string, index = 0) =>
   parent.children.filter(child => child.tag === tag)[index];
 
-function setup(api: jest.Mock) {
+/** 只依赖调用记录与可等待性，不要求具体签名；各用例的 mock 返回值形状不同。 */
+type ApiMock = ((path: string, options?: unknown) => Promise<unknown>) & { mock: { calls: unknown[][] } };
+
+function setup(api: ApiMock) {
   const detail = new ElementStub('dialog');
   const retry = new ElementStub('button');
   const status = new ElementStub('p');
   const rows = new ElementStub('ul');
   const more = new ElementStub('button');
+  // clearUserManagement 以 #user-search 的存在作为「本页有用户管理区」的判断，替身必须提供它。
+  const search = new ElementStub('form');
   const elements = new Map([
     ['#user-detail', detail], ['#user-retry', retry], ['#user-status', status],
-    ['#user-rows', rows], ['#user-more', more],
+    ['#user-rows', rows], ['#user-more', more], ['#user-search', search],
   ]);
   const context = createContext({
     document: {
@@ -97,6 +103,32 @@ test('关闭按钮收起弹窗并清空内容，结果未确认的请求仍可�
   expect(retry.hidden).toBe(false);
 
   byTag(detail, 'button', 0)!.click();
+  expect(detail.open).toBe(false);
+  expect(detail.children).toHaveLength(0);
+});
+
+test('保存成功后弹窗必须真正收起，而不是留下一个空的模态遮罩', async () => {
+  const api = jest.fn(async (path: string): Promise<Record<string, unknown>> =>
+    (path === '/admin/users/target/profile' ? { id: 'receipt' } : { items: [], nextBefore: null }));
+  const { context, detail } = setup(api);
+  runInContext('showUser(testUser)', context);
+  const form = byTag(detail, 'form')!;
+  form.children.filter(child => child.tag === 'label')[1]!.children[0]!.value = '复旦';
+  form.fire('submit');
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+
+  expect(api).toHaveBeenCalled();
+  // 关键断言：只清内容不收模态会留下铺满视口的 ::backdrop，用户看不到任何可点的东西。
+  expect(detail.open).toBe(false);
+  expect(detail.children).toHaveLength(0);
+});
+
+test('退出登录时清空用户管理区并收起弹窗，登录表单必须可点', async () => {
+  const api = jest.fn(async () => ({ id: 'receipt' }));
+  const { context, detail } = setup(api);
+  runInContext('showUser(testUser)', context);
+  expect(detail.open).toBe(true);
+  runInContext('clearUserManagement()', context);
   expect(detail.open).toBe(false);
   expect(detail.children).toHaveLength(0);
 });

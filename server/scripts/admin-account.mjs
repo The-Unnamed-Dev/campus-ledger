@@ -41,11 +41,25 @@ export function parseArgs(argv) {
   return { operation, account, confirm, reason: reason?.trim() };
 }
 
-/** 审计里的执行者：脚本由开发者手动执行，没有对应的登录用户，如实记录系统身份。 */
+export const OPERATOR_MAX = 64;
+const OPERATOR_PREFIX = 'script:';
+
+/**
+ * 审计里的执行者：脚本由开发者手动执行，没有对应的登录用户，如实记录系统身份。
+ *
+ * 两段各自合法不代表拼起来放得下：`script:` + 48 + `@` + 32 = 88 > VARCHAR(64)。
+ * 超长会在审计写入时抛错并回滚整个授权事务，所以这里按列宽收敛，
+ * 且**优先保留系统用户、截断主机名**——出问题时先要知道是谁执行的。
+ */
 export function operatorIdentity(user = process.env.USERNAME ?? process.env.USER, host = hostname()) {
   const name = typeof user === 'string' && /^[A-Za-z0-9._-]{1,48}$/.test(user) ? user : 'unknown';
   const machine = typeof host === 'string' && /^[A-Za-z0-9._-]{1,32}$/.test(host) ? host : 'unknown';
-  return `script:${name}@${machine}`;
+  const room = OPERATOR_MAX - OPERATOR_PREFIX.length - 1 - name.length;
+  if (room < 1) {
+    // 用户名本身就吃掉了全部预算：保住用户名，主机名退化为 unknown 而不是把两者都截断。
+    return `${OPERATOR_PREFIX}${name.slice(0, OPERATOR_MAX - OPERATOR_PREFIX.length)}`.slice(0, OPERATOR_MAX);
+  }
+  return `${OPERATOR_PREFIX}${name}@${machine.slice(0, room)}`;
 }
 
 /**

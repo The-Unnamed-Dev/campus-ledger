@@ -26,11 +26,14 @@ const tokenFor = () => randomBytes(32).toString('base64url');
 const tokens = new Map([admin, admin2, alice, bob].map((userId) => [userId, tokenFor()]));
 const bearer = (actor: string) => 'Bearer ' + tokens.get(actor);
 const DAY = 86400000;
-const NOW = new Date('2026-11-27T12:00:00Z');
+// 在线状态由服务端按真实时间计算，测试不能写死一个未来时刻——否则过了那一天整个套件会自己开始失败。
+const NOW = new Date();
 
 interface FakeUser {
   id: string; account: string; role: string; enabled: boolean; securityVersion: number;
   createdAt: Date; profile: { nickname: string | null; school: string | null; grade: string | null; version: number } | null;
+  /** 真实表里有这一列。放进替身，才能证明服务端确实按 select 投影、没有把它漏出去。 */
+  passwordHash: string;
 }
 interface FakeSession {
   id: string; userId: string; securityVersion: number;
@@ -53,19 +56,25 @@ describe('管理台用户治理 HTTP', () => {
 
   const makeUser = (id: string, account: string, extra: Partial<FakeUser> = {}): FakeUser => ({
     id, account, role: 'user', enabled: true, securityVersion: 0,
-    createdAt: new Date('2026-11-01T00:00:00Z'), profile: null, ...extra,
+    createdAt: new Date('2026-11-01T00:00:00Z'), profile: null,
+    passwordHash: 'scrypt$fixture$' + id, ...extra,
   });
 
-  /** 只实现本模块真正用到的 Prisma 子集，并保持 Prisma 的 where 语义。 */
+  /** 只实现本模块真正用到的 Prisma 子集，并保持 Prisma 的 where/select 语义。 */
   const tx = () => ({
     user: {
-      findUnique: ({ where }: { where: { id?: string; account?: string } }) =>
-        users.find((user) => (where.id ? user.id === where.id : user.account === where.account)) ?? null,
+      findUnique: ({ where, select }: { where: { id?: string; account?: string };
+        select?: Record<string, unknown> }) => {
+        const user = users.find((row) => (where.id ? row.id === where.id : row.account === where.account)) ?? null;
+        return user ? projectUser(user, select) : null;
+      },
       findFirst: ({ where }: { where: Record<string, unknown> }) => users.find((user) => matches(user, where)) ?? null,
-      findMany: ({ where, take }: { where: Record<string, unknown>; take?: number }) => {
+      findMany: ({ where, take, select }: { where: Record<string, unknown>; take?: number;
+        select?: Record<string, unknown> }) => {
         const rows = users.filter((user) => matches(user, where))
-          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1));
-        return take === undefined ? rows : rows.slice(0, take);
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1))
+          .slice(0, take ?? undefined);
+        return rows.map((user) => projectUser(user, select));
       },
       update: ({ where, data }: { where: { id: string }; data: Partial<FakeUser> }) => {
         const user = users.find((row) => row.id === where.id)!;
@@ -121,6 +130,22 @@ describe('管理台用户治理 HTTP', () => {
   function project<T extends object>(row: T, select?: Record<string, boolean>): T {
     if (!select) return row;
     return Object.fromEntries(Object.keys(select).filter((key) => select[key]).map((key) => [key, (row as never)[key]])) as T;
+  }
+
+  /** 用户行的投影：支持嵌套的 profile.select，并把未声明的字段（如 passwordHash）真正剥掉。 */
+  function projectUser(user: FakeUser, select?: Record<string, unknown>): FakeUser {
+    if (!select) return user;
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(select)) {
+      if (!value) continue;
+      if (key === 'profile' && typeof value === 'object') {
+        const inner = (value as { select?: Record<string, boolean> }).select;
+        out.profile = user.profile === null ? null : project(user.profile, inner);
+        continue;
+      }
+      out[key] = (user as unknown as Record<string, unknown>)[key];
+    }
+    return out as unknown as FakeUser;
   }
 
   function matches(user: FakeUser, where: Record<string, unknown>): boolean {
@@ -253,12 +278,34 @@ describe('管理台用户治理 HTTP', () => {
       await get(admin, `/admin/users?before=${missing}`).expect(400);
     });
 
+    it('每页 30 条：满页返回游标，用游标取到下一页且不重不漏', async () => {
+      // 造 31 个账号，保证第一页满 30 条、第二页只剩 1 条。管理员本人必须留在库里，否则鉴权替身判 403。
+      // 起始值避开 0x11：'11'.repeat(16) 恰好等于 admin 的 '1'.repeat(32)。
+      const bulk = Array.from({ length: 31 }, (_, index) => makeUser(
+        (index + 0x20).toString(16).padStart(2, '0').repeat(16), `bulk_${String(index).padStart(2, '0')}`,
+        { createdAt: new Date(NOW.getTime() - (index + 1) * 1000) }));
+      users = [makeUser(admin, 'admin_one', { role: 'admin' }), ...bulk];
+      const first = await get(admin, '/admin/users').expect(200);
+      expect(first.body.data.items).toHaveLength(30);
+      expect(first.body.data.nextBefore).toBe(first.body.data.items.at(-1).id);
+
+      const second = await get(admin, `/admin/users?before=${first.body.data.nextBefore}`).expect(200);
+      expect(second.body.data.items).toHaveLength(2);
+      expect(second.body.data.nextBefore).toBeNull();
+      // 两页拼起来正好是全部账号，无重复、无遗漏，且保持注册时间倒序（管理员注册最早，排在最后）。
+      const seen = [...first.body.data.items, ...second.body.data.items].map((row: FakeUser) => row.id);
+      expect(seen).toEqual([...bulk.map((row) => row.id), admin]);
+      expect(new Set(seen).size).toBe(32);
+    });
+
     it('列表包含必要资料与角色，但不泄漏口令哈希', async () => {
       const page = await get(admin, '/admin/users').expect(200);
       const row = page.body.data.items.find((item: FakeUser) => item.id === alice);
       expect(row).toMatchObject({ account: 'alice', enabled: true, securityVersion: 0,
         profile: { nickname: '小明', school: '同济', grade: '大三', version: 0 } });
-      expect(JSON.stringify(page.body)).not.toMatch(/password|tokenHash/i);
+      // 替身里每个用户都带 passwordHash；响应里没有它，才说明服务端真的按 select 投影了。
+      expect(page.body.data.items.every((item: FakeUser) => 'passwordHash' in item)).toBe(false);
+      expect(JSON.stringify(page.body)).not.toMatch(/password|tokenHash|scrypt/i);
       expect(page.body.data.items.map((item: FakeUser) => item.role)).toEqual(['user', 'user', 'admin', 'admin']);
     });
   });

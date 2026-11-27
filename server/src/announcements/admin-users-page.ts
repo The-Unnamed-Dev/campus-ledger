@@ -20,7 +20,7 @@ function clearUserManagement() {
   selectedUser = undefined;
   userSearch.reset();
   userRows.replaceChildren();
-  closeUserDialog(true);
+  closeUserDialog();
   userMore.hidden = true;
   userRetry.hidden = true;
   userStatus.textContent = '';
@@ -74,10 +74,11 @@ async function searchUsers(reset) {
   }
 }
 
-function closeUserDialog(immediate) {
+// 关闭弹窗的唯一出口：清内容与收起模态必须同时发生。
+// 只清内容不收模态会留下一个铺满视口的遮罩层，用户看不到任何可点的东西。
+function closeUserDialog() {
   selectedUser = undefined;
   userDetail.replaceChildren();
-  if (immediate || !userDetail.close) return;
   if (userDetail.open) userDetail.close();
 }
 
@@ -213,7 +214,7 @@ async function sendUserChange() {
     }, body: pending.payload }, active);
     pendingUserChanges.delete(active.userId);
     if (session !== active) return;
-    closeUserDialog(true);
+    closeUserDialog();
     await searchUsers(true);
     if (session === active) userStatus.textContent = '已保存 · 记录 ' + receipt.id;
   } catch (error) {
@@ -230,11 +231,12 @@ async function sendUserChange() {
 userSearch?.addEventListener('submit', event => { event.preventDefault(); searchUsers(true); });
 userMore?.addEventListener('click', () => searchUsers(false));
 userRetry?.addEventListener('click', sendUserChange);
-// 关闭按钮与 Esc 都走同一个出口；点遮罩关闭时把焦点还给触发按钮。
+// 关闭按钮与 Esc 都走同一个出口；关闭后把焦点还给触发按钮。
 userDetail?.addEventListener('close', () => {
   selectedUser = undefined;
   userDetail.replaceChildren();
-  dialogOpener?.focus();
+  // 保存成功会刷新列表，原来的触发按钮已被替换掉；焦点不能落到已脱离文档的节点上。
+  if (dialogOpener?.isConnected !== false) dialogOpener?.focus();
 });
 `;
 
