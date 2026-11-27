@@ -7,15 +7,22 @@ import { containsAiApiKey } from './ai-redaction.js';
 export const AI_FETCH = Symbol('AI_FETCH');
 export const AI_ENDPOINT = 'https://agi.tongji.edu.cn/v1/responses';
 export const AI_REQUEST_BYTES = 512 * 1024;
+export const AI_MAX_OUTPUT_TOKENS = 4096;
+export const AI_MAX_INPUT_TOKENS = 1024 * 1024;
 const RESPONSE_BYTES = 256 * 1024;
 const MODEL_TIMEOUT_MS = 60_000;
 
-export interface AiModelUsage { inputTokens?: number; outputTokens?: number }
+export interface AiModelUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedInputTokens?: number;
+  invalid?: true;
+}
 export type AiModelFailure = 'provider_rejected' | 'provider_limit' | 'credentials_rejected' |
   'input_too_large' | 'invalid_answer' | 'outcome_unknown';
 export type AiModelOutcome =
   | { kind: 'answer'; text: string; usage?: AiModelUsage }
-  | { kind: 'failure'; reason: AiModelFailure; usage?: AiModelUsage };
+  | { kind: 'failure'; reason: AiModelFailure; usage?: AiModelUsage; responded?: true };
 
 const INSTRUCTIONS = [
   '你是校园记账助手小禾，使用简明中文回答用户的消费和预算问题。',
@@ -32,7 +39,7 @@ export function serializeModelRequest(input: AiLedgerModelInput): string {
     input: [{ role: 'user', content: [{ type: 'input_text', text: JSON.stringify(input) }] }],
     stream: false,
     store: false,
-    max_output_tokens: 4096,
+    max_output_tokens: AI_MAX_OUTPUT_TOKENS,
   });
 }
 
@@ -45,17 +52,38 @@ function tokenCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 }
 
-function usageOf(value: unknown): AiModelUsage | undefined {
+function usageOf(value: unknown, modelMismatch: boolean): AiModelUsage | undefined {
+  if (value == null) return modelMismatch ? { invalid: true } : undefined;
   const usage = object(value);
-  const input = usage?.input_tokens;
-  const output = usage?.output_tokens;
+  if (!usage) return { invalid: true };
+  const input = usage.input_tokens;
+  const output = usage.output_tokens;
+  const inputDetails = object(usage.input_tokens_details);
+  const outputDetails = object(usage.output_tokens_details);
+  const cached = inputDetails?.cached_tokens;
+  const reasoning = outputDetails?.reasoning_tokens;
+  const total = usage.total_tokens;
   const inputTokens = tokenCount(input) ? input : undefined;
   const outputTokens = tokenCount(output) ? output : undefined;
-  if (inputTokens !== undefined || outputTokens !== undefined) return { inputTokens, outputTokens };
+  const cachedInputTokens = tokenCount(cached) && inputTokens !== undefined && cached <= inputTokens ? cached : undefined;
+  const invalid = modelMismatch ||
+    (input != null && inputTokens === undefined) || (output != null && outputTokens === undefined) ||
+    (usage.input_tokens_details != null && !inputDetails) || (cached != null && cachedInputTokens === undefined) ||
+    (usage.output_tokens_details != null && !outputDetails) ||
+    (reasoning != null && (!tokenCount(reasoning) || outputTokens === undefined || reasoning > outputTokens)) ||
+    (total != null && (!tokenCount(total) ||
+      (inputTokens !== undefined && outputTokens !== undefined && total !== inputTokens + outputTokens))) ||
+    (inputTokens !== undefined && inputTokens > AI_MAX_INPUT_TOKENS) ||
+    (outputTokens !== undefined && outputTokens > AI_MAX_OUTPUT_TOKENS);
+  return {
+    inputTokens, outputTokens,
+    ...(cachedInputTokens !== undefined && { cachedInputTokens }),
+    ...(invalid && { invalid: true as const }),
+  };
 }
 
-function failure(reason: AiModelFailure, usage?: AiModelUsage): AiModelOutcome {
-  return { kind: 'failure', reason, usage };
+function failure(reason: AiModelFailure, usage?: AiModelUsage, responded?: true): AiModelOutcome {
+  return { kind: 'failure', reason, usage, ...(responded && { responded }) };
 }
 
 async function boundedJson(response: Response): Promise<Record<string, unknown> | undefined> {
@@ -116,11 +144,13 @@ export class AiModelClient {
     try {
       const response = await request;
       const body = await boundedJson(response);
-      const usage = usageOf(body?.usage);
+      const modelMatches = body?.model === credential.model;
+      const modelMismatch = !modelMatches && (body?.model != null || body?.status === 'completed');
+      const usage = usageOf(body?.usage, modelMismatch);
       if (response.status === 401 || response.status === 403) return failure('credentials_rejected', usage);
       if (response.status === 429) return failure('provider_limit', usage);
       if (response.status === 408 || response.status === 499 || response.status >= 500 ||
-        (response.status >= 300 && response.status < 400)) return failure('outcome_unknown', usage);
+        (response.status >= 300 && response.status < 400)) return failure('outcome_unknown', usage, true);
       if (response.status === 413) return failure('input_too_large', usage);
       if (!response.ok) {
         const code = object(body?.error)?.code;
@@ -129,12 +159,12 @@ export class AiModelClient {
         }
         return failure('provider_rejected', usage);
       }
-      if (!body) return failure('outcome_unknown');
+      if (!body) return failure('outcome_unknown', undefined, true);
       if (body.status === 'failed' || body.status === 'incomplete' || body.status === 'cancelled') {
         return failure('invalid_answer', usage);
       }
-      if (body.status !== 'completed') return failure('outcome_unknown', usage);
-      const answer = body.model === credential.model ? assistantText(body) : undefined;
+      if (body.status !== 'completed') return failure('outcome_unknown', usage, true);
+      const answer = modelMatches ? assistantText(body) : undefined;
       if (!answer || answer.includes(credential.key) || containsAiApiKey(answer)) return failure('invalid_answer', usage);
       return { kind: 'answer', text: answer, usage };
     } catch {

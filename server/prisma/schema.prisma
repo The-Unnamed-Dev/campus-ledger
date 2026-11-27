@@ -421,6 +421,60 @@ model AiQuestionOperation {
   @@map("ai_question_operations")
 }
 
+enum AiModelDispatch {
+  possible
+  sent
+  not_sent
+}
+
+enum AiUsageStatus {
+  complete
+  missing
+  invalid
+}
+
+model AiModelBudget {
+  environment String @id @db.VarChar(16)
+  lastSlot    Int    @default(0) @map("last_slot") @db.UnsignedTinyInt
+
+  @@map("ai_model_budgets")
+}
+
+model AiModelCall {
+  operationId       String          @id @map("operation_id") @db.Char(32)
+  environment       String          @db.VarChar(16)
+  model              String          @db.VarChar(64)
+  provider           String          @db.VarChar(32)
+  scope              String          @db.VarChar(24)
+  budgetDay          String          @map("budget_day") @db.Char(10)
+  slot               Int             @db.UnsignedTinyInt
+  credentialLeaseKey String          @map("credential_lease_key") @db.Char(64)
+  claimedAt          DateTime        @map("claimed_at") @db.DateTime(3)
+  leaseUntil         DateTime        @map("lease_until") @db.DateTime(3)
+  dispatch           AiModelDispatch
+  usageStatus        AiUsageStatus?  @map("usage_status")
+  inputTokens        Int?            @map("input_tokens") @db.UnsignedInt
+  cachedInputTokens  Int?            @map("cached_input_tokens") @db.UnsignedInt
+  outputTokens       Int?            @map("output_tokens") @db.UnsignedInt
+  quotePoints        BigInt?         @map("quote_points")
+  priceVersion       String          @map("price_version") @db.VarChar(64)
+  // Integer nanoyuan per token, frozen at claim time.
+  quoteCached        Int             @map("quote_cached") @db.UnsignedInt
+  quoteUncached      Int             @map("quote_uncached") @db.UnsignedInt
+  quoteOutput        Int             @map("quote_output") @db.UnsignedInt
+  costCached         Int             @map("cost_cached") @db.UnsignedInt
+  costUncached       Int             @map("cost_uncached") @db.UnsignedInt
+  costOutput         Int             @map("cost_output") @db.UnsignedInt
+  estimatedCost      BigInt?         @map("estimated_cost")
+  budgetCharge       BigInt          @map("budget_charge")
+  observedAt         DateTime?       @map("observed_at") @db.DateTime(3)
+
+  @@index([environment, budgetDay], map: "ai_model_calls_budget_idx")
+  @@index([environment, leaseUntil, slot], map: "ai_model_calls_lease_idx")
+  @@index([environment, claimedAt], map: "ai_model_calls_report_idx")
+  @@map("ai_model_calls")
+}
+
 model AuthChallenge {
   id                 String           @id @db.Char(32)
   purpose            ChallengePurpose
