@@ -18,6 +18,8 @@ export type AiOperationFailure = AiModelFailure | AiAdmissionFailure | 'authoriz
 type OperationOutcome = { reason: AiOperationFailure; usage?: AiModelUsage };
 type ModelReply = Exclude<AiModelOutcome, { kind: 'failure' }>;
 
+class AiSettlementDeadline extends AiDecision {}
+
 const PAGE_SIZE = 20;
 const DEADLINE_MS = 90_000;
 
@@ -263,16 +265,25 @@ export class AiConversationStore {
       const complete = reply.kind === 'answer';
       const receipt = await this.points.settleQuestion(tx, identity.userId, operation.id, quote.quotePoints, complete);
       if (!receipt) throw new ServiceUnavailableException();
+      const { expiresAt: reservationDeadline, ...settlement } = receipt;
+      const deadline = current.expiresAt < reservationDeadline ? current.expiresAt : reservationDeadline;
       const completedAt = this.now();
-      if (operation.expiresAt <= completedAt) throw new ServiceUnavailableException();
+      if (deadline <= completedAt) throw new AiSettlementDeadline('小禾本轮问答已到期', 503);
 
       const row = await tx.aiQuestionOperation.update({
         where: { id: operation.id },
         data: { state: complete ? 'succeeded' : 'failed', reason: complete ? null : 'output_limit',
           answer: reply.text ?? null, completedAt, ...reportedTokens(reply.usage),
-          pointsSettlement: { ...receipt, content: !complete && reply.reasoning ? 'reasoning' : 'answer' } },
+          pointsSettlement: { ...settlement, content: !complete && reply.reasoning ? 'reasoning' : 'answer' } },
       });
+      // A slow answer write can cross the deadline after points have been staged.
+      if (await this.points.questionDeadlineReached(tx, deadline) || deadline <= this.now()) {
+        throw new AiSettlementDeadline('小禾本轮问答已到期', 503);
+      }
       return operationView(row);
+    }).catch((error: unknown) => {
+      if (!(error instanceof AiSettlementDeadline)) throw error;
+      return this.finish(identity.userId, operation, { reason: 'outcome_unknown', usage: reply.usage });
     });
   }
 

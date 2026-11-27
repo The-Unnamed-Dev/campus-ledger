@@ -299,7 +299,12 @@ export class PointsService {
       await tx.pointsAccount.update({ where: { userId }, data: { reserved: account.reserved, version: { increment: 1 } } });
     }
     await tx.pointReservation.update({ where: key, data: { state: 'settled' } });
-    return { businessDay: day, quoted: quoted.toString(), charged: charged.toString(), covered: (quoted - charged).toString() };
+    return { expiresAt: row.expiresAt, businessDay: day, quoted: quoted.toString(),
+      charged: charged.toString(), covered: (quoted - charged).toString() };
+  }
+
+  async questionDeadlineReached(tx: Prisma.TransactionClient, deadline: Date): Promise<boolean> {
+    return deadline <= await this.clock(tx);
   }
 
   releaseAnswer(identity: Identity, operationId: string) {

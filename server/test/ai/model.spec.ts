@@ -95,6 +95,28 @@ describe('同济 AGI Responses', () => {
     expect(result).toMatchObject({ kind: 'failure', reason: 'invalid_answer' });
     expect(publish.mock.calls).toEqual([['内容 ']]);
   });
+
+  it.each([
+    { delta: '已生成 USD', body: [], expected: '已生成 USD' },
+    { delta: '上游片段', body: [text('终态正文')], expected: '终态正文' },
+    { delta: ' ', body: [], expected: undefined },
+  ])('输出上限时优先使用终态正文，并保留可验证的流式正文 %#', async ({ delta, body, expected }) => {
+    const events = [
+      { type: 'response.created', response: { model: AI_MODEL } },
+      { type: 'response.output_item.added', item: { id: 'item', type: 'message', role: 'assistant' } },
+      { type: 'response.output_text.delta', item_id: 'item', delta },
+      { type: 'response.incomplete', response: {
+        model: AI_MODEL, status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: body,
+        usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 0 }, output_tokens: 4096 },
+      } },
+    ];
+    const wire = events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
+    const client = new AiModelClient(async () => new Response(wire, { headers: { 'Content-Type': 'text/event-stream' } }));
+    const publish = jest.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    const result = await client.start(credential, serializeModelRequest(ledger, true), 10_000, new AbortController().signal, publish).response;
+    expect(result).toEqual({ kind: 'incomplete', text: expected, usage: { inputTokens: 100, cachedInputTokens: 0, outputTokens: 4096 } });
+  });
+
   it('一次非流式 HTTPS 请求，保留必要上下文，解析答案和真实用量', async () => {
     const { run, send } = mockClient(async () => Response.json({
       model: AI_MODEL, status: 'completed', output: [{ type: 'reasoning' }, text('  本月18.00元。 ')],

@@ -770,6 +770,98 @@ export async function aiConversationChecks({ root, instance, check }) {
       } finally { upstream.respond = original; }
     });
 
+    await check('#140 答复写入跨截止时间，回滚扣分和奖励并保留上游用量', async () => {
+      clock.now = new Date('2026-12-06T06:00:00Z');
+      const actor = await account('ai_points_write_deadline');
+      await setConsent(actor, true);
+      const conversationId = await openConversation(actor, await foreground(actor));
+      const key = id();
+      const original = upstream.respond;
+      upstream.respond = async () => answer();
+      // The trigger signals that the final write has started, then waits for the test to pass the deadline.
+      const ready = 'ai_fixture_answer_write_started';
+      const resume = 'ai_fixture_answer_write_resume';
+      await instance.query(db, `CREATE TRIGGER ai_fixture_answer_deadline BEFORE UPDATE ON ai_question_operations
+        FOR EACH ROW BEGIN IF NEW.state = 'succeeded' THEN
+          DO GET_LOCK('${ready}', 0);
+          DO GET_LOCK('${resume}', 4);
+          DO RELEASE_LOCK('${resume}');
+          DO RELEASE_LOCK('${ready}');
+        END IF; END`);
+      try {
+        const [lock] = await instance.query(db, 'SELECT GET_LOCK(?, 0) AS acquired', [resume]);
+        assert.equal(Number(lock.acquired), 1);
+        const running = ask(actor, conversationId, key, '最终写入跨截止时间').expect(200).then(result => result.body.data);
+        try {
+          const started = Date.now();
+          for (;;) {
+            const [state] = await instance.query(db, 'SELECT IS_USED_LOCK(?) AS holder', [ready]);
+            if (state.holder !== null) break;
+            assert.ok(Date.now() - started < 3500, '未进入答复写入');
+            await new Promise(resolve => setTimeout(resolve, 10));
+          }
+          clock.now = new Date(clock.now.getTime() + 90_001);
+        } finally {
+          await instance.query(db, 'SELECT RELEASE_LOCK(?)', [resume]);
+        }
+        const result = await running;
+        assert.equal(result.status, 'unknown');
+        assert.equal(result.reason, 'outcome_unknown');
+        assert.equal(result.answer, null);
+        assert.equal(result.points, undefined);
+        assert.deepEqual((await op(actor, conversationId, key).expect(200)).body.data, result);
+        assert.deepEqual((await ask(actor, conversationId, key, '最终写入跨截止时间').expect(200)).body.data, result);
+        const saved = await prisma.aiQuestionOperation.findUniqueOrThrow({
+          where: { conversationId_operationKey: { conversationId, operationKey: key } },
+        });
+        const reservation = await prisma.pointReservation.findUniqueOrThrow({
+          where: { userId_operationId: { userId: actor.userId, operationId: saved.id } },
+        });
+        assert.equal(reservation.state, 'released');
+        assert.equal((await balance(actor)).reserved, '0');
+        assert.equal((await balance(actor)).balance, '1000');
+        assert.equal(await prisma.pointEntry.count({ where: { userId: actor.userId, reason: { in: ['ai_cost', 'ai'] } } }), 0);
+        const call = await usageStore.forOperation(saved.id);
+        assert.equal(call.dispatch, 'sent');
+        assert.equal(call.usageStatus, 'complete');
+      } finally {
+        upstream.respond = original;
+        await instance.query(db, 'DROP TRIGGER ai_fixture_answer_deadline');
+      }
+    });
+
+    await check('#140 截断终态不重复正文时，流式结果和原操作保留已验证的内容及实扣', async () => {
+      const actor = await account('ai_points_truncated_text');
+      await setConsent(actor, true);
+      const conversationId = await openConversation(actor, await foreground(actor));
+      const key = id();
+      const item = { id: 'fixture-partial', type: 'message', role: 'assistant' };
+      const original = upstream.respond;
+      const events = [
+        { type: 'response.created', response: { model } },
+        { type: 'response.output_item.added', item },
+        { type: 'response.output_text.delta', item_id: item.id, delta: '已生成的支出小结。' },
+        { type: 'response.incomplete', response: {
+          model, status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [],
+          usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 0 }, output_tokens: 4096 },
+        } },
+      ];
+      upstream.respond = async () => new globalThis.Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''),
+        { headers: { 'Content-Type': 'text/event-stream' } });
+      try {
+        const wire = (await put(actor, questionPath(conversationId, key) + '/stream', { question: '保留截断正文' })
+          .buffer(true).expect(200)).text;
+        const frames = decodeEvents(wire);
+        assert.equal(frames[0].payload.text, '已生成的支出小结。');
+        const terminal = frames.at(-1).payload;
+        assert.equal(terminal.reason, 'output_limit');
+        assert.equal(terminal.answer.text, '已生成的支出小结。');
+        assert.ok(BigInt(terminal.points.charged) > 0n);
+        assert.deepEqual((await op(actor, conversationId, key).expect(200)).body.data, terminal);
+        assert.equal(await prisma.pointEntry.count({ where: { userId: actor.userId, reason: 'ai' } }), 0);
+      } finally { upstream.respond = original; }
+    });
+
     if (runLive) {
       await check('真实同济 AGI 使用三把配置密钥完成合成首问、追问与原操作查询', async () => {
         for (const name of keyNames) {

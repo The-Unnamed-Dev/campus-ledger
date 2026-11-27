@@ -126,6 +126,7 @@ function assistantText(body: Record<string, unknown>): string | undefined {
 
 interface ModelStream {
   body?: Record<string, unknown>;
+  text?: string;
   reasoning?: string;
   unsafe: boolean;
 }
@@ -135,7 +136,7 @@ async function readModelStream(response: Response, credential: AiModelCredential
   if (!response.body) return { unsafe: false };
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
-  let size = 0, buffer = '', word = '', reasoning = '';
+  let size = 0, buffer = '', word = '', text = '', reasoning = '';
   let modelConfirmed = false, unsafe = false;
   const assistantItems = new Set<string>();
   const tailLength = Math.max(credential.key.length, AI_API_KEY_MIN_LENGTH) - 1;
@@ -162,16 +163,19 @@ async function readModelStream(response: Response, credential: AiModelCredential
       case 'response.output_text.delta': {
         if (unsafe || !modelConfirmed || typeof event.item_id !== 'string' || !assistantItems.has(event.item_id) ||
           typeof event.delta !== 'string') break;
-        const text = word + event.delta;
-        unsafe = forbiddenOutput(text, credential);
+        const candidate = word + event.delta;
+        unsafe = forbiddenOutput(candidate, credential);
         if (unsafe) break;
         // Retain just enough of a trailing word to detect a credential split across deltas.
-        let split = text.length;
+        let split = candidate.length;
         const earliest = Math.max(0, split - tailLength);
-        while (split > earliest && /[A-Za-z0-9_-]/.test(text.charAt(split - 1))) split -= 1;
-        word = text.slice(split);
-        const visible = text.slice(0, split);
-        if (visible) await publish(visible);
+        while (split > earliest && /[A-Za-z0-9_-]/.test(candidate.charAt(split - 1))) split -= 1;
+        word = candidate.slice(split);
+        const visible = candidate.slice(0, split);
+        if (visible) {
+          text += visible;
+          await publish(visible);
+        }
         break;
       }
       case 'response.reasoning_text.delta':
@@ -184,11 +188,14 @@ async function readModelStream(response: Response, credential: AiModelCredential
     }
   }
 
+  const result = (body?: Record<string, unknown>): ModelStream =>
+    ({ body, text: (text + word).trim() || undefined, reasoning: reasoning.trim() || undefined, unsafe });
+
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) {
-        if (buffer) return { body: await frame(buffer + decoder.decode()), reasoning, unsafe };
+        if (buffer) return result(await frame(buffer + decoder.decode()));
         return { unsafe };
       }
       size += value.byteLength;
@@ -198,7 +205,7 @@ async function readModelStream(response: Response, credential: AiModelCredential
       buffer = frames.pop() ?? '';
       for (const entry of frames) {
         const body = await frame(entry);
-        if (body) return { body, reasoning, unsafe };
+        if (body) return result(body);
       }
     }
   } finally {
@@ -255,8 +262,8 @@ export class AiModelClient {
       if (stream?.unsafe) return failure('invalid_answer', usage);
       if (modelMatches && (body.status === 'incomplete' || body.status === 'completed') &&
         object(body.incomplete_details)?.reason === 'max_output_tokens') {
-        const text = assistantText(body);
-        const reasoning = text ? undefined : stream?.reasoning?.trim();
+        const text = assistantText(body) ?? stream?.text;
+        const reasoning = text ? undefined : stream?.reasoning;
         const content = text ?? reasoning;
         if (content && forbiddenOutput(content, credential)) return failure('invalid_answer', usage);
         return { kind: 'incomplete', text: content, ...(reasoning && { reasoning: true as const }), usage };
