@@ -1,11 +1,14 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, Post, Req } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Headers, HttpCode, Param, Post, Req } from '@nestjs/common';
 import { AuthProblem } from '../auth/auth-error.js';
 import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import { ErrorCode } from '../common/errors/error-codes.js';
+import { ledgerIdempotencyKey } from '../ledger/create-entry.dto.js';
+import { validateRawLedgerBody } from '../ledger/ledger-ingress.js';
 import { GameService } from './game.service.js';
 
 interface GameRequest extends AuthenticatedRequest {
   originalUrl: string;
+  rawBody?: Buffer;
   headers: AuthenticatedRequest['headers'] & {
     'content-length'?: string; 'transfer-encoding'?: string; 'content-type'?: string;
   };
@@ -20,10 +23,25 @@ const isJson = (request: GameRequest): boolean =>
   /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(request.headers['content-type'] ?? '');
 const isEmptyObject = (body: unknown): boolean =>
   typeof body === 'object' && body !== null && !Array.isArray(body) && Object.keys(body).length === 0;
+const buildingId = (value: unknown): value is string =>
+  typeof value === 'string' && value.length === 32 && /^[0-9a-f]+$/.test(value);
+const mergeFields = new Set(['buildingIds']);
+
+function mergeIds(request: GameRequest, body: unknown): [string, string] {
+  if (!isJson(request)) throw invalid();
+  try {
+    validateRawLedgerBody(request.rawBody, mergeFields);
+  } catch {
+    throw invalid();
+  }
+  const ids = (body as { buildingIds?: unknown }).buildingIds;
+  if (!Array.isArray(ids) || ids.length !== 2 || !buildingId(ids[0]) || !buildingId(ids[1])) throw invalid();
+  return [ids[0], ids[1]];
+}
 
 function identityOf(request: GameRequest) {
   if (!request.identity) throw new AuthProblem('AUTHENTICATION_FAILED');
-  // 这两个接口都不接受查询参数。
+  // 这些接口均无查询参数。
   if (request.originalUrl.includes('?')) throw invalid();
   return request.identity;
 }
@@ -49,5 +67,19 @@ export class GameController {
       throw invalid();
     }
     return this.game.sync(identity);
+  }
+
+  @Post('merges')
+  @HttpCode(200)
+  merge(@Req() request: GameRequest, @Headers('idempotency-key') key: unknown, @Body() body: unknown) {
+    const identity = identityOf(request);
+    return this.game.merge(identity, ledgerIdempotencyKey(key), mergeIds(request, body));
+  }
+
+  @Delete('buildings/:id')
+  demolish(@Req() request: GameRequest, @Headers('idempotency-key') key: unknown, @Param('id') id: string) {
+    const identity = identityOf(request);
+    if (hasBody(request) || !buildingId(id)) throw invalid();
+    return this.game.demolish(identity, ledgerIdempotencyKey(key), id);
   }
 }
