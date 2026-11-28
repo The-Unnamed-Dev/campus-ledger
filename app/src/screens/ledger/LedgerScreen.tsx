@@ -182,9 +182,12 @@ export function LedgerScreen({ navigation, route }: Props) {
   const { manager, state } = useSession();
   const isDaily = route.name === 'DailyLedger';
   const selectedDate = route.params && 'date' in route.params ? route.params.date : '';
+  const aiBasis = route.params && 'aiBasis' in route.params ? route.params.aiBasis : undefined;
   const [tab, setTab] = useState<Tab>('detail');
-  const [range, setRange] = useState<RangeKey>('month');
-  const [custom, setCustom] = useState<{ from?: string; to?: string }>({});
+  const [range, setRange] = useState<RangeKey>(aiBasis ? 'custom' : 'month');
+  const [custom, setCustom] = useState<{ from?: string; to?: string }>(
+    aiBasis ? { from: aiBasis.startOn, to: aiBasis.endOn } : {},
+  );
   const [direction, setDirection] = useState<DirectionFilter>('all');
   const [categoryId, setCategoryId] = useState<string | null | undefined>(undefined);
   const [dateTarget, setDateTarget] = useState<'from' | 'to' | null>(null);
@@ -707,6 +710,13 @@ export function LedgerScreen({ navigation, route }: Props) {
               <ReportExport />
             </View>
           )}
+          {aiBasis ? (
+            <>
+              <Text style={styles.hint}>小禾回答的账单范围 · {aiBasis.startOn} 至 {aiBasis.endOn}</Text>
+              <Button title="返回小禾" secondary onPress={() => navigation.goBack()} />
+              <Button title="查看全部账单" secondary onPress={() => navigation.replace('Ledger')} />
+            </>
+          ) : null}
           {isDaily ? <>
             <Button title="返回月历" secondary onPress={() => navigation.goBack()} />
             <Text style={styles.hint}>仅查看 {selectedDate} · {direction === 'all' ? '全部收支' : direction === 'income' ? '仅收入' : '仅支出'} · {activeCategory}</Text>
@@ -1311,6 +1321,7 @@ export function LedgerScreen({ navigation, route }: Props) {
           active="ledger"
           onHome={() => navigation.navigate('Home')}
           onLedger={() => undefined}
+          onAi={() => aiBasis ? navigation.goBack() : navigation.navigate('AiChat')}
           onAdd={recorder.show}
           onImport={() => navigation.navigate('ImportBills')}
         /> : null}
@@ -1373,6 +1384,11 @@ export function LedgerScreen({ navigation, route }: Props) {
         error={recorder.error}
         pending={recorder.pending}
         onClose={recorder.close}
+        onAsk={() => {
+          recorder.close();
+          if (aiBasis) navigation.goBack();
+          else navigation.navigate('AiChat');
+        }}
         onSave={recorder.save}
         onRetry={recorder.retry}
         onAbandon={recorder.abandon}

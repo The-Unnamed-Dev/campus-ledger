@@ -7,7 +7,7 @@ import { AI_MODEL, AI_PROVIDER, EnvironmentAiModelCredentials } from '../../src/
 const credential = { provider: AI_PROVIDER, model: AI_MODEL, slot: 1, key: 'fixture-key-for-ai-test', version: 'v1:1' } as const;
 const ledger = {
   ledger: { currency: 'CNY' as const, businessDate: '2026-11-26', years: [2026], dateRange: null,
-    currentMonthBudget: null, entries: [] },
+    currentMonthBudget: null, currentMonthBudgetRemaining: null, monthlyExpenseTotals: {}, entries: [] },
   conversation: { question: '本月花了多少', history: [{ question: '说说预算', answer: '月预算未设置' }] },
 };
 const text = (answer: string) => ({ type: 'message', role: 'assistant',
@@ -130,7 +130,8 @@ describe('同济 AGI Responses', () => {
     expect(url).toBe(AI_ENDPOINT);
     expect(init).toMatchObject({ method: 'POST', redirect: 'error', headers: { Authorization: `Bearer ${credential.key}` } });
     const payload = JSON.parse(String(init?.body)) as { model: string; input: Array<{ content: Array<{ text: string }> }> };
-    expect(payload).toMatchObject({ model: AI_MODEL, stream: false, store: false, max_output_tokens: 4096 });
+    expect(payload).toMatchObject({ model: AI_MODEL, stream: false, store: false,
+      reasoning: { effort: 'none' }, max_output_tokens: 4096 });
     expect(JSON.parse(payload.input[0]?.content[0]?.text ?? 'null')).toEqual(ledger);
   });
 

@@ -18,6 +18,7 @@ export type IconName =
   | 'right'
   | 'left'
   | 'check'
+  | 'copy'
   | 'inbox'
   | 'search'
   | 'wallet'
@@ -77,6 +78,13 @@ function glyph(name: IconName): ReactNode {
       return <Path d="M15 6l-6 6 6 6" />;
     case 'check':
       return <Path d="M5 12.5l4.5 4.5L19 7.5" />;
+    case 'copy':
+      return (
+        <>
+          <Rect x="8" y="8" width="12" height="12" rx="2" />
+          <Path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+        </>
+      );
     case 'inbox':
       return (
         <>

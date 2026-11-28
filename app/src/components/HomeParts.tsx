@@ -425,7 +425,7 @@ export function Scene({
   );
 }
 
-export function AskBar() {
+export function AskBar({ onAsk }: { onAsk?: () => void }) {
   const { appearance } = useHomeAppearance();
   const light = appearance === 'light';
   const styles = light ? lightStyles : darkStyles;
@@ -433,8 +433,9 @@ export function AskBar() {
     <Pressable
       accessibilityRole="button"
       accessibilityHint="查看对应信息" accessibilityLabel="问问小禾：这个月钱花哪了？"
-      accessibilityState={{ disabled: true }}
-      disabled
+      accessibilityState={{ disabled: !onAsk }}
+      disabled={!onAsk}
+      onPress={onAsk}
       style={styles.askbar}
     >
       <Text style={styles.askbarText}>问问小禾：这个月钱花哪了？</Text>
@@ -472,8 +473,9 @@ const QUESTS: { title: string; reward: string; icon: IconName }[] = [
   { title: '签到', reward: '+20 积分', icon: 'check' },
 ];
 
-export function QuestList({ onImport, tasks, onCheckIn, busy = false, pending = false }: {
+export function QuestList({ onImport, onAi, tasks, onCheckIn, busy = false, pending = false }: {
   onImport: () => void;
+  onAi?: () => void;
   tasks?: { kind: string; state: string; reward: string }[];
   onCheckIn?: () => void;
   busy?: boolean;
@@ -496,7 +498,8 @@ export function QuestList({ onImport, tasks, onCheckIn, busy = false, pending = 
           const task = tasks?.find(item => item.kind === kind);
           const complete = task?.state === 'completed';
           const waiting = task?.state === 'pending';
-          const actionable = kind === 'import' || (kind === 'checkin' && !!onCheckIn && !busy && (!complete || pending));
+          const actionable = kind === 'import' || (kind === 'ai' && !!onAi && !complete && !waiting) ||
+            (kind === 'checkin' && !!onCheckIn && !busy && (!complete || pending));
           const label = kind === 'checkin' && busy ? '确认中' : kind === 'checkin' && pending ? '重试签到' : complete ? '已完成' : waiting ? '处理中' : kind === 'checkin' ? '签到' : '前往';
           return (
           <View key={quest.title} style={styles.quest}>
@@ -509,10 +512,10 @@ export function QuestList({ onImport, tasks, onCheckIn, busy = false, pending = 
             </View>
             <Pressable
               disabled={!actionable}
-              onPress={kind === 'import' ? onImport : onCheckIn}
+              onPress={kind === 'import' ? onImport : kind === 'ai' ? onAi : onCheckIn}
               accessibilityRole="button"
               accessibilityLabel={kind === 'import' ? quest.title : `${quest.title}：${label}`}
-              accessibilityHint={kind === 'import' ? '打开导入账单' : kind === 'checkin' ? '签到不会生成账目或增加连续记账天数' : '问答服务暂未开放'}
+              accessibilityHint={kind === 'import' ? '打开导入账单' : kind === 'checkin' ? '签到不会生成账目或增加连续记账天数' : '打开小禾对话'}
               accessibilityState={{ disabled: !actionable, busy: kind === 'checkin' && busy }}
               style={[styles.questAction, !actionable && styles.questActionDisabled]}
             >
@@ -526,19 +529,21 @@ export function QuestList({ onImport, tasks, onCheckIn, busy = false, pending = 
   );
 }
 
-export function TabBar({ active = 'home', onHome, onLedger, onAdd, onImport }: {
-  active?: 'home' | 'ledger' | 'import';
+export function TabBar({ active = 'home', onHome, onLedger, onAdd, onAi, onImport }: {
+  active?: 'home' | 'ledger' | 'ai' | 'import';
   onHome?: () => void;
   onLedger?: () => void;
   onAdd?: () => void;
+  onAi?: () => void;
   onImport?: () => void;
 }) {
   const { appearance } = useHomeAppearance();
   const home = active === 'home';
-  const lightHome = home && appearance === 'light';
+  const homeTheme = home || active === 'ai';
+  const lightHome = homeTheme && appearance === 'light';
   const styles = lightHome ? lightStyles : darkStyles;
-  const activeColor = lightHome ? lightHomeColors.gold : home ? colors.primaryHigh : colors.primary;
-  const inactiveColor = lightHome ? lightHomeColors.muted : home ? darkHomeColors.navInactive : colors.muted;
+  const activeColor = lightHome ? lightHomeColors.gold : homeTheme ? colors.primaryHigh : colors.primary;
+  const inactiveColor = lightHome ? lightHomeColors.muted : homeTheme ? darkHomeColors.navInactive : colors.muted;
   const tab = (label: string, icon: IconName, selected = false, onPress?: () => void) => (
     <MotionPressable
       key={label}
@@ -550,11 +555,11 @@ export function TabBar({ active = 'home', onHome, onLedger, onAdd, onImport }: {
       style={styles.tabItem}
     >
       <Icon name={icon} size={24} color={selected ? activeColor : inactiveColor} />
-      <Text style={[styles.tabLabel, home && styles.homeTabLabel, selected && (home ? styles.homeTabLabelActive : styles.tabLabelActive)]}>{label}</Text>
+      <Text style={[styles.tabLabel, homeTheme && styles.homeTabLabel, selected && (homeTheme ? styles.homeTabLabelActive : styles.tabLabelActive)]}>{label}</Text>
     </MotionPressable>
   );
   return (
-    <View style={[styles.tabbar, home && styles.homeTabbar]} accessibilityHint="查看对应信息" accessibilityLabel="主导航">
+    <View style={[styles.tabbar, homeTheme && styles.homeTabbar]} accessibilityHint="查看对应信息" accessibilityLabel="主导航">
       {tab('首页', 'home', active === 'home', onHome)}
       {tab('账单', 'chart', active === 'ledger', onLedger)}
       <MotionPressable
@@ -566,22 +571,22 @@ export function TabBar({ active = 'home', onHome, onLedger, onAdd, onImport }: {
         accessibilityState={{ disabled: !onAdd }}
         style={styles.diamondWrap}
       >
-        <View style={[styles.diamondOuter, home && styles.homeDiamondOuter, !onAdd && styles.diamondDisabled]}>
+        <View style={[styles.diamondOuter, homeTheme && styles.homeDiamondOuter, !onAdd && styles.diamondDisabled]}>
           <LinearGradient
-            colors={home
+            colors={homeTheme
               ? [homeRecordButtonColors.fill, homeRecordButtonColors.fill]
               : [colors.infoHigh, colors.info, colors.infoLow]}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 1 }}
-            style={[styles.diamond, home && styles.homeDiamond]}
+            style={[styles.diamond, homeTheme && styles.homeDiamond]}
           >
             <View style={styles.diamondIcon}>
-              <Icon name={home ? "plusSolid" : "plus"} size={26} color={colors.bubble} />
+              <Icon name={homeTheme ? "plusSolid" : "plus"} size={26} color={colors.bubble} />
             </View>
           </LinearGradient>
         </View>
       </MotionPressable>
-      {tab('小禾', 'sprout')}
+      {tab('小禾', 'sprout', active === 'ai', onAi)}
       {tab('导入', 'inbox', active === 'import', onImport)}
     </View>
   );

@@ -704,7 +704,7 @@ export function DeleteCategorySheet({ category, actions, onClose, onDeleted }: {
 
 export function AddEntrySheet({
   visible, categories, categoryStatus = 'ready', onRetryCategories, busy = false, error = '',
-  pending, onClose, onSave, onRetry, onAbandon, categoryActions, onInstallmentSaved,
+  pending, onClose, onSave, onRetry, onAbandon, categoryActions, onInstallmentSaved, onAsk,
 }: {
   visible: boolean;
   categories: Category[];
@@ -715,6 +715,7 @@ export function AddEntrySheet({
   /** 结果未确认或冲突的原操作：表单锁定为原值，只能重试原操作或放弃。 */
   pending?: { kind: 'pending' | 'conflict'; message: string; payload: AddPayload };
   onClose: () => void;
+  onAsk?: () => void;
   onSave: (payload: AddPayload) => void;
   onRetry?: () => void;
   onAbandon?: () => void;
@@ -849,11 +850,12 @@ export function AddEntrySheet({
                 <Text style={[styles.recTopTabText, styles.recTopTabTextActive]}>＋ 记一笔</Text>
               </MotionPressable>
               <MotionPressable
-                disabled
+                disabled={!onAsk || busy}
                 accessibilityRole="button"
                 accessibilityLabel="问小禾"
-                accessibilityHint="该功能尚未接入"
-                accessibilityState={{ disabled: true }}
+                accessibilityHint="打开小禾对话"
+                accessibilityState={{ disabled: !onAsk || busy }}
+                onPress={onAsk}
                 style={styles.recTopTab}
               >
                 <Text style={styles.recTopTabText}>问小禾</Text>
