@@ -8,13 +8,13 @@
  * 取值沿用管理页原有的墨绿主色，保持与被取代的内联页视觉连续。
  */
 export const tokens = {
-  colorPrimary: '#184f3b',
+  colorPrimary: '#184f4d',
   colorPrimaryHover: '#1f6a4e',
   colorSuccess: '#3c9f63',
   colorWarning: '#b9840f',
   colorError: '#c0392b',
   colorInfo: '#2f5fc4',
-  colorBgLayout: '#f6f8f3',
+  colorBgLayout: '#f5f3ef',
   colorBorder: '#c8d6ca',
   colorText: '#182923',
   colorTextSecondary: '#485e54',

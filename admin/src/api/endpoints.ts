@@ -8,6 +8,7 @@
  * 后端仍支持定向公告（供 #105 的系统自动写入），但那不是管理端界面该调用的能力。
  */
 import { type ApiClient } from './client';
+import type { AuditEntry, UserChange, UsersPage } from './users';
 
 export interface LoginResult {
   token: string;
@@ -54,6 +55,9 @@ export interface Endpoints {
   logout(token: string): Promise<void>;
   publish(draft: AnnouncementDraft, idempotencyKey: string): Promise<AnnouncementReceipt>;
   history(before?: string): Promise<AnnouncementPage>;
+  users(query: string): Promise<UsersPage>;
+  userAudit(id: string): Promise<AuditEntry[]>;
+  changeUser(change: UserChange, idempotencyKey: string): Promise<unknown>;
 }
 
 /**
@@ -88,6 +92,13 @@ export function createEndpoints(client: ApiClient): Endpoints {
         body: publishBody(draft),
         idempotencyKey,
       }),
+    users: (query) => client.request<UsersPage>(query ? '/admin/users?' + query : '/admin/users'),
+    userAudit: (id) => client.request<AuditEntry[]>('/admin/users/' + encodeURIComponent(id) + '/audit'),
+    changeUser: (change, idempotencyKey) => client.request('/admin/users/' + encodeURIComponent(change.id) + '/' + change.kind, {
+      method: 'PATCH',
+      body: change.body,
+      idempotencyKey,
+    }),
     history: (before) =>
       client.request<AnnouncementPage>(
         before === undefined

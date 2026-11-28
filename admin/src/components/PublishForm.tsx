@@ -17,6 +17,7 @@ export const BODY_MAX = 4000;
 
 export interface PublishFormProps {
   publish: PublishController;
+  onCancel?: () => void;
 }
 
 const TONE_TO_ALERT = {
@@ -27,10 +28,10 @@ const TONE_TO_ALERT = {
   error: 'error',
 } as const;
 
-export function PublishForm({ publish }: PublishFormProps): React.ReactElement {
+export function PublishForm({ publish, onCancel }: PublishFormProps): React.ReactElement {
   const alertType = TONE_TO_ALERT[publish.tone];
   return (
-    <Card title="发布公告" className="publish-card">
+    <Card className="publish-card" variant="borderless">
       <Typography.Paragraph type="secondary" className="publish-hint">
         发布的公告对所有用户可见。定向通知由系统在用户资料变更时自动发出，不在此处操作。
       </Typography.Paragraph>
@@ -73,7 +74,8 @@ export function PublishForm({ publish }: PublishFormProps): React.ReactElement {
           />
         </Form.Item>
         <Form.Item>
-          <Space>
+          <Space className="publish-actions">
+            {onCancel && <Button disabled={publish.submitting} onClick={onCancel}>取消</Button>}
             <Button
               type="primary"
               icon={<SendOutlined aria-hidden="true" />}
@@ -82,7 +84,6 @@ export function PublishForm({ publish }: PublishFormProps): React.ReactElement {
             >
               发布公告
             </Button>
-            <Typography.Text type="secondary">标题与正文去除首尾空白后提交</Typography.Text>
           </Space>
         </Form.Item>
       </Form>

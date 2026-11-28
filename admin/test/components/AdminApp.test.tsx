@@ -23,6 +23,7 @@ interface Call {
 interface BackendOptions {
   /** 登录是否成功；false 时返回 401。 */
   loginOk?: boolean;
+  users?: (call: Call) => Response;
   /**
    * 普通账号：`/auth/me` 仍返回 200（真实后端就是这样），
    * 但管理接口返回 403 / ADMIN_REQUIRED。
@@ -82,6 +83,7 @@ function backend(options: BackendOptions = {}) {
         201,
       );
     }
+    if (url.includes('/admin/users') && options.users) return options.users(call);
     throw new Error(`未预期的请求：${method} ${url}`);
   };
   return { calls, fetchImpl };
@@ -465,5 +467,43 @@ describe('AdminApp 会话失效', () => {
 
     expect(await screen.findByRole('button', { name: buttonName('登录') })).toBeInTheDocument();
     expect(screen.queryByText('旧公告')).not.toBeInTheDocument();
+  });
+});
+describe('用户治理整合', () => {
+  it('在会话内搜索，并以原请求和幂等键重试未确认的停用操作', async () => {
+    const target = 'b'.repeat(32);
+    let failures = 0;
+    const { fetchImpl, calls } = backend({
+      users: (call) => {
+        if (call.method === 'PATCH') {
+          if (failures++ === 0) return jsonResponse({ error: { message: '服务暂时不可用' } }, 503);
+          return jsonResponse({ data: {} });
+        }
+        return jsonResponse({ data: { items: [{
+          id: target, account: 'student', role: 'user', enabled: failures < 2, online: false,
+          securityVersion: 3, createdAt: '2026-11-23T00:00:00.000Z', profile: null,
+        }], nextBefore: null } });
+      },
+    });
+    const user = userEvent.setup();
+    render(<AdminApp fetchImpl={fetchImpl} />);
+    await signIn(user);
+    await user.click(await screen.findByRole('menuitem', { name: '使用者管理' }));
+    await user.type(screen.getByLabelText('帳號前綴'), 'stu');
+    await user.click(screen.getByRole('button', { name: buttonName('搜尋') }));
+    await waitFor(() => expect(calls.some((call) => call.url === '/admin/users?account=stu')).toBe(true));
+    await user.click(await screen.findByRole('button', { name: buttonName('停用帳號') }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: buttonName('確認') }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('操作結果未確認');
+    await user.click(within(dialog).getByRole('button', { name: buttonName('確認') }));
+    await screen.findByText('已儲存變更。');
+    const writes = calls.filter((call) => call.method === 'PATCH');
+    expect(writes).toHaveLength(2);
+    expect(writes[0]?.url).toBe('/admin/users/' + target + '/status');
+    expect(writes[0]?.body).toEqual({ version: 3, enabled: false });
+    expect(writes[1]?.body).toEqual(writes[0]?.body);
+    expect(writes[0]?.headers.get('Idempotency-Key')).toBeTruthy();
+    expect(writes[1]?.headers.get('Idempotency-Key')).toBe(writes[0]?.headers.get('Idempotency-Key'));
   });
 });

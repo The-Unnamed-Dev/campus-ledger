@@ -52,7 +52,7 @@ export async function sessionChecks({ root, instance, check }) {
   }
   async function reset() {
     await app?.close(); app = undefined; now = Date.now();
-    for (const table of ['announcements', 'auth_sessions', 'auth_requests', 'auth_challenges', 'users',
+    for (const table of ['admin_role_audits', 'admin_user_audits', 'announcements', 'auth_sessions', 'auth_requests', 'auth_challenges', 'users',
       'auth_rate_events', 'auth_rate_buckets', 'auth_key_versions']) {
       await instance.query(database, `DELETE FROM ${table}`);
     }
@@ -75,6 +75,149 @@ export async function sessionChecks({ root, instance, check }) {
     } finally { clearTimeout(timer); }
   }
   try {
+    await run('MySQL #105 管理员门控、版本竞争、会话撤销与资料公告原子性', async () => {
+      const admin = await makeUser();
+      const target = await makeUser();
+      const outsider = await makeUser();
+      await prisma.user.update({ where: { id: admin.userId }, data: { role: 'admin' } });
+      const login = async (account) => {
+        const response = await post(account);
+        assert.equal(response.status, 200);
+        return response.body.data.token;
+      };
+      const adminToken = await login(admin.account);
+      const oldToken = await login(target.account);
+      const outsideToken = await login(outsider.account);
+      const headers = (query, token) => query.set('Authorization', 'Bearer ' + token);
+      const get = (path, token = adminToken) => headers(request(app.getHttpServer()).get(path), token);
+      const change = (operation, payload, key, token = adminToken) =>
+        headers(request(app.getHttpServer()).patch('/admin/users/' + target.userId + '/' + operation), token)
+          .set('Idempotency-Key', key).send(payload);
+      assert.equal((await get('/admin/users', outsideToken)).status, 403);
+      assert.equal((await change('status', { enabled: false, version: 0 }, requestKey(), outsideToken)).status, 403);
+      const list = await get('/admin/users?account=' + target.account + '&from=2020-01-01&to=2099-01-01');
+      assert.equal(list.status, 200);
+      assert.deepEqual(list.body.data.items.map(({ id: found }) => found), [target.userId]);
+      assert.ok(!('passwordHash' in list.body.data.items[0]));
+      assert.deepEqual((await get('/admin/users?from=2020-01-01&to=2020-02-01')).body.data.items, []);
+
+      // 三种检索条件：ID 精确、账号前缀、昵称子串；可组合且取交集。
+      assert.deepEqual((await get('/admin/users?id=' + target.userId)).body.data.items.map(({ id }) => id),
+        [target.userId]);
+      assert.deepEqual((await get('/admin/users?account=' + target.account.slice(0, 3))).body.data.items
+        .map(({ account }) => account).filter((name) => name === target.account), [target.account]);
+      // 昵称检索单独用另一个账号，避免在这里给 target 建资料行——下面要断言它「尚无资料」。
+      const named = await makeUser();
+      await prisma.userProfile.create({ data: { userId: named.userId, nickname: '检索昵称' } });
+      assert.deepEqual((await get('/admin/users?nickname=' + encodeURIComponent('索昵'))).body.data.items
+        .map(({ id }) => id), [named.userId]);
+      assert.deepEqual((await get('/admin/users?id=' + outsider.userId + '&nickname=' +
+        encodeURIComponent('索昵'))).body.data.items, []);
+
+      // 分页列出全部账号（含管理员），角色可见；在线状态由有效会话推导。
+      const everyone = await get('/admin/users');
+      const accounts = everyone.body.data.items.map(({ account }) => account);
+      assert.ok(accounts.includes(admin.account), '管理员账号也应出现在列表里');
+      assert.ok(accounts.includes(outsider.account));
+      assert.equal(everyone.body.data.items.find(({ id }) => id === admin.userId).role, 'admin');
+      assert.equal(everyone.body.data.items.find(({ id }) => id === target.userId).online, true);
+      // 从未登录过的账号不在线；这证明在线是推导值而不是「有账号就在线」。
+      const idle = await makeUser();
+      assert.equal((await get('/admin/users?account=' + idle.account)).body.data.items[0].online, false);
+
+      // 目标不存在与「没有操作」必须区分：前者 404。
+      assert.equal((await get('/admin/users/' + 'f'.repeat(32) + '/audit')).status, 404);
+
+      const disableKey = requestKey();
+      const disabled = await change('status', { enabled: false, version: 0 }, disableKey);
+      assert.equal(disabled.status, 200);
+      assert.equal(disabled.body.data.enabled, false);
+      assert.deepEqual((await change('status', { enabled: false, version: 0 }, disableKey)).body, disabled.body);
+      assert.equal((await me(oldToken)).status, 401);
+      assert.equal((await post(target.account)).status, 401);
+      assert.equal((await change('status', { enabled: true, version: 0 }, requestKey())).status, 409);
+      assert.equal((await change('status', { enabled: true, version: 1 }, requestKey())).status, 200);
+      assert.equal((await me(oldToken)).status, 401);
+      const newToken = await login(target.account);
+
+      const profileKey = requestKey();
+      const profile = { version: 0, nickname: '新昵称' };
+      const store = app.get(AuthStore);
+      const transaction = store.transaction.bind(store);
+      store.transaction = work => transaction(tx => work(new Proxy(tx, { get(inner, prop) {
+        if (prop !== 'announcement') return Reflect.get(inner, prop);
+        return new Proxy(inner.announcement, { get(delegate, method) {
+          if (method === 'create') return () => { throw new Error('synthetic-announcement-failure'); };
+          return Reflect.get(delegate, method);
+        } });
+      } })));
+      try { assert.equal((await change('profile', profile, profileKey)).status, 503); }
+      finally { store.transaction = transaction; }
+      assert.equal(await prisma.userProfile.findUnique({ where: { userId: target.userId } }), null);
+      assert.equal(await prisma.adminUserAudit.count(), 2);
+
+      const [saved, replay] = await Promise.all([
+        change('profile', profile, profileKey), change('profile', profile, profileKey),
+      ]);
+      assert.equal(saved.status, 200);
+      assert.deepEqual(replay.body, saved.body);
+      assert.equal((await change('profile', { ...profile, nickname: '另一个昵称' }, profileKey)).status, 409);
+      assert.equal((await change('profile', { version: 0, grade: '旧版本' }, requestKey())).status, 409);
+      assert.equal((await get('/users/me', newToken)).body.data.nickname, '新昵称');
+      assert.equal((await change('profile', { version: 1, nickname: profile.nickname }, requestKey())).status, 400);
+      const inbox = await get('/announcements', newToken);
+      assert.deepEqual(inbox.body.data.items.map(({ id: found }) => found), [saved.body.data.announcementId]);
+      assert.ok(!inbox.body.data.items[0].body.includes(profile.nickname));
+      assert.deepEqual((await get('/announcements', outsideToken)).body.data.items, []);
+      const audit = await get('/admin/users/' + target.userId + '/audit');
+      assert.equal(audit.body.data.length, 3);
+      assert.equal(audit.body.data[0].changedFields, 'nickname');
+    });
+    await run('MySQL #105 管理员角色授予与收回写审计并撤销会话', async () => {
+      const { changeRole } = await import('../../scripts/admin-account.mjs');
+      const candidate = await makeUser();
+      const operator = 'script:test@host';
+      // 先登录一次，用来证明收回会立刻让既有令牌失效，而不是等下次登录。
+      const token = (await post(candidate.account)).body.data.token;
+      assert.equal((await me(token)).status, 200);
+
+      const granted = await changeRole({ prisma, operation: 'grant', account: candidate.account,
+        operator, reason: '发放管理测试账号' });
+      assert.equal(granted.outcome, 'granted');
+      assert.equal((await prisma.user.findUnique({ where: { id: candidate.userId } })).role, 'admin');
+      const grantAudit = await prisma.adminRoleAudit.findMany({ where: { targetId: candidate.userId } });
+      assert.equal(grantAudit.length, 1);
+      assert.deepEqual({ operation: grantAudit[0].operation, previousRole: grantAudit[0].previousRole,
+        role: grantAudit[0].role, operator: grantAudit[0].operator, reason: grantAudit[0].reason },
+      { operation: 'grant', previousRole: 'user', role: 'admin', operator, reason: '发放管理测试账号' });
+      // 授予不改安全版本，既有会话继续有效。
+      assert.equal((await me(token)).status, 200);
+
+      // 重复授予是幂等的：不写审计、不改数据。
+      assert.equal((await changeRole({ prisma, operation: 'grant', account: candidate.account,
+        operator, reason: '重复' })).outcome, 'unchanged');
+      assert.equal(await prisma.adminRoleAudit.count({ where: { targetId: candidate.userId } }), 1);
+
+      const revoked = await changeRole({ prisma, operation: 'revoke', account: candidate.account, operator });
+      assert.equal(revoked.outcome, 'revoked');
+      const after = await prisma.user.findUnique({ where: { id: candidate.userId } });
+      assert.equal(after.role, 'user');
+      assert.equal(after.securityVersion, 1, '收回必须递增安全版本');
+      assert.equal((await me(token)).status, 401, '收回必须让既有令牌立即失效');
+      const revokeAudit = await prisma.adminRoleAudit.findMany({ where: { targetId: candidate.userId },
+        orderBy: { createdAt: 'desc' } });
+      assert.equal(revokeAudit.length, 2);
+      assert.equal(revokeAudit[0].operation, 'revoke');
+      assert.equal(revokeAudit[0].securityVersion, 1);
+
+      // 收回后不能用原密码自动拿回管理权限。
+      assert.equal((await changeRole({ prisma, operation: 'revoke', account: candidate.account,
+        operator })).outcome, 'unchanged');
+      assert.equal((await changeRole({ prisma, operation: 'grant', account: 'nobody_here',
+        operator })).outcome, 'missing');
+      // 审计只追加：没有任何删除路径被这条测试走到，行数保持两条。
+      assert.equal(await prisma.adminRoleAudit.count({ where: { targetId: candidate.userId } }), 2);
+    });
     await run('MySQL 公告并发防重、审计、定向隔离及角色撤销', async () => {
       const publisher = await makeUser();
       const alice = await makeUser();
