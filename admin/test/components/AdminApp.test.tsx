@@ -133,15 +133,16 @@ describe('AdminApp 登录', () => {
     // 真实后端对 /auth/me 一律 200，403 来自管理接口——登录路径必须先用
     // 管理接口确认权限，否则普通账号会先看到管理界面再被踢出。
     const user = userEvent.setup();
-    const { fetchImpl } = backend({ admin: false });
+    const { calls, fetchImpl } = backend({ admin: false });
     render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
 
     await signIn(user);
 
     expect(await screen.findByRole('alert')).toHaveTextContent('需要管理员权限');
     expect(screen.queryByRole('heading', { name: /公告管理/ })).not.toBeInTheDocument();
-    // 停在登录页，且没有留下可用令牌（退出登录按钮不存在即证明未进入管理态）。
     expect(screen.queryByRole('button', { name: buttonName('退出登录') })).not.toBeInTheDocument();
+    const logout = calls.find((call) => call.url === '/auth/logout');
+    expect(logout?.headers.get('authorization')).toBe(`Bearer ${ADMIN_TOKEN}`);
   });
 
   it('登录请求带幂等键，令牌只用于后续请求的 Authorization 头', async () => {

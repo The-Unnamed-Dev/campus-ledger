@@ -30,6 +30,7 @@ function setup(overrides: Partial<PublishDependencies> = {}) {
     publish: vi.fn().mockResolvedValue(receipt('r1')),
     pending,
     userId: ADMIN,
+    isCurrent: () => true,
     onSessionInvalid: vi.fn(),
     onPublished: vi.fn(),
     ...overrides,
@@ -188,13 +189,11 @@ describe('usePublish', () => {
     expect(onSessionInvalid).toHaveBeenCalledWith('身份验证失败');
     expect(deps.pending.get(ADMIN)?.key).toBe('key-1');
 
-    // 重新登录后由页面调用 restore 恢复原内容。
-    act(() => {
-      hook.result.current.restore(deps.pending.get(ADMIN));
-    });
-    expect(hook.result.current.title).toBe('维护通知');
-    expect(hook.result.current.body).toBe('周五维护');
-    expect(hook.result.current.tone).toBe('warning');
+    hook.unmount();
+    const resumed = renderHook(() => usePublish(deps));
+    expect(resumed.result.current.title).toBe('维护通知');
+    expect(resumed.result.current.body).toBe('周五维护');
+    expect(resumed.result.current.tone).toBe('warning');
   });
 
   it('提交中重复提交被拦住，只发一次请求', async () => {
@@ -212,11 +211,13 @@ describe('usePublish', () => {
     });
 
     let first!: Promise<void>;
+    let second!: Promise<void>;
     act(() => {
       first = hook.result.current.submit();
+      second = hook.result.current.submit();
     });
     await act(async () => {
-      await hook.result.current.submit();
+      await second;
     });
     await act(async () => {
       release(receipt('r9'));
@@ -243,14 +244,28 @@ describe('usePublish', () => {
     expect(deps.onPublished).not.toHaveBeenCalled();
   });
 
-  it('restore 在无待确认公告时不清空用户已输入的内容', () => {
+  it('重新渲染在无待确认公告时不清空用户已输入的内容', () => {
     const { hook } = setup();
     act(() => {
       hook.result.current.setTitle('正在输入');
     });
-    act(() => {
-      hook.result.current.restore(undefined);
-    });
+    hook.rerender();
     expect(hook.result.current.title).toBe('正在输入');
+  });
+
+  it('缺少回执的成功响应保留原稿和幂等键', async () => {
+    const publish = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(receipt('r10'));
+    const { deps, hook } = setup({ publish });
+    act(() => {
+      hook.result.current.setTitle('维护通知');
+      hook.result.current.setBody('原正文');
+    });
+    await act(() => hook.result.current.submit());
+
+    expect(hook.result.current.message).toContain('未确认');
+    expect(deps.pending.get(ADMIN)?.key).toBe('key-1');
+    await act(() => hook.result.current.submit());
+    expect(publish.mock.calls[1]).toEqual(publish.mock.calls[0]);
+    expect(hook.result.current.tone).toBe('success');
   });
 });

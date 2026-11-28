@@ -11,7 +11,7 @@
  */
 import { useCallback, useRef, useState } from 'react';
 import { isSessionInvalid } from '../api/client';
-import type { AnnouncementReceipt } from '../api/endpoints';
+import type { AnnouncementPage, AnnouncementReceipt } from '../api/endpoints';
 
 export interface HistoryState {
   items: AnnouncementReceipt[];
@@ -53,7 +53,12 @@ const INITIAL: HistoryState = {
   loaded: false,
 };
 
+function loadedPage(page: AnnouncementPage): HistoryState {
+  return { ...INITIAL, ...page, loaded: true };
+}
+
 export interface HistoryOptions {
+  initialPage?: AnnouncementPage;
   /** 会话失效时的回调：401/403 不该显示成「加载失败」。 */
   onSessionInvalid: () => void;
 }
@@ -62,7 +67,9 @@ export function useAnnouncementHistory(
   source: HistorySource,
   options: HistoryOptions,
 ): HistoryController {
-  const [state, setState] = useState<HistoryState>(INITIAL);
+  const [state, setState] = useState<HistoryState>(() =>
+    options.initialPage === undefined ? INITIAL : loadedPage(options.initialPage),
+  );
   const generation = useRef(0);
   const inFlight = useRef(false);
 
@@ -83,14 +90,7 @@ export function useAnnouncementHistory(
     // 自增代次：任何在登录前发出的请求都不该再覆盖这份数据。
     generation.current += 1;
     inFlight.current = false;
-    setState({
-      items: page.items,
-      nextBefore: page.nextBefore,
-      loading: false,
-      loadingMore: false,
-      error: '',
-      loaded: true,
-    });
+    setState(loadedPage(page));
   }, []);
 
   const refresh = useCallback(async () => {
@@ -101,14 +101,7 @@ export function useAnnouncementHistory(
     try {
       const page = await source.history();
       if (generation.current !== mine) return;
-      setState({
-        items: page.items,
-        nextBefore: page.nextBefore,
-        loading: false,
-        loadingMore: false,
-        error: '',
-        loaded: true,
-      });
+      setState(loadedPage(page));
     } catch (error) {
       if (generation.current !== mine) return;
       if (isSessionInvalid(error)) {

@@ -12,6 +12,7 @@ import { requestKey } from '../auth/registration.dto.js';
 import { Public, type AuthenticatedRequest } from '../auth/session.guard.js';
 import { SessionService, type Identity } from '../auth/session.service.js';
 import { APP_CONFIG, type AppConfig } from '../config/env.js';
+import { ErrorCode } from '../common/errors/error-codes.js';
 
 class PublishAnnouncement {
   @IsIn(['all', 'account'])
@@ -138,7 +139,12 @@ class AnnouncementController {
   @Get('admin')
   page(@Res() response: RedirectResponse): void {
     const target = this.config.adminConsoleUrl;
-    if (target === undefined) throw new NotFoundException('管理端未在本环境部署');
+    if (target === undefined) {
+      throw new NotFoundException({
+        code: ErrorCode.ADMIN_CONSOLE_UNAVAILABLE,
+        message: '管理端未在本环境部署',
+      });
+    }
     // 302 而非 301：入口地址可能随部署调整，永久缓存会让旧地址长期生效。
     response.redirect(302, target);
   }

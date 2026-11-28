@@ -9,7 +9,7 @@
  *
  * 组件只负责渲染；这里的行为可以脱离 DOM 单测。
  */
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { ApiError } from '../api/client';
 import type { AnnouncementReceipt, AnnouncementDraft } from '../api/endpoints';
 import { classifyFailure, payloadOf, type PendingPublish, type PendingPublishes } from './pending';
@@ -31,6 +31,7 @@ export interface PublishDependencies {
   publish(draft: AnnouncementDraft, idempotencyKey: string): Promise<AnnouncementReceipt>;
   pending: PendingPublishes;
   userId: string;
+  isCurrent(): boolean;
   /** 会话失效时由页面登出。 */
   onSessionInvalid: (message: string) => void;
   /** 发布成功后刷新记录。 */
@@ -50,30 +51,27 @@ export interface PublishController extends PublishState {
   setTitle(value: string): void;
   setBody(value: string): void;
   submit(): Promise<void>;
-  /** 重新登录后恢复待确认公告的内容。 */
-  restore(pending: PendingPublish | undefined): void;
+}
+
+function restoreDraft(state: PublishState, pending: PendingPublish): PublishState {
+  return {
+    ...state,
+    title: pending.payload.title,
+    body: pending.payload.body,
+    message: '已恢复待确认公告，请核对原内容后重试',
+    tone: 'warning',
+  };
 }
 
 export function usePublish(deps: PublishDependencies): PublishController {
-  const [state, setState] = useState<PublishState>(INITIAL);
-
-  const restore = useCallback(
-    (pending: PendingPublish | undefined) => {
-      if (pending === undefined) return;
-      setState((previous) => ({
-        ...previous,
-        title: pending.payload.title,
-        body: pending.payload.body,
-        message: '已恢复待确认公告，请核对原内容后重试',
-        tone: 'warning',
-      }));
-    },
-    [],
-  );
+  const [state, setState] = useState<PublishState>(() => {
+    const pending = deps.pending.get(deps.userId);
+    return pending === undefined ? INITIAL : restoreDraft(INITIAL, pending);
+  });
+  const inFlight = useRef(false);
 
   const submit = useCallback(async () => {
-    // 提交中重复点击必须被拦住：否则会走两条不同的请求，第二次拿不到同一个键。
-    if (state.submitting) return;
+    if (!deps.isCurrent() || inFlight.current) return;
     const draft: AnnouncementDraft = { title: state.title.trim(), body: state.body.trim() };
     if (draft.title === '' || draft.body === '') {
       setState((previous) => ({ ...previous, message: '标题和正文都不能为空', tone: 'error' }));
@@ -83,19 +81,17 @@ export function usePublish(deps: PublishDependencies): PublishController {
     const outcome = deps.pending.prepare(deps.userId, payloadOf(draft.title, draft.body));
     if (outcome.kind === 'conflict') {
       // 内容与原待确认公告不同：不能换键重发（可能重复发布），也不能用旧键配新内容（服务端 409）。
-      setState((previous) => ({
-        ...previous,
-        title: outcome.pending.payload.title,
-        body: outcome.pending.payload.body,
-        message: '已恢复待确认公告，请核对原内容后重试',
-        tone: 'warning',
-      }));
+      setState((previous) => restoreDraft(previous, outcome.pending));
       return;
     }
 
+    inFlight.current = true;
     setState((previous) => ({ ...previous, submitting: true, message: '正在发布…', tone: 'info' }));
     try {
       const receipt = await deps.publish(draft, outcome.pending.key);
+      // 会话已切换时保留原键。同一账号稍后重试仍能拿到原回执。
+      if (!deps.isCurrent()) return;
+      if (typeof receipt?.id !== 'string' || receipt.id === '') throw new Error('服务响应缺少公告回执');
       deps.pending.resolve(deps.userId);
       setState({
         title: '',
@@ -107,6 +103,7 @@ export function usePublish(deps: PublishDependencies): PublishController {
       });
       deps.onPublished();
     } catch (error) {
+      if (!deps.isCurrent()) return;
       const status = error instanceof ApiError ? error.status : 0;
       const detail = error instanceof Error ? error.message : '发布失败';
       const disposition = classifyFailure({ status });
@@ -129,8 +126,10 @@ export function usePublish(deps: PublishDependencies): PublishController {
         message: '发布结果未确认，请保留原内容重试',
         tone: 'warning',
       }));
+    } finally {
+      inFlight.current = false;
     }
-  }, [state.submitting, state.title, state.body, deps]);
+  }, [state.title, state.body, deps]);
 
   return useMemo(
     () => ({
@@ -138,8 +137,7 @@ export function usePublish(deps: PublishDependencies): PublishController {
       setTitle: (value: string) => setState((previous) => ({ ...previous, title: value })),
       setBody: (value: string) => setState((previous) => ({ ...previous, body: value })),
       submit,
-      restore,
     }),
-    [state, submit, restore],
+    [state, submit],
   );
 }

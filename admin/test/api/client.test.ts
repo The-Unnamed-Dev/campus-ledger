@@ -120,6 +120,24 @@ describe('ApiClient 请求契约', () => {
     await assertion;
   });
 
+  it('收到响应头后仍可中断停滞的正文读取', async () => {
+    vi.useFakeTimers();
+    const { impl } = recordingFetch((_url, init) => new Response(new ReadableStream({
+      start(stream) {
+        stream.enqueue(new TextEncoder().encode('{"data":'));
+        init.signal?.addEventListener('abort', () => stream.error(init.signal?.reason), { once: true });
+      },
+    }), { status: 201 }));
+    const client = new ApiClient({ baseUrl: BASE, fetchImpl: impl, timeoutMs: 50 });
+    const promise = client.request('/admin/announcements', { method: 'POST' });
+    const assertion = expect(promise).rejects.toMatchObject({
+      status: 0,
+      message: expect.stringContaining('操作结果未确认') as unknown as string,
+    });
+    await vi.advanceTimersByTimeAsync(60);
+    await assertion;
+  });
+
   it('204 返回 undefined 而不是解析失败', async () => {
     const { impl } = recordingFetch(() => new Response(null, { status: 204 }));
     const client = new ApiClient({ baseUrl: BASE, fetchImpl: impl });

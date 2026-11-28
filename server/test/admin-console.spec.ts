@@ -47,14 +47,17 @@ describe('GET /admin 的承载方式', () => {
   });
 
   it('配置了 ADMIN_CONSOLE_URL 时 302 跳转到该路径', async () => {
-    app = await appWith('/admin/');
+    app = await appWith('/admin-console/');
     const response = await request(app.getHttpServer()).get('/admin').expect(302);
-    expect(response.headers['location']).toBe('/admin/');
+    expect(response.headers['location']).toBe('/admin-console/');
   });
 
   it('未配置 ADMIN_CONSOLE_URL 时返回 404，且不泄露部署信息', async () => {
     app = await appWith(undefined);
     const response = await request(app.getHttpServer()).get('/admin').expect(404);
+    expect(response.body).toEqual({
+      error: { code: 'ADMIN_CONSOLE_UNAVAILABLE', message: '管理端未在本环境部署' },
+    });
     const body = JSON.stringify(response.body);
     expect(body).not.toMatch(/admin\/index\.html|dist|nginx|\/var\/|https?:\/\//i);
   });
@@ -109,7 +112,7 @@ describe('ADMIN_CONSOLE_URL 配置校验', () => {
   });
 
   it('空串按未设置处理', () => {
-    expect(loadConfig({ ...baseEnv, ADMIN_CONSOLE_URL: '   ' }).adminConsoleUrl).toBeUndefined();
+    expect(loadConfig({ ...baseEnv, ADMIN_CONSOLE_URL: '' }).adminConsoleUrl).toBeUndefined();
   });
 
   it('同源绝对路径被接受', () => {
@@ -139,8 +142,20 @@ describe('ADMIN_CONSOLE_URL 配置校验', () => {
     expect(issuesOf('/ad\u0000min')).toContainEqual(expect.stringContaining('空白或控制字符'));
   });
 
-  it('首尾空白被裁掉：环境文件末尾换行是常态，不该导致启动失败', () => {
-    expect(loadConfig({ ...baseEnv, ADMIN_CONSOLE_URL: '  /admin/  ' }).adminConsoleUrl).toBe('/admin/');
-    expect(loadConfig({ ...baseEnv, ADMIN_CONSOLE_URL: '/admin/\n' }).adminConsoleUrl).toBe('/admin/');
+  it('非空配置的首尾空白和控制字符被拒绝', () => {
+    for (const value of ['   ', '/admin/ ', '/admin/\n', ' /admin/']) {
+      expect(issuesOf(value)).toContainEqual(expect.stringContaining('空白或控制字符'));
+    }
+  });
+
+  it('拒绝浏览器会重新解释的路径分隔符', () => {
+    expect(issuesOf(String.raw`/\admin.example.invalid/`))
+      .toContainEqual(expect.stringContaining('同源绝对路径'));
+  });
+
+  it('拒绝规范化后指向入口自身的地址', () => {
+    for (const value of ['/admin', '/ADMIN?entry=1', '/console/../admin']) {
+      expect(issuesOf(value)).toContainEqual(expect.stringContaining('不得重定向到入口'));
+    }
   });
 });

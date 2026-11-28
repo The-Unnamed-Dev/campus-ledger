@@ -12,7 +12,7 @@
  * 只用 node 内置模块：CI 与本地走同一条路径，不额外引入依赖。
  */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const DIST = join(ROOT, 'dist');
@@ -43,18 +43,28 @@ if (!existsSync(DIST)) {
     const html = readFileSync(indexPath, 'utf8');
 
     // 1. 入口脚本与样式必须存在且为相对引用（base: './'）。
-    const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((match) => match[1]);
-    const local = refs.filter((ref) => !/^(?:[a-z]+:)?\/\//i.test(ref) && !ref.startsWith('data:'));
-    if (local.length === 0) {
-      fail('dist/index.html 没有引用任何本地资源：产物不完整');
+    const isLocal = (ref) => !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(ref);
+    const moduleEntries = [...html.matchAll(/<script\b([^>]*)>/gi)]
+      .map(([, attributes]) => attributes)
+      .filter((attributes) => /(?:^|\s)type="module"(?:\s|$)/i.test(attributes))
+      .map((attributes) => /(?:^|\s)src="([^"]+)"/i.exec(attributes)?.[1])
+      .filter((ref) => ref !== undefined && isLocal(ref) && /\.(?:m?js)$/i.test(ref));
+    if (moduleEntries.length === 0) {
+      fail('dist/index.html 缺少本地 JavaScript 模块入口：产物不完整');
     }
+    const refs = [...html.matchAll(/\s(?:src|href)="([^"]+)"/gi)].map((match) => match[1]);
+    const local = refs.filter(isLocal);
     for (const ref of local) {
-      if (ref.startsWith('/')) {
+      if (ref.startsWith('/') || isAbsolute(ref)) {
         fail(`dist/index.html 使用绝对路径引用 ${ref}：子路径部署会加载失败（base 应为 './'）`);
         continue;
       }
-      const target = join(DIST, ref.replace(/^\.\//, ''));
-      if (!existsSync(target)) fail(`dist/index.html 引用的 ${ref} 在 dist/ 中不存在`);
+      const target = resolve(DIST, ref);
+      const relativePath = relative(DIST, target);
+      if (relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath) ||
+          !existsSync(target) || !statSync(target).isFile()) {
+        fail(`dist/index.html 引用的 ${ref} 不是 dist/ 内的文件`);
+      }
     }
 
     // 2. 开发期残留：开发版 React 与 vite 客户端注入会让产物在浏览器里报错或变慢。

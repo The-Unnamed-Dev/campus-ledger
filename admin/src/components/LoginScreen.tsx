@@ -2,8 +2,7 @@
  * 管理员登录页。
  *
  * 只做两件事：收集账号密码、把登录结果交给上层。
- * 权限判断不在客户端：普通账号会在 /auth/me 或首个管理接口上拿到 403，
- * 由上层登出并提示（ADR-03 §3.2）。
+ * 普通账号能通过 /auth/me 确认身份，首个管理接口会拒绝其管理权限（ADR-03 §3.2）。
  */
 import { Alert, Button, Card, Form, Input, Typography } from 'antd';
 import { LockOutlined, UserOutlined } from '@ant-design/icons';

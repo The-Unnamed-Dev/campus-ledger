@@ -45,6 +45,12 @@ campus-ledger/
 - **建议使用全英文项目路径**，例如 `D:\software-engineering\campus-ledger`；所有父目录也应只包含 ASCII 字符。Windows 下英文路径的构建、运行更顺利，可避开已复现的中文路径问题；已有中文路径的处理见下文。
 - npm 源须为官方 registry：所有 npm 命令加 `--registry=https://registry.npmjs.org`（npmmirror 缺 RN 0.88 系列包）
 
+## admin 管理端
+
+本地先启动服务端，再运行 `npm --prefix admin ci` 和 `npm --prefix admin run dev`，打开 `http://127.0.0.1:5173/`。开发代理默认连接本机 8080 端口，可用 `ADMIN_DEV_API` 指定本机 API 地址。
+
+首次在测试或生产环境启用管理端时，将 `admin/dist/` 静态托管在同源的 `/admin-console/`，再设置 `ADMIN_CONSOLE_URL=/admin-console/`。将 `/admin` 和 `/admin/announcements` 继续转发给 API。静态页面响应应设置 `Content-Security-Policy: frame-ancestors 'none'`，延续管理页的防嵌入保护。切换时检查从 `/admin` 的跳转、相对资源路径和登录。入口约定见 [ADR-03 §2.2](docs/adr/ADR_03_管理后台形态.md)。
+
 ## server 服务端（issue #15 骨架）
 
 ### 环境要求

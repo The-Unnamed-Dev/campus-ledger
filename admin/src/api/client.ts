@@ -121,10 +121,6 @@ export class ApiClient {
     this.token = token;
   }
 
-  getToken(): string | null {
-    return this.token;
-  }
-
   async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const headers = new Headers();
     headers.set('Accept', 'application/json');
@@ -139,11 +135,12 @@ export class ApiClient {
     const timeoutMs = options.timeoutMs ?? this.timeoutMs;
     const timer = setTimeout(() => controller.abort(new Error('请求超时')), timeoutMs);
     const onAbort = (): void => controller.abort(options.signal?.reason);
-    options.signal?.addEventListener('abort', onAbort, { once: true });
+    if (options.signal?.aborted === true) onAbort();
+    else options.signal?.addEventListener('abort', onAbort, { once: true });
 
-    let response: Response;
     try {
-      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      controller.signal.throwIfAborted();
+      const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
         method: options.method ?? 'GET',
         headers,
         ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
@@ -151,37 +148,36 @@ export class ApiClient {
         // 令牌在请求头里，不能让浏览器把响应缓存成公共副本。
         cache: 'no-store',
       });
+      if (response.status === 204) return undefined as T;
+
+      let payload: unknown;
+      try {
+        payload = await response.json();
+      } catch (error) {
+        if (controller.signal.aborted) throw error;
+        // 代理错误页可按已有 HTTP 状态归因，成功响应缺少正文时结果仍未确认。
+        throw new ApiError(
+          response.ok ? 0 : response.status,
+          ErrorCodes.SERVICE_UNAVAILABLE,
+          '服务返回了无法解析的响应，操作结果未确认',
+        );
+      }
+
+      if (!response.ok) throw toApiError(response.status, payload);
+      if (!isSuccessBody<T>(payload)) {
+        throw new ApiError(response.status, ErrorCodes.SERVICE_UNAVAILABLE, '服务响应不符合接口契约');
+      }
+      return payload.data;
     } catch (error) {
-      // 网络中断与超时都归为「结果未确认」：调用方保留幂等键重试。
-      const reason = controller.signal.aborted ? '请求超时，发布结果未确认' : '网络中断，发布结果未确认';
+      if (error instanceof ApiError) throw error;
+      const reason = options.signal?.aborted === true
+        ? '请求已取消，操作结果未确认'
+        : controller.signal.aborted ? '请求超时，操作结果未确认' : '网络中断，操作结果未确认';
       throw new ApiError(0, ErrorCodes.SERVICE_UNAVAILABLE, reason, error);
     } finally {
       clearTimeout(timer);
       options.signal?.removeEventListener('abort', onAbort);
     }
-
-    // 204 没有响应体（后端仅对空成功使用）。
-    if (response.status === 204) return undefined as T;
-
-    let payload: unknown;
-    try {
-      payload = await response.json();
-    } catch {
-      // 响应不是 JSON：多半是代理返回的错误页或连接被截断。
-      // 已拿到状态码时按状态码归因；否则按结果未确认处理。
-      throw new ApiError(
-        response.ok ? 0 : response.status,
-        ErrorCodes.SERVICE_UNAVAILABLE,
-        '服务返回了无法解析的响应，操作结果未确认',
-      );
-    }
-
-    if (!response.ok) throw toApiError(response.status, payload);
-    if (!isSuccessBody<T>(payload)) {
-      // 契约要求成功响应必须包在 data 里；不满足说明拿到了别的东西。
-      throw new ApiError(response.status, ErrorCodes.SERVICE_UNAVAILABLE, '服务响应不符合接口契约');
-    }
-    return payload.data;
   }
 }
 

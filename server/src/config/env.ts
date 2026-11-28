@@ -203,15 +203,28 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
  * 拒绝 `//host`：浏览器把它解析成协议相对的**跨源**地址，是与意图相反的值。
  */
 function readAdminConsoleUrl(source: NodeJS.ProcessEnv, issues: string[]): string | undefined {
-  const raw = source['ADMIN_CONSOLE_URL'];
-  if (raw === undefined || raw.trim() === '') return undefined;
-  const value = raw.trim();
-  if (!value.startsWith('/') || value.startsWith('//')) {
-    issues.push('ADMIN_CONSOLE_URL 必须是以单个 / 开头的同源绝对路径（如 /admin/），不接受完整 URL 或 // 开头');
-    return undefined;
-  }
+  const value = source['ADMIN_CONSOLE_URL'];
+  if (value === undefined || value === '') return undefined;
   if (hasWhitespaceOrControl(value)) {
     issues.push('ADMIN_CONSOLE_URL 不得包含空白或控制字符');
+    return undefined;
+  }
+  if (!value.startsWith('/') || value.startsWith('//')) {
+    issues.push('ADMIN_CONSOLE_URL 必须是以单个 / 开头的同源绝对路径（如 /admin-console/）');
+    return undefined;
+  }
+  const origin = 'https://admin-console.invalid';
+  if (value.includes('\\')) {
+    issues.push('ADMIN_CONSOLE_URL 必须是同源绝对路径且不得包含反斜杠');
+    return undefined;
+  }
+  const target = new URL(value, origin);
+  if (target.origin !== origin) {
+    issues.push('ADMIN_CONSOLE_URL 必须是同源绝对路径');
+    return undefined;
+  }
+  if (target.pathname.toLowerCase() === '/admin') {
+    issues.push('ADMIN_CONSOLE_URL 不得重定向到入口 /admin');
     return undefined;
   }
   return value;
