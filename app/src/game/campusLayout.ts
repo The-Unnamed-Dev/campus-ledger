@@ -3,19 +3,19 @@
 export const WORLD = { width: 2172, height: 2896 } as const;
 export const CORE = { x: 352, y: 346, width: 1464, height: 2194, plaza: { x: 1095, y: 1405 } } as const;
 
-/** 楼种：原宽（世界单位）与高宽比（矢量 viewBox）；脚底中心对准楼位。 */
+/** 楼种：原宽（世界单位）、Lv1～Lv5 的名字与高宽比（矢量 viewBox，高等级会长高）；脚底中心对准楼位。 */
 export const FAMILY_ART = {
-  canteen: { name: '食堂窗口', width: 365.39, aspect: 0.913 },
-  bike_shed: { name: '单车棚', width: 296.88, aspect: 0.8065 },
-  dorm: { name: '宿舍楼', width: 361.36, aspect: 1.0698 },
-  clinic: { name: '医务室', width: 311.66, aspect: 1.0444 },
-  library: { name: '书店', width: 351.96, aspect: 0.913 },
-  bank: { name: '校园 ATM', width: 247.18, aspect: 1.1558 },
-  store: { name: '小卖部', width: 334.49, aspect: 0.8815 },
-  court: { name: '篮球场', width: 257.92, aspect: 1.0862 },
-  post: { name: '快递驿站', width: 327.78, aspect: 0.8826 },
-  work_center: { name: '勤工助学岗', width: 333.15, aspect: 0.9402 },
-  club: { name: '社团摊位', width: 331.81, aspect: 1.1457 },
+  canteen: { name: '食堂窗口', names: ['食堂窗口', '食堂窗口', '食堂', '风味档口', '风味餐厅'], width: 365.39, aspects: [0.913, 0.913, 1.0326, 1.0326, 1.1196] },
+  bike_shed: { name: '单车棚', names: ['单车棚', '单车棚', '车站亭', '校车站', '公交站'], width: 296.88, aspects: [0.8065, 0.8065, 0.8065, 0.8065, 0.8065] },
+  dorm: { name: '宿舍楼', names: ['宿舍楼', '宿舍楼', '宿舍楼', '宿舍楼', '宿舍楼'], width: 361.36, aspects: [1.0698, 1.0698, 1.1977, 1.1977, 1.1977] },
+  clinic: { name: '医务室', names: ['医务室', '医务室', '卫生所', '门诊部', '校医院'], width: 311.66, aspects: [1.0444, 1.0444, 1.1667, 1.1667, 1.1667] },
+  library: { name: '书店', names: ['书店', '书店', '书店', '阅览室', '图书馆'], width: 351.96, aspects: [0.913, 0.913, 1.0652, 1.0652, 1.0652] },
+  bank: { name: '校园 ATM', names: ['校园 ATM', '校园 ATM', '自助银行', '储蓄所', '银行网点'], width: 247.18, aspects: [1.1558, 1.1558, 1.3065, 1.3065, 1.3065] },
+  store: { name: '小卖部', names: ['小卖部', '小卖部', '便利店', '生活超市', '校园超市'], width: 334.49, aspects: [0.8815, 0.8815, 1.0011, 1.0011, 1.0011] },
+  court: { name: '篮球场', names: ['篮球场', '篮球场', '球场看台', '灯光球场', '体育馆'], width: 257.92, aspects: [1.0862, 1.0862, 1.0862, 1.0862, 1.0862] },
+  post: { name: '快递驿站', names: ['快递驿站', '快递驿站', '驿站', '礼品屋', '礼品店'], width: 327.78, aspects: [0.8826, 0.8826, 1.0022, 1.0022, 1.0022] },
+  work_center: { name: '勤工助学岗', names: ['勤工助学岗', '勤工助学岗', '助学服务站', '资助中心', '奖学金办公室'], width: 333.15, aspects: [0.9402, 0.9402, 1.0598, 1.0598, 1.0598] },
+  club: { name: '社团摊位', names: ['社团摊位', '社团摊位', '社团小屋', '社团之家', '社团活动中心'], width: 331.81, aspects: [1.1457, 1.1457, 1.1457, 1.1457, 1.1457] },
 } as const;
 
 export interface Rect { x: number; y: number; width: number; height: number }

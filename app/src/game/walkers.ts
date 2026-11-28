@@ -1,5 +1,6 @@
 // 地图上走动的同学：在道路网上随机挑目的地、按最短路走过去，到了停一会儿再出发（组长 11-26：寻路随机一点）。
 // 纯逻辑，不依赖界面，便于单测；画法见 Walker.tsx。
+import { OBSTACLES, TRUNKS } from './campusArt';
 import { ROAD_EDGES, ROAD_NODES } from './campusRoads';
 
 export type Point = readonly [number, number];
@@ -49,6 +50,64 @@ export function facing(from: Point, to: Point): Facing {
 
 /** 一段直路走多久（毫秒）。 */
 export const legMs = (from: Point, to: Point) => (Math.abs(to[0] - from[0]) + Math.abs(to[1] - from[1])) / SPEED * 1000;
+
+// ---------- 互相避让：靠右走，停下时站到路边 ----------
+/** 走路时离路中线的距离、停下时站到路边的距离（世界单位）；路窄时按这段路实际的空余收窄。 */
+export const LANE = 12;
+export const REST = 28;
+const FEET = 10;      // 两脚各占的半宽（与道路自检一致）
+const TRUNK_GAP = 14; // 离树干、灯柱的最小距离
+
+/** 朝 from → to 走时，右手边的单位方向（屏幕坐标：x 向右、y 向下）。 */
+export function rightOf(from: Point, to: Point): Point {
+  if (to[0] !== from[0]) return to[0] > from[0] ? [0, 1] : [0, -1];
+  return to[1] > from[1] ? [-1, 0] : [1, 0];
+}
+
+const clearLane = (p: Point, q: Point) => {
+  const lane = { x: Math.min(p[0], q[0]) - FEET, y: Math.min(p[1], q[1]) - 4, x1: Math.max(p[0], q[0]) + FEET, y1: Math.max(p[1], q[1]) + 2 };
+  for (const o of OBSTACLES) {
+    if (lane.x < o.x + o.width - 1 && o.x < lane.x1 - 1 && lane.y < o.y + o.height - 1 && o.y < lane.y1 - 1) return false;
+  }
+  for (const trunk of TRUNKS) {
+    const cx = Math.max(Math.min(p[0], q[0]), Math.min(trunk.x, Math.max(p[0], q[0])));
+    const cy = Math.max(Math.min(p[1], q[1]), Math.min(trunk.y, Math.max(p[1], q[1])));
+    if (Math.hypot(trunk.x - cx, trunk.y - cy) < TRUNK_GAP) return false;
+  }
+  return true;
+};
+const ROOM = new Map<string, number>();
+/** 路段 a → b 往右手边最多能让出多远还不踩到地块、花坛，不碰树干灯柱（逐单位试，结果缓存）。 */
+export function roomRight(a: number, b: number): number {
+  const key = `${a}>${b}`;
+  const cached = ROOM.get(key);
+  if (cached !== undefined) return cached;
+  const p = ROAD_NODES[a], q = ROAD_NODES[b], [rx, ry] = rightOf(p, q);
+  let d = 0;
+  while (d < REST && clearLane([p[0] + rx * (d + 1), p[1] + ry * (d + 1)], [q[0] + rx * (d + 1), q[1] + ry * (d + 1)])) d++;
+  ROOM.set(key, d);
+  return d;
+}
+const offset = (a: number, b: number, want: number): Point => {
+  const [rx, ry] = rightOf(ROAD_NODES[a], ROAD_NODES[b]), d = Math.min(want, roomRight(a, b));
+  return [rx * d, ry * d];
+};
+
+/**
+ * 沿路线走第一段（path[0] → path[1]）要去的点：靠右走，在路口按前后两段各自的右侧偏移拐弯；
+ * 这是最后一段时停在路边（REST），给后面经过的同学让路。
+ */
+export function legTarget(path: readonly number[]): Point {
+  const [a, b, c] = path, node = ROAD_NODES[b];
+  if (c === undefined) {
+    const [ox, oy] = offset(a, b, REST);
+    return [node[0] + ox, node[1] + oy];
+  }
+  const [ox, oy] = offset(a, b, LANE), [nx, ny] = offset(b, c, LANE);
+  const turning = (ROAD_NODES[a][0] === node[0]) !== (node[0] === ROAD_NODES[c][0]);
+  // 拐弯：两条偏移线的交点；直行：沿用这一段的偏移
+  return turning ? [node[0] + ox + nx, node[1] + oy + ny] : [node[0] + ox, node[1] + oy];
+}
 
 /** 层次：画面里靠下（脚底 y 大）的东西在前面。物体用偶数层，同学用奇数层，永不打平。 */
 export const objectZ = (footY: number) => Math.round(footY) * 2;

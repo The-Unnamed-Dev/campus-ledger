@@ -15,16 +15,21 @@ export function siteOf(tile: { x: number; y: number }): Site {
   return site;
 }
 
-/** 楼种 family 放在这个楼位时的显示宽度：不超过原宽、楼位宽度上限，楼高不超过楼位高度上限（与矢量版 CAMPUS.widthFor 一致）。 */
-export function widthFor(site: Site, family: Family) {
-  const art = FAMILY_ART[family];
-  return Math.min(art.width, site.maxWidth, site.maxHeight === null ? Infinity : site.maxHeight / art.aspect);
+/** 楼的高宽比：高等级会长高（Lv1～Lv5）。 */
+export const aspectOf = (family: Family, level = 1) => FAMILY_ART[family].aspects[Math.min(5, Math.max(1, level)) - 1];
+
+/**
+ * 楼种 family（等级 level）放在这个楼位时的显示宽度：不超过原宽、楼位宽度上限，楼高不超过楼位高度上限
+ * （与矢量版 CAMPUS.widthFor 一致；高等级长高了，在高度受限的楼位上整体缩小）。
+ */
+export function widthFor(site: Site, family: Family, level = 1) {
+  return Math.min(FAMILY_ART[family].width, site.maxWidth, site.maxHeight === null ? Infinity : site.maxHeight / aspectOf(family, level));
 }
 
 /** 楼在世界中的外接框（楼体本身，不含影子）：脚底中心对准楼位。 */
-export function buildingRect(site: Site, family: Family): Rect {
-  const width = widthFor(site, family);
-  const height = width * FAMILY_ART[family].aspect;
+export function buildingRect(site: Site, family: Family, level = 1): Rect {
+  const width = widthFor(site, family, level);
+  const height = width * aspectOf(family, level);
   return { x: site.footX - width / 2, y: site.footY - height, width, height };
 }
 
@@ -75,19 +80,19 @@ export const maxZoom = (view: View) => Math.max(view.width / (CORE.width * 0.88)
  * 与评审稿不同：已有楼取实际占用的楼位（合成、拆除后可能不连续）；地图始终铺满视口、不缩到露出四周底色，
  * 楼多到一屏放不下时（满 30 栋）以它们为中心取景，其余靠拖动查看。
  */
-export function fitCamera(buildings: Pick<Building, 'family' | 'tile'>[], view: View): Camera {
+export function fitCamera(buildings: Pick<Building, 'family' | 'tile' | 'level'>[], view: View): Camera {
   let target: Rect;
   if (buildings.length === 0) {
     target = { x: CORE.plaza.x - CORE.width * 0.47, y: CORE.plaza.y - CORE.width * 0.7, width: CORE.width * 0.94, height: CORE.width * 1.4 };
   } else {
-    const occupied = new Map(buildings.map(item => [siteOf(item.tile).order, item.family]));
+    const occupied = new Map(buildings.map(item => [siteOf(item.tile).order, item]));
     const frame = (withNeighbors: boolean): Rect => {
       const framed = new Set(occupied.keys());
       if (withNeighbors) for (const order of occupied.keys()) for (const next of SITES[order - 1].neighbors) framed.add(next);
       const rects = [...framed].flatMap(order => {
         const site = SITES[order - 1];
-        const family = occupied.get(order);
-        return family ? [plotRect(site), buildingRect(site, family)] : [plotRect(site)];
+        const item = occupied.get(order);
+        return item ? [plotRect(site), buildingRect(site, item.family, item.level)] : [plotRect(site)];
       });
       const margin = CORE.width * 0.045;
       const raw = union(rects);

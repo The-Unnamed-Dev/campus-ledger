@@ -8,7 +8,7 @@ import Animated, {
 import Svg, { Circle, Ellipse, Path, Rect } from 'react-native-svg';
 import { ROAD_NODES } from './campusRoads';
 import {
-  depthSteps, Facing, facing as facingOf, Kid, legMs, nightColor, Occluder, pauseMs, pickDestination, route, walkerZ,
+  depthSteps, Facing, facing as facingOf, Kid, legMs, legTarget, nightColor, Occluder, pauseMs, pickDestination, route, walkerZ,
 } from './walkers';
 
 /** 同学图层在本地坐标里的范围（脚底中心为原点）。 */
@@ -56,18 +56,20 @@ export const Walker = memo(function WalkerView({ kid, start, night, scale, occlu
     if (reduced || !active) return;
     const p = plan.current;
     const later = (fn: () => void, ms: number) => { p.timers.push(setTimeout(fn, ms)); };
-    // 走一段直路；resume 时从当前位置接着走完这一段
+    // 走一段直路（靠右走，见 legTarget）；resume 时从当前位置接着走完这一段
     const walk = (resume: boolean) => {
       if (p.path.length < 2) p.path = route(p.node, pickDestination(p.node, Math.random));
       if (p.path.length < 2) { later(() => walk(false), 2000); return; }
       const a = ROAD_NODES[p.path[0]], b = ROAD_NODES[p.path[1]];
-      const left = resume ? 1 - t.value : 1;
-      const here: readonly [number, number] = resume
-        ? [from.x.value + (to.x.value - from.x.value) * t.value, from.y.value + (to.y.value - from.y.value) * t.value] : a;
-      const ms = legMs(a, b) * left;
-      from.x.value = here[0]; from.y.value = here[1]; to.x.value = b[0]; to.y.value = b[1]; t.value = 0;
+      const here: readonly [number, number] =
+        [from.x.value + (to.x.value - from.x.value) * t.value, from.y.value + (to.y.value - from.y.value) * t.value];
+      const target = resume ? [to.x.value, to.y.value] as const : legTarget(p.path);
+      const ms = legMs(here, target);
+      from.x.value = here[0]; from.y.value = here[1]; to.x.value = target[0]; to.y.value = target[1]; t.value = 0;
       setFace(facingOf(a, b)); setMoving(true); setZ(walkerZ(here[1]));
-      for (const step of depthSteps(here, b, occ.current)) later(() => setZ(step.z), step.at * ms);
+      // 只有竖着的路段要随纵深换层（横走时 y 只有靠边的微小变化）
+      const steps = a[0] === b[0] ? depthSteps(here, [here[0], target[1]], occ.current) : [];
+      for (const step of steps) later(() => setZ(step.z), step.at * ms);
       t.value = withTiming(1, { duration: ms, easing: Easing.linear }, done => { if (done) runOnJS(arrive)(); });
     };
     const arrive = () => {
