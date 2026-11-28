@@ -8,10 +8,11 @@ import { SessionManager } from '../src/auth/session';
 import { clearAvatarCache } from '../src/screens/account/profileState';
 import { RootNavigator } from '../src/navigation/RootNavigator';
 import { pendingAddStore } from '../src/screens/ledger/addEntry';
+import { MotionProvider } from '../src/motion/MotionProvider';
 import { mergeBuildings, parseCampus } from '../src/game/campus';
 import { buildingAt, buildingRect, siteOf } from '../src/game/camera';
 import { keeperOf, mergeCheck, mergeCostFrom, refundOf, slotsOf, valueOf } from '../src/game/gameRules';
-import { mergeHint } from '../src/game/BuildingPanel';
+import { directionOf, mateLabels, mergeHint } from '../src/game/BuildingPanel';
 import { ApiClient } from '../src/api/client';
 
 jest.mock('../src/auth/registrationMode', () => ({ directRegistrationEnabled: jest.fn(() => true) }));
@@ -55,9 +56,11 @@ async function setup(game: { sync: () => Reply; merge?: (body: unknown) => Reply
   }, http as unknown as typeof fetch);
   const view = await render(
     <SafeAreaProvider>
-      <SessionProvider manager={manager}>
-        <NavigationContainer><RootNavigator /></NavigationContainer>
-      </SessionProvider>
+      <MotionProvider>
+        <SessionProvider manager={manager}>
+          <NavigationContainer><RootNavigator /></NavigationContainer>
+        </SessionProvider>
+      </MotionProvider>
     </SafeAreaProvider>,
   );
   await waitFor(() => expect(view.getByTestId('campus-map')).toBeTruthy());
@@ -101,8 +104,15 @@ describe('数值与判定（Spec 10 §5、§10）', () => {
     expect(ready).toMatchObject({ kind: 'ok', cost: 50 });
     expect(ready.kind === 'ok' && ready.mates.map(item => item.id)).toEqual([id(2)]);
     expect(mergeHint(mergeCheck(all, 30, all[0]), all[0])).toBe('合成要 50 青禾币，还差 20 币');
-    expect(mergeHint(mergeCheck(all, 200, all[2]), all[2])).toBe('再有一栋 食堂窗口 Lv2 就能合成');
+    expect(mergeHint(mergeCheck(all, 200, all[2]), all[2])).toBe('再有一栋食堂窗口 Lv2 就能合成');
     expect(keeperOf(all[1], all[0]).id).toBe(id(1));
+  });
+
+  test('方位标签：同方位多栋时按远近区分，标签互不相同', () => {
+    const list = parseCampus(campus([building(1), building(2), building(7), building(12), building(17)])).buildings;
+    const labels = mateLabels(list[0], list.slice(1));
+    expect(new Set(labels.values()).size).toBe(4);
+    for (const label of labels.values()) expect(label).toMatch(/^(右|右下|下|左下|左|左上|上|右上)方(近处|远处|第 \d 栋)?的那栋$/);
   });
 
   test('点按命中：点在楼上选中该楼，点在空地上不选', () => {
@@ -191,15 +201,20 @@ describe('首页地图上的合成与拆除', () => {
     await next();
     expect(view.getByText('高亮的 2 栋都可以和它合成')).toBeTruthy();
     await fireEvent.press(view.getByRole('button', { name: '合成 · 50 币' }));
-    expect(view.getByText('选一栋高亮的 食堂窗口 Lv1 来合成')).toBeTruthy();
-    await fireEvent.press(view.getByRole('button', { name: '第 2 行第 2 块' }));
+    expect(view.getByText('选一栋高亮的食堂窗口 Lv1 来合成')).toBeTruthy();
+    // 按画面方位起名，不用服务端的行列坐标。
+    const [a, b, c] = parseCampus(campus([building(1), building(2), building(7)])).buildings;
+    const labels = mateLabels(a, [b, c]);
+    expect(labels.size).toBe(2);
+    await fireEvent.press(view.getByRole('button', { name: labels.get(c.id) }));
     await waitFor(() => expect(view.getByText('合成升级')).toBeTruthy());
-    expect(view.getByText('保留第 1 行第 1 块地上的那栋，另一栋的地块空出来，今天还能补盖。')).toBeTruthy();
+    // 第 1 块行优先在前，保留的是当前选中的这栋。
+    expect(view.getByText(`升级后留在当前这栋的位置，${directionOf(a, c)}方那栋的地块空出来，今天还能补盖。`)).toBeTruthy();
     // 确认页的“取消”（选楼卡片上也有一个）：回到选楼。
     const cancels = view.getAllByRole('button', { name: '取消' });
     await fireEvent.press(cancels[cancels.length - 1]);
     await waitFor(() => expect(view.queryByText('合成升级')).toBeNull());
-    expect(view.getByText('选一栋高亮的 食堂窗口 Lv1 来合成')).toBeTruthy();
+    expect(view.getByText('选一栋高亮的食堂窗口 Lv1 来合成')).toBeTruthy();
   });
 
   test('拆除必须二次确认，显示返还金额；确认后楼消失、币增加', async () => {
@@ -213,7 +228,7 @@ describe('首页地图上的合成与拆除', () => {
     await next();
     await fireEvent.press(view.getByRole('button', { name: '拆除 · 返还 20 币' }));
     await waitFor(() => expect(view.getByText('拆除这栋楼？')).toBeTruthy());
-    expect(view.getByText('拆除 食堂窗口 Lv2，返还 20 青禾币（结算价值 40 的一半）。')).toBeTruthy();
+    expect(view.getByText('拆除食堂窗口 Lv2，返还 20 青禾币（结算价值 40 的一半）。')).toBeTruthy();
     expect(calls(url => url.includes('/game/buildings/'))).toHaveLength(0);
     await fireEvent.press(view.getByRole('button', { name: '拆除' }));
     await waitFor(() => expect(view.getByLabelText('青禾币 220')).toBeTruthy());
@@ -263,6 +278,27 @@ describe('首页地图上的合成与拆除', () => {
     await waitFor(() => expect(view.getByLabelText('青禾币 10')).toBeTruthy());
     expect(calls(url => url.endsWith('/game/builds/sync')).length).toBeGreaterThan(before);
     expect(view.queryByText('合成升级')).toBeNull();
+  });
+
+  test('动画：被并掉的楼退场、保留的楼升级弹起，播完后再同步', async () => {
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(false);
+    let buildings = [building(1), building(2)];
+    const { view, calls, next } = await setup({
+      sync: () => sync(buildings),
+      merge: () => { buildings = [{ ...building(1), level: 2 }]; return ok({ building: buildings[0], campus: campus(buildings, 150) }); },
+    });
+    await waitFor(() => expect(view.getByLabelText('青禾币 200')).toBeTruthy());
+    await next();
+    await fireEvent.press(view.getByRole('button', { name: '合成 · 50 币' }));
+    await waitFor(() => expect(view.getByRole('button', { name: '确认合成' })).toBeTruthy());
+    const syncs = calls(url => url.endsWith('/game/builds/sync')).length;
+    await fireEvent.press(view.getByRole('button', { name: '确认合成' }));
+    await waitFor(() => expect(view.getByTestId(`ghost-${id(2)}`)).toBeTruthy());
+    expect(view.getByTestId(`upgrade-${id(1)}`)).toBeTruthy();
+    expect(view.getByTestId(`building-${id(1)}-lv2`)).toBeTruthy();
+    await waitFor(() => expect(view.queryByTestId(`ghost-${id(2)}`)).toBeNull(), { timeout: 3000 });
+    expect(view.queryByTestId(`upgrade-${id(1)}`)).toBeNull();
+    await waitFor(() => expect(calls(url => url.endsWith('/game/builds/sync')).length).toBeGreaterThan(syncs));
   });
 
   test('点空地或收起按钮：卡片收起，小禾气泡回来', async () => {

@@ -90,6 +90,7 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
   const [picking, setPicking] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [confirmError, setConfirmError] = useState({ text: '', retry: false });
+  const [cardHeight, setCardHeight] = useState(0);
   const selected = actions ? buildings.find(item => item.id === selectedId) : undefined;
   const check: MergeCheck | undefined = selected && actions ? mergeCheck(buildings, actions.coins, selected) : undefined;
   const mates = check && (check.kind === 'ok' || check.kind === 'short') ? check.mates : [];
@@ -156,6 +157,17 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
     // buildings 变化一定伴随 fitKey 变化。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitKey, view, reduced, moveTo]);
+
+  // 选中楼后，镜头把它和可合成的楼挪到信息卡上方（卡片盖住的部分不算可见区域）。
+  // 只在换选另一栋时取景；合成后同一栋留在原处（可合成的楼变少），镜头不动，免得和合成动画抢画面。
+  const focusKey = selected?.id ?? '';
+  useEffect(() => {
+    if (!view || !selected || !cardHeight) return;
+    touched.current = true;
+    moveTo(fitCamera([selected, ...mates], { ...view, bottom: cardHeight + spacing.md * 2 }), !reduced);
+    // 只在选中的楼或卡片高度变化时取景。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusKey, cardHeight, view]);
 
   const onLayout = (event: LayoutChangeEvent) => {
     const { width, height: h } = event.nativeEvent.layout;
@@ -267,8 +279,8 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
             {/* 地面图里已含影子和永远在最后面的景物；其余东西按脚底 y 用 zIndex 排前后（靠下的在前）。 */}
             <Image source={GROUND[mode]} style={styles.background} fadeDuration={0} accessibilityIgnoresInvertColors testID={`campus-ground-${mode}`} />
             <Scenery mode={mode} />
-            {selected ? <Ring building={selected} tone="selected" reduced={reduced} /> : null}
-            {mates.map(item => <Ring key={item.id} building={item} tone={check?.kind === 'ok' ? 'mate' : 'muted'} reduced={reduced} />)}
+            {selected ? <Ring building={selected} tone="selected" reduced={reduced} light={light} /> : null}
+            {mates.map(item => <Ring key={item.id} building={item} tone={check?.kind === 'ok' ? 'mate' : 'muted'} reduced={reduced} light={light} />)}
             {sorted.map(item => {
               const pending = arriving.get(item.id);
               if (effect?.kind === 'merge' && effect.kept.id === item.id) {
@@ -313,7 +325,8 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
         <BuildingCard building={selected} check={check} picking={picking} busy={actions.busy}
           onPick={mate => openConfirm({ kind: 'merge', a: selected, b: mate })}
           onMerge={startMerge} onDemolish={() => openConfirm({ kind: 'demolish', target: selected })}
-          onCancelPick={() => setPicking(false)} onClose={() => { setSelectedId(null); setPicking(false); }} />
+          onCancelPick={() => setPicking(false)} onClose={() => { setSelectedId(null); setPicking(false); }}
+          onHeight={h => setCardHeight(Math.round(h))} />
       ) : null}
       {actions ? (
         <ConfirmSheet confirm={confirm} coins={actions.coins} busy={actions.busy} error={confirmError.text} retry={confirmError.retry}
@@ -491,7 +504,7 @@ function Label({ built, order, camX, camY, zoom, reduced, viewWidth }: {
 const LABEL_WIDTH = 132;
 
 /** 选中的楼（金色）与可合成的楼（绿色呼吸；币不足时灰色）脚下的光圈，画在楼后、地面之上。 */
-function Ring({ building, tone, reduced }: { building: Building; tone: 'selected' | 'mate' | 'muted'; reduced: boolean }) {
+function Ring({ building, tone, reduced, light }: { building: Building; tone: 'selected' | 'mate' | 'muted'; reduced: boolean; light: boolean }) {
   const site = siteOf(building.tile);
   const width = widthFor(site, building.family, building.level);
   const rx = width * 0.6, ry = rx * 0.34;
@@ -502,7 +515,9 @@ function Ring({ building, tone, reduced }: { building: Building; tone: 'selected
     return () => cancelAnimation(pulse);
   }, [tone, reduced, pulse]);
   const style = useAnimatedStyle(() => ({ opacity: pulse.value }));
-  const color = tone === 'selected' ? colors.primary : tone === 'mate' ? colors.successHigh : colors.muted;
+  // 白天地面是浅米色，亮色首页换成深金、深绿，才看得清。
+  const color = tone === 'selected' ? (light ? lightHomeColors.gold : colors.primary)
+    : tone === 'mate' ? (light ? lightHomeColors.success : colors.successHigh) : (light ? lightHomeColors.muted : colors.muted);
   const rect = { x: site.footX - rx - 6, y: site.footY - ry - 6, width: rx * 2 + 12, height: ry * 2 + 12 };
   return (
     <Animated.View pointerEvents="none" style={[styles.sprite, layoutOf(rect), { zIndex: objectZ(site.footY) - 1 }, style]}
