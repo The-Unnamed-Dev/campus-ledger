@@ -2,10 +2,34 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
-import { Built, CampusSnapshot, syncCampus } from './campus';
+import { FormOperation } from '../auth/operations';
+import { Building, Built, CampusSnapshot, demolishBuilding, mergeBuildings, syncCampus } from './campus';
+import { FAMILY_ART } from './campusLayout';
 
 export type CampusStatus = 'loading' | 'ready' | 'off' | 'error';
 export type CampusNotice = 'quotaFull' | 'landFull';
+/** 合成、拆除成功后地图要播的一段动画：被并掉 / 拆掉的楼按旧样子退场，保留的楼升级弹一下。 */
+export type CampusEffect =
+  | { kind: 'merge'; kept: Building; removed: Building }
+  | { kind: 'demolish'; removed: Building };
+/** done：成功；retry：结果未确认，保留原键，可按原操作重试；其他失败需重新选择。 */
+export type ActionOutcome = { status: 'done' | 'retry' | 'failed'; message: string };
+
+/** 结果未知（网络断开、超时、服务端无法确认）时必须用原键重试，不能换新键。 */
+const UNKNOWN = new Set(['NETWORK_ERROR', 'TIMEOUT', 'SERVICE_UNAVAILABLE', 'INVALID_RESPONSE']);
+
+function failureText(failure: unknown) {
+  const code = failure instanceof ApiError ? failure.code : '';
+  switch (code) {
+    case 'GAME_COINS_INSUFFICIENT': return '青禾币不够了，校园已刷新';
+    case 'GAME_MAX_LEVEL': return '这栋楼已经是最高级了';
+    case 'GAME_MERGE_INVALID': return '这两栋楼已经不能合成了，校园已刷新';
+    case 'GAME_BUILDING_INVALID': return '这栋楼已经不在了，校园已刷新';
+    case 'IDEMPOTENCY_RESULT_UNAVAILABLE': return '这次操作早已完成，校园已刷新';
+    case 'GAME_UNAVAILABLE': return '青禾校园暂未开放';
+    default: return UNKNOWN.has(code) ? '网络不稳，结果还没确认，请再点一次确认' : '操作没有成功，请稍后再试';
+  }
+}
 
 /**
  * 首页校园：获得焦点时补建并取回快照，记一笔成功后再补建一次（#127 建议的调用时机）。
@@ -22,11 +46,18 @@ export function useCampus() {
   const again = useRef<'focus' | 'entry' | null>(null);
   const focused = useRef(false);
   const owner = useRef(session.userId);
+  // 每次合成、拆除生效都加一；补建结果若早于它开始，就是旧快照，丢弃后重读。
+  const epoch = useRef(0);
+  const [effect, setEffect] = useState<CampusEffect | null>(null);
+  const [busy, setBusy] = useState(false);
+  const operation = useRef(new FormOperation());
+  const writing = useRef(false);
 
   useEffect(() => {
     if (owner.current === session.userId) return;
     owner.current = session.userId;
-    setCampus(undefined); setStatus('loading'); setArrivals([]); setNotice(null);
+    setCampus(undefined); setStatus('loading'); setArrivals([]); setNotice(null); setEffect(null);
+    operation.current.clear();
   }, [session.userId]);
 
   const refresh = useCallback(async (reason: 'focus' | 'entry' = 'focus') => {
@@ -38,9 +69,14 @@ export function useCampus() {
     let scope: ReturnType<typeof manager.scope>;
     try { scope = manager.scope(); } catch { return; }
     running.current = true;
+    const started = epoch.current;
     try {
       const result = await syncCampus(scope.client, scope.signal);
       if (!scope.current() || !focused.current) return;
+      if (started !== epoch.current) {
+        again.current = again.current ?? reason;
+        return;
+      }
       setCampus(result.campus);
       setStatus('ready');
       if (result.built.length) setArrivals(queue => [...queue, ...result.built.filter(item => !queue.some(q => q.building.id === item.building.id))]);
@@ -75,5 +111,65 @@ export function useCampus() {
   }, []);
   const dismissNotice = useCallback(() => setNotice(null), []);
 
-  return { campus, status, arrivals, notice, refresh, settle, dismissNotice };
+  /** 合成或拆除：同一操作（同楼、同动作）未确认前一直用同一个幂等键。 */
+  const mutate = useCallback(async (
+    body: { kind: 'merge'; ids: [string, string] } | { kind: 'demolish'; id: string },
+    apply: (scope: ReturnType<typeof manager.scope>, key: string) => Promise<{ campus: CampusSnapshot; effect: CampusEffect; message: string }>,
+  ): Promise<ActionOutcome> => {
+    if (writing.current) return { status: 'failed', message: '上一个操作还在进行' };
+    let scope: ReturnType<typeof manager.scope>;
+    try { scope = manager.scope(); } catch { return { status: 'failed', message: '登录状态已变化，请重试' }; }
+    writing.current = true; setBusy(true);
+    const key = operation.current.for(body);
+    try {
+      const result = await apply(scope, key);
+      operation.current.clear();
+      if (!scope.current()) return { status: 'failed', message: '' };
+      epoch.current += 1;
+      setCampus(result.campus);
+      setStatus('ready');
+      setEffect(result.effect);
+      return { status: 'done', message: result.message };
+    } catch (failure) {
+      const code = failure instanceof ApiError ? failure.code : '';
+      if (UNKNOWN.has(code)) return { status: 'retry', message: failureText(failure) };
+      operation.current.clear();
+      if (scope.current() && focused.current) refresh('focus').catch(() => undefined);
+      return { status: 'failed', message: failureText(failure) };
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+  }, [manager, refresh]);
+
+  const merge = useCallback((a: Building, b: Building) => mutate(
+    { kind: 'merge', ids: [a.id, b.id] },
+    async (scope, key) => {
+      const result = await mergeBuildings(scope.client, [a.id, b.id], key, scope.signal);
+      const removed = result.building.id === a.id ? b : a;
+      return {
+        campus: result.campus,
+        effect: { kind: 'merge', kept: result.building, removed },
+        message: `合成成功：${FAMILY_ART[result.building.family].name}升到 Lv${result.building.level}`,
+      };
+    }), [mutate]);
+
+  const demolish = useCallback((target: Building) => mutate(
+    { kind: 'demolish', id: target.id },
+    async (scope, key) => {
+      const result = await demolishBuilding(scope.client, target.id, key, scope.signal);
+      return {
+        campus: result.campus,
+        effect: { kind: 'demolish', removed: target },
+        message: `已拆除，返还 ${result.refunded} 青禾币`,
+      };
+    }), [mutate]);
+
+  /** 动画播完：腾出的地块今天还能补建，再同步一次。 */
+  const finishEffect = useCallback(() => {
+    setEffect(null);
+    if (focused.current) refresh('focus').catch(() => undefined);
+  }, [refresh]);
+
+  return { campus, status, arrivals, notice, refresh, settle, dismissNotice, merge, demolish, effect, finishEffect, busy };
 }

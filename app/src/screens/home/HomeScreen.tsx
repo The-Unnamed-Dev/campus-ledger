@@ -252,6 +252,10 @@ export function HomeScreen({ navigation }: Props) {
             settingsRef={settingsRef}
             active={focused && !!game.campus}
             ready={!!game.campus}
+            actions={game.campus ? {
+              coins: game.campus.coins, busy: game.busy, effect: game.effect,
+              merge: game.merge, demolish: game.demolish, onEffectDone: game.finishEffect, onMessage: showToast,
+            } : undefined}
           />
           <AskBar onAsk={() => navigation.navigate('AiChat')} />
           <Drawer title="预算与统计">

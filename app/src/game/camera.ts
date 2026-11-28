@@ -140,3 +140,17 @@ export function nextSite(buildings: Pick<Building, 'tile'>[]): Site | undefined 
   const used = new Set(buildings.map(item => siteOf(item.tile).order));
   return SITES.find(site => !used.has(site.order));
 }
+
+/**
+ * 点在世界坐标 point 上的楼：从画面最前面（脚底最靠下）的楼往后找，楼体外接框四周放宽一点，
+ * 脚底以下再留一小条地基，手指点在楼脚边也算。点在空地上返回 undefined。
+ */
+export function buildingAt<T extends Pick<Building, 'family' | 'tile' | 'level'>>(buildings: T[], point: { x: number; y: number }): T | undefined {
+  const front = paintOrder(buildings).reverse();
+  return front.find(item => {
+    const rect = buildingRect(siteOf(item.tile), item.family, item.level);
+    const pad = rect.width * 0.06;
+    return point.x >= rect.x - pad && point.x <= rect.x + rect.width + pad &&
+      point.y >= rect.y - pad && point.y <= rect.y + rect.height + rect.width * 0.08;
+  });
+}

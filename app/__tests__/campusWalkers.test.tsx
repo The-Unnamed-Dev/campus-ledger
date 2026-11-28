@@ -118,7 +118,7 @@ describe('夜间与亮暗外观', () => {
   });
 
   const props = {
-    buildings: [{ id: 'b1', family: 'dorm' as const, level: 1, tile: { x: 1, y: 0 } }],
+    buildings: [{ id: 'b1', family: 'dorm' as const, level: 1, tile: { x: 1, y: 0 }, staff: [], hourlyRate: 0 }],
     arrivals: [], height: 400, bubble: '你好', onSettings: jest.fn(), onSettle: jest.fn(),
   };
   async function show(saved: 'light' | null, active = true) {

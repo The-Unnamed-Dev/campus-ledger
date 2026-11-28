@@ -204,7 +204,7 @@ test('补建出新楼：先播放落地并显示标签，结束后移出队列',
 
 describe('移除动画', () => {
   const mapProps = (arrivals: boolean) => {
-    const b = { id: 'b1', family: 'canteen' as const, level: 1, tile: { x: 0, y: 0 } };
+    const b = { id: 'b1', family: 'canteen' as const, level: 1, tile: { x: 0, y: 0 }, staff: [], hourlyRate: 0 };
     return {
       buildings: [b], height: 400, bubble: '你好', onSettings: jest.fn(), onSettle: jest.fn(),
       arrivals: arrivals ? [{ building: b, entry: { direction: 'expense' as const, amount: '5.00', categoryName: '餐饮' } }] : [],
