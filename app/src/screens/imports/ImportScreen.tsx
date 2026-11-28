@@ -805,6 +805,7 @@ export function ImportScreen({ navigation }: Props) {
         </ScrollView>
         <TabBar
           active="import"
+          onAi={() => navigation.navigate('AiChat')}
           onHome={navigation.goBack}
           onLedger={() => navigation.navigate('Ledger')}
           onAdd={() => navigation.navigate('Ledger')}

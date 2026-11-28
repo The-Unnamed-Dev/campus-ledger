@@ -28,6 +28,9 @@ import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { colors } from '../theme/tokens';
 import { ReminderSettingsScreen } from '../reminders/ReminderSettingsScreen';
 import { SubscriptionScreen } from '../subscriptions/SubscriptionScreen';
+import { AiScreen } from '../ai/AiScreen';
+import { ChatProvider } from '../ai/ChatProvider';
+import type { BillRange } from '../ai/aiApi';
 
 export type RootStackParamList = {
   Login: { account?: string; notice?: string } | undefined;
@@ -37,7 +40,8 @@ export type RootStackParamList = {
   ReminderSettings: undefined;
   Subscriptions: undefined;
   ImportBills: undefined;
-  Ledger: { openAdd?: boolean } | undefined;
+  Ledger: { openAdd?: boolean; aiBasis?: BillRange } | undefined;
+  AiChat: undefined;
   DailyLedger: { date: string };
   Calendar: { selection?: CalendarSelection } | undefined;
   Account: undefined;
@@ -132,7 +136,7 @@ export function RootNavigator() {
       </Page>
     );
   }
-  return (
+  const stack = (
     <Stack.Navigator
       key={state.status === 'authenticated' ? state.userId : 'guest'}
       screenOptions={{
@@ -183,6 +187,17 @@ export function RootNavigator() {
             name="Ledger"
             component={LedgerScreen}
             options={{ title: '账单' }}
+          />
+          <Stack.Screen
+            name="AiChat"
+            component={AiScreen}
+            options={{
+              title: '小禾',
+              statusBarStyle: lightHome ? 'dark' : 'light',
+              contentStyle: {
+                backgroundColor: lightHome ? lightHomeColors.background : darkHomeColors.background,
+              },
+            }}
           />
           <Stack.Screen name="Calendar" component={CalendarScreen} options={{ title: '账单日历' }} />
           <Stack.Screen name="DailyLedger" component={LedgerScreen} options={{ title: '当日账单' }} />
@@ -239,4 +254,5 @@ export function RootNavigator() {
       )}
     </Stack.Navigator>
   );
+  return <ChatProvider key={state.status === 'authenticated' ? state.userId : 'guest'}>{stack}</ChatProvider>;
 }

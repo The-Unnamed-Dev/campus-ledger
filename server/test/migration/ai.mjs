@@ -240,6 +240,8 @@ export async function aiChecks({ root, instance, check }) {
         { date: '2026-12-31', direction: 'expense', amount: '0.01', category: null, scene: null, merchant: '年末预记', note: '[已遮盖]' },
       ]);
       assert.equal(seen.ledger.currentMonthBudget, null);
+      assert.deepEqual(seen.ledger.monthlyExpenseTotals, { '2026-11': '18.00', '2026-12': '0.01' });
+      assert.equal(seen.ledger.currentMonthBudgetRemaining, null);
       assert.deepEqual(Object.keys(seen).sort(), ['conversation', 'ledger']);
       assert.ok(!JSON.stringify(seen).includes(owner.identity.userId));
       await rejectsCode(reader.handoff(prepared, () => assert.fail('prepared input used twice')), 'AI_AUTHORIZATION_CONFLICT');
@@ -252,10 +254,19 @@ export async function aiChecks({ root, instance, check }) {
         { startOn: '2025-12-01', endOn: '2026-11-30' });
       assert.deepEqual(prior.input.ledger.entries.map(row => row.amount), ['9999999999.99', '18.00']);
       assert.equal(prior.input.ledger.currentMonthBudget, '0.00');
+      assert.deepEqual(prior.input.ledger.monthlyExpenseTotals, { '2025-12': '9999999999.99', '2026-11': '18.00' });
+      assert.equal(prior.input.ledger.currentMonthBudgetRemaining, '-18.00');
+      await seed(owner, '2026-11-03', 500n, '收入', { direction: 'income' });
+      await seed(owner, '2026-11-10', 1n, '其余支出');
+      const partial = await reader.prepare(owner.identity, foregroundRevision, '三号花了多少', [],
+        { startOn: '2026-11-03', endOn: '2026-11-03' });
+      assert.deepEqual(partial.input.ledger.monthlyExpenseTotals, { '2026-11': '18.00' });
+      assert.equal(partial.input.ledger.currentMonthBudgetRemaining, null);
       const followup = await reader.prepare(owner.identity, foregroundRevision, '继续', [
         { authorization: prior.authorization, question: '过去两年', answer: '上一年和今年的回答' },
       ]);
       assert.deepEqual(followup.input.conversation.history, [{ question: '过去两年', answer: '上一年和今年的回答' }]);
+      assert.equal(followup.input.ledger.currentMonthBudgetRemaining, '-18.01');
     });
 
     await check('小禾出站载荷局部遮盖登录邮箱、付款手机号、换行后的交易单号和登录令牌', async () => {

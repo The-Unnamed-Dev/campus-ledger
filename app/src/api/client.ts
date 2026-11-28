@@ -1,4 +1,5 @@
 import { API_BASE_URL, resolveApiBaseUrl } from './config';
+import { receiveEventStream } from './eventStream';
 
 // 对齐 #15：成功为 { data }，错误为 { error: { code, message, details? } }。
 export interface ApiSuccess<T> {
@@ -132,6 +133,26 @@ export class ApiClient {
     return this.request<T>('PUT', path, { ...options, body });
   }
 
+  putEventStream(
+    path: string,
+    body: unknown,
+    onText: (text: string) => void,
+    options: WriteOptions = {},
+  ): Promise<void> {
+    return this.request('PUT', path, {
+      ...options,
+      body,
+      headers: { ...options.headers, Accept: 'text/event-stream' },
+      transport: (url, init) => receiveEventStream(url, init ?? {}, onText),
+      expectedStatus: 200,
+      readSuccess: async response => {
+        if (response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
+          throw new ApiError('INVALID_RESPONSE', '未收到问答事件流', response.status);
+        }
+      },
+    });
+  }
+
   putImage<T>(path: string, image: Blob, options: RequestOptions): Promise<T> {
     return this.request<T>('PUT', path, { ...options, rawBody: image });
   }
@@ -155,6 +176,7 @@ export class ApiClient {
       body?: unknown;
       responseType?: 'blob';
       readSuccess?: (response: Response, signal: AbortSignal) => Promise<T>;
+      transport?: (url: string, init?: Parameters<typeof fetch>[1]) => Promise<Response>;
     },
   ): Promise<T> {
     // 路径必须在配置的 API 主机内，避免缺少斜杠时 @host 等输入改写 authority。
@@ -229,7 +251,7 @@ export class ApiClient {
       }
       this.beforeRequest?.();
       const response = await Promise.race([
-        this.fetchImpl(`${this.baseUrl}${path}`, {
+        (options.transport ?? this.fetchImpl)(`${this.baseUrl}${path}`, {
           method,
           headers,
           body,

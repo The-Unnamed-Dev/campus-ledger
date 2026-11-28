@@ -243,7 +243,7 @@ export function HomeScreen({ navigation }: Props) {
                 settingsRef={settingsRef}
                 active={focused}
               />
-              <AskBar />
+              <AskBar onAsk={() => navigation.navigate('AiChat')} />
               <Drawer title="预算与统计">
                 {budgetParts}
                 <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
@@ -255,7 +255,7 @@ export function HomeScreen({ navigation }: Props) {
               {budgetParts}
               <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
               <Scene onSettings={() => open('settings')} settingsRef={settingsRef} streakDays={engagement.summary?.streak.currentDays} />
-              <AskBar />
+              <AskBar onAsk={() => navigation.navigate('AiChat')} />
               <StatsRow period={period} totals={totals} />
             </>
           )}
@@ -281,7 +281,7 @@ export function HomeScreen({ navigation }: Props) {
               <Text style={styles.dueBannerAction}>去查看 ›</Text>
             </Pressable>
           ) : null}
-          <QuestList onImport={() => navigation.navigate('ImportBills')}
+          <QuestList onImport={() => navigation.navigate('ImportBills')} onAi={() => navigation.navigate('AiChat')}
             tasks={engagement.summary?.tasks} busy={engagement.busy} pending={engagement.pending}
             onCheckIn={engagement.summary ? () => { engagement.checkIn(); } : undefined} />
           <Feedback colorScheme={appearance} text={engagement.error || engagement.message || (!engagement.summary ? '正在读取积分和今日任务' : '')} error={!!engagement.error} />
@@ -300,6 +300,7 @@ export function HomeScreen({ navigation }: Props) {
           <Feedback colorScheme={appearance} text={action.message || state.notice} error={action.failed} />
         </ScrollView>
         <TabBar
+          onAi={() => navigation.navigate('AiChat')}
           onImport={() => navigation.navigate('ImportBills')}
           onLedger={() => navigation.navigate('Ledger')}
           onAdd={recorder.show}
@@ -377,6 +378,10 @@ export function HomeScreen({ navigation }: Props) {
         error={recorder.error}
         pending={recorder.pending}
         onClose={recorder.close}
+        onAsk={() => {
+          recorder.close();
+          navigation.navigate('AiChat');
+        }}
         onSave={recorder.save}
         onRetry={recorder.retry}
         onAbandon={recorder.abandon}

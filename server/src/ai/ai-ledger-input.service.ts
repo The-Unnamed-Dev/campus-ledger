@@ -2,8 +2,9 @@
 import { Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { AuthProblem } from '../auth/auth-error.js';
 import { SessionService, type Identity } from '../auth/session.service.js';
+import { presentProgress } from '../budgets/budget-progress.js';
 import type { Prisma } from '../generated/prisma/client.js';
-import { businessDateAt } from '../ledger/business-date.js';
+import { businessDateAt, daysInMonth } from '../ledger/business-date.js';
 import { LEDGER_SCENES, type LedgerScene } from '../ledger/create-entry.dto.js';
 import { formatMinorAmount } from '../ledger/money.js';
 import { AI_CLOCK, AiAuthorizationService } from './ai-authorization.service.js';
@@ -47,6 +48,8 @@ export interface AiLedgerModelInput {
     years: readonly number[];
     dateRange: BillDateRange | null;
     currentMonthBudget: string | null;
+    currentMonthBudgetRemaining: string | null;
+    monthlyExpenseTotals: Record<string, string>;
     entries: LedgerLine[];
   };
   conversation: { question: string; history: Array<{ question: string; answer: string }> };
@@ -86,6 +89,8 @@ export class AiLedgerInputService {
         const date = businessDateAt(this.now());
         const month = date.slice(0, 7);
         const currentYear = Number(date.slice(0, 4));
+        const monthStart = `${month}-01`;
+        const monthEnd = `${month}-${daysInMonth(currentYear, Number(month.slice(5)))}`;
         const allowedYears = [...new Set([currentYear, ...scope.additionalYears])].sort((left, right) => left - right);
         const selection = selectBillDates(allowedYears, requestedDates);
         requireYears(allowedYears, selection.years);
@@ -111,9 +116,26 @@ export class AiLedgerInputService {
         });
         if (entries.length === MAX_LEDGER_ROWS) throw aiInputTooLarge();
         const budget = await tx.budget.findUnique({
-          where: { userId_period_startOn: { userId: identity.userId, period: 'month', startOn: day(`${month}-01`) } },
+          where: { userId_period_startOn: { userId: identity.userId, period: 'month', startOn: day(monthStart) } },
           select: { amountMinor: true },
         });
+        const expenseByMonth = new Map<string, bigint>();
+        const modelEntries = entries.map(entry => {
+          const occurredOn = entry.occurredOn.toISOString().slice(0, 10);
+          if (entry.direction === 'expense') {
+            const expenseMonth = occurredOn.slice(0, 7);
+            expenseByMonth.set(expenseMonth, (expenseByMonth.get(expenseMonth) ?? 0n) + entry.amountMinor);
+          }
+          const knownIds = [identity.userId, identity.sessionId, entry.id];
+          return {
+            date: occurredOn, direction: entry.direction, amount: formatMinorAmount(entry.amountMinor),
+            category: redactLedgerText(entry.category?.name ?? null, knownIds),
+            scene: LEDGER_SCENES.find(scene => scene === entry.scene) ?? null,
+            merchant: redactLedgerText(entry.merchant, knownIds), note: redactLedgerText(entry.note, knownIds),
+          };
+        });
+        const coversCurrentMonth = selection.ranges.some(range => range.startOn <= monthStart && range.endOn >= monthEnd);
+        const amountMinor = budget?.amountMinor ?? null;
         return {
           authorization: {
             identity: { ...identity }, foregroundRevision: scopeRevision, consentRevision: consent.revision, month,
@@ -122,17 +144,12 @@ export class AiLedgerInputService {
           input: {
             ledger: {
               currency: 'CNY' as const, businessDate: date, years: selection.years, dateRange: selection.dateRange,
-              currentMonthBudget: budget === null ? null : formatMinorAmount(budget.amountMinor),
-              entries: entries.map(entry => {
-                const knownIds = [identity.userId, identity.sessionId, entry.id];
-                return {
-                  date: entry.occurredOn.toISOString().slice(0, 10),
-                  direction: entry.direction, amount: formatMinorAmount(entry.amountMinor),
-                  category: redactLedgerText(entry.category?.name ?? null, knownIds),
-                  scene: LEDGER_SCENES.find(scene => scene === entry.scene) ?? null,
-                  merchant: redactLedgerText(entry.merchant, knownIds), note: redactLedgerText(entry.note, knownIds),
-                };
-              }),
+              currentMonthBudget: amountMinor === null ? null : formatMinorAmount(amountMinor),
+              currentMonthBudgetRemaining: coversCurrentMonth
+                ? presentProgress(amountMinor, expenseByMonth.get(month) ?? 0n).remaining : null,
+              monthlyExpenseTotals: Object.fromEntries(
+                [...expenseByMonth].map(([key, value]) => [key, formatMinorAmount(value)])),
+              entries: modelEntries,
             },
             conversation: { question, history },
           },
