@@ -9,11 +9,22 @@ export interface BudgetAmount {
   version: number;
 }
 
+/** #104：计划占用。缺失表示服务不提供该能力，不能当成「计划为零」。 */
+export interface BudgetAllocation {
+  planned: string;
+  remaining: string | null;
+  ratioBps: number | null;
+  overBudget: boolean;
+}
+
 export interface BudgetProgress {
+  /** 实际支出，始终是本字段展示的主口径。 */
   spent: string;
   remaining: string | null;
   ratioBps: number | null;
   overBudget: boolean;
+  /** #104：只有带 x-budget-include-planned 的月查询才返回。 */
+  allocation?: BudgetAllocation;
 }
 
 // GET /budgets 的 data；progress 缺失时表示进度不可用（旧服务），不得当作零支出。
@@ -117,6 +128,26 @@ export function isZeroAmount(amount: string): boolean {
 }
 
 // 状态映射：Spec 07 §5 的取值 → PRD §8 的四种已设置状态。
+/**
+ * #104：月视图下计划占用是否可用。
+ *
+ * 只有带 `x-budget-include-planned` 的月查询才会返回 `allocation`；旧服务、
+ * 撤销该能力的实例、或周查询都不会有。缺失时必须显式说明「暂不可用」，
+ * 否则用户会以为当前没有计划占用，而实际可能有。
+ */
+export function plannedAllocationUnavailable(view: BudgetView): boolean {
+  return view.period === 'month' && view.progress !== undefined && view.progress.allocation === undefined;
+}
+
+/** 预算条下方的占用说明：百分比 + （可选）计划占用明细 + 能力缺失提示。 */
+export function allocationNote(view: BudgetView): string {
+  const allocation = view.progress?.allocation;
+  if (allocation !== undefined && allocation.planned !== '0.00') {
+    return ` · 计划占用 ${formatYuan(allocation.planned)}`;
+  }
+  return plannedAllocationUnavailable(view) ? ' · 计划占用暂不可用' : '';
+}
+
 export function budgetLevel(view: BudgetView): BudgetLevel {
   if (!view.budget) {
     return 'unset';
@@ -125,13 +156,15 @@ export function budgetLevel(view: BudgetView): BudgetLevel {
   if (!progress) {
     return 'ok';
   }
-  if (progress.overBudget) {
+  // #104：有 allocation 时按「支出 + 计划」判定状态，与进度条和剩余额度保持同一口径。
+  const scale = progress.allocation ?? progress;
+  if (scale.overBudget) {
     return 'over';
   }
-  if (progress.remaining !== null && isZeroAmount(progress.remaining)) {
+  if (scale.remaining !== null && isZeroAmount(scale.remaining)) {
     return 'full';
   }
-  if (progress.ratioBps !== null && progress.ratioBps >= BUDGET_TIGHT_BPS) {
+  if (scale.ratioBps !== null && scale.ratioBps >= BUDGET_TIGHT_BPS) {
     return 'tight';
   }
   return 'ok';
@@ -151,6 +184,24 @@ export function usedPercentText(ratioBps: number | null): string | null {
   }
   const tenths = Math.floor(ratioBps / 10);
   return `${Math.floor(tenths / 10)}.${tenths % 10}%`;
+}
+
+/**
+ * #104：把已占用宽度拆成「已支出」与「计划占用」两段，单位为百分比。
+ * 总宽优先取 allocation.ratioBps（支出 + 计划）；服务端没给 allocation 时退回实际支出，
+ * 两段按整数分比例分摊，因此不会出现两段相加超过总宽。
+ */
+export function splitUsedWidth(progress: BudgetProgress): { actual: number; planned: number } {
+  const allocation = progress.allocation;
+  const ratio = allocation ? allocation.ratioBps : progress.ratioBps;
+  const used = Math.min(100, Math.max(0, (ratio ?? 0) / 100));
+  const toMinor = (value: string | undefined) => Math.max(0, Math.round(Number(value ?? '0') * 100));
+  const spentMinor = toMinor(progress.spent);
+  const plannedMinor = toMinor(allocation?.planned);
+  const total = spentMinor + plannedMinor;
+  if (!Number.isFinite(used) || total <= 0) return { actual: 0, planned: 0 };
+  const actual = used * (spentMinor / total);
+  return { actual, planned: Math.max(0, used - actual) };
 }
 
 // 进度条显示剩余比例（0～100），取自服务端万分比。
@@ -192,6 +243,17 @@ export function asBudgetView(data: unknown, period: BudgetPeriod, start: string)
       typeof p.overBudget !== 'boolean'
     ) {
       return null;
+    }
+    // #104：allocation 缺失或形状不对时按「能力不可用」处理，退回实际支出口径，
+    // 不因为一个可选的附加口径把整张预算卡判成读取失败。
+    const allocation = p.allocation as Record<string, unknown> | undefined;
+    if (allocation !== undefined) {
+      const valid = !!allocation &&
+        typeof allocation.planned === 'string' && MONEY.test(allocation.planned) &&
+        (allocation.remaining === null || (typeof allocation.remaining === 'string' && MONEY.test(allocation.remaining))) &&
+        (allocation.ratioBps === null || Number.isInteger(allocation.ratioBps)) &&
+        typeof allocation.overBudget === 'boolean';
+      if (!valid) delete p.allocation;
     }
   }
   return value as unknown as BudgetView;

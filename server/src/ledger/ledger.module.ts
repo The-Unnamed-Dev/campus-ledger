@@ -30,5 +30,7 @@ class SystemLedgerRuntime extends LedgerRuntime {
     LedgerQueryService,
     LedgerCleanupService,
   ],
+  // #104：计划支出转实际支出时复用记账写入路径与幂等键。
+  exports: [LedgerService],
 })
 export class LedgerModule {}

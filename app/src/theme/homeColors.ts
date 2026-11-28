@@ -8,6 +8,8 @@ export const darkHomeColors = {
   budgetPanel: '#191F4F',
   budgetEdge: colors.borderHigh,
   progressFill: '#7AAFA3',
+  // #104：预算条里「计划占用」那一段，暗色下沿用全局警示黄。
+  warningFill: '#FFDC7D',
   navInactive: '#9294A3',
   settingsBackground: '#353A60',
   settingsButton: '#141C4E',
@@ -44,6 +46,8 @@ export const lightHomeColors = {
   budgetEdge: '#E0CCA2',
   progressTrack: '#F0EBDF',
   progressFill: homeRecordButtonColors.fill,
+  // #104：奶油底上需要更深的琥珀色才能与「已支出」段区分开。
+  warningFill: '#C89A3C',
   sceneControl: '#FFFDF6EB',
   sceneBubble: '#FFF8E8EB',
   tabBar: '#F3EDDF',

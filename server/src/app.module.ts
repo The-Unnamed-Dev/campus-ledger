@@ -14,6 +14,7 @@ import { EngagementModule } from './engagement/engagement.module.js';
 
 import { AnnouncementsModule } from './announcements/announcements.js';
 import { RemindersModule } from './reminders/reminders.module.js';
+import { PlannedExpensesModule } from './planned-expenses/planned-expenses.module.js';
 import { SubscriptionsModule } from './subscriptions/subscriptions.module.js';
 import { AiModule } from './ai/ai.module.js';
 import { GameModule } from './game/game.module.js';
@@ -24,6 +25,6 @@ import { GameModule } from './game/game.module.js';
  * 配置、Prisma、健康检查各自是独立模块；业务模块后续挂到这里。
  */
 @Module({
-  imports: [AppConfigModule, PrismaModule, HealthModule, AuthModule, AnnouncementsModule, UsersModule, AdminUsersModule, CategoriesModule, LedgerModule, BudgetsModule, ImportsModule, ReportsModule, RemindersModule, SubscriptionsModule, GameModule, EngagementModule, AiModule],
+  imports: [AppConfigModule, PrismaModule, HealthModule, AuthModule, AnnouncementsModule, UsersModule, AdminUsersModule, CategoriesModule, LedgerModule, BudgetsModule, ImportsModule, ReportsModule, RemindersModule, SubscriptionsModule, PlannedExpensesModule, GameModule, EngagementModule, AiModule],
 })
 export class AppModule {}

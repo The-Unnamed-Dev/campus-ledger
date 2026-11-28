@@ -74,6 +74,23 @@ export interface LedgerTransaction {
   completeDeleteEntry(requestId: string, ownerToken: string, record: LedgerDeleteRecord): Promise<void>;
 }
 
+/**
+ * 调用方已开启的事务句柄，由具体存储解释其类型。
+ * 只有需要「账本写入与业务写入同事务提交」的场景才传它，其余写入都走 `transaction`。
+ */
+export type LedgerTransactionScope = unknown;
+
 export abstract class LedgerStore {
   abstract transaction<T>(work: (tx: LedgerTransaction) => Promise<T>): Promise<T>;
+
+  /**
+   * 在调用方事务内执行账本写入。
+   *
+   * 计划支出转换要求账目、账务追溯、幂等回执与计划终态同一次提交：若账本另开事务，
+   * 中途失败就会留下「账目已入账、计划仍占用预算」的部分写入。默认实现直接拒绝，
+   * 避免某个存储实现悄悄退化成独立事务。
+   */
+  transactionOn<T>(_scope: LedgerTransactionScope, _work: (tx: LedgerTransaction) => Promise<T>): Promise<T> {
+    return Promise.reject(new Error('该账本存储不支持复用调用方事务'));
+  }
 }

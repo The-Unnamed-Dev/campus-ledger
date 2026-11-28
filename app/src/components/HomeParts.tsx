@@ -8,6 +8,7 @@ import xiaohe from '../assets/xiaohe.jpg';
 import { Button } from './AccountUI';
 import { Icon, IconName } from './Icon';
 import {
+  allocationNote,
   budgetLevel,
   businessToday,
   formatYuan,
@@ -15,6 +16,7 @@ import {
   LEVEL_TEXT,
   periodRangeText,
   remainingPercent,
+  splitUsedWidth,
   usedPercentText,
 } from '../budgets/budget';
 import type { BudgetState } from '../budgets/useBudget';
@@ -276,6 +278,9 @@ export function BudgetCard({
   const range = periodRangeText(view.start, view.end);
   const progress = view.progress;
   const spentText = progress ? formatYuan(progress.spent) : '进度不可用';
+  // #104：计划占用只从 allocation 读；缺失时明确标注「暂不可用」，不能当成「计划为零」。
+  const allocation = progress?.allocation;
+  const plannedText = allocationNote(view);
   if (!view.budget) {
     return (
       <BudgetPanel>
@@ -283,7 +288,7 @@ export function BudgetCard({
           <Text style={styles.cardLabel}>{name}预算</Text>
           <Text style={styles.budgetUnset}>未设置</Text>
         </View>
-        <Text style={styles.range}>{range} · {name}已支出 {spentText}</Text>
+        <Text style={styles.range}>{range} · {name}已支出 {spentText}{plannedText}</Text>
         <Button title="设置预算" onPress={onAdjust} ref={adjustRef} />
       </BudgetPanel>
     );
@@ -292,9 +297,15 @@ export function BudgetCard({
   const levelText = level === 'unset' ? '' : LEVEL_TEXT[level];
   const warn = level === 'tight' || level === 'over' || level === 'full';
   const zero = isZeroAmount(view.budget.amount);
-  const percent = progress ? usedPercentText(progress.ratioBps) : null;
-  const remaining = progress?.remaining ?? null;
-  const left = remainingPercent(progress?.ratioBps ?? null);
+  // 合计口径：有 allocation 时用「支出 + 计划」，否则退回实际支出。
+  const occupied = allocation ?? null;
+  const effectiveRatio = occupied ? occupied.ratioBps : progress?.ratioBps ?? null;
+  const percent = progress ? usedPercentText(effectiveRatio) : null;
+  const remaining = occupied ? occupied.remaining : progress?.remaining ?? null;
+  const left = remainingPercent(effectiveRatio);
+  // 已用部分拆成「已支出 + 计划占用」两段，颜色区分；剩余留作轨道底色。
+  const width = progress ? splitUsedWidth(progress) : { actual: 0, planned: 0 };
+  const usedPct = Math.round(100 - left);
   return (
     <BudgetPanel>
       <View style={styles.budgetTop}>
@@ -311,18 +322,31 @@ export function BudgetCard({
           style={styles.budgetBar}
           accessible
           accessibilityRole="progressbar"
-          accessibilityLabel={`${name}预算剩余比例`}
-          accessibilityHint={`剩余 ${Math.round(left)}%，${levelText}`}
-          accessibilityValue={{ min: 0, max: 100, now: Math.round(left) }}
+          accessibilityLabel={`${name}预算已用比例`}
+          accessibilityHint={`已用 ${usedPct}%${width.planned > 0 ? `，其中计划占用 ${Math.round(width.planned)}%` : ''}，${levelText}`}
+          accessibilityValue={{ min: 0, max: 100, now: usedPct }}
         >
-          <View
-            style={[styles.budgetFill, warn && styles.budgetFillWarn, { width: `${left}%` }]}
-          />
+          <View style={styles.budgetBarSegments}>
+            <View style={[styles.budgetFill, warn && styles.budgetFillWarn, { width: `${width.actual}%` }]} />
+            {width.planned > 0 ? (
+              <View style={[styles.budgetFill, styles.budgetFillPlanned, { width: `${width.planned}%` }]} />
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+      {progress && width.planned > 0 ? (
+        <View style={styles.legend}>
+          <View style={[styles.legendDot, warn && styles.legendDotWarn]} />
+          <Text style={styles.range}>已支出</Text>
+          <View style={[styles.legendDot, styles.legendDotPlanned]} />
+          <Text style={styles.range}>计划占用</Text>
         </View>
       ) : null}
       <View style={styles.budgetCaption}>
         <Text style={styles.range}>
-          已用 {spentText}{percent ? ` · ${percent}` : ''}
+          {occupied
+            ? `已支出 ${spentText}${plannedText}${percent ? ` · 预算占用 ${percent}` : ''}`
+            : `已用 ${spentText}${percent ? ` · ${percent}` : ''}`}
         </Text>
         {progress ? (
           <Text style={[styles.budgetStatus, warn && styles.budgetStatusWarn]}>{levelText}</Text>
@@ -777,8 +801,20 @@ const createStyles = (light: boolean) => StyleSheet.create({
     borderColor: light ? lightHomeColors.progressTrack : colors.barEdge,
     overflow: 'hidden',
   },
+  budgetBarSegments: { flexDirection: 'row', height: '100%' },
   budgetFill: { height: '100%', backgroundColor: light ? lightHomeColors.progressFill : darkHomeColors.progressFill },
   budgetFillWarn: { backgroundColor: light ? lightHomeColors.dangerFill : colors.dangerFill },
+  budgetFillPlanned: { backgroundColor: light ? lightHomeColors.warningFill : darkHomeColors.warningFill },
+  legend: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 4 },
+  legendDot: {
+    width: 7, height: 7, borderRadius: 4,
+    backgroundColor: light ? lightHomeColors.progressFill : darkHomeColors.progressFill,
+  },
+  legendDotWarn: { backgroundColor: light ? lightHomeColors.dangerFill : colors.dangerFill },
+  legendDotPlanned: {
+    backgroundColor: light ? lightHomeColors.warningFill : darkHomeColors.warningFill,
+    marginLeft: spacing.sm,
+  },
   budgetCaption: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm, flexWrap: 'wrap' },
   budgetStatus: { color: light ? lightHomeColors.success : colors.success, fontSize: typography.small + 0.5, fontWeight: '700' },
   budgetStatusWarn: { color: light ? lightHomeColors.danger : colors.dangerText },

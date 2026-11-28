@@ -23,6 +23,7 @@ export function SettingsSheet({
   onPhoneSecurity,
   onReminderSettings,
   onSubscriptions,
+  onPlannedExpenses,
   onLogout,
   returnFocus,
 }: {
@@ -36,6 +37,7 @@ export function SettingsSheet({
   onPhoneSecurity?: () => void;
   onReminderSettings: () => void;
   onSubscriptions: () => void;
+  onPlannedExpenses: () => void;
   onLogout: () => void;
   returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
 }) {
@@ -80,6 +82,8 @@ export function SettingsSheet({
         )}
         <Button {...controlAppearance} title="提醒设置" secondary onPress={onReminderSettings} />
         <Button {...controlAppearance} title="订阅管理" secondary onPress={onSubscriptions} />
+        <Button {...controlAppearance} title="计划支出" secondary onPress={onPlannedExpenses} />
+        <Text style={captionStyle}>登记未来要花的钱，计入对应月份预算</Text>
         {confirmLogout ? (
           <LogoutConfirm
             {...controlAppearance}

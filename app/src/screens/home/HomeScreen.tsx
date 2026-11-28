@@ -342,6 +342,10 @@ export function HomeScreen({ navigation }: Props) {
             close();
             navigation.navigate('Subscriptions');
           }}
+          onPlannedExpenses={() => {
+            close();
+            navigation.navigate('PlannedExpenses');
+          }}
           onChangePassword={() => {
             if (!account) {
               showToast('账号尚未读取，请稍后重试');

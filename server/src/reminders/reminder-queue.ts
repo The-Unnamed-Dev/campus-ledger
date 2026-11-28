@@ -10,6 +10,8 @@ export interface ReminderQueueInput {
   title: string;
   detail: string;
   budgetPercent?: number;
+  /** #104：计划支出事件带上计划 ID，改期或取消时据此撤回旧事件。 */
+  plannedExpenseId?: string;
 }
 
 export function isBudgetGroup(group: ReminderGroup): boolean {
@@ -26,12 +28,13 @@ export function reminderSourceKeyHash(sourceKey: string): string {
  */
 export async function enqueueReminder(
   client: Prisma.TransactionClient,
-  { userId, group, sourceKey, title, detail, budgetPercent }: ReminderQueueInput,
+  { userId, group, sourceKey, title, detail, budgetPercent, plannedExpenseId }: ReminderQueueInput,
 ): Promise<{ id: string; created: boolean }> {
   if (!sourceKey.trim() || sourceKey.length > 512 || !title.trim() || title.length > 120 ||
       !detail.trim() || detail.length > 280 ||
       (budgetPercent !== undefined && (!isBudgetGroup(group) || !Number.isInteger(budgetPercent) ||
-        budgetPercent < 1 || budgetPercent > MAX_CUSTOM_BUDGET_PERCENT))) {
+        budgetPercent < 1 || budgetPercent > MAX_CUSTOM_BUDGET_PERCENT)) ||
+      (plannedExpenseId !== undefined && group !== 'planned_expense')) {
     throw invalidReminder();
   }
   const sourceKeyHash = reminderSourceKeyHash(sourceKey);
@@ -39,6 +42,7 @@ export async function enqueueReminder(
     const event = await client.reminderEvent.create({
       data: {
         id: randomUUID().replaceAll('-', ''), userId, group, sourceKeyHash, title, detail, budgetPercent,
+        ...(plannedExpenseId === undefined ? {} : { plannedExpenseId }),
       },
       select: { id: true },
     });
