@@ -72,6 +72,8 @@ model User {
   gameBuildings      GameBuilding[]
   gameBuildSources   GameBuildSource[]
   gameDailyQuotas    GameDailyQuota[]
+  gameCitizens       GameCitizen[]
+  gameRequests       GameRequest[]
   pointsAccount     PointsAccount?
   pointEntries      PointEntry[]
   pointRequests     PointRequest[]
@@ -995,6 +997,7 @@ model GameBuilding {
   sourceEntryId String?  @map("source_entry_id") @db.Char(32)
   createdAt     DateTime @map("created_at") @db.DateTime(3)
   user          User     @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  citizens      GameCitizen[]
 
   @@unique([userId, tileX, tileY])
   @@unique([userId, sourceEntryId])
@@ -1021,4 +1024,37 @@ model GameDailyQuota {
 
   @@id([userId, businessDay])
   @@map("game_daily_quotas")
+}
+
+model GameCitizen {
+  id          String        @id @db.Char(32)
+  userId      String        @map("user_id") @db.Char(32)
+  templateKey String        @map("template_key") @db.VarChar(32)
+  status      String        @db.VarChar(16)
+  buildingId  String?       @map("building_id") @db.Char(32)
+  visitDay    DateTime      @map("visit_day") @db.Date
+  assignedAt  DateTime?     @map("assigned_at") @db.DateTime(3)
+  residentAt  DateTime?     @map("resident_at") @db.DateTime(3)
+  user        User          @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  building    GameBuilding? @relation(fields: [buildingId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([userId, templateKey])
+  @@index([userId, buildingId])
+  @@index([buildingId])
+  @@map("game_citizens")
+}
+
+model GameRequest {
+  userId           String    @map("user_id") @db.Char(32)
+  keyHash          String    @map("key_hash") @db.Char(64)
+  scope            String    @db.VarChar(32)
+  fingerprint      String    @db.Char(64)
+  result           Json?
+  createdAt        DateTime  @map("created_at") @db.DateTime(3)
+  receiptExpiresAt DateTime? @map("receipt_expires_at") @db.DateTime(3)
+  user             User      @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([userId, keyHash])
+  @@index([receiptExpiresAt])
+  @@map("game_requests")
 }

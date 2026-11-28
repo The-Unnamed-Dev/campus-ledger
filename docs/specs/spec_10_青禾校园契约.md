@@ -146,7 +146,7 @@
 | `GameVisitDay` | 主键（user, business_day）；标记当天访客已生成 |
 | `GameSeason` | 主键（user, season）；楼数、各等级数量、最高等级、`score`、`coins_awarded`、`points_award`、`points_granted_at`（可空）、`budget_met`、`layout`（JSON）、`created_at` |
 | `GameExchange` | `id`；`week_start`、`coins`、`points`、`created_at`；索引（user, week_start） |
-| `GameRequest` | 主键（user, key_hash）；`scope`、`fingerprint`、`result`、`created_at`（写接口幂等证据） |
+| `GameRequest` | 主键（user, key_hash）；`scope`、`fingerprint`、`created_at`（持久幂等证据）；`result`、`receipt_expires_at`（到期可清理） |
 
 `source_entry_id` 与 `GameBuildSource.entry_id` 只保存账目 id，不建外键，账目删除后楼保留。楼被合成删除或拆除前，先按 §5 安置员工。
 
@@ -178,15 +178,16 @@
 
 1. 每个写接口（含补建与会触发写入的读取）在同一事务内先锁定本人 `GameCampus` 行，再读写楼、同学、配额、赛季与余额；不同用户互不阻塞。余额变化与业务变化同事务提交，失败整体回滚。
 2. 补建以建造来源记录（本人 + 账目 id 主键）和事务内配额检查防重；赛季结算以“本人 + 赛季”唯一约束防重；二者不需要幂等键。
-3. 其余写接口要求 `Idempotency-Key`，格式、摘要与指纹规则沿用 Spec 03 §7.1；同键同语义重放返回首次结果，同键异语义返回冲突。成功结果的保留与清理沿用 Spec 04 §3 第 6 项。
+3. 其余写接口要求 `Idempotency-Key`，格式、摘要与指纹规则沿用 Spec 03 §7.1；同键同语义重放返回首次结果，同键异语义返回 `409 IDEMPOTENCY_CONFLICT`。合成时两个楼 id 的顺序不影响语义。成功结果的保留与清理沿用 Spec 04 §3 第 6 项，到期后仍保留去重证据，同语义返回 `409 IDEMPOTENCY_RESULT_UNAVAILABLE`。
 4. 兑换与赛季积分发放跨入积分账本时，按 Spec 09 的锁顺序与唯一身份执行，不在游戏事务外留下“已扣币未加分”或“已加分未扣币”的状态。
 5. 连接、锁与事务等待均有上限；数据库故障或结果未知返回 503，客户端按原键重试，不把 500 或断网解释为未执行。
 
 ### 13.2 启用、迁移与回退
 
-1. 迁移共两条，都不改列、不改写既有数据，旧服务可在新结构上继续运行：
+1. 已落地的迁移都不改列、不改写既有数据，旧服务可在新结构上继续运行：
    - `20261125120000_game_campus`：只新增校园表；
-   - `20261125140000_ledger_entries_created_at_idx`：在既有 `ledger_entries` 上新增 `(user_id, created_at, id)` 二级索引，补建只按当天创建时间扫描，历史账量增长不影响补建。
+   - `20261125140000_ledger_entries_created_at_idx`：在既有 `ledger_entries` 上新增 `(user_id, created_at, id)` 二级索引，补建只按当天创建时间扫描，历史账量增长不影响补建；
+   - `20261128120000_game_building_mutations`：新增员工关联和校园幂等回执表，供合成、拆除使用；
 2. **元数据锁等待**：MySQL 8.4 InnoDB 在线建二级索引期间，账目仍可读写，但开始和结束时各需短暂的独占元数据锁。若有长事务或长查询正持有 `ledger_entries`，迁移会等待，等待期间后续访问该表的语句（含记账）也会排队。执行前确认没有长事务，并在低峰执行。迁移任务受 `MIGRATION_TIMEOUT_MS` 约束，超时返回 124；超时只结束本机进程，不证明服务端语句已取消（《数据库迁移》§5）。
 3. **失败后的核对与恢复**：按 Spec 01 与《数据库迁移》§5 停止发布，不循环重试。依次核对：原迁移会话是否结束、元数据锁是否释放（`performance_schema.metadata_locks`）、`SHOW INDEX FROM ledger_entries` 中索引是否已建成、`_prisma_migrations` 中该迁移的记录状态。
    - 索引不存在、也没有残留会话：查明原因（如长事务）后重新部署。

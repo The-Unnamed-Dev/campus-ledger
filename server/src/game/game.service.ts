@@ -1,24 +1,28 @@
 import { randomBytes } from 'node:crypto';
 import {
-  HttpException, Inject, Injectable, InternalServerErrorException, Logger, ServiceUnavailableException,
+  ConflictException, HttpException, Inject, Injectable, InternalServerErrorException, Logger, ServiceUnavailableException,
 } from '@nestjs/common';
 import { SessionService, type Identity } from '../auth/session.service.js';
 import { ErrorCode } from '../common/errors/error-codes.js';
 import { Prisma, type CategoryIcon, type GameBuilding, type LedgerDirection } from '../generated/prisma/client.js';
 import { businessDateAt } from '../ledger/business-date.js';
+import { digestIdempotencyKey } from '../ledger/ledger-idempotency.js';
 import { formatMinorAmount } from '../ledger/money.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
-  businessDayBounds, DAILY_BUILD_LIMIT, familyOf, freeTiles, GAME_RULES_VERSION, INITIAL_COINS, LAND, seasonOf,
-  seasonScore, VAULT_CAP,
+  businessDayBounds, DAILY_BUILD_LIMIT, demolitionRefund, familyOf, freeTiles, GAME_RULES_VERSION, INITIAL_COINS, LAND,
+  MAX_BUILDING_LEVEL, mergeCost, seasonOf, seasonScore, staffForLevel, VAULT_CAP,
 } from './game-rules.js';
 import { GAME_CAPABILITY, GAME_CLOCK, type GameCapability, type GameClock } from './game-runtime.js';
 
 const TRANSACTION_TIMEOUT_MS = 5000;
+const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const gameId = (): string => randomBytes(16).toString('hex');
 const dayDate = (day: string): Date => new Date(`${day}T00:00:00Z`);
 
 interface Context { userId: string; now: Date; day: string; startedAt: Date }
+type BuildingScope = 'merge:v1' | 'demolish:v1';
+const conflict = (code: ErrorCode, message: string) => new ConflictException({ code, message });
 
 /**
  * Spec 10 §4.3 候选账目。分期只取期序 1；建过楼的账目以 game_build_sources 永久排除（楼后来被合成或拆除也不会重建）。
@@ -47,11 +51,10 @@ interface Candidate {
   categoryName: string | null;
 }
 
-function presentBuilding(building: GameBuilding) {
-  // 员工与产量由 #131 接入，本批只有空岗位。
+function presentBuilding(building: GameBuilding, staff: string[] = []) {
   return {
     id: building.id, family: building.family, level: building.level,
-    tile: { x: building.tileX, y: building.tileY }, staff: [] as string[], hourlyRate: 0,
+    tile: { x: building.tileX, y: building.tileY }, staff, hourlyRate: 0,
   };
 }
 
@@ -112,11 +115,100 @@ export class GameService {
     });
   }
 
+  merge(identity: Identity, key: string, ids: readonly [string, string]) {
+    return this.mutate(identity, key, 'merge:v1', [...ids].sort(), async (tx, ctx) => {
+      const buildings = await tx.gameBuilding.findMany({
+        where: { userId: ctx.userId, id: { in: [...ids] } },
+        orderBy: [{ tileY: 'asc' }, { tileX: 'asc' }],
+      });
+      const [kept, removed] = buildings;
+      if (!kept || !removed || kept.family !== removed.family || kept.level !== removed.level) {
+        throw conflict(ErrorCode.GAME_MERGE_INVALID, '请选择本人两栋种类和等级相同的建筑');
+      }
+      if (kept.level >= MAX_BUILDING_LEVEL) throw conflict(ErrorCode.GAME_MAX_LEVEL, '建筑已达到最高等级');
+      const level = kept.level + 1;
+      const fee = mergeCost(level);
+      const campus = await tx.gameCampus.findUniqueOrThrow({ where: { userId: ctx.userId }, select: { coins: true } });
+      if (campus.coins < fee) throw conflict(ErrorCode.GAME_COINS_INSUFFICIENT, '青禾币不足');
+
+      const assigned = await tx.gameCitizen.findMany({
+        where: { userId: ctx.userId, buildingId: { in: [...ids] }, status: 'resident' },
+        select: { id: true, buildingId: true, assignedAt: true },
+      });
+      const staff = staffForLevel(assigned, level);
+      const transfers = staff.kept.filter(({ buildingId }) => buildingId === removed.id).map(({ id }) => id);
+      const released = staff.released.map(({ id }) => id);
+      if (transfers.length) await tx.gameCitizen.updateMany({
+        where: { userId: ctx.userId, id: { in: transfers } }, data: { buildingId: kept.id },
+      });
+      if (released.length) await tx.gameCitizen.updateMany({
+        where: { userId: ctx.userId, id: { in: released } }, data: { buildingId: null, assignedAt: null },
+      });
+      const upgraded = await tx.gameBuilding.update({ where: { userId: ctx.userId, id: kept.id }, data: { level } });
+      await tx.gameBuilding.delete({ where: { userId: ctx.userId, id: removed.id } });
+      await tx.gameCampus.update({ where: { userId: ctx.userId }, data: { coins: { decrement: fee } } });
+      return { building: presentBuilding(upgraded, staff.kept.map(({ id }) => id)), campus: await this.snapshot(tx, ctx) };
+    });
+  }
+
+  demolish(identity: Identity, key: string, id: string) {
+    return this.mutate(identity, key, 'demolish:v1', [id], async (tx, ctx) => {
+      const building = await tx.gameBuilding.findUnique({ where: { userId: ctx.userId, id } });
+      if (!building) throw conflict(ErrorCode.GAME_BUILDING_INVALID, '找不到该建筑');
+      const refund = demolitionRefund(building.level);
+      await tx.gameCitizen.updateMany({
+        where: { userId: ctx.userId, buildingId: id }, data: { buildingId: null, assignedAt: null },
+      });
+      await tx.gameBuilding.delete({ where: { userId: ctx.userId, id } });
+      await tx.gameCampus.update({ where: { userId: ctx.userId }, data: { coins: { increment: refund } } });
+      return { refunded: Number(refund), campus: await this.snapshot(tx, ctx) };
+    });
+  }
+
+  private mutate<T extends Prisma.InputJsonObject>(
+    identity: Identity, key: string, scope: BuildingScope, payload: readonly string[],
+    work: (tx: Prisma.TransactionClient, ctx: Context) => Promise<T>,
+  ) {
+    const keyHash = digestIdempotencyKey(key);
+    const fingerprint = digestIdempotencyKey(JSON.stringify(['game-request:v1', scope, ...payload]));
+    return this.run(identity, async (tx, ctx) => {
+      // 校园锁将相同账号的写入串行化，回执与业务状态一起提交。
+      const receiptKey = { userId: ctx.userId, keyHash };
+      const receipt = await tx.gameRequest.findUnique({ where: { userId_keyHash: receiptKey } });
+      if (receipt) {
+        if (receipt.scope !== scope || receipt.fingerprint !== fingerprint) {
+          throw conflict(ErrorCode.IDEMPOTENCY_CONFLICT, '请求标识与原操作不一致');
+        }
+        if (!receipt.result || !receipt.receiptExpiresAt || receipt.receiptExpiresAt <= ctx.now) {
+          throw conflict(ErrorCode.IDEMPOTENCY_RESULT_UNAVAILABLE, '原请求已完成，请刷新校园确认结果');
+        }
+        return receipt.result as T;
+      }
+      const result = await work(tx, ctx);
+      await tx.gameRequest.create({ data: {
+        ...receiptKey, scope, fingerprint, result, createdAt: ctx.now,
+        receiptExpiresAt: new Date(ctx.now.getTime() + RECEIPT_TTL_MS),
+      } });
+      return result;
+    });
+  }
+
   private async snapshot(tx: Prisma.TransactionClient, ctx: Context) {
     const campus = await tx.gameCampus.findUniqueOrThrow({ where: { userId: ctx.userId } });
     const buildings = await tx.gameBuilding.findMany({
       where: { userId: ctx.userId }, orderBy: [{ tileY: 'asc' }, { tileX: 'asc' }],
     });
+    const employees = await tx.gameCitizen.findMany({
+      where: { userId: ctx.userId, status: 'resident', buildingId: { not: null } },
+      orderBy: [{ assignedAt: 'asc' }, { id: 'asc' }], select: { id: true, buildingId: true },
+    });
+    const staffByBuilding = new Map<string, string[]>();
+    for (const employee of employees) {
+      if (!employee.buildingId) continue;
+      const staff = staffByBuilding.get(employee.buildingId) ?? [];
+      staff.push(employee.id);
+      staffByBuilding.set(employee.buildingId, staff);
+    }
     const quota = await tx.gameDailyQuota.findUnique({
       where: { userId_businessDay: { userId: ctx.userId, businessDay: dayDate(ctx.day) } },
     });
@@ -129,7 +221,7 @@ export class GameService {
       coins: Number(campus.coins),
       vault: { amount: Number(campus.vaultMilli / 1000n), cap: VAULT_CAP },
       land: { columns: LAND.columns, rows: LAND.rows },
-      buildings: buildings.map(presentBuilding),
+      buildings: buildings.map((building) => presentBuilding(building, staffByBuilding.get(building.id))),
       // 以下字段由后续子 issue 接入：同学 #131、天气 #131、连续天数 Spec 09、兑换 #136、赛季结算 #135。
       citizens: [],
       quota: { used: quota?.used ?? 0, limit: DAILY_BUILD_LIMIT },

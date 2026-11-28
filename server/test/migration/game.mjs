@@ -79,6 +79,56 @@ export async function gameMigrationChecks({ root, base, instance, check }) {
     assert.ok(basename(scratch).startsWith('.work-game-ddl-'));
     await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
   }
+  await gameMutationMigrationChecks({ root, base, instance, check });
+}
+
+async function gameMutationMigrationChecks({ root, base, instance, check }) {
+  const name = '20261128120000_game_building_mutations';
+  const source = join(root, 'prisma/migrations');
+  const scratch = await mkdtemp(join(base, '.work-game-mutations-'));
+  const target = join(scratch, 'migrations');
+  const config = join(scratch, 'prisma.config.ts');
+  try {
+    await cp(join(base, 'fixtures/prisma.config.ts'), config);
+    await cp(join(root, 'prisma/schema.prisma'), join(scratch, 'schema.prisma'));
+    await mkdir(target);
+    for (const version of await readdir(source)) {
+      if (version === 'migration_lock.toml' || version < name) {
+        await cp(join(source, version), join(target, version), { recursive: true });
+      }
+    }
+    await check('建筑合成迁移保留已有校园、余额、来源和账目，重复部署不变', async () => {
+      const db = await instance.createDatabase();
+      const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
+      const run = () => migrate({ root, config, env });
+      const baseRun = await run();
+      assert.equal(baseRun.code, 0, baseRun.output);
+      const fixture = await seedLedgerHistory(instance, db);
+      const id = ledgerId();
+      const now = '2026-11-20 02:00:00.000';
+      await instance.query(db, `INSERT INTO game_campuses (user_id,rules_version,season,coins,settled_at,created_at)
+        VALUES (?,'campus-v1','2026-11',123,?,?)`, [fixture.userId, now, now]);
+      await instance.query(db, `INSERT INTO game_buildings (id,user_id,family,level,tile_x,tile_y,source_entry_id,created_at)
+        VALUES (?,?,'club',1,0,0,?,?)`, [ledgerId(), fixture.userId, id, now]);
+      await instance.query(db, 'INSERT INTO game_build_sources VALUES (?,?,?,?)', [fixture.userId, id, '2026-11-20', now]);
+      const tables = ['game_campuses', 'game_buildings', 'game_build_sources'];
+      const before = await Promise.all(tables.map((table) => instance.query(db, `SELECT * FROM ${table}`)));
+      const history = await snapshotLedgerHistory(instance, db);
+      await cp(join(source, name), join(target, name), { recursive: true });
+      for (let repeat = 0; repeat < 2; repeat++) {
+        const upgraded = await run();
+        assert.equal(upgraded.code, 0, upgraded.output);
+      }
+      assert.deepEqual(await Promise.all(tables.map((table) => instance.query(db, `SELECT * FROM ${table}`))), before);
+      assert.equal(await snapshotLedgerHistory(instance, db), history);
+      assert.deepEqual(await instance.query(db, 'SELECT * FROM game_citizens'), []);
+      assert.deepEqual(await instance.query(db, 'SELECT * FROM game_requests'), []);
+    });
+  } finally {
+    assert.equal(dirname(resolve(scratch)), resolve(base));
+    assert.ok(basename(scratch).startsWith('.work-game-mutations-'));
+    await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
+  }
 }
 
 const indexMigration = '20261125140000_ledger_entries_created_at_idx';
@@ -408,6 +458,157 @@ export async function gameChecks({ root, instance, check }) {
       const read = Number(/actual time=[^)]*?rows=(\d+)/.exec(access)?.[1]);
       assert.ok(read <= 2, `ledger_entries 实际读取 ${read} 行：\n${text}`);
       assert.equal((await prisma.$queryRawUnsafe(query.sql, ...query.values)).length, 2);
+    });
+
+    const otherHttp = request(peer.getHttpServer());
+    const merge = (user, ids, key = ledgerKey(), client = http) =>
+      client.post('/game/merges').set('Authorization', tokens[user.id]).set('Idempotency-Key', key)
+        .send({ buildingIds: ids });
+    const demolish = (user, id, key = ledgerKey(), client = http) =>
+      client.delete(`/game/buildings/${id}`).set('Authorization', tokens[user.id]).set('Idempotency-Key', key);
+    const addBuilding = async (user, level, x, y = 0, family = 'club') => {
+      const id = ledgerId();
+      await prisma.gameBuilding.create({
+        data: { id, userId: user.id, family, level, tileX: x, tileY: y, createdAt: clock.now },
+      });
+      return id;
+    };
+    const campusData = async (user) => (await campus(user).expect(200)).body.data;
+    const codeOf = (result) => result.body.error.code;
+    // 跟随真实日期，避免后台清理把新测例的回执当成历史数据。
+    clock.now = new Date();
+
+    let keeper;
+    let removed;
+    let staff;
+    let mergeKey;
+    let originalMerge;
+    await check('两个实例并发合成，只扣一次；保留行优先靠前楼与最早派工员工', async () => {
+      keeper = await addBuilding(firstA, 2, 4);
+      removed = await addBuilding(firstA, 2, 0, 1);
+      staff = [keeper, removed, keeper, removed].map((buildingId, index) => ({
+        id: ledgerId(), userId: firstA.id, templateKey: `test-${index}`, status: 'resident',
+        buildingId, visitDay: at('2026-11-20T00:00:00Z'), residentAt: clock.now,
+        assignedAt: new Date(clock.now.getTime() + index),
+      }));
+      await prisma.gameCitizen.createMany({ data: staff });
+      const keys = [ledgerKey(), ledgerKey()];
+      const results = await Promise.all([merge(firstA, [removed, keeper], keys[0]),
+        merge(firstA, [keeper, removed], keys[1], otherHttp)]);
+      assert.deepEqual(results.map((result) => result.status).sort(), [200, 409]);
+      const winner = results.findIndex((result) => result.status === 200);
+      mergeKey = keys[winner];
+      originalMerge = results[winner].body.data;
+      assert.equal(codeOf(results[1 - winner]), 'GAME_MERGE_INVALID');
+      assert.equal(results[winner].headers['cache-control'], 'no-store');
+      assert.deepEqual(originalMerge.building, {
+        id: keeper, family: 'club', level: 3, tile: { x: 4, y: 0 }, staff: staff.slice(0, 2).map(({ id }) => id), hourlyRate: 0,
+      });
+      assert.deepEqual(originalMerge.campus.buildings, [originalMerge.building]);
+      assert.equal(originalMerge.campus.coins, 50);
+      assert.equal(await count('game_requests', firstA), 1);
+      for (const [index, fixture] of staff.entries()) {
+        const worker = await prisma.gameCitizen.findUniqueOrThrow({ where: { id: fixture.id } });
+        assert.equal(worker.buildingId, index < 2 ? keeper : null);
+        assert.deepEqual(worker.assignedAt, index < 2 ? fixture.assignedAt : null);
+      }
+    });
+
+    await check('两个实例并发拆除，同一栋只返还一次；原合成键反序重放得到首个快照', async () => {
+      const keys = [ledgerKey(), ledgerKey()];
+      const results = await Promise.all([demolish(firstA, keeper, keys[0]), demolish(firstA, keeper, keys[1], otherHttp)]);
+      assert.deepEqual(results.map((result) => result.status).sort(), [200, 409]);
+      const success = results.find((result) => result.status === 200).body.data;
+      assert.equal(success.refunded, 60);
+      assert.equal(success.campus.coins, 110);
+      assert.deepEqual(success.campus.buildings, []);
+      assert.equal(codeOf(results.find((result) => result.status === 409)), 'GAME_BUILDING_INVALID');
+      assert.deepEqual((await merge(firstA, [keeper, removed], mergeKey).expect(200)).body.data, originalMerge);
+      assert.equal(codeOf(await demolish(firstA, keeper, mergeKey).expect(409)), 'IDEMPOTENCY_CONFLICT');
+      assert.equal(await prisma.gameCitizen.count({ where: { userId: firstA.id, buildingId: null, assignedAt: null } }), 4);
+      assert.equal(await count('game_requests', firstA), 2);
+    });
+
+    await check('越权、相同楼、种类或等级不同、满级、余额不足时不改任何业务数据', async () => {
+      const own = await addBuilding(firstB, 4, 0);
+      const pair = await addBuilding(firstB, 4, 1);
+      const different = await addBuilding(firstB, 4, 2, 0, 'library');
+      const max = await addBuilding(firstB, 5, 3);
+      const maxPair = await addBuilding(firstB, 5, 4);
+      const foreign = (await campusData(racer)).buildings[0].id;
+      const before = await campusData(firstB);
+      assert.equal(codeOf(await merge(firstB, [own, foreign]).expect(409)), 'GAME_MERGE_INVALID');
+      assert.equal(codeOf(await merge(firstB, [own, own]).expect(409)), 'GAME_MERGE_INVALID');
+      assert.equal(codeOf(await merge(firstB, [own, different]).expect(409)), 'GAME_MERGE_INVALID');
+      assert.equal(codeOf(await merge(firstB, [own, max]).expect(409)), 'GAME_MERGE_INVALID');
+      assert.equal(codeOf(await merge(firstB, [max, maxPair]).expect(409)), 'GAME_MAX_LEVEL');
+      assert.equal(codeOf(await merge(firstB, [own, pair]).expect(409)), 'GAME_COINS_INSUFFICIENT');
+      assert.equal(codeOf(await demolish(firstB, foreign).expect(409)), 'GAME_BUILDING_INVALID');
+      assert.deepEqual(await campusData(firstB), before);
+      assert.equal(await count('game_requests', firstB), 0);
+    });
+
+    await check('隐式归属字段、重复 JSON 字段、无效幂等键和拆除请求体均拒绝', async () => {
+      const path = '/game/merges';
+      const ids = [keeper, removed];
+      await http.post(path).send({ buildingIds: ids }).expect(401);
+      assert.equal(codeOf(await http.post(path).set('Authorization', tokens[firstA.id])
+        .send({ buildingIds: ids }).expect(400)), 'INVALID_IDEMPOTENCY_KEY');
+      assert.equal(codeOf(await merge(firstA, ids, [ledgerKey(), ledgerKey()]).expect(400)), 'INVALID_IDEMPOTENCY_KEY');
+      assert.equal(codeOf(await merge(firstA, ids).send({ userId: firstB.id }).expect(400)), 'VALIDATION_ERROR');
+      assert.equal(codeOf(await http.post(path).set('Authorization', tokens[firstA.id])
+        .set('Idempotency-Key', ledgerKey()).type('json')
+        .send(`{"buildingIds":[],"buildingIds":${JSON.stringify(ids)}}`).expect(400)), 'VALIDATION_ERROR');
+      assert.equal(codeOf(await demolish(firstA, keeper).send({}).expect(400)), 'VALIDATION_ERROR');
+      assert.equal(codeOf(await demolish(firstA, 'invalid-id').expect(400)), 'VALIDATION_ERROR');
+    });
+
+    await check('相同幂等键并发重放相同快照，过期只清回执且旧键永久拒绝重做', async () => {
+      const start = clock.now;
+      const target = await addBuilding(historian, 1, 0);
+      await campus(historian).expect(200);
+      const key = ledgerKey();
+      const results = await Promise.all([demolish(historian, target, key), demolish(historian, target, key, otherHttp)]);
+      assert.deepEqual(results.map(({ status }) => status), [200, 200]);
+      assert.deepEqual(results[0].body.data, results[1].body.data);
+      assert.equal(results[0].body.data.campus.coins, 205);
+      const expiry = new Date(start.getTime() + 86400000);
+      clock.now = expiry;
+      try {
+        assert.equal(codeOf(await demolish(historian, target, key).expect(409)), 'IDEMPOTENCY_RESULT_UNAVAILABLE');
+        const { GameRequestCleanupService } = await code('game/game-request-cleanup.service.js');
+        await app.get(GameRequestCleanupService).clearExpiredReceipts(expiry);
+        const [receipt] = await prisma.gameRequest.findMany({ where: { userId: historian.id } });
+        assert.equal(receipt.result, null);
+        assert.equal(receipt.keyHash.length, 64);
+        assert.equal(receipt.fingerprint.length, 64);
+        assert.equal(receipt.receiptExpiresAt, null);
+        assert.equal(codeOf(await demolish(historian, target, key).expect(409)), 'IDEMPOTENCY_RESULT_UNAVAILABLE');
+        assert.equal(codeOf(await demolish(historian, keeper, key).expect(409)), 'IDEMPOTENCY_CONFLICT');
+        assert.equal((await campusData(historian)).coins, 205);
+      } finally {
+        clock.now = start;
+      }
+    });
+
+    await check('合成及拆除腾出空地后，当天未建账目可补建，已建来源和已用配额保留', async () => {
+      clock.now = at('2026-11-20T16:30:00.000Z');
+      const before = await campusData(full);
+      const [a, b] = before.buildings;
+      const merged = (await merge(full, [b.id, a.id]).expect(200)).body.data;
+      assert.equal(merged.campus.buildings.length, 29);
+      assert.equal(merged.campus.quota.used, 1);
+      const refill1 = (await sync(full).expect(200)).body.data;
+      assert.deepEqual(refill1.built.map(({ building }) => building.tile), [b.tile]);
+      const demolished = (await demolish(full, a.id).expect(200)).body.data;
+      assert.deepEqual(demolished.campus.quota, { used: 2, limit: 5 });
+      const refill2 = (await sync(full).expect(200)).body.data;
+      assert.deepEqual(refill2.built.map(({ building }) => building.tile), [a.tile]);
+      assert.equal(refill2.campus.quota.used, 3);
+      const realBuilding = (await campusData(racer)).buildings[0].id;
+      await demolish(racer, realBuilding).expect(200);
+      assert.equal(await count('game_build_sources', racer), 5);
+      assert.deepEqual((await sync(racer).expect(200)).body.data.built, []);
     });
   } finally {
     for (const app of apps) await app.close();
