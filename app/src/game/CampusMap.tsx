@@ -282,10 +282,10 @@ const Scenery = memo(function SceneryLayer({ mode }: { mode: Mode }) {
   ));
 });
 
-/** 夜间路灯光晕，盖在所有东西上面。 */
+/** 夜间路灯和门柱灯头的光晕，地面投光已烘入地面。 */
 function Glows() {
   const { box } = GLOW;
-  return GLOW.lamps.map(([x, y]) => (
+  return GLOW.centers.map(([x, y]) => (
     <Image key={`${x},${y}`} source={GLOW.source} fadeDuration={0} accessibilityIgnoresInvertColors
       style={[styles.sprite, layoutOf({ x: x + box.left, y: y + box.top, width: box.width, height: box.height }), { zIndex: TOP_Z + 1 }]} />
   ));
