@@ -17,6 +17,8 @@
 campus-ledger/
 ├── app/                       ← Android 客户端（一期唯一的客户端形态）
 │   └── AGENTS.md              ← 前端局部纪律
+├── admin/                     ← 管理端 SPA（React + Vite + Ant Design，ADR-03）
+│   └── AGENTS.md              ← 管理端局部纪律
 ├── server/                    ← 服务端
 │   └── AGENTS.md              ← 后端局部纪律
 ├── deploy/                    ← 部署资产：华为云部署脚本、容器编排文件、环境配置模板
@@ -32,8 +34,8 @@ campus-ledger/
 └── README.md
 ```
 
-> 目录结构依据《08-仓库结构》草稿；该决策定案后固化为 `docs/adr/ADR_01_仓库结构.md`，届时以 ADR 为准。
-> 构建脚本入口（preflight 等统一入口）随项目骨架与 CI 选型落位，要求见根 `AGENTS.md` 第 6 节。
+> 目录结构以 `docs/adr/ADR_01_仓库结构.md` 为准；`admin/` 由 `docs/adr/ADR_03_管理后台形态.md` 新增（部分取代 ADR_01 §2.2、§2.5）。
+> 构建脚本入口（preflight 等统一入口）见下文「本地 preflight 与 CI」，要求见根 `AGENTS.md` 第 6 节。
 
 ## app 客户端（issue #16 骨架）
 
@@ -42,6 +44,12 @@ campus-ledger/
 - Node **22.23.4**（根目录 `.nvmrc`；app engines 精确锁定同一版本）、Temurin JDK 17、Android SDK。
 - **建议使用全英文项目路径**，例如 `D:\software-engineering\campus-ledger`；所有父目录也应只包含 ASCII 字符。Windows 下英文路径的构建、运行更顺利，可避开已复现的中文路径问题；已有中文路径的处理见下文。
 - npm 源须为官方 registry：所有 npm 命令加 `--registry=https://registry.npmjs.org`（npmmirror 缺 RN 0.88 系列包）
+
+## admin 管理端
+
+本地先启动服务端，再运行 `npm --prefix admin ci` 和 `npm --prefix admin run dev`，打开 `http://127.0.0.1:5173/`。开发代理默认连接本机 8080 端口，可用 `ADMIN_DEV_API` 指定本机 API 地址。
+
+首次在测试或生产环境启用管理端时，将 `admin/dist/` 静态托管在同源的 `/admin-console/`，再设置 `ADMIN_CONSOLE_URL=/admin-console/`。将 `/admin` 和 `/admin/announcements` 继续转发给 API。静态页面响应应设置 `Content-Security-Policy: frame-ancestors 'none'`，延续管理页的防嵌入保护。切换时检查从 `/admin` 的跳转、相对资源路径和登录。入口约定见 [ADR-03 §2.2](docs/adr/ADR_03_管理后台形态.md)。
 
 ## server 服务端（issue #15 骨架）
 
@@ -139,13 +147,14 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实
 | 命令 | 做什么 | 对应 CI job |
 |---|---|---|
 | `npm run preflight:server` | server：`lint` + 全部单元测试（含迁移命令单测）+ `build`（内含 `tsc --noEmit`） | `server:verify` |
+| `npm run preflight:admin` | admin：`lint` + Vitest 单元/组件测试 + `build`（`tsc --noEmit` + `vite build`）+ 产物校验（入口、资源引用、生产构建、无 sourcemap、无浏览器存储） | `admin:verify` |
 | `npm run preflight:app` | 工具链回归测试 + app `lint` + Jest + `tsc --noEmit` + `test:config-build` + `test:api-http` + Android debug/release build（release 带 JS bundle） | `app:verify` |
 | `npm run preflight:db:light` | 在隔离 MySQL 上验证完整迁移链、模型一致性、重复部署、代表性部分 DDL 失败恢复和外部实例清理 | `db:migration-verify` |
 | `npm run preflight:db:groups -- <组名> [更多组名]` | 在隔离 MySQL 上执行指定组 | 作者按影响面本地执行 |
 | `npm run preflight:db` | 全量迁移、业务回归和外部实例清理。需要旧版服务构建的兼容演练按业务 runbook 补齐 | `db:migration-full`（按需） |
-| `npm run preflight` | 后端、前端和全量 DB 检查 | 本地完整验证 |
+| `npm run preflight` | 后端、管理端、客户端和全量 DB 检查 | 本地完整验证 |
 
-按 [AGENTS.md §6](AGENTS.md#6-推送前自检preflight) 选择范围。后端代码执行 `preflight:server`，前端代码执行 `preflight:app`，共享构建、依赖或 CI 变更执行两者。DB 影响按以下组别覆盖，发布候选使用全量入口：
+按 [AGENTS.md §6](AGENTS.md#6-推送前自检preflight) 选择范围。后端代码执行 `preflight:server`，管理端代码执行 `preflight:admin`，Android 客户端代码执行 `preflight:app`，共享构建、依赖或 CI 变更执行全部适用项。DB 影响按以下组别覆盖，发布候选使用全量入口：
 
 | 组名 | 检查范围 |
 |---|---|
@@ -165,6 +174,7 @@ MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与摘要。实
 | 命令 | 需要什么 |
 |---|---|
 | `preflight:server` | Node 22.23.4（根 `.nvmrc`）、`server` 依赖已按 lockfile 安装 |
+| `preflight:admin` | 同上；`admin` 依赖已按 lockfile 安装。纯 Web 工程，不需要 JDK/Android SDK |
 | `preflight:app` | 同上；工具链回归测试使用 Bash（也可在 Linux 容器中运行）；另需 `JAVA_HOME` 指向 JDK 17、`ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）指向含 platform 35、platform 37（目录名 `platforms/android-37.0`）、build-tools 37.0.0 与 36.0.0、NDK 27.1.12297006、CMake 3.22.1 及已接受许可文件的 SDK；Linux CI 按 `ci/android-toolchain.lock` 校验工具链归档或预装目录 |
 | DB preflight | 三选一：Docker 引擎（自动起一次性 MySQL 8.4.11，tag 与摘要锁定在 `server/scripts/db/mysql-image.json`）；`MIGRATION_MYSQL_URL` 指向一台独占的同版本 MySQL（CI 用 GitLab services）；`MIGRATION_MYSQLD` 指向原生 mysqld（见 [数据库迁移手册](docs/runbooks/数据库迁移.md)）。本地运行生命周期组还需 Docker 或独占外部实例 |
 
