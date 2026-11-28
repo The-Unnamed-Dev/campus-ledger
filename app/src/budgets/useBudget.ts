@@ -53,7 +53,8 @@ export function useBudget(period: BudgetPeriod, start?: string) {
     try {
       const data = await scope.client.get<unknown>(
         `/budgets?period=${period}&start=${cycleStart}`,
-        { signal: scope.signal },
+        // Spec 13 §3.2：只有月查询请计划占用；周预算不查询，服务端也不会返回 allocation。
+        { signal: scope.signal, headers: period === 'month' ? { 'x-budget-include-planned': 'true' } : {} },
       );
       if (accept()) {
         const view = asBudgetView(data, period, cycleStart);

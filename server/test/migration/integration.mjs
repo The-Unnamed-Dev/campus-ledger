@@ -202,7 +202,7 @@ async function migrationChecks({ instance, check }, scratch) {
     await cp(join(base, 'fixtures/prisma.config.ts'), join(staged, 'prisma.config.ts'));
     await cp(resolve(root, 'prisma/schema.prisma'), join(staged, 'schema.prisma'));
     for (const entry of await readdir(source, { withFileTypes: true })) {
-      if (entry.name !== migration) await cp(join(source, entry.name), join(staged, 'migrations', entry.name), { recursive: true });
+      if (!entry.isDirectory() || entry.name < migration) await cp(join(source, entry.name), join(staged, 'migrations', entry.name), { recursive: true });
     }
     const deploy = (target) => migrate({ root, config: join(staged, 'prisma.config.ts'),
       env: { ...env, DATABASE_URL: instance.url(target) } });
@@ -243,6 +243,81 @@ async function migrationChecks({ instance, check }, scratch) {
     await assertFailedHistoryBlocksDeploy(instance, failedDatabase, () => deploy(failedDatabase));
     assert.deepEqual(await failureHistory(), failed);
     assert.equal((await instance.query(failedDatabase, 'SELECT account FROM users'))[0].account, 'existing106');
+  });
+
+  await check('#105 审计迁移保留已有账号和公告，并可安全重跑', async () => {
+    const database = await instance.createDatabase();
+    const source = resolve(root, 'prisma/migrations');
+    const staged = join(scratch, 'issue105');
+    const migration = '20261123180000_admin_user_audit';
+    await mkdir(join(staged, 'migrations'), { recursive: true });
+    await cp(join(base, 'fixtures/prisma.config.ts'), join(staged, 'prisma.config.ts'));
+    await cp(resolve(root, 'prisma/schema.prisma'), join(staged, 'schema.prisma'));
+    for (const entry of await readdir(source, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name < migration) {
+        await cp(join(source, entry.name), join(staged, 'migrations', entry.name), { recursive: true });
+      }
+    }
+    const deploy = () => migrate({ root, config: join(staged, 'prisma.config.ts'),
+      env: { ...env, DATABASE_URL: instance.url(database) } });
+    const initial = await deploy();
+    assert.equal(initial.code, 0, initial.output);
+    const user = 'a'.repeat(32);
+    await instance.query(database, 'INSERT INTO users (id, account, password_hash) VALUES (?, ?, ?)',
+      [user, 'existing105', 'fixture-hash']);
+    await instance.query(database, 'INSERT INTO announcements (id, publisher_id, key_hash, fingerprint, title, body) VALUES (?, ?, ?, ?, ?, ?)',
+      ['b'.repeat(32), user, 'c'.repeat(64), 'd'.repeat(64), '已有公告', '正文']);
+    const ddl = await readFile(join(source, migration, 'migration.sql'), 'utf8');
+    await instance.query(database, ddl);
+    await cp(join(source, migration), join(staged, 'migrations', migration), { recursive: true });
+    const upgrade = await deploy();
+    assert.equal(upgrade.code, 0, upgrade.output);
+    assert.equal((await instance.query(database, 'SELECT account FROM users'))[0].account, 'existing105');
+    assert.equal((await instance.query(database, 'SELECT title FROM announcements'))[0].title, '已有公告');
+  });
+
+  await check('#105 管理员角色审计表带数据升级、DDL 重跑与既有行保全', async () => {
+    const database = await instance.createDatabase();
+    const source = resolve(root, 'prisma/migrations');
+    const staged = join(scratch, 'issue105-role');
+    const migration = '20261127120000_admin_role_audit';
+    await mkdir(join(staged, 'migrations'), { recursive: true });
+    await cp(join(base, 'fixtures/prisma.config.ts'), join(staged, 'prisma.config.ts'));
+    await cp(resolve(root, 'prisma/schema.prisma'), join(staged, 'schema.prisma'));
+    for (const entry of await readdir(source, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name < migration) {
+        await cp(join(source, entry.name), join(staged, 'migrations', entry.name), { recursive: true });
+      }
+    }
+    const deploy = () => migrate({ root, config: join(staged, 'prisma.config.ts'),
+      env: { ...env, DATABASE_URL: instance.url(database) } });
+    const initial = await deploy();
+    assert.equal(initial.code, 0, initial.output);
+    // 升级前就存在的账号、资料与既有审计行，迁移后必须原样保留。
+    const user = 'a'.repeat(32);
+    await instance.query(database, 'INSERT INTO users (id, account, password_hash, role) VALUES (?, ?, ?, ?)',
+      [user, 'existing_role', 'fixture-hash', 'user']);
+    await instance.query(database, 'INSERT INTO user_profiles (user_id, nickname, version) VALUES (?, ?, ?)',
+      [user, '既有昵称', 4]);
+    await instance.query(database,
+      'INSERT INTO admin_user_audits (id, actor_id, target_id, key_hash, fingerprint, operation, version) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ['b'.repeat(32), user, user, 'c'.repeat(64), 'd'.repeat(64), 'status', 1]);
+    const ddl = await readFile(join(source, migration, 'migration.sql'), 'utf8');
+    await instance.query(database, ddl);
+    // 重跑同一份 DDL：脚本必须幂等。
+    await instance.query(database, ddl);
+    await cp(join(source, migration), join(staged, 'migrations', migration), { recursive: true });
+    const upgrade = await deploy();
+    assert.equal(upgrade.code, 0, upgrade.output);
+    assert.equal((await instance.query(database, 'SELECT account FROM users'))[0].account, 'existing_role');
+    assert.equal((await instance.query(database, 'SELECT nickname, version FROM user_profiles'))[0].nickname, '既有昵称');
+    assert.equal((await instance.query(database, 'SELECT operation FROM admin_user_audits'))[0].operation, 'status');
+    // 新表可写、可按目标检索，且没有删除路径被迁移引入。
+    await instance.query(database,
+      'INSERT INTO admin_role_audits (id, operator, target_id, target_account, operation, previous_role, role, security_version, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ['e'.repeat(32), 'script:test@host', user, 'existing_role', 'grant', 'user', 'admin', 0, '升级验证']);
+    assert.equal((await instance.query(database,
+      'SELECT role FROM admin_role_audits WHERE target_id = ?', [user]))[0].role, 'admin');
   });
 
   await check('慢迁移期间独占锁持续持有，第二个执行者失败', async () => {
@@ -362,7 +437,7 @@ async function compileService() {
   const generate = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'), 'generate', '--config', 'prisma.config.ts'], options);
   assert.equal(generate.code, 0, 'Prisma 生成失败');
   const build = await command(process.execPath, [resolve(root, 'node_modules/@nestjs/cli/bin/nest.js'), 'build'], options);
-  assert.equal(build.code, 0, '服务编译失败');
+  assert.equal(build.code, 0, `服务编译失败（退出码 ${build.code}）：${build.output.slice(-1500)}`);
 }
 
 async function removeScratch(scratch) {

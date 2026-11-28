@@ -9,6 +9,7 @@ const enabled: ReminderPreferences = {
   budgetEnabled: true,
   subscriptionEnabled: true,
   plannedExpenseEnabled: true,
+  plannedExpenseLeadDays: 3,
   customBudgetPercent: null,
   subscriptionLeadDays: 3,
   version: 1,

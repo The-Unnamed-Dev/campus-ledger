@@ -172,10 +172,11 @@ test('大组一次确认分批发送，失败后重试仍使用同一批快照',
   expect([...snapshots[2], ...snapshots[3]]).toEqual(items.map(({ id }) => id));
 });
 
-test('首页可展示浮层时先检查预算与续费预警，再读取待确认队列', async () => {
+test('首页可展示浮层时依次检查预算、续费与计划支出预警，再读取待确认队列', async () => {
   const order: string[] = [];
   mockPost.mockImplementation(async (path: string) => {
-    order.push(path === '/reminders/budget-alerts/evaluate' ? 'budget' : 'subscription');
+    order.push(path === '/reminders/budget-alerts/evaluate' ? 'budget'
+      : path === '/reminders/subscription-reminders/evaluate' ? 'subscription' : 'planned');
     return { evaluated: true };
   });
   mockGet.mockImplementation(async (path: string) => {
@@ -186,7 +187,8 @@ test('首页可展示浮层时先检查预算与续费预警，再读取待确�
   await screen.findByRole('header', { name: '订阅续费' });
   expect(mockPost).toHaveBeenCalledWith('/reminders/budget-alerts/evaluate', undefined, expect.anything());
   expect(mockPost).toHaveBeenCalledWith('/reminders/subscription-reminders/evaluate', undefined, expect.anything());
-  expect(order).toEqual(['budget', 'subscription', 'pending']);
+  expect(mockPost).toHaveBeenCalledWith('/reminders/planned-expenses/evaluate', undefined, expect.anything());
+  expect(order).toEqual(['budget', 'subscription', 'planned', 'pending']);
 });
 
 test('预算检查失败时仍展示既有待确认队列', async () => {
@@ -229,12 +231,13 @@ test('确认收到 404 后重读队列，重读失败时保留浮层并给重试
   expect(screen.queryByRole('button', { name: '重试读取' })).toBeNull();
 });
 
-test('首页不可展示浮层时跳过预算检查，但仍生成续费提醒', async () => {
+test('首页不可展示浮层时跳过预算检查，但仍评估续费与计划支出', async () => {
   mockGet.mockResolvedValue({ groups: [subscription] });
   const screen = await render(view(false));
   await screen.findByRole('header', { name: '订阅续费' });
-  expect(mockPost).toHaveBeenCalledTimes(1);
+  expect(mockPost).not.toHaveBeenCalledWith('/reminders/budget-alerts/evaluate', undefined, expect.anything());
   expect(mockPost).toHaveBeenCalledWith('/reminders/subscription-reminders/evaluate', undefined, expect.anything());
+  expect(mockPost).toHaveBeenCalledWith('/reminders/planned-expenses/evaluate', undefined, expect.anything());
 });
 
 test('北京时间午夜以 UTC 16 点为界', () => {

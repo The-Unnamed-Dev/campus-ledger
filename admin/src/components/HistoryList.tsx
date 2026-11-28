@@ -4,7 +4,7 @@
  * 四个状态都必须实现（admin/AGENTS.md §4.1）：加载中、空数据、错误、无权限。
  * 无权限由上层登出处理，这里只负责把 401/403 交出去，不显示成「加载失败」。
  */
-import { Alert, Button, Empty, List, Skeleton, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Empty, List, Skeleton, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import type { AnnouncementReceipt } from '../api/endpoints';
 import type { HistoryController } from '../announcements/useAnnouncementHistory';
@@ -52,29 +52,27 @@ export function HistoryList({ history }: HistoryListProps): React.ReactElement {
       ) : items.length === 0 ? (
         <Empty description={loaded ? '暂无发布记录' : '尚未加载发布记录'} />
       ) : (
-        <List
-          dataSource={items}
-          // 用公告 ID 作为 key：分页追加时不会因索引变化重挂载。
-          rowKey="id"
-          renderItem={(row) => (
-            <List.Item key={row.id} className="history-item">
-              <List.Item.Meta
-                title={
-                  <Space size="small" wrap>
-                    <Typography.Text strong>{row.title}</Typography.Text>
-                    <Tag color={row.targetAccount === null ? 'green' : 'blue'}>{audienceLabel(row)}</Tag>
-                  </Space>
-                }
-                description={
-                  <Typography.Text type="secondary" className="history-meta">
-                    {formatTime(row.publishedAt)} · 发布者 {row.publisherId} · 编号 {row.id}
-                  </Typography.Text>
-                }
-              />
-              <Typography.Paragraph className="history-body">{row.body}</Typography.Paragraph>
-            </List.Item>
-          )}
-        />
+        <div>
+          <div className="history-columns" aria-hidden="true"><span>發布日期</span><span>標題</span><span>發布對象</span></div>
+          <List
+            dataSource={items}
+            // 用公告 ID 作为 key：分页追加时不会因索引变化重挂载。
+            rowKey="id"
+            renderItem={(row) => (
+              <List.Item key={row.id} className="history-item">
+                <div className="history-columns history-row">
+                  <time dateTime={row.publishedAt}>{formatTime(row.publishedAt)}</time>
+                  <Typography.Text strong>{row.title}</Typography.Text>
+                  <span><Tag color={row.targetAccount === null ? 'green' : 'blue'}>{audienceLabel(row)}</Tag></span>
+                </div>
+                <Typography.Text type="secondary" className="history-meta">
+                  发布者 {row.publisherId} · 编号 {row.id}
+                </Typography.Text>
+                <Typography.Paragraph className="history-body">{row.body}</Typography.Paragraph>
+              </List.Item>
+            )}
+          />
+        </div>
       )}
 
       {nextBefore !== null ? (

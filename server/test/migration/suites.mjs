@@ -21,6 +21,8 @@ export const migrationStages = [
   ['accounts', '资料迁移恢复', async (ctx) => (await import('./profile-migration.mjs')).profileMigrationChecks(ctx)],
   ['ledger', '账目迁移恢复', async (ctx) => (await import('./ledger.mjs')).ledgerMigrationChecks(ctx)],
   ['budget', '预算迁移恢复', async (ctx) => (await import('./budget-migration.mjs')).budgetMigrationChecks(ctx)],
+  ['budget', '计划支出迁移恢复', async (ctx) => (await import('./planned-expense-migration.mjs')).plannedExpenseMigrationChecks(ctx)],
+  ['budget', '计划支出：旧版读写与回滚恢复', async (ctx) => (await import('./planned-expense-migration.mjs')).plannedExpenseCompatibilityChecks(ctx)],
   ['import', '导入预览迁移恢复', async (ctx) => (await import('./import-preview-migration.mjs')).importPreviewMigrationChecks(ctx)],
   ['import', '导入确认迁移恢复', async (ctx) => (await import('./import-review-migration.mjs')).importReviewMigrationChecks(ctx)],
   ['import', '导入回执迁移恢复', async (ctx) => (await import('./import-confirm-migration.mjs')).importConfirmMigrationChecks(ctx)],
@@ -56,5 +58,6 @@ export const httpStages = [
   ['ledger', '#51 PRD 展示字段与预置分类', async (ctx) => (await import('./issue51-prd-fields.mjs')).issue51PrdChecks(ctx)],
   ['ledger', '分期事务及账单', async (ctx) => (await import('./ledger-installments.mjs')).installmentChecks(ctx)],
   ['reminders', '提醒设置、分组和确认', async (ctx) => (await import('./reminders.mjs')).reminderChecks(ctx)],
+  ['budget', '计划支出：版本、预算占用、转换与提醒', async (ctx) => (await import('./planned-expense-migration.mjs')).plannedExpenseHttpChecks(ctx)],
   ['game', '青禾校园存档与记账建造', async (ctx) => (await import('./game.mjs')).gameChecks(ctx)],
 ];

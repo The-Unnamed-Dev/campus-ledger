@@ -11,6 +11,7 @@ import {
   parseBudgetInput,
   periodName,
   periodRangeText,
+  plannedAllocationUnavailable,
 } from '../../budgets/budget';
 import { colors, spacing, typography } from '../../theme/tokens';
 
@@ -122,6 +123,11 @@ export function BudgetSheet({
   };
 
   const spent = view.progress ? formatYuan(view.progress.spent) : '进度不可用';
+  // #104：计划占用只在服务返回 allocation 时展示；缺失要标明「暂不可用」而不是当成零。
+  const allocation = view.progress?.allocation;
+  const planned = allocation && allocation.planned !== '0.00'
+    ? `（含计划占用 ${formatYuan(allocation.planned)}）`
+    : plannedAllocationUnavailable(view) ? '（计划占用暂不可用）' : '';
   return (
     <Sheet
       visible={visible}
@@ -131,7 +137,7 @@ export function BudgetSheet({
       returnFocus={returnFocus}
     >
       <Text style={styles.range}>
-        {periodRangeText(view.start, view.end)} · {name}已支出 {spent}
+        {periodRangeText(view.start, view.end)} · {name}已支出 {spent}{planned}
       </Text>
       <Field
         label="预算金额（元）"

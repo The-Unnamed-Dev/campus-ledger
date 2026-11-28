@@ -3,9 +3,10 @@ import {
   Injectable, Module, NotFoundException, Post, Query, Req, Res,
 } from '@nestjs/common';
 import { IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { requireAdmin } from '../auth/admin-role.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { AuthProblem, unavailable } from '../auth/auth-error.js';
-import { AuthStore, type AuthTransaction } from '../auth/auth-store.js';
+import { AuthStore } from '../auth/auth-store.js';
 import { authId } from '../auth/auth-rate-limiter.js';
 import { sha256 } from '../auth/auth-config.js';
 import { requestKey } from '../auth/registration.dto.js';
@@ -56,15 +57,10 @@ function identity(request: AuthenticatedRequest): Identity {
 class Announcements {
   constructor(private readonly store: AuthStore, private readonly sessions: SessionService) {}
 
-  private async requireAdmin(tx: AuthTransaction, actor: Identity): Promise<void> {
-    const user = await tx.user.findUnique({ where: { id: actor.userId }, select: { role: true } });
-    if (user?.role !== 'admin') throw new AuthProblem('ADMIN_REQUIRED');
-  }
-
   publish(actor: Identity, key: string, input: PublishAnnouncement) {
     return this.store.transaction(async (tx) => {
       await this.sessions.authorizeWrite(tx, actor);
-      await this.requireAdmin(tx, actor);
+      await requireAdmin(tx, actor.userId);
       const { audience } = input;
       const account = input.account ?? null;
       const title = input.title.trim();
@@ -98,7 +94,7 @@ class Announcements {
   list(actor: Identity, before: string | undefined, admin: boolean) {
     return this.store.transaction(async (tx) => {
       await this.sessions.authorizeRead(tx, actor);
-      if (admin) await this.requireAdmin(tx, actor);
+      if (admin) await requireAdmin(tx, actor.userId);
       const where = admin ? {} : { OR: [{ targetId: null }, { targetId: actor.userId }] };
       const cursor = before ? await tx.announcement.findFirst({
         where: { ...where, id: before }, select: { id: true, publishedAt: true },

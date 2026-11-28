@@ -67,6 +67,8 @@ model User {
   reminderPreference ReminderPreference?
   reminderEvents     ReminderEvent[]
   reminderDeferrals  ReminderDeferral[]
+  plannedExpenses    PlannedExpense[]
+  plannedExpenseReminderEvents PlannedExpenseReminderEvent[]
   subscriptions      Subscription[]
   subscriptionReminderEvents SubscriptionReminderEvent[]
   gameCampus         GameCampus?
@@ -162,6 +164,8 @@ model ReminderPreference {
   budgetEnabled           Boolean @default(true) @map("budget_enabled")
   subscriptionEnabled     Boolean @default(true) @map("subscription_enabled")
   plannedExpenseEnabled   Boolean @default(true) @map("planned_expense_enabled")
+  // #104: 计划支出提前量，与 #103 的订阅提前量一样带数据库默认值。
+  plannedExpenseLeadDays  Int     @default(3) @map("planned_expense_lead_days") @db.UnsignedSmallInt
   customBudgetPercent     Int?    @map("custom_budget_percent") @db.UnsignedSmallInt
   // #103: account-level default lead time for renewal reminders, unless the
   // subscription carries its own lead_days.
@@ -1092,6 +1096,44 @@ model GameDailyQuota {
   @@map("game_daily_quotas")
 }
 
+model AdminUserAudit {
+  id             String   @id @db.Char(32)
+  actorId        String   @map("actor_id") @db.Char(32)
+  targetId       String   @map("target_id") @db.Char(32)
+  keyHash        String   @map("key_hash") @db.Char(64)
+  fingerprint    String   @db.Char(64)
+  operation      String   @db.VarChar(16)
+  changedFields  String?  @map("changed_fields") @db.VarChar(64)
+  enabled        Boolean?
+  version        Int
+  announcementId String?  @map("announcement_id") @db.Char(32)
+  createdAt      DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  @@unique([actorId, keyHash])
+  @@index([targetId, createdAt, id])
+  @@map("admin_user_audits")
+}
+
+// #105：管理员角色的授予与收回。只追加，不提供修改或删除路径。
+// 与 admin_user_audits 分开：后者由管理台 HTTP 写操作产生，本表只由受控的发号脚本写入。
+// operator 记录执行脚本的运维身份（`script:<系统用户>`），不是 users 表的外键——
+// 授予/收回由开发者手动执行，不存在对应的登录用户，伪造一个用户 ID 会让审计说谎。
+model AdminRoleAudit {
+  id          String   @id @db.Char(32)
+  operator    String   @db.VarChar(64)
+  targetId    String   @map("target_id") @db.Char(32)
+  targetAccount String @map("target_account") @db.VarChar(32)
+  operation   String   @db.VarChar(16)
+  previousRole String  @map("previous_role") @db.VarChar(16)
+  role        String   @db.VarChar(16)
+  securityVersion Int @map("security_version")
+  reason      String   @db.VarChar(200)
+  createdAt   DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  @@index([targetId, createdAt, id])
+  @@map("admin_role_audits")
+}
+
 model GameCitizen {
   id          String        @id @db.Char(32)
   userId      String        @map("user_id") @db.Char(32)
@@ -1123,4 +1165,66 @@ model GameRequest {
   @@id([userId, keyHash])
   @@index([receiptExpiresAt])
   @@map("game_requests")
+}
+
+// #104: an expected expense that occupies its month's budget until it is converted
+// into a real ledger entry or canceled. `plannedOn` decides the budget period, so a
+// reschedule moves the amount between months without any extra column.
+enum PlannedExpenseStatus {
+  planned
+  converted
+  canceled
+}
+
+model PlannedExpense {
+  // 客户端生成的 32 位 ID 按账号唯一；复合主键让不同账号可以使用同一 ID。
+  id                String               @db.Char(32)
+  userId            String               @map("user_id") @db.Char(32)
+  name              String               @db.VarChar(60)
+  amountMinor       BigInt               @map("amount_minor") @db.BigInt
+  categoryId        String?              @map("category_id") @db.Char(32)
+  plannedOn         DateTime             @map("planned_on") @db.Date
+  note              String?              @db.VarChar(120)
+  status            PlannedExpenseStatus @default(planned)
+  // 首次创建：规范化请求哈希与当时的计划快照，后续修改不影响创建重放。
+  createRequestHash String?              @map("create_request_hash") @db.Char(64)
+  createSnapshot    Json?                @map("create_snapshot")
+  // 最近一次实际修改的请求哈希与结果版本，用于只重放那一次修改。
+  lastMutationHash  String?              @map("last_mutation_hash") @db.Char(64)
+  lastMutationVersion Int?               @map("last_mutation_version")
+  // 转换请求指纹：已转换后先用它判定重放还是冲突。
+  convertRequestHash String?             @map("convert_request_hash") @db.Char(64)
+  convertedEntryId  String?              @map("converted_entry_id") @db.Char(32)
+  convertedAt       DateTime?            @map("converted_at") @db.DateTime(3)
+  canceledAt        DateTime?            @map("canceled_at") @db.DateTime(3)
+  version           Int                  @default(1)
+  createdAt         DateTime             @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt         DateTime             @updatedAt @map("updated_at") @db.DateTime(3)
+  user              User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reminderEvents    PlannedExpenseReminderEvent[]
+
+  @@id([userId, id])
+  @@index([userId, status, plannedOn, id], map: "planned_expenses_user_status_planned_idx")
+  @@index([userId, plannedOn, id], map: "planned_expenses_user_planned_idx")
+  @@map("planned_expenses")
+}
+
+// #104: planned-expense occurrences live in their own table so a service released before
+// this contract neither sees nor confirms them. `periodOn` is the plan day of that
+// occurrence, so a reschedule creates a new period and the stale one is withdrawn.
+model PlannedExpenseReminderEvent {
+  id               String         @id @db.Char(32)
+  userId           String         @map("user_id") @db.Char(32)
+  plannedExpenseId String         @map("planned_expense_id") @db.Char(32)
+  periodOn         DateTime       @map("period_on") @db.Date
+  title            String         @db.VarChar(120)
+  detail           String         @db.VarChar(280)
+  confirmedAt      DateTime?      @map("confirmed_at") @db.DateTime(3)
+  createdAt        DateTime       @default(now()) @map("created_at") @db.DateTime(3)
+  user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plannedExpense   PlannedExpense @relation(fields: [userId, plannedExpenseId], references: [userId, id], onDelete: Cascade)
+
+  @@unique([userId, plannedExpenseId, periodOn], map: "planned_expense_reminder_events_period_key")
+  @@index([userId, confirmedAt, createdAt, id], map: "planned_expense_reminder_events_pending_idx")
+  @@map("planned_expense_reminder_events")
 }

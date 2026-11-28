@@ -52,7 +52,7 @@ export function isSessionInvalid(error: unknown): boolean {
 const DEFAULT_TIMEOUT_MS = 15000;
 
 export interface RequestOptions {
-  method?: 'GET' | 'POST';
+  method?: 'GET' | 'POST' | 'PATCH';
   body?: unknown;
   /** 写操作必填。重试必须复用同一个键。 */
   idempotencyKey?: string;

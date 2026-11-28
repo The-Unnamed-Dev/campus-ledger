@@ -27,6 +27,7 @@ import { useHomeAppearance } from '../theme/homeAppearance';
 import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { colors } from '../theme/tokens';
 import { ReminderSettingsScreen } from '../reminders/ReminderSettingsScreen';
+import { PlannedExpenseScreen } from '../planned-expenses/PlannedExpenseScreen';
 import { SubscriptionScreen } from '../subscriptions/SubscriptionScreen';
 import { AiScreen } from '../ai/AiScreen';
 import { ChatProvider } from '../ai/ChatProvider';
@@ -39,6 +40,7 @@ export type RootStackParamList = {
   Home: undefined;
   ReminderSettings: undefined;
   Subscriptions: undefined;
+  PlannedExpenses: undefined;
   ImportBills: undefined;
   Ledger: { openAdd?: boolean; aiBasis?: BillRange } | undefined;
   AiChat: undefined;
@@ -173,6 +175,16 @@ export function RootNavigator() {
             component={SubscriptionScreen}
             options={{
               title: '订阅管理',
+              headerShown: true,
+              headerStyle: { backgroundColor: colors.backgroundDeep },
+              headerTintColor: colors.text,
+            }}
+          />
+          <Stack.Screen
+            name="PlannedExpenses"
+            component={PlannedExpenseScreen}
+            options={{
+              title: '计划支出',
               headerShown: true,
               headerStyle: { backgroundColor: colors.backgroundDeep },
               headerTintColor: colors.text,

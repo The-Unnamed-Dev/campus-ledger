@@ -8,13 +8,14 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ['scripts/db/**/*.mjs', 'test/migration/**/*.mjs', 'src/users/*.mjs', 'src/imports/*.mjs', 'src/reports/*.mjs', 'test/imports/*.mjs', 'test/reports/*.mjs', 'scripts/avatar-storage.mjs', 'scripts/dev-account.mjs', 'test/*.mjs', 'test/users/*.mjs'],
+    files: ['scripts/db/**/*.mjs', 'test/migration/**/*.mjs', 'src/users/*.mjs', 'src/imports/*.mjs', 'src/reports/*.mjs', 'test/imports/*.mjs', 'test/reports/*.mjs', 'scripts/avatar-storage.mjs', 'scripts/dev-account.mjs', 'scripts/admin-account.mjs', 'test/*.mjs', 'test/users/*.mjs'],
     languageOptions: { globals: {
       process: 'readonly', console: 'readonly', URL: 'readonly',
       setTimeout: 'readonly', clearTimeout: 'readonly', Buffer: 'readonly',
       AbortController: 'readonly',
       setInterval: 'readonly',
       TextDecoder: 'readonly',
+      structuredClone: 'readonly',
     } },
   },
   {
