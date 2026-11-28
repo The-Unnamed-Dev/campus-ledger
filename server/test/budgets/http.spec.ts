@@ -39,10 +39,17 @@ describe('预算 HTTP 契约', () => {
   afterAll(async () => app?.close());
   beforeEach(() => {
     jest.clearAllMocks();
-    tx.$queryRaw.mockResolvedValue([{ spentMinor: '0' }]);
+    // 默认（不带 x-budget-include-planned）只聚合有效支出，不查计划表。
+    tx.$queryRaw.mockImplementation(async (query: unknown) => {
+      const text = typeof query === 'string' ? query : String((query as { sql?: string } | null)?.sql ?? '');
+      return text.includes('planned_expenses') ? [{ plannedMinor: '0' }] : [{ spentMinor: '0' }];
+    });
   });
 
   const get = (query: string) => request(app.getHttpServer()).get(`/budgets?${query}`).set('Authorization', `Bearer ${token}`);
+  const getWithPlanned = (query: string, value = 'true') => request(app.getHttpServer())
+    .get(`/budgets?${query}`).set('Authorization', `Bearer ${token}`)
+    .set('x-budget-include-planned', value);
   const put = (path = '/budgets') => request(app.getHttpServer()).put(path).set('Authorization', `Bearer ${token}`);
   const start = '2026-12-28';
   const body = { period: 'week', start, amount: '0', expectedVersion: 0 };
@@ -135,14 +142,66 @@ describe('预算 HTTP 契约', () => {
 
   it('合法零与超过安全整数的合计都按精确值返回', async () => {
     tx.budget.findUnique.mockReturnValue({ amountMinor: 150_000n, version: 1 });
-    tx.$queryRaw.mockResolvedValueOnce([{ spentMinor: '0' }]);
+    tx.$queryRaw.mockImplementationOnce(async () => [{ spentMinor: '0' }]);
     expect((await get(`period=week&start=${start}`).expect(200)).body.data.progress.spent).toBe('0.00');
     // 9_099_999_999_999_999 分已超过 Number.MAX_SAFE_INTEGER
-    tx.$queryRaw.mockResolvedValueOnce([{ spentMinor: '9099999999999999' }]);
+    tx.$queryRaw.mockImplementationOnce(async () => [{ spentMinor: '9099999999999999' }]);
     const huge = await get(`period=week&start=${start}`).expect(200);
     expect(huge.body.data.progress).toEqual({
       spent: '90999999999999.99', remaining: '-90999999998499.99', ratioBps: 1000000, overBudget: true,
     });
+  });
+
+  it('带请求头的月查询返回 allocation，顶层仍是实际支出口径', async () => {
+    tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 150_000n, version: 2 });
+    tx.$queryRaw.mockResolvedValueOnce([{ spentMinor: '42050' }])
+      .mockResolvedValueOnce([{ plannedMinor: '29900' }]);
+    const response = await getWithPlanned('period=month&start=2026-11-01').expect(200);
+    expect(response.body.data.progress).toEqual({
+      spent: '420.50', remaining: '1079.50', ratioBps: 2803, overBudget: false,
+      allocation: { planned: '299.00', remaining: '780.50', ratioBps: 4796, overBudget: false },
+    });
+    // 两次聚合都在同一只读事务里完成。
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(sessions.authorizeRead).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { name: '缺少请求头', query: 'period=month&start=2026-11-01', value: undefined },
+    { name: '周查询带请求头', query: `period=week&start=${start}`, value: 'true' },
+    { name: '请求头值不是 true', query: 'period=month&start=2026-11-01', value: '1' },
+    { name: '请求头值为大写 TRUE', query: 'period=month&start=2026-11-01', value: 'TRUE' },
+  ])('$name 都不返回 allocation，也不查询计划表', async ({ query, value }) => {
+    tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 150_000n, version: 2 });
+    const response = value === undefined
+      ? await get(query).expect(200)
+      : await getWithPlanned(query, value).expect(200);
+    expect(response.body.data.progress.allocation).toBeUndefined();
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it('未设置预算时仍返回计划合计，allocation 的余量与比例为空', async () => {
+    tx.budget.findUnique.mockReturnValueOnce(null);
+    tx.$queryRaw.mockResolvedValueOnce([{ spentMinor: '0' }])
+      .mockResolvedValueOnce([{ plannedMinor: '29900' }]);
+    const response = await getWithPlanned('period=month&start=2026-11-01').expect(200);
+    expect(response.body.data.progress).toEqual({
+      spent: '0.00', remaining: null, ratioBps: null, overBudget: false,
+      allocation: { planned: '299.00', remaining: null, ratioBps: null, overBudget: false },
+    });
+  });
+
+  it('计划聚合失败返回 503，不把故障当成零计划', async () => {
+    const log = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 150_000n, version: 2 });
+    tx.$queryRaw.mockResolvedValueOnce([{ spentMinor: '42050' }])
+      .mockResolvedValueOnce([{ plannedMinor: 'not-a-number' }]);
+    try {
+      const response = await getWithPlanned('period=month&start=2026-11-01').expect(503);
+      expect(response.body.error.code).toBe('SERVICE_UNAVAILABLE');
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('未知服务端异常返回统一 500，响应和日志都不含内部指纹', async () => {

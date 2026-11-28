@@ -4,8 +4,8 @@ import type { CreateEntryDto } from './create-entry.dto.js';
 import { normalizeCreateRequest } from './create-entry.dto.js';
 import { LEDGER_CAPABILITY, type LedgerCapability } from './ledger-capability.js';
 import { LedgerProblem } from './ledger-problem.js';
-import type { LedgerDeleteResult, LedgerEntryResult } from './ledger-store.js';
-import { LedgerStore } from './ledger-store.js';
+import type { LedgerDeleteResult, LedgerEntryResult, LedgerTransaction } from './ledger-store.js';
+import { LedgerStore, type LedgerTransactionScope } from './ledger-store.js';
 import {
   CREATE_ENTRY_OPERATION,
   digestIdempotencyKey,
@@ -30,6 +30,21 @@ export class LedgerService {
   ) {}
 
   async create(identity: Identity, key: string, dto: CreateEntryDto): Promise<LedgerEntryResult> {
+    return this.store.transaction((tx) => this.createWith(tx, identity, key, dto));
+  }
+
+  /**
+   * 在调用方事务内创建账目。
+   *
+   * 计划支出转换需要账目与计划终态同一次提交，否则中途失败会留下「已入账但仍占用预算」。
+   * 幂等语义与 `create` 完全一致：同一内部键同载荷重放首次回执，异载荷冲突，
+   * 回执已清理且无法重建时返回 `IDEMPOTENCY_RESULT_UNAVAILABLE`。
+   */
+  createIn(tx: LedgerTransactionScope, identity: Identity, key: string, dto: CreateEntryDto) {
+    return this.store.transactionOn(tx, (scope) => this.createWith(scope, identity, key, dto));
+  }
+
+  private async createWith(tx: LedgerTransaction, identity: Identity, key: string, dto: CreateEntryDto) {
     // §7.4.2: gate closed → reject any request that includes fields legacy instances
     // would treat as unknown (merchant, scene), for mixed-deployment safety.
     if (!this.capability.mutationsEnabled && (dto.merchant !== undefined || dto.scene !== undefined)) {
@@ -49,34 +64,32 @@ export class LedgerService {
       : undefined;
     const ownerId = identity.userId;
 
-    return this.store.transaction(async (tx) => {
-      await tx.authorizeWrite(identity);
-      const claim = await tx.claimCreateEntry({
-        ownerId,
-        operation: CREATE_ENTRY_OPERATION,
-        keyDigest,
-        fingerprint,
-        fingerprintFallback,
-        now,
-      });
-
-      if (claim.kind === 'replay') return claim.result;
-      if (claim.kind === 'conflict') throw new LedgerProblem('IDEMPOTENCY_CONFLICT');
-      if (claim.kind === 'in_progress') throw new LedgerProblem('REQUEST_IN_PROGRESS');
-      if (claim.kind === 'result_unavailable') throw new LedgerProblem('IDEMPOTENCY_RESULT_UNAVAILABLE');
-      // §9.3.8: same-payload key whose entry was subsequently deleted → result is gone
-      if (claim.kind === 'replay_delete') throw new LedgerProblem('IDEMPOTENCY_RESULT_UNAVAILABLE');
-
-      if (entry.categoryId !== null &&
-        !(await tx.assertCategoryAvailable(ownerId, entry.categoryId, entry.direction))) {
-        throw new LedgerProblem('CATEGORY_UNAVAILABLE');
-      }
-
-      const result = await tx.createEntry({ ...entry, id: this.runtime.id(), ownerId, now });
-      await tx.appendCreateAudit(ownerId, result.id, now);
-      await tx.completeCreateEntry(claim.requestId, claim.ownerToken, result.id, result);
-      return result;
+    await tx.authorizeWrite(identity);
+    const claim = await tx.claimCreateEntry({
+      ownerId,
+      operation: CREATE_ENTRY_OPERATION,
+      keyDigest,
+      fingerprint,
+      fingerprintFallback,
+      now,
     });
+
+    if (claim.kind === 'replay') return claim.result;
+    if (claim.kind === 'conflict') throw new LedgerProblem('IDEMPOTENCY_CONFLICT');
+    if (claim.kind === 'in_progress') throw new LedgerProblem('REQUEST_IN_PROGRESS');
+    if (claim.kind === 'result_unavailable') throw new LedgerProblem('IDEMPOTENCY_RESULT_UNAVAILABLE');
+    // §9.3.8: same-payload key whose entry was subsequently deleted → result is gone
+    if (claim.kind === 'replay_delete') throw new LedgerProblem('IDEMPOTENCY_RESULT_UNAVAILABLE');
+
+    if (entry.categoryId !== null &&
+      !(await tx.assertCategoryAvailable(ownerId, entry.categoryId, entry.direction))) {
+      throw new LedgerProblem('CATEGORY_UNAVAILABLE');
+    }
+
+    const result = await tx.createEntry({ ...entry, id: this.runtime.id(), ownerId, now });
+    await tx.appendCreateAudit(ownerId, result.id, now);
+    await tx.completeCreateEntry(claim.requestId, claim.ownerToken, result.id, result);
+    return result;
   }
 
   async edit(identity: Identity, entryId: string, key: string, raw: NormalizedEditEntry): Promise<LedgerEntryResult> {

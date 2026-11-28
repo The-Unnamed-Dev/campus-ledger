@@ -8,7 +8,7 @@ import { digestIdempotencyKey } from '../ledger/ledger-idempotency.js';
 import { formatMinorAmount } from '../ledger/money.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { MAX_BUDGET_VERSION, type BudgetCycle, type BudgetSetting } from './budget-input.js';
-import { budgetPeriodKey, presentProgress, readSpentMinor } from './budget-progress.js';
+import { budgetPeriodKey, presentProgress, readPlannedMinor, readSpentMinor } from './budget-progress.js';
 import { BudgetReadPrismaService } from './budget-read-prisma.service.js';
 
 const TRANSACTION_TIMEOUT_MS = 5000;
@@ -19,10 +19,12 @@ const versionConflict = () => new ConflictException({
 });
 
 function present(cycle: BudgetCycle, value: { amountMinor: bigint; version: number } | null,
-  spentMinor?: bigint) {
+  aggregate?: { spentMinor: bigint; plannedMinor?: bigint }) {
   const base = { ...cycle, budget: value === null ? null : { amount: formatMinorAmount(value.amountMinor), version: value.version } };
   // 只有读取才附带进度；保存响应仍按 Spec 04 §3.3 只回预算本身。
-  return spentMinor === undefined ? base : { ...base, progress: presentProgress(value?.amountMinor ?? null, spentMinor) };
+  return aggregate === undefined ? base : {
+    ...base, progress: presentProgress(value?.amountMinor ?? null, aggregate.spentMinor, aggregate.plannedMinor),
+  };
 }
 
 @Injectable()
@@ -72,13 +74,17 @@ export class BudgetsService {
     }
   }
 
-  get(identity: Identity, cycle: BudgetCycle) {
+  get(identity: Identity, cycle: BudgetCycle, includePlanned = false) {
     const selector = budgetPeriodKey(identity.userId, cycle);
     // RepeatableRead keeps the budget row and the expense aggregate on one snapshot,
     // so a concurrent entry cannot make the two halves of the response disagree.
     return this.authorized(identity, async (tx) => {
       const budget = await tx.budget.findUnique({ where: { userId_period_startOn: selector } });
-      return present(cycle, budget, await readSpentMinor(tx, identity.userId, cycle));
+      const spentMinor = await readSpentMinor(tx, identity.userId, cycle);
+      // Spec 13 §3.2：没有明确要求时不查计划表，旧客户端的行为一点不变。
+      return present(cycle, budget, includePlanned
+        ? { spentMinor, plannedMinor: await readPlannedMinor(tx, identity.userId, cycle) }
+        : { spentMinor });
     }, 'RepeatableRead', 'read');
   }
 

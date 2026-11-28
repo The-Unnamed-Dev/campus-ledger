@@ -5,6 +5,8 @@ export interface ReminderPreferences {
   budgetEnabled: boolean;
   subscriptionEnabled: boolean;
   plannedExpenseEnabled: boolean;
+  /** #104：0～30，null 表示使用内置默认提前量；旧服务不返回该字段。 */
+  plannedExpenseLeadDays?: number | null;
   customBudgetPercent: number | null;
   /** #103 之前部署的旧服务不返回该字段，读取端需按默认 3 兜底。 */
   subscriptionLeadDays?: number;
@@ -45,17 +47,24 @@ export function saveReminderPreferences(client: ApiClient, values: ReminderPrefe
 }
 
 /**
- * 组装保存请求体。旧后端（#103 之前）不返回也不接受 `subscriptionLeadDays`，
- * 此时省略该字段，否则旧版接口会因多余字段返回 400。`supportsLeadDays` 由读取端
- * 根据「响应是否包含 subscriptionLeadDays」判定。
+ * 组装保存请求体。两个提前量各自兼容旧后端，且区分「省略」与「显式清空」：
+ * - 传 undefined：当前后端不认识该字段（#103 / #104 之前的旧服务），保存时省略，避免 400；
+ * - 传 null（仅计划支出）：显式回到内置默认提前量；
+ * - 传数字：写入该值。
  */
 export function buildReminderPreferencesPayload(
-  base: ReminderPreferences, customBudgetPercent: number | null,
-  leadDays: number, supportsLeadDays: boolean,
+  base: ReminderPreferences,
+  changes: {
+    customBudgetPercent: number | null;
+    subscriptionLeadDays?: number;
+    plannedExpenseLeadDays?: number | null;
+  },
 ): ReminderPreferences {
-  const payload: ReminderPreferences = { ...base, customBudgetPercent };
-  if (supportsLeadDays) payload.subscriptionLeadDays = leadDays;
-  else delete payload.subscriptionLeadDays;
+  const payload: ReminderPreferences = { ...base, customBudgetPercent: changes.customBudgetPercent };
+  if (changes.subscriptionLeadDays === undefined) delete payload.subscriptionLeadDays;
+  else payload.subscriptionLeadDays = changes.subscriptionLeadDays;
+  if (changes.plannedExpenseLeadDays === undefined) delete payload.plannedExpenseLeadDays;
+  else payload.plannedExpenseLeadDays = changes.plannedExpenseLeadDays;
   return payload;
 }
 

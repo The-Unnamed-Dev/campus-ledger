@@ -13,7 +13,10 @@ jest.mock('../src/auth/registrationMode', () => ({
 }));
 
 type Budget = { amount: string; version: number };
-type Progress = { spent: string; remaining: string | null; ratioBps: number | null; overBudget: boolean };
+type Allocation = { planned: string; remaining: string | null; ratioBps: number | null; overBudget: boolean };
+type Progress = {
+  spent: string; remaining: string | null; ratioBps: number | null; overBudget: boolean; allocation?: Allocation;
+};
 type Reply = { status: number; data?: unknown; code?: string };
 type Call = [string, RequestInit];
 
@@ -33,7 +36,10 @@ function nextDay(date: string, days: number) {
   return new Date(new Date(`${date}T00:00:00Z`).getTime() + days * 86400000).toISOString().slice(0, 10);
 }
 
-async function setup(initial: { month?: Budget; week?: Budget; spent?: Partial<Record<'month' | 'week', string>> } = {}) {
+async function setup(initial: {
+  month?: Budget; week?: Budget; spent?: Partial<Record<'month' | 'week', string>>;
+  planned?: Partial<Record<'month' | 'week', string>>; omitAllocation?: boolean;
+} = {}) {
   let vault = {
     active: { token: 'a'.repeat(43), expiresAt: new Date(Date.now() + 86400000).toISOString() },
     revocations: [],
@@ -44,20 +50,37 @@ async function setup(initial: { month?: Budget; week?: Budget; spent?: Partial<R
     [`week:${WEEK}`]: initial.week ?? null,
   };
   const spent = { month: '0.00', week: '0.00', ...initial.spent };
+  const planned = { month: '0.00', week: '0.00', ...initial.planned };
   const queue: { get: (Reply | (() => Promise<Reply>))[]; put: (Reply | (() => Promise<Reply>))[] } = { get: [], put: [] };
-  const progressOf = (period: 'month' | 'week', budget: Budget | null): Progress | undefined => {
+  const progressOf = (period: 'month' | 'week', budget: Budget | null, includePlanned: boolean): Progress => {
     const cents = (v: string) => Math.round(Number(v) * 100);
     const s = cents(spent[period]);
+    const p = includePlanned ? cents(planned[period]) : 0;
     if (!budget) {
-      return { spent: spent[period], remaining: null, ratioBps: null, overBudget: false };
+      return {
+        spent: spent[period], remaining: null, ratioBps: null, overBudget: false,
+        ...(includePlanned
+          ? { allocation: { planned: planned[period], remaining: null, ratioBps: null, overBudget: false } }
+          : {}),
+      };
     }
     const b = cents(budget.amount);
-    return {
+    const progress: Progress = {
       spent: spent[period],
       remaining: ((b - s) / 100).toFixed(2),
       ratioBps: b === 0 ? null : Math.min(1000000, Math.floor((s * 10000) / b)),
       overBudget: s > b,
     };
+    if (includePlanned) {
+      const occupied = s + p;
+      progress.allocation = {
+        planned: planned[period],
+        remaining: ((b - occupied) / 100).toFixed(2),
+        ratioBps: b === 0 ? null : Math.min(1000000, Math.floor((occupied * 10000) / b)),
+        overBudget: occupied > b,
+      };
+    }
+    return progress;
   };
   const http = jest.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/auth/me')) {
@@ -98,6 +121,9 @@ async function setup(initial: { month?: Budget; week?: Budget; spent?: Partial<R
       const period = query.get('period') as 'month' | 'week';
       const start = query.get('start') as string;
       const budget = budgets[`${period}:${start}`] ?? null;
+      // 服务端只在月查询且请求头恰好为 true 时附带 allocation。
+      const header = new Headers(init?.headers as unknown as Record<string, string> | undefined).get('x-budget-include-planned');
+      const includePlanned = period === 'month' && header === 'true' && !initial.omitAllocation;
       return reply({
         status: 200,
         data: {
@@ -105,7 +131,7 @@ async function setup(initial: { month?: Budget; week?: Budget; spent?: Partial<R
           start,
           end: period === 'week' ? nextDay(start, 7) : `${start.slice(0, 5)}${String(Number(start.slice(5, 7)) % 12 + 1).padStart(2, '0')}-01`,
           budget,
-          progress: progressOf(period, budget),
+          progress: progressOf(period, budget, includePlanned),
         },
       });
     }
@@ -154,10 +180,12 @@ test('读取当前月预算：按上海业务日请求本人周期，展示剩�
   await waitFor(() => expect(view.getByText('¥1,079.50')).toBeTruthy());
   expect(gets()[0][0]).toContain(`/budgets?period=month&start=${MONTH}`);
   expect(view.getByText(/ \/ ¥1,500\.00/)).toBeTruthy();
-  expect(view.getByText('已用 ¥420.50 · 28.0%')).toBeTruthy();
+  // #104：月查询带请求头，能力可用时按「支出 + 计划」展示预算占用（此处无计划，等于实际支出比例）。
+  expect(view.getByText('已支出 ¥420.50 · 预算占用 28.0%')).toBeTruthy();
   expect(view.getByText('状态良好')).toBeTruthy();
   const bar = view.getByRole('progressbar');
-  expect(bar.props.accessibilityValue).toEqual({ min: 0, max: 100, now: 72 });
+  // #104 起进度条语义改为「已用」：已支出在前、计划占用在后，剩余留作轨道。
+  expect(bar.props.accessibilityValue).toEqual({ min: 0, max: 100, now: 28 });
   expect(view.getByRole('button', { name: '调整预算' })).toBeTruthy();
 });
 
@@ -169,7 +197,7 @@ test.each([
   const { view } = await setup({ month, spent: { month: spentValue } });
   await waitFor(() => expect(view.getByText(status)).toBeTruthy());
   expect(view.getByText(left)).toBeTruthy();
-  expect(view.getByText(`已用 ¥${spentValue} · ${percent}`)).toBeTruthy();
+  expect(view.getByText(`已支出 ¥${spentValue} · 预算占用 ${percent}`)).toBeTruthy();
 });
 
 test('0 元预算属于已设置：不显示比例，无支出时为已用满', async () => {
@@ -177,7 +205,7 @@ test('0 元预算属于已设置：不显示比例，无支出时为已用满', 
   await waitFor(() => expect(view.getByText('已用满')).toBeTruthy());
   expect(view.queryByText('未设置')).toBeNull();
   expect(view.queryByRole('progressbar')).toBeNull();
-  expect(view.getByText('已用 ¥0.00')).toBeTruthy();
+  expect(view.getByText('已支出 ¥0.00')).toBeTruthy();
 });
 
 test('未设置预算仍显示周期已支出，不用 0 元代替预算', async () => {
@@ -185,6 +213,35 @@ test('未设置预算仍显示周期已支出，不用 0 元代替预算', async
   await waitFor(() => expect(view.getByText('未设置')).toBeTruthy());
   expect(view.getByText(/本月已支出 ¥42\.00/)).toBeTruthy();
   expect(view.queryByRole('progressbar')).toBeNull();
+});
+
+test('月预算带计划占用：请求头齐全时展示已支出、计划占用与预算占用', async () => {
+  const { view, gets } = await setup({
+    month: { amount: '1500.00', version: 1 },
+    spent: { month: '420.50' },
+    planned: { month: '299.00' },
+  });
+  await waitFor(() => expect(view.getByText(/预算占用 47\.9%/)).toBeTruthy());
+  // 已支出与实际支出余量保持原口径，计划占用单独说明。
+  expect(view.getByText(/已支出 ¥420\.50 · 计划占用 ¥299\.00 · 预算占用 47\.9%/)).toBeTruthy();
+  expect(view.getByText('¥780.50')).toBeTruthy();
+  const month = gets().find(([url]) => url.includes('period=month'));
+  expect(new Headers(month?.[1].headers as unknown as Record<string, string>).get('x-budget-include-planned')).toBe('true');
+  // 周查询不请求计划占用。
+  const week = gets().find(([url]) => url.includes('period=week'));
+  expect(new Headers(week?.[1].headers as unknown as Record<string, string>).get('x-budget-include-planned')).toBeNull();
+});
+
+test('服务不返回 allocation 时退回实际支出口径，不显示计划占用', async () => {
+  const { view } = await setup({
+    month: { amount: '1500.00', version: 1 },
+    spent: { month: '420.50' },
+    planned: { month: '299.00' },
+    omitAllocation: true,
+  });
+  await waitFor(() => expect(view.getByText('已用 ¥420.50 · 28.0%')).toBeTruthy());
+  expect(view.queryByText(/计划占用/)).toBeNull();
+  expect(view.getByText('¥1,079.50')).toBeTruthy();
 });
 
 test('切换到周：请求本周起点，周与月分别显示、互不影响', async () => {

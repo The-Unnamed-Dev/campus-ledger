@@ -8,6 +8,7 @@ import { REMINDER_CLOCK, RemindersService } from './reminders.service.js';
   imports: [AuthModule, BudgetsModule],
   controllers: [RemindersController],
   providers: [RemindersService, { provide: REMINDER_CLOCK, useValue: () => new Date() }],
-  exports: [RemindersService],
+  // REMINDER_CLOCK 一并导出：#104 的计划支出提醒与提醒服务共用同一个时钟。
+  exports: [RemindersService, REMINDER_CLOCK],
 })
 export class RemindersModule {}

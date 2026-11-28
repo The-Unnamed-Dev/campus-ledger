@@ -92,14 +92,17 @@ export function ReminderSettingsScreen() {
   const userId = state.status === 'authenticated' ? state.userId : undefined;
   const [preferences, setPreferences] = useState<ReminderPreferences>();
   const [customPercent, setCustomPercent] = useState('');
-  const [leadDays, setLeadDays] = useState('3');
+  // #103 的订阅提前量必填（0～30，服务端默认 3）；#104 的计划支出提前量可留空，表示用内置默认。
+  const [subscriptionLeadDays, setSubscriptionLeadDays] = useState('3');
+  const [plannedLeadDays, setPlannedLeadDays] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [success, setSuccess] = useState(false);
-  // #103 之前的旧后端不返回 subscriptionLeadDays，也就不接受该字段写入。
-  const [supportsLeadDays, setSupportsLeadDays] = useState(true);
+  // 旧后端不返回对应字段，也就不接受该字段写入；分别按响应是否包含来判定。
+  const [supportsSubscriptionLead, setSupportsSubscriptionLead] = useState(true);
+  const [supportsPlannedLead, setSupportsPlannedLead] = useState(true);
   const running = useRef(false);
 
   const load = useCallback(async () => {
@@ -118,11 +121,14 @@ export function ReminderSettingsScreen() {
       if (userId) cacheReminderPreferences(userId, result);
       setPreferences(result);
       setCustomPercent(result.customBudgetPercent?.toString() ?? '');
-      // 旧服务（#103 之前）不返回 subscriptionLeadDays，此时取默认 3，而不是让整页读取失败；
-      // 同时标记该字段不可写，保存时省略，避免旧版接口因多余字段返回 400。
-      const hasLeadDays = result.subscriptionLeadDays !== undefined;
-      setSupportsLeadDays(hasLeadDays);
-      setLeadDays((result.subscriptionLeadDays ?? 3).toString());
+      // 旧服务（#103 之前）不返回 subscriptionLeadDays：取默认 3，并标记该字段不可写。
+      const hasSubscriptionLead = result.subscriptionLeadDays !== undefined;
+      setSupportsSubscriptionLead(hasSubscriptionLead);
+      setSubscriptionLeadDays((result.subscriptionLeadDays ?? 3).toString());
+      // 旧服务（#104 之前）不返回 plannedExpenseLeadDays：留空展示，并标记不可写。
+      const hasPlannedLead = result.plannedExpenseLeadDays !== undefined;
+      setSupportsPlannedLead(hasPlannedLead);
+      setPlannedLeadDays(result.plannedExpenseLeadDays == null ? '' : String(result.plannedExpenseLeadDays));
     } catch {
       if (scope.current()) {
         setPreferences(undefined);
@@ -136,7 +142,10 @@ export function ReminderSettingsScreen() {
 
   const invalidPercent = customPercent !== '' && (!/^\d{1,5}$/.test(customPercent) ||
     Number(customPercent) < 1 || Number(customPercent) > 10000);
-  const invalidLeadDays = !/^\d{1,2}$/.test(leadDays) || Number(leadDays) > 30;
+  const invalidSubscriptionLead = !/^\d{1,2}$/.test(subscriptionLeadDays) || Number(subscriptionLeadDays) > 30;
+  const invalidPlannedLead = plannedLeadDays !== '' &&
+    (!/^\d{1,2}$/.test(plannedLeadDays) || Number(plannedLeadDays) > 30);
+  const invalidLeadDays = invalidSubscriptionLead || invalidPlannedLead;
 
   async function save() {
     if (!preferences || invalidPercent || invalidLeadDays || conflict || running.current) return;
@@ -150,21 +159,38 @@ export function ReminderSettingsScreen() {
     setSaving(true);
     setSuccess(false);
     setFeedback('');
+    const payload = buildReminderPreferencesPayload(preferences, {
+      customBudgetPercent: customPercent === '' ? null : Number(customPercent),
+      // undefined 表示旧后端不认识该字段，保存时省略；留空则显式回到内置默认（null）。
+      subscriptionLeadDays: supportsSubscriptionLead ? Number(subscriptionLeadDays) : undefined,
+      // 留空表示不改这一项（省略字段，服务端保留当前值）；填了才提交。
+      plannedExpenseLeadDays: !supportsPlannedLead || plannedLeadDays === ''
+        ? undefined : Number(plannedLeadDays),
+    });
     try {
-      const payload = buildReminderPreferencesPayload(
-        preferences, customPercent === '' ? null : Number(customPercent),
-        Number(leadDays), supportsLeadDays,
-      );
       const result = await saveReminderPreferences(scope.client, payload, scope.signal);
       if (!scope.current()) return;
       if (userId) cacheReminderPreferences(userId, result);
       setPreferences(result);
       setCustomPercent(result.customBudgetPercent?.toString() ?? '');
-      setLeadDays((result.subscriptionLeadDays ?? 3).toString());
+      setSubscriptionLeadDays((result.subscriptionLeadDays ?? 3).toString());
+      setPlannedLeadDays(result.plannedExpenseLeadDays == null ? '' : String(result.plannedExpenseLeadDays));
       setSuccess(true);
       setFeedback('提醒设置已保存。');
     } catch (error) {
       if (!scope.current()) return;
+      // Spec 13 §6.7：旧服务可能整体拒绝带新字段的请求。收到校验错误时不能静默丢弃
+      // 提前量再报「已保存」，必须重读偏好并按当前能力呈现结果。
+      const rejectedPlannedLead = error instanceof ApiError && error.code === 'VALIDATION_ERROR'
+        && payload.plannedExpenseLeadDays !== undefined;
+      if (rejectedPlannedLead) {
+        setSupportsPlannedLead(false);
+        setSuccess(false);
+        await load();
+        if (!scope.current()) return;
+        setFeedback('当前服务版本不接受计划支出提前量，已按现有设置重新读取。');
+        return;
+      }
       const changed = error instanceof ApiError && error.code === 'REMINDER_PREFERENCE_CONFLICT';
       setConflict(changed);
       setFeedback(changed ? '提醒设置已在其他地方更新，请重新读取。' : '提醒设置尚未同步，请重试。');
@@ -197,28 +223,45 @@ export function ReminderSettingsScreen() {
             <ReminderSwitch label="预算预警" value={preferences.budgetEnabled}
               disabled={saving} onChange={(value) => change('budgetEnabled', value)} />
             <Text style={ui.caption}>用于周预算和月预算。预设阈值为 80% 和 100%。</Text>
-            <Field label="自定义预算阈值（%）" value={customPercent} onChangeText={(value) => {
+            <Field label="预算用掉多少 % 时提醒" value={customPercent} onChangeText={(value) => {
               setCustomPercent(value);
               setFeedback('');
             }} keyboardType="number-pad" maxLength={5} editable={!saving && preferences.budgetEnabled}
-              placeholder="选填，例如 120" error={invalidPercent ? '请输入 1 到 10000 的整数，或留空。' : undefined} />
+              placeholder="选填，例如 80" hint="不是预算金额"
+              error={invalidPercent ? '请输入 1 到 10000 的整数，或留空。' : undefined} />
+            <Text style={ui.caption}>
+              填 80 表示花掉预算的 80% 时提醒；预算金额在首页预算卡「调整预算」里修改。
+            </Text>
           </Panel>
           <Panel>
             <ReminderSwitch label="订阅续费" value={preferences.subscriptionEnabled}
               disabled={saving} onChange={(value) => change('subscriptionEnabled', value)} />
-            <Field label="续费提前提醒（天）" value={leadDays} onChangeText={(value) => {
-              setLeadDays(value);
+            <Field label="续费提前提醒（天）" value={subscriptionLeadDays} onChangeText={(value) => {
+              setSubscriptionLeadDays(value);
               setFeedback('');
             }} keyboardType="number-pad" maxLength={2}
-              editable={!saving && supportsLeadDays && preferences.subscriptionEnabled}
-              placeholder="例如 3" error={invalidLeadDays ? '请输入 0 到 30 的整数。' : undefined} />
+              editable={!saving && supportsSubscriptionLead && preferences.subscriptionEnabled}
+              placeholder="例如 3"
+              error={invalidSubscriptionLead ? '请输入 0 到 30 的整数。' : undefined} />
             <Text style={ui.caption}>
-              {supportsLeadDays
+              {supportsSubscriptionLead
                 ? '单个订阅可以单独设置提前量，未设置时使用这里的值。'
                 : '当前服务版本暂不支持设置提前量，将使用默认值。'}
             </Text>
             <ReminderSwitch label="计划支出" value={preferences.plannedExpenseEnabled}
               disabled={saving} onChange={(value) => change('plannedExpenseEnabled', value)} />
+            <Field label="计划支出提前提醒（天）" value={plannedLeadDays} onChangeText={(value) => {
+              setPlannedLeadDays(value);
+              setFeedback('');
+            }} keyboardType="number-pad" maxLength={2}
+              editable={!saving && supportsPlannedLead && preferences.plannedExpenseEnabled}
+              placeholder="留空表示不修改"
+              error={invalidPlannedLead ? '请输入 0 到 30 的整数，或留空。' : undefined} />
+            <Text style={ui.caption}>
+              {supportsPlannedLead
+                ? '到期当天一定提醒；提前量决定提前多少天进入待确认列表。留空表示保留当前值。'
+                : '当前服务版本暂不支持设置提前量，将使用默认值。'}
+            </Text>
           </Panel>
           <Feedback text={feedback} error={!success && !!feedback} />
           {conflict ? <Button title="重新读取设置" secondary onPress={load} /> : null}

@@ -437,7 +437,7 @@ async function compileService() {
   const generate = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'), 'generate', '--config', 'prisma.config.ts'], options);
   assert.equal(generate.code, 0, 'Prisma 生成失败');
   const build = await command(process.execPath, [resolve(root, 'node_modules/@nestjs/cli/bin/nest.js'), 'build'], options);
-  assert.equal(build.code, 0, '服务编译失败');
+  assert.equal(build.code, 0, `服务编译失败（退出码 ${build.code}）：${build.output.slice(-1500)}`);
 }
 
 async function removeScratch(scratch) {

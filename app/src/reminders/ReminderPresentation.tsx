@@ -7,6 +7,7 @@ import { Button, Feedback } from '../components/AccountUI';
 import { Sheet } from '../components/Sheet';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 import { ReminderGateContext, type ReminderGate } from './presentationGate';
+import { evaluatePlannedExpenseReminders } from '../planned-expenses/plannedExpenseApi';
 import { readLocalDeferrals, recordLocalDeferral } from './localDeferrals';
 import { startDailyReminder } from './dailyReminderScheduler';
 import { loadReminderPreferences } from './reminderPreferences';
@@ -119,13 +120,16 @@ function ReminderHost({ userId, homeReady, blocked }: { userId: string; homeRead
           .catch(() => { /* Leave the local dismissal in place and retry at the next presentation. */ })
           .finally(() => { syncing.current.delete(key); });
       }
-      // #102：首页可展示浮层时先按当前预算进度生成预警，再读取待确认队列。
+      // #102 / #104：生成预警不依赖首页是否已就绪，但预算类只在首页可展示时才补。
       if (homeReady) {
         await evaluateBudgetAlerts(scope.client, scope.signal).catch(() => undefined);
         if (!current || !scope.current()) return;
       }
       // #103：续费提醒与首页无关，前台恢复即按当前订阅与提前量生成。
       await evaluateSubscriptionReminders(scope.client, scope.signal).catch(() => undefined);
+      if (!current || !scope.current()) return;
+      // 计划支出与订阅一样，前台恢复即评估；服务端按期次去重，可安全重复调用。
+      await evaluatePlannedExpenseReminders(scope.client, scope.signal).catch(() => undefined);
       if (!current || !scope.current()) return;
       const { groups } = await listPendingReminders(scope.client, scope.signal);
       if (current && scope.current()) {
@@ -179,6 +183,7 @@ function ReminderHost({ userId, homeReady, blocked }: { userId: string; homeRead
     try {
       if (homeReady) await evaluateBudgetAlerts(scope.client, scope.signal).catch(() => undefined);
       await evaluateSubscriptionReminders(scope.client, scope.signal).catch(() => undefined);
+      await evaluatePlannedExpenseReminders(scope.client, scope.signal).catch(() => undefined);
       const { groups } = await listPendingReminders(scope.client, scope.signal);
       if (!scope.current()) return;
       const now = reminderBusinessDate();

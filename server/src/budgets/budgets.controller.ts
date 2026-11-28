@@ -7,7 +7,9 @@ import { BudgetsService } from './budgets.service.js';
 
 interface BudgetRequest extends AuthenticatedRequest {
   originalUrl: string;
-  headers: AuthenticatedRequest['headers'] & { 'content-length'?: string; 'transfer-encoding'?: string };
+  headers: AuthenticatedRequest['headers'] & {
+    'content-length'?: string; 'transfer-encoding'?: string; 'x-budget-include-planned'?: string;
+  };
 }
 
 function queryOf(request: BudgetRequest): URLSearchParams {
@@ -24,7 +26,12 @@ export class BudgetsController {
     if (!request.identity) throw new AuthProblem('AUTHENTICATION_FAILED');
     const length = request.headers['content-length'];
     if (request.headers['transfer-encoding'] !== undefined || (length !== undefined && length !== '0')) throw invalidBudget();
-    return this.budgets.get(request.identity, parseBudgetQuery(queryOf(request)));
+    const cycle = parseBudgetQuery(queryOf(request));
+    // Spec 13 §3.2：只有月查询且请求头恰好是单个 `true` 才附带计划占用；
+    // 周查询、缺头、重复头或其它值都按「不提供该能力」处理，且不查计划表。
+    const flag = request.headers['x-budget-include-planned'];
+    const includePlanned = cycle.period === 'month' && flag === 'true';
+    return this.budgets.get(request.identity, cycle, includePlanned);
   }
 
   @Put()

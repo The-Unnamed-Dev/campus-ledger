@@ -16,6 +16,7 @@ import type {
   LedgerDeleteResult,
   LedgerEntryResult,
   LedgerTransaction,
+  LedgerTransactionScope,
 } from './ledger-store.js';
 import { LedgerStore } from './ledger-store.js';
 import { fingerprintCreateEntry, fingerprintCreateEntryV2, fingerprintInstallment, EDIT_ENTRY_OPERATION, DELETE_ENTRY_OPERATION } from './ledger-idempotency.js';
@@ -530,6 +531,14 @@ export class PrismaLedgerStore extends LedgerStore {
     return this.runTransaction(work);
   }
 
+  /**
+   * 复用调用方已开启的 Prisma 事务：转换计划支出时账目、回执、审计与计划终态
+   * 必须同一次提交。异常映射与自开事务一致，避免两条路径给出不同的错误码。
+   */
+  override transactionOn<T>(scope: LedgerTransactionScope, work: (tx: LedgerTransaction) => Promise<T>): Promise<T> {
+    return this.runIn(scope as Prisma.TransactionClient, work, true);
+  }
+
   createInstallment(identity: Identity, input: InstallmentWrite): Promise<InstallmentResult> {
     return this.runTransaction(tx => tx.writeInstallment(identity, input));
   }
@@ -546,12 +555,26 @@ export class PrismaLedgerStore extends LedgerStore {
         { isolationLevel: 'ReadCommitted', maxWait: 1500, timeout: 5000 },
       );
     } catch (error) {
-      if (error instanceof HttpException) throw error;
-      const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
-      if (code === 'P2003') throw new LedgerProblem('CATEGORY_UNAVAILABLE');
-      this.logger.warn(`记账事务结果未确认（code=${typeof code === 'string' && /^P\d{4}$/.test(code) ? code : 'UNKNOWN'}），客户端应使用原幂等键重试`);
-      if (callbackCompleted) throw new LedgerProblem('LEDGER_RESULT_UNKNOWN');
-      throw new LedgerProblem('LEDGER_TEMPORARILY_UNAVAILABLE');
+      this.rethrow(error, callbackCompleted ? 'unknown' : 'aborted');
     }
+  }
+
+  private async runIn<T>(tx: Prisma.TransactionClient, work: (tx: LedgerTransaction) => Promise<T>,
+    external: boolean): Promise<T> {
+    try {
+      return await work(new PrismaLedgerTransaction(tx, this.sessions));
+    } catch (error) {
+      // 外部事务由调用方提交/回滚：这里的失败一定整体回滚，不存在「结果未知」。
+      this.rethrow(error, external ? 'caller' : 'unknown');
+    }
+  }
+
+  private rethrow(error: unknown, outcome: 'aborted' | 'unknown' | 'caller'): never {
+    if (error instanceof HttpException) throw error;
+    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+    if (code === 'P2003') throw new LedgerProblem('CATEGORY_UNAVAILABLE');
+    this.logger.warn(`记账事务结果未确认（code=${typeof code === 'string' && /^P\d{4}$/.test(code) ? code : 'UNKNOWN'}），客户端应使用原幂等键重试`);
+    if (outcome === 'unknown') throw new LedgerProblem('LEDGER_RESULT_UNKNOWN');
+    throw new LedgerProblem('LEDGER_TEMPORARILY_UNAVAILABLE');
   }
 }
