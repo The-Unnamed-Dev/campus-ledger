@@ -1,0 +1,202 @@
+/* 管理端全局样式。
+ *
+ * 规则（admin/AGENTS.md §3）：颜色只能来自 src/theme/tokens.ts，本文件里的色值
+ * 必须能追溯到令牌。因此这里只用 CSS 变量，变量值由 main.tsx 的 ConfigProvider
+ * 注入的 antd CSS 变量与本文件的 :root 声明共同提供。
+ *
+ * 这里刻意只写布局与排版，不写组件视觉：组件视觉交给 antd 主题，
+ * 两套视觉来源会让「改一个颜色要改两处」重新出现。
+ */
+
+:root {
+  /* 与 src/theme/tokens.ts 同源；改一处必须同步另一处，由 admin/AGENTS.md §3 约束。 */
+  --admin-primary: #184f4d;
+  --admin-paper: #fff;
+  --admin-bg-layout: #f5f3ef;
+  --admin-border: #c8d6ca;
+  --admin-text: #182923;
+  --admin-text-secondary: #485e54;
+  --admin-content-max: 1180px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--admin-bg-layout);
+  color: var(--admin-text);
+  font-family: system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+}
+
+/* 焦点可见性：antd 自带 focus 样式，但页面级容器（跳转链接、原生元素）需要兜底。
+   移除 outline 而不提供替代是不可接受的（WCAG 2.4.7）。 */
+:focus-visible {
+  outline: 3px solid var(--admin-primary);
+  outline-offset: 2px;
+}
+
+/* ---- 登录页 ---- */
+
+.login-screen {
+  display: flex;
+  min-height: 100%;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 420px;
+}
+
+.login-title {
+  margin-bottom: 4px !important;
+}
+
+.login-notice {
+  margin-bottom: 16px;
+}
+
+/* ---- 主框架 ---- */
+
+.admin-layout {
+  min-height: 100%;
+}
+
+.admin-header {
+  background: var(--admin-primary);
+  padding-inline: 16px;
+}
+
+.admin-header-inner {
+  display: flex;
+  max-width: var(--admin-content-max);
+  margin: 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-block: 8px;
+}
+
+.admin-title {
+  margin: 0 !important;
+  font-size: 20px !important;
+  color: #fff !important;
+}
+
+.admin-identity {
+  color: rgb(255 255 255 / 78%);
+  font-size: 13px;
+  /* 用户 ID 是 32 位十六进制，窄屏下必须可换行而不是撑破头部。 */
+  overflow-wrap: anywhere;
+}
+
+.admin-content {
+  max-width: var(--admin-content-max);
+  width: 100%;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+}
+
+/* ---- 发布记录 ---- */
+
+.history-section {
+  background: #fff;
+  border: 1px solid var(--admin-border);
+  border-radius: 8px;
+  padding: 20px;
+}
+
+.history-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.history-heading {
+  margin: 0 !important;
+}
+
+.history-error {
+  margin-bottom: 12px;
+}
+
+.history-item {
+  align-items: flex-start !important;
+  flex-direction: column;
+}
+
+.history-meta {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.history-body {
+  margin: 8px 0 0 !important;
+  /* 公告正文按纯文本展示，保留用户输入的换行。 */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.history-more {
+  margin-top: 12px;
+}
+
+.publish-hint {
+  margin-top: 0 !important;
+}
+
+.publish-status {
+  margin-bottom: 16px;
+}
+
+@media (max-width: 575px) {
+  .admin-title {
+    font-size: 17px !important;
+  }
+
+  .admin-content {
+    padding-inline: 12px;
+  }
+
+  .history-section {
+    padding: 16px;
+  }
+}
+
+/* B 版：滿寬導覽、左側紀錄、右側編輯欄。 */
+.admin-header { height: auto; min-height: 80px; line-height: normal; }
+.admin-header-inner { max-width: none; min-height: 80px; }
+.admin-nav { flex: 1 1 250px; min-width: 0; background: var(--admin-primary); }
+.admin-content { max-width: none; padding: 0; }
+.announcement-workspace { display: grid; grid-template-columns: minmax(0, 1fr); }
+.announcement-workspace.with-composer { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.announcement-records { min-width: 0; padding: clamp(12px, 2.3vw, 36px); overflow-wrap: anywhere; }
+.announcement-actions { margin-bottom: 16px; }
+.announcement-composer { min-width: 0; padding: 24px; min-height: calc(100dvh - 80px); border-inline-start: 1px solid var(--admin-border); background: var(--admin-paper); }
+.announcement-composer[hidden] { display: none; }
+.composer-header { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.user-filters { row-gap: 12px; }
+@media (max-width: 760px) {
+  .announcement-workspace.with-composer { grid-template-columns: minmax(0, 1fr); }
+  .announcement-composer { grid-row: 1; min-height: 0; border-inline-start: 0; border-block-end: 1px solid var(--admin-border); }
+  .admin-nav { order: 1; flex-basis: 100%; }
+}
+.history-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); gap: 12px; padding-block: 8px; }
+.history-columns:not(.history-row) { font-weight: 650; border-bottom: 1px solid var(--admin-border); }
+.history-row { width: 100%; align-items: start; }
+.history-row .ant-tag { white-space: normal; }
+.publish-actions { display: flex; justify-content: flex-end; }

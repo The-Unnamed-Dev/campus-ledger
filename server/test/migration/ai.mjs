@@ -13,18 +13,23 @@ import { ledgerId, seedLedgerHistory, snapshotLedgerHistory } from './ledger-fix
 
 const consentMigration = '20261126120000_ai_consent';
 const conversationMigration = '20261126130000_ai_conversations';
+const usageMigration = '20261127130000_ai_model_usage';
+const settlementMigration = '20261127160000_ai_points_settlement';
 
 export async function aiMigrationChecks({ root, base, instance, check }) {
   for (const [migration, existingTables, label] of [
     [consentMigration, 0, '小禾授权'],
     [conversationMigration, 2, '小禾问答会话'],
+    [usageMigration, 4, '小禾模型用量'],
+    [settlementMigration, 6, '小禾积分结算回执'],
   ]) {
     await aiUpgrade({ root, base, instance, check }, migration, existingTables, label);
   }
 }
 
 async function aiUpgrade({ root, base, instance, check }, migration, existingTables, label) {
-  await check(`${label}随既有账号和账本升级，第一条 DDL 失败后可恢复`, async () => {
+  await check(`${label}随既有账号和账本升级，强制 DDL 失败后可恢复`, async () => {
+    const settlement = migration === settlementMigration;
     const scratch = await mkdtemp(join(base, '.work-ai-'));
     const source = join(root, 'prisma/migrations');
     const target = join(scratch, 'migrations');
@@ -58,12 +63,27 @@ async function aiUpgrade({ root, base, instance, check }, migration, existingTab
         await instance.query(db, 'INSERT INTO ai_consents VALUES (?,?,?,?)',
           [fixture.userId, 1, 'a'.repeat(64), fixture.now]);
       }
+      let operationId;
+      if (migration === usageMigration || settlement) {
+        const conversationId = ledgerId();
+        operationId = ledgerId();
+        await instance.query(db, `INSERT INTO ai_conversations
+          (id,user_id,session_id,foreground_revision,created_at) VALUES (?,?,?,?,?)`,
+        [conversationId, fixture.userId, ledgerId(), 'a'.repeat(64), fixture.now]);
+        await instance.query(db, `INSERT INTO ai_question_operations
+          (id,conversation_id,operation_key,position,question,state,created_at,expires_at,input_tokens,output_tokens)
+          VALUES (?,?,?,1,'历史测试问题','failed',?,?,12,3)`,
+        [operationId, conversationId, ledgerId(), fixture.now, fixture.now]);
+      }
 
       const sql = await readFile(join(source, migration, 'migration.sql'), 'utf8');
       await mkdir(dirname(candidate));
-      await writeFile(candidate, sql.slice(0, sql.indexOf(';') + 1) + '\nINVALID_AI_DDL;\n');
+      await writeFile(candidate, (settlement ? sql : sql.slice(0, sql.indexOf(';') + 1)) + '\nINVALID_AI_DDL;\n');
       assert.notEqual((await deploy()).code, 0);
-      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, existingTables + 1);
+      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, existingTables + (settlement ? 0 : 1));
+      if (settlement) {
+        assert.equal((await instance.query(db, "SHOW COLUMNS FROM ai_question_operations LIKE 'points_settlement'")).length, 1);
+      }
       await assertFailedHistoryBlocksDeploy(instance, db, deploy);
 
       await writeFile(candidate, sql);
@@ -73,11 +93,23 @@ async function aiUpgrade({ root, base, instance, check }, migration, existingTab
       assert.equal(recovered.code, 0, recovered.output);
       const upgraded = await deploy();
       assert.equal(upgraded.code, 0, upgraded.output);
-      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, existingTables + 2);
+      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, existingTables + (settlement ? 0 : 2));
       assert.equal((await deploy()).code, 0);
       assert.equal(await snapshotLedgerHistory(instance, db), baselineHistory);
       assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_entries'), baselineEntries);
       const consents = await instance.query(db, 'SELECT user_id, granted, revision FROM ai_consents');
+      if (operationId) {
+        await instance.query(db, "UPDATE ai_question_operations SET reason='provider_limit' WHERE id=?", [operationId]);
+        const [oldOperation] = await instance.query(db,
+          'SELECT reason,input_tokens,output_tokens FROM ai_question_operations WHERE id=?', [operationId]);
+        assert.deepEqual([oldOperation.reason, Number(oldOperation.input_tokens), Number(oldOperation.output_tokens)],
+          ['provider_limit', 12, 3]);
+        assert.deepEqual(await instance.query(db, 'SELECT operation_id FROM ai_model_calls'), []);
+        if (settlement) {
+          const [receipt] = await instance.query(db, 'SELECT points_settlement FROM ai_question_operations WHERE id=?', [operationId]);
+          assert.equal(receipt.points_settlement, null);
+        }
+      }
       assert.equal(consents.length, existingTables ? 1 : 0);
       if (existingTables) {
         assert.equal(consents[0].user_id, fixture.userId);
@@ -208,6 +240,8 @@ export async function aiChecks({ root, instance, check }) {
         { date: '2026-12-31', direction: 'expense', amount: '0.01', category: null, scene: null, merchant: '年末预记', note: '[已遮盖]' },
       ]);
       assert.equal(seen.ledger.currentMonthBudget, null);
+      assert.deepEqual(seen.ledger.monthlyExpenseTotals, { '2026-11': '18.00', '2026-12': '0.01' });
+      assert.equal(seen.ledger.currentMonthBudgetRemaining, null);
       assert.deepEqual(Object.keys(seen).sort(), ['conversation', 'ledger']);
       assert.ok(!JSON.stringify(seen).includes(owner.identity.userId));
       await rejectsCode(reader.handoff(prepared, () => assert.fail('prepared input used twice')), 'AI_AUTHORIZATION_CONFLICT');
@@ -220,10 +254,19 @@ export async function aiChecks({ root, instance, check }) {
         { startOn: '2025-12-01', endOn: '2026-11-30' });
       assert.deepEqual(prior.input.ledger.entries.map(row => row.amount), ['9999999999.99', '18.00']);
       assert.equal(prior.input.ledger.currentMonthBudget, '0.00');
+      assert.deepEqual(prior.input.ledger.monthlyExpenseTotals, { '2025-12': '9999999999.99', '2026-11': '18.00' });
+      assert.equal(prior.input.ledger.currentMonthBudgetRemaining, '-18.00');
+      await seed(owner, '2026-11-03', 500n, '收入', { direction: 'income' });
+      await seed(owner, '2026-11-10', 1n, '其余支出');
+      const partial = await reader.prepare(owner.identity, foregroundRevision, '三号花了多少', [],
+        { startOn: '2026-11-03', endOn: '2026-11-03' });
+      assert.deepEqual(partial.input.ledger.monthlyExpenseTotals, { '2026-11': '18.00' });
+      assert.equal(partial.input.ledger.currentMonthBudgetRemaining, null);
       const followup = await reader.prepare(owner.identity, foregroundRevision, '继续', [
         { authorization: prior.authorization, question: '过去两年', answer: '上一年和今年的回答' },
       ]);
       assert.deepEqual(followup.input.conversation.history, [{ question: '过去两年', answer: '上一年和今年的回答' }]);
+      assert.equal(followup.input.ledger.currentMonthBudgetRemaining, '-18.01');
     });
 
     await check('小禾出站载荷局部遮盖登录邮箱、付款手机号、换行后的交易单号和登录令牌', async () => {

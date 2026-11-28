@@ -1,5 +1,6 @@
 
-import { Body, Controller, Get, Param, Put, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, Param, Put, Query, Req, Res } from '@nestjs/common';
+import type { ServerResponse } from 'node:http';
 import { AuthProblem } from '../auth/auth-error.js';
 import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import {
@@ -40,6 +41,33 @@ export class AiConversationController {
   ask(@Req() request: ConversationRequest, @Param('conversationId') conversation: string,
     @Param('operationId') operation: string, @Body() body: unknown) {
     return this.conversations.ask(identityOf(request), conversationIdOf(conversation), operationKeyOf(operation), parseQuestion(body));
+  }
+
+  @Put(':conversationId/operations/:operationId/stream')
+  async stream(@Req() request: ConversationRequest, @Param('conversationId') conversation: string,
+    @Param('operationId') operation: string, @Body() body: unknown, @Res() response: ServerResponse) {
+    const identity = identityOf(request);
+    const conversationId = conversationIdOf(conversation), operationKey = operationKeyOf(operation);
+    const input = parseQuestion(body);
+    const emit = (event: 'delta' | 'result' | 'recover', data: object) => {
+      if (response.destroyed || response.writableEnded) return;
+      if (!response.headersSent) {
+        response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        response.setHeader('Cache-Control', 'no-store, no-transform');
+        response.setHeader('X-Accel-Buffering', 'no');
+      }
+      if (response.writableLength > 256 * 1024) { response.end(); return; }
+      response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    try {
+      const result = await this.conversations.ask(identity, conversationId, operationKey, input, text => emit('delta', { text }));
+      emit('result', result);
+    } catch (error) {
+      if (!response.headersSent && !response.destroyed) throw error;
+      emit('recover', { operationId: operationKey });
+    } finally {
+      if (response.headersSent && !response.destroyed && !response.writableEnded) response.end();
+    }
   }
 
   @Get(':conversationId/operations/:operationId')

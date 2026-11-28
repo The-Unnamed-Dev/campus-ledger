@@ -19,6 +19,7 @@ interface StructuredPayload {
 const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.ADMIN_USER_INVALID,
   ErrorCode.ADMIN_USER_CONFLICT,
+  ErrorCode.ADMIN_CONSOLE_UNAVAILABLE,
   ErrorCode.ADMIN_REQUIRED,
   ErrorCode.AI_AUTHORIZATION_CONFLICT,
   ErrorCode.AI_CONSENT_REQUIRED,
@@ -46,6 +47,10 @@ const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.CATEGORY_PRESET,
   ErrorCode.CATEGORY_UNAVAILABLE,
   ErrorCode.IDEMPOTENCY_RESULT_UNAVAILABLE,
+  ErrorCode.GAME_COINS_INSUFFICIENT,
+  ErrorCode.GAME_MERGE_INVALID,
+  ErrorCode.GAME_MAX_LEVEL,
+  ErrorCode.GAME_BUILDING_INVALID,
   ErrorCode.INVALID_REQUEST,
   ErrorCode.INVALID_SCENE,
   ErrorCode.INVALID_AMOUNT,
@@ -67,6 +72,9 @@ const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.IMPORT_SOURCE_CONFLICT,
   ErrorCode.MERCHANT_ALIAS_UNAVAILABLE,
   ErrorCode.REPORT_LIMIT_EXCEEDED,
+  // #103：订阅写入的两种冲突要原样透传，否则客户端只能看到 HTTP_ERROR，无法区分改期冲突与版本过期。
+  ErrorCode.SUBSCRIPTION_VERSION_CONFLICT,
+  ErrorCode.SUBSCRIPTION_RENEWAL_DATE_CONFLICT,
 ]);
 
 /**

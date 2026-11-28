@@ -23,8 +23,14 @@ import { ImportScreen } from '../screens/imports/ImportScreen';
 import { LedgerScreen } from '../screens/ledger/LedgerScreen';
 import { CalendarScreen } from '../screens/calendar/CalendarScreen';
 import type { CalendarSelection } from '../screens/calendar/calendar';
+import { useHomeAppearance } from '../theme/homeAppearance';
+import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { colors } from '../theme/tokens';
 import { ReminderSettingsScreen } from '../reminders/ReminderSettingsScreen';
+import { SubscriptionScreen } from '../subscriptions/SubscriptionScreen';
+import { AiScreen } from '../ai/AiScreen';
+import { ChatProvider } from '../ai/ChatProvider';
+import type { BillRange } from '../ai/aiApi';
 
 export type RootStackParamList = {
   Login: { account?: string; notice?: string } | undefined;
@@ -32,8 +38,10 @@ export type RootStackParamList = {
   Forgot: undefined;
   Home: undefined;
   ReminderSettings: undefined;
+  Subscriptions: undefined;
   ImportBills: undefined;
-  Ledger: { openAdd?: boolean } | undefined;
+  Ledger: { openAdd?: boolean; aiBasis?: BillRange } | undefined;
+  AiChat: undefined;
   DailyLedger: { date: string };
   Calendar: { selection?: CalendarSelection } | undefined;
   Account: undefined;
@@ -44,6 +52,7 @@ export type RootStackParamList = {
 };
 const Stack = createNativeStackNavigator<RootStackParamList>();
 export function RootNavigator() {
+  const lightHome = useHomeAppearance().appearance === 'light';
   const { manager, state } = useSession();
   const phoneMode = phoneAuthEnabled();
   const [reset, setReset] = useState<ResetSecret>();
@@ -127,7 +136,7 @@ export function RootNavigator() {
       </Page>
     );
   }
-  return (
+  const stack = (
     <Stack.Navigator
       key={state.status === 'authenticated' ? state.userId : 'guest'}
       screenOptions={{
@@ -141,13 +150,29 @@ export function RootNavigator() {
           <Stack.Screen
             name="Home"
             component={HomeScreen}
-            options={{ title: '首页' }}
+            options={{
+              title: '首页',
+              statusBarStyle: lightHome ? 'dark' : 'light',
+              contentStyle: {
+                backgroundColor: lightHome ? lightHomeColors.background : darkHomeColors.background,
+              },
+            }}
           />
           <Stack.Screen
             name="ReminderSettings"
             component={ReminderSettingsScreen}
             options={{
               title: '提醒设置',
+              headerShown: true,
+              headerStyle: { backgroundColor: colors.backgroundDeep },
+              headerTintColor: colors.text,
+            }}
+          />
+          <Stack.Screen
+            name="Subscriptions"
+            component={SubscriptionScreen}
+            options={{
+              title: '订阅管理',
               headerShown: true,
               headerStyle: { backgroundColor: colors.backgroundDeep },
               headerTintColor: colors.text,
@@ -162,6 +187,17 @@ export function RootNavigator() {
             name="Ledger"
             component={LedgerScreen}
             options={{ title: '账单' }}
+          />
+          <Stack.Screen
+            name="AiChat"
+            component={AiScreen}
+            options={{
+              title: '小禾',
+              statusBarStyle: lightHome ? 'dark' : 'light',
+              contentStyle: {
+                backgroundColor: lightHome ? lightHomeColors.background : darkHomeColors.background,
+              },
+            }}
           />
           <Stack.Screen name="Calendar" component={CalendarScreen} options={{ title: '账单日历' }} />
           <Stack.Screen name="DailyLedger" component={LedgerScreen} options={{ title: '当日账单' }} />
@@ -218,4 +254,5 @@ export function RootNavigator() {
       )}
     </Stack.Navigator>
   );
+  return <ChatProvider key={state.status === 'authenticated' ? state.userId : 'guest'}>{stack}</ChatProvider>;
 }

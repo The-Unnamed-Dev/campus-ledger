@@ -57,6 +57,30 @@ server:verify:
     - npm --prefix server ci --cache "$CI_PROJECT_DIR/.npm-cache" --registry "$npm_config_registry"
     - npm run preflight:server
 
+# ---------------------------------------------------------------- admin
+
+# 管理端 SPA（ADR-03）。纯 Web 工程，不需要 Android 工具链，与 server 共用 Node 镜像。
+# 产物留档：审查者可以直接下载 dist/ 核对入口与资源，不必只依赖日志里的「校验通过」。
+admin:verify:
+  stage: verify
+  image: $NODE_IMAGE
+  timeout: 20 minutes
+  cache:
+    key:
+      files:
+        - admin/package-lock.json
+      prefix: npm-admin
+    paths:
+      - .npm-cache/
+  script:
+    - npm --prefix admin ci --cache "$CI_PROJECT_DIR/.npm-cache" --registry "$npm_config_registry"
+    - npm run preflight:admin
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - admin/dist/
+
 # ---------------------------------------------------------------- app
 
 app:verify:

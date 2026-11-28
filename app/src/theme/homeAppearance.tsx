@@ -1,0 +1,57 @@
+import { createContext, type PropsWithChildren, useContext, useEffect, useRef, useState } from 'react';
+import * as Keychain from 'react-native-keychain';
+
+export type HomeAppearance = 'dark' | 'light';
+
+const service = 'campus-ledger:home-appearance';
+const HomeAppearanceContext = createContext<{
+  appearance: HomeAppearance;
+  selectAppearance: (appearance: HomeAppearance) => void;
+  saveFailed: boolean;
+}>({
+  appearance: 'dark',
+  selectAppearance: () => undefined,
+  saveFailed: false,
+});
+
+export function HomeAppearanceProvider({
+  children,
+  loadPreference = true,
+}: PropsWithChildren<{ loadPreference?: boolean }>) {
+  const [appearance, setAppearance] = useState<HomeAppearance>('dark');
+  const [saveFailed, setSaveFailed] = useState(false);
+  const selection = useRef(0);
+  const writes = useRef(Promise.resolve());
+
+  useEffect(() => {
+    if (!loadPreference || selection.current !== 0) return;
+    let active = true;
+    Keychain.getGenericPassword({ service }).then(saved => {
+      if (active && selection.current === 0 && saved && saved.password === 'light') {
+        setAppearance('light');
+      }
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [loadPreference]);
+
+  function selectAppearance(next: HomeAppearance) {
+    const request = ++selection.current;
+    setAppearance(next);
+    setSaveFailed(false);
+    writes.current = writes.current.then(async () => {
+      const saved = await Keychain.setGenericPassword('appearance', next, { service })
+        .catch(() => false);
+      if (selection.current === request) setSaveFailed(!saved);
+    });
+  }
+
+  return (
+    <HomeAppearanceContext.Provider value={{ appearance, selectAppearance, saveFailed }}>
+      {children}
+    </HomeAppearanceContext.Provider>
+  );
+}
+
+export function useHomeAppearance() {
+  return useContext(HomeAppearanceContext);
+}

@@ -6,6 +6,7 @@ export type IconName =
   | 'home'
   | 'chart'
   | 'plus'
+  | 'plusSolid'
   | 'x'
   | 'sprout'
   | 'flag'
@@ -17,6 +18,7 @@ export type IconName =
   | 'right'
   | 'left'
   | 'check'
+  | 'copy'
   | 'inbox'
   | 'search'
   | 'wallet'
@@ -33,6 +35,8 @@ function glyph(name: IconName): ReactNode {
       return <Path d="M4 11l8-6.5 8 6.5v8.5a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z" />;
     case 'chart':
       return <Path d="M5 20V11M10 20V5M15 20v-7M20 20V8" />;
+    case 'plusSolid':
+      return <Path d="M9.5 2h5v7.5H22v5h-7.5V22h-5v-7.5H2v-5h7.5z" stroke="none" />;
     case 'plus':
       return <Path d="M12 5v14M5 12h14" />;
     case 'x':
@@ -74,6 +78,13 @@ function glyph(name: IconName): ReactNode {
       return <Path d="M15 6l-6 6 6 6" />;
     case 'check':
       return <Path d="M5 12.5l4.5 4.5L19 7.5" />;
+    case 'copy':
+      return (
+        <>
+          <Rect x="8" y="8" width="12" height="12" rx="2" />
+          <Path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+        </>
+      );
     case 'inbox':
       return (
         <>
@@ -128,7 +139,7 @@ export function Icon({
       width={size}
       height={size}
       viewBox="0 0 24 24"
-      fill="none"
+      fill={name === 'plusSolid' ? color : 'none'}
       stroke={color}
       strokeWidth={1.9}
       strokeLinecap="round"

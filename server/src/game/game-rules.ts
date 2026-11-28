@@ -10,6 +10,32 @@ export const INITIAL_COINS = 200n;
 export const VAULT_CAP = 1000;
 /** Spec 10 §10 等级分，下标为等级。 */
 const LEVEL_SCORE = [0, 1, 3, 8, 20, 50] as const;
+export const MAX_BUILDING_LEVEL = 5;
+const MERGE_COST = [0n, 0n, 50n, 150n, 400n, 1000n] as const;
+const BUILDING_VALUE = [0n, 10n, 40n, 120n, 320n, 800n] as const;
+const BUILDING_JOBS = [0, 1, 2, 2, 3, 4] as const;
+
+export function mergeCost(targetLevel: number): bigint {
+  const cost = MERGE_COST[targetLevel];
+  if (!cost) throw new RangeError('INVALID_MERGE_LEVEL');
+  return cost;
+}
+
+export function demolitionRefund(level: number): bigint {
+  const value = BUILDING_VALUE[level];
+  if (!value) throw new RangeError('INVALID_BUILDING_LEVEL');
+  return value / 2n;
+}
+
+/** 保留派工最早的员工，派工时刻相同用 id 固定顺序。 */
+export function staffForLevel<T extends { id: string; assignedAt: Date | null }>(staff: readonly T[], level: number) {
+  const jobs = BUILDING_JOBS[level];
+  if (!jobs) throw new RangeError('INVALID_BUILDING_LEVEL');
+  const ordered = [...staff].sort((a, b) =>
+    (a.assignedAt?.getTime() ?? Infinity) - (b.assignedAt?.getTime() ?? Infinity) || a.id.localeCompare(b.id),
+  );
+  return { kept: ordered.slice(0, jobs), released: ordered.slice(jobs) };
+}
 
 export const BUILDING_FAMILIES = [
   'canteen', 'bike_shed', 'store', 'library', 'court', 'dorm', 'clinic', 'bank', 'work_center', 'post', 'club',

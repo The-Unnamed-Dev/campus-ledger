@@ -23,6 +23,8 @@
 
 **【决策｜convention】**
 
+Superseded by ADR-03 (this clause only)
+
 ```text
 campus-ledger/
 ├── app/
@@ -46,6 +48,7 @@ campus-ledger/
 | 目录或文件 | 职责 |
 |---|---|
 | `app/` | Android 客户端，一期唯一客户端形态 |
+| `admin/` | 管理端 SPA（ADR-03 新增） |
 | `server/` | 服务端 |
 | `deploy/` | 华为云部署脚本、容器编排文件及环境配置模板 |
 | `docs/adr/` | 已定案的架构与技术决策记录 |
@@ -81,6 +84,8 @@ campus-ledger/
 ### 2.5 客户端与服务端边界
 
 **【决策｜convention】**
+
+Superseded by ADR-03 (this clause only)
 
 `app/` 与 `server/` 是代码仓库的顶层边界。
 

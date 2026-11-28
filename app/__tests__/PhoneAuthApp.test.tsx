@@ -337,13 +337,19 @@ test.each([
   const userId = 'test-user';
   let maskedPhone = scenario.maskedPhone;
   const writes: Array<{ path: string; body: unknown; auth: string | null }> = [];
-  (Keychain.getGenericPassword as jest.Mock).mockResolvedValueOnce({
+  const session = {
     password: JSON.stringify({
       active: { token, expiresAt: new Date(Date.now() + 600_000).toISOString() },
       changes: [],
       revocations: [],
     }),
-  });
+  };
+  // 首页外观偏好与会话共用同一个 Keychain mock，按 service 区分返回，
+  // 避免外观读取消耗一次性返回值后会话恢复读空而停在登录页。
+  const readKeychain = Keychain.getGenericPassword as jest.Mock;
+  readKeychain.mockImplementation(async (options?: { service?: string }) =>
+    options?.service === 'campus-ledger:home-appearance' ? false : session,
+  );
   (globalThis as typeof globalThis & { RN$Bridgeless: boolean }).RN$Bridgeless =
     true;
   globalThis.fetch = jest.fn(async (url: string, init: RequestInit) => {
@@ -446,6 +452,8 @@ test.each([
       },
     ]);
   } finally {
+    readKeychain.mockReset();
+    readKeychain.mockResolvedValue(false);
     mode.mockRestore();
     globalThis.fetch = originalFetch;
   }
