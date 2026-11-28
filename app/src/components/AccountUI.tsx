@@ -14,7 +14,59 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import LinearGradient from 'react-native-linear-gradient';
+import type { HomeAppearance } from '../theme/homeAppearance';
+import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { colors, radius, spacing, typography } from '../theme/tokens';
+
+type ButtonTone = 'primary' | 'secondary' | 'danger';
+type ButtonPalette = {
+  gradient: [string, string];
+  border: string;
+  text: string;
+};
+
+const primaryButtonPalette: ButtonPalette = {
+  gradient: [colors.primaryHigh, colors.primary],
+  border: colors.primaryLow,
+  text: colors.onPrimary,
+};
+const buttonPalettes: Record<HomeAppearance, Record<ButtonTone, ButtonPalette>> = {
+  dark: {
+    primary: primaryButtonPalette,
+    secondary: {
+      gradient: [colors.surfaceHigh, colors.surface],
+      border: colors.borderHigh,
+      text: colors.text,
+    },
+    danger: {
+      gradient: [colors.danger, colors.dangerFill],
+      border: colors.dangerLow,
+      text: colors.bubble,
+    },
+  },
+  light: {
+    primary: primaryButtonPalette,
+    secondary: {
+      gradient: [lightHomeColors.surface, lightHomeColors.surfaceMuted],
+      border: lightHomeColors.border,
+      text: lightHomeColors.text,
+    },
+    danger: {
+      gradient: [lightHomeColors.surface, lightHomeColors.surface],
+      border: lightHomeColors.danger,
+      text: lightHomeColors.danger,
+    },
+  },
+};
+const settingsButtonGradients: Record<HomeAppearance, Partial<Record<ButtonTone, [string, string]>>> = {
+  dark: {
+    secondary: [darkHomeColors.settingsButton, darkHomeColors.settingsButton],
+    danger: [darkHomeColors.dangerSurfaceHigh, colors.dangerLow],
+  },
+  light: {
+    secondary: [lightHomeColors.surface, lightHomeColors.background],
+  },
+};
 
 export function Page({
   title,
@@ -71,6 +123,8 @@ export function Button({
   secondary = false,
   danger = false,
   grow = false,
+  colorScheme = 'dark',
+  appearance,
   ref,
 }: {
   title: string;
@@ -80,8 +134,17 @@ export function Button({
   secondary?: boolean;
   danger?: boolean;
   grow?: boolean;
+  colorScheme?: HomeAppearance;
+  appearance?: 'settings';
   ref?: ComponentProps<typeof Pressable>['ref'];
 }) {
+  const settings = appearance === 'settings';
+  const tone = danger ? 'danger' : secondary ? 'secondary' : 'primary';
+  const palette = buttonPalettes[colorScheme][tone];
+  const edge = { borderColor: palette.border };
+  const gradient = settings
+    ? settingsButtonGradients[colorScheme][tone] ?? palette.gradient
+    : palette.gradient;
   return (
     <MotionPressable
       ref={ref}
@@ -91,40 +154,27 @@ export function Button({
       accessibilityLabel={title}
       accessibilityHint={busy ? '正在处理，请等待' : undefined}
       accessibilityState={{ disabled: disabled || busy, busy }}
-      style={() => [
+      style={[
         ui.buttonOuter,
+        edge,
+        settings && ui.squareButton,
+        settings && grow && ui.settingsRowButton,
+        settings && danger && ui.settingsDangerOuter,
         grow && ui.grow,
-        secondary && ui.secondaryOuter,
-        danger && ui.dangerOuter,
         (disabled || busy) && ui.disabled,
       ]}
     >
       <LinearGradient
-        colors={
-          danger
-            ? [colors.danger, colors.dangerFill]
-            : secondary
-              ? [colors.surfaceHigh, colors.surface]
-              : [colors.primaryHigh, colors.primary]
-        }
+        colors={gradient}
         style={[
           ui.button,
-          secondary && ui.secondary,
-          danger && ui.danger,
+          edge,
+          settings && ui.squareButton,
+          settings && grow && ui.settingsRowButtonFill,
         ]}
       >
-        {busy ? (
-          <ActivityIndicator
-            color={danger ? colors.bubble : secondary ? colors.text : colors.onPrimary}
-          />
-        ) : null}
-        <Text
-          style={[
-            ui.buttonText,
-            secondary && ui.secondaryText,
-            danger && ui.dangerText,
-          ]}
-        >
+        {busy ? <ActivityIndicator color={palette.text} /> : null}
+        <Text style={[ui.buttonText, { color: palette.text }]}>
           {title}
         </Text>
       </LinearGradient>
@@ -238,16 +288,22 @@ export function FieldAction({
 export function Feedback({
   text,
   error = false,
+  colorScheme = 'dark',
 }: {
   text?: string;
   error?: boolean;
+  colorScheme?: HomeAppearance;
 }) {
+  const light = colorScheme === 'light';
   return text ? (
-    <View style={ui.feedback}>
+    <View style={[ui.feedback, light && ui.lightFeedback]}>
       <Text
         accessibilityRole={error ? 'alert' : 'text'}
         accessibilityLiveRegion="polite"
-        style={error ? ui.error : ui.caption}
+        style={[
+          error ? ui.error : ui.caption,
+          light && (error ? ui.lightFeedbackError : ui.lightFeedbackText),
+        ]}
       >
         {text}
       </Text>
@@ -304,7 +360,6 @@ export const ui = StyleSheet.create({
   buttonOuter: {
     borderRadius: radius.md,
     borderBottomWidth: 3,
-    borderColor: colors.primaryLow,
     overflow: 'hidden',
   },
   button: {
@@ -312,7 +367,6 @@ export const ui = StyleSheet.create({
     padding: spacing.sm,
     paddingHorizontal: spacing.md,
     borderWidth: 2,
-    borderColor: colors.primaryLow,
     borderRadius: radius.md,
     flexDirection: 'row',
     gap: spacing.sm,
@@ -320,17 +374,17 @@ export const ui = StyleSheet.create({
     alignItems: 'center',
   },
   buttonText: {
-    color: colors.onPrimary,
     fontSize: typography.form,
     fontWeight: '700',
     flexShrink: 1,
   },
-  secondary: { borderColor: colors.borderHigh },
-  secondaryOuter: { borderColor: colors.borderHigh },
-  secondaryText: { color: colors.text },
-  danger: { borderColor: colors.dangerLow },
-  dangerOuter: { borderColor: colors.dangerLow },
-  dangerText: { color: colors.bubble },
+  lightFeedback: { borderColor: lightHomeColors.goldBorder },
+  lightFeedbackError: { color: lightHomeColors.danger },
+  lightFeedbackText: { color: lightHomeColors.textSecondary },
+  squareButton: { borderRadius: 0 },
+  settingsRowButton: { borderBottomWidth: 5 },
+  settingsRowButtonFill: { flexGrow: 1, minHeight: 43, paddingVertical: spacing.xs },
+  settingsDangerOuter: { borderBottomColor: darkHomeColors.dangerShadow },
   pressed: { transform: [{ translateY: 2 }] },
   disabled: { opacity: 0.5 },
   field: { gap: spacing.sm },

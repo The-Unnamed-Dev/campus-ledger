@@ -11,10 +11,25 @@ import { command, migrate } from '../../scripts/db/command.mjs';
 import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
 import { ledgerId, seedLedgerHistory, snapshotLedgerHistory } from './ledger-fixture.mjs';
 
-const migration = '20261126120000_ai_consent';
+const consentMigration = '20261126120000_ai_consent';
+const conversationMigration = '20261126130000_ai_conversations';
+const usageMigration = '20261127130000_ai_model_usage';
+const settlementMigration = '20261127160000_ai_points_settlement';
 
 export async function aiMigrationChecks({ root, base, instance, check }) {
-  await check('小禾授权随既有账号和账本升级，第一条 DDL 失败后可恢复', async () => {
+  for (const [migration, existingTables, label] of [
+    [consentMigration, 0, '小禾授权'],
+    [conversationMigration, 2, '小禾问答会话'],
+    [usageMigration, 4, '小禾模型用量'],
+    [settlementMigration, 6, '小禾积分结算回执'],
+  ]) {
+    await aiUpgrade({ root, base, instance, check }, migration, existingTables, label);
+  }
+}
+
+async function aiUpgrade({ root, base, instance, check }, migration, existingTables, label) {
+  await check(`${label}随既有账号和账本升级，强制 DDL 失败后可恢复`, async () => {
+    const settlement = migration === settlementMigration;
     const scratch = await mkdtemp(join(base, '.work-ai-'));
     const source = join(root, 'prisma/migrations');
     const target = join(scratch, 'migrations');
@@ -43,13 +58,32 @@ export async function aiMigrationChecks({ root, base, instance, check }) {
       await insert(id);
       const baselineHistory = await snapshotLedgerHistory(instance, db);
       const baselineEntries = await instance.query(db, 'SELECT * FROM ledger_entries');
-      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, 0);
+      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, existingTables);
+      if (existingTables) {
+        await instance.query(db, 'INSERT INTO ai_consents VALUES (?,?,?,?)',
+          [fixture.userId, 1, 'a'.repeat(64), fixture.now]);
+      }
+      let operationId;
+      if (migration === usageMigration || settlement) {
+        const conversationId = ledgerId();
+        operationId = ledgerId();
+        await instance.query(db, `INSERT INTO ai_conversations
+          (id,user_id,session_id,foreground_revision,created_at) VALUES (?,?,?,?,?)`,
+        [conversationId, fixture.userId, ledgerId(), 'a'.repeat(64), fixture.now]);
+        await instance.query(db, `INSERT INTO ai_question_operations
+          (id,conversation_id,operation_key,position,question,state,created_at,expires_at,input_tokens,output_tokens)
+          VALUES (?,?,?,1,'历史测试问题','failed',?,?,12,3)`,
+        [operationId, conversationId, ledgerId(), fixture.now, fixture.now]);
+      }
 
       const sql = await readFile(join(source, migration, 'migration.sql'), 'utf8');
       await mkdir(dirname(candidate));
-      await writeFile(candidate, sql.slice(0, sql.indexOf(';') + 1) + '\nINVALID_AI_DDL;\n');
+      await writeFile(candidate, (settlement ? sql : sql.slice(0, sql.indexOf(';') + 1)) + '\nINVALID_AI_DDL;\n');
       assert.notEqual((await deploy()).code, 0);
-      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, 1);
+      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, existingTables + (settlement ? 0 : 1));
+      if (settlement) {
+        assert.equal((await instance.query(db, "SHOW COLUMNS FROM ai_question_operations LIKE 'points_settlement'")).length, 1);
+      }
       await assertFailedHistoryBlocksDeploy(instance, db, deploy);
 
       await writeFile(candidate, sql);
@@ -59,11 +93,31 @@ export async function aiMigrationChecks({ root, base, instance, check }) {
       assert.equal(recovered.code, 0, recovered.output);
       const upgraded = await deploy();
       assert.equal(upgraded.code, 0, upgraded.output);
-      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, 2);
+      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'ai%'")).length, existingTables + (settlement ? 0 : 2));
       assert.equal((await deploy()).code, 0);
       assert.equal(await snapshotLedgerHistory(instance, db), baselineHistory);
       assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_entries'), baselineEntries);
-      assert.equal(Number((await instance.query(db, 'SELECT COUNT(*) AS n FROM ai_consents'))[0].n), 0);
+      const consents = await instance.query(db, 'SELECT user_id, granted, revision FROM ai_consents');
+      if (operationId) {
+        await instance.query(db, "UPDATE ai_question_operations SET reason='provider_limit' WHERE id=?", [operationId]);
+        const [oldOperation] = await instance.query(db,
+          'SELECT reason,input_tokens,output_tokens FROM ai_question_operations WHERE id=?', [operationId]);
+        assert.deepEqual([oldOperation.reason, Number(oldOperation.input_tokens), Number(oldOperation.output_tokens)],
+          ['provider_limit', 12, 3]);
+        assert.deepEqual(await instance.query(db, 'SELECT operation_id FROM ai_model_calls'), []);
+        if (settlement) {
+          const [receipt] = await instance.query(db, 'SELECT points_settlement FROM ai_question_operations WHERE id=?', [operationId]);
+          assert.equal(receipt.points_settlement, null);
+        }
+      }
+      assert.equal(consents.length, existingTables ? 1 : 0);
+      if (existingTables) {
+        assert.equal(consents[0].user_id, fixture.userId);
+        assert.equal(Number(consents[0].granted), 1);
+        assert.equal(consents[0].revision, 'a'.repeat(64));
+        await instance.query(db, 'UPDATE ai_consents SET granted=0 WHERE user_id=?', [fixture.userId]);
+        assert.equal(Number((await instance.query(db, 'SELECT granted FROM ai_consents'))[0].granted), 0);
+      }
       await insert(ledgerId());
       assert.equal((await instance.query(db, 'SELECT id FROM ledger_entries WHERE user_id = ?', [fixture.userId])).length, 2);
     } finally {

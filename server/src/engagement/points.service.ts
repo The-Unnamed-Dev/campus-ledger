@@ -1,4 +1,4 @@
-import { ConflictException, HttpException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, HttpException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { AuthKeys, equalDigest, sha256 } from '../auth/auth-config.js';
 import { SessionService, type Identity } from '../auth/session.service.js';
 import { type PointsAccount, Prisma } from '../generated/prisma/client.js';
@@ -7,6 +7,7 @@ import { ENGAGEMENT_CLOCK, type EngagementClock } from './activity.js';
 import { businessDay, currentStreak, dayDate, dayText, engagementId, invalidEngagement, MAX_POINTS, nextReset, REWARD, RULES, streakMilestones } from './rules.js';
 
 const conflict = (code: string, message: string) => new ConflictException({ code, message });
+const QUESTION_MINIMUM = 30n;
 type Snapshot = { accountVersion: number; balance: string; lastSequence: string };
 type Cursor = { snapshot: Snapshot; last: string };
 
@@ -122,6 +123,35 @@ export class PointsService {
     }, true);
   }
 
+  /** #111: read the durable result of this batch, never infer it from today's summary. */
+  importReward(identity: Identity, batchId: string) {
+    return this.transaction(identity, async tx => {
+      await this.active(tx);
+      const batch = await tx.importBatch.findFirst({ where: { id: batchId, userId: identity.userId, state: 'confirmed' }, select: { id: true } });
+      if (!batch) throw new NotFoundException();
+      const event = await tx.engagementEvent.findUnique({ where: { userId_kind_sourceId: { userId: identity.userId, kind: 'import', sourceId: batchId } } });
+      const base = { batchId, businessDay: event ? dayText(event.businessDay) : null, rulesVersion: event?.rulesVersion ?? null };
+      const unavailable = { ...base, state: 'unavailable', reward: null, rewardEntryId: null };
+      // Old confirmations and old consumers have no attribution evidence. No backfill or guessed winner.
+      if (!event) return unavailable;
+      if (!event.processedAt) return { ...base, state: 'pending', reward: null, rewardEntryId: null };
+      const raw = event.rewardResult;
+      if (!raw || Array.isArray(raw) || typeof raw !== 'object') return unavailable;
+      const result = raw as Record<string, unknown>;
+      if (Object.keys(result).sort().join(',') !== 'granted,reward,rewardEntryId' || typeof result['granted'] !== 'boolean') return unavailable;
+      if (!result['granted']) {
+        if (result['reward'] !== '0' || result['rewardEntryId'] !== null) return unavailable;
+        return { ...base, state: 'not_granted', reward: '0', rewardEntryId: null };
+      }
+      if (typeof result['reward'] !== 'string' || !/^[1-9][0-9]{0,18}$/.test(result['reward']) || BigInt(result['reward']) > MAX_POINTS ||
+        typeof result['rewardEntryId'] !== 'string' || !/^[a-f0-9]{32}$/.test(result['rewardEntryId'])) return unavailable;
+      const entry = await tx.pointEntry.findFirst({ where: { id: result['rewardEntryId'], userId: identity.userId,
+        reason: 'import', rewardKey: `import:${base.businessDay}`, businessDay: event.businessDay, rulesVersion: event.rulesVersion } });
+      if (!entry || entry.delta.toString() !== result['reward']) return unavailable;
+      return { ...base, state: 'granted', reward: result['reward'], rewardEntryId: entry.id };
+    }, true);
+  }
+
   checkIn(identity: Identity, key: string, input: { businessDay: string; rulesVersion: string }) {
     return this.transaction(identity, async tx => {
       if (process.env['ENGAGEMENT_CHECK_INS_ENABLED'] === 'false') throw new ServiceUnavailableException();
@@ -191,47 +221,99 @@ export class PointsService {
     }, true);
   }
 
-  /** Internal #112 seam: no HTTP transport accepts arbitrary balance mutations. */
+  /** Internal #110 entry retained for existing callers. */
   reserveAnswer(identity: Identity, operationId: string) {
     if (!/^[a-f0-9]{32}$/.test(operationId)) throw invalidEngagement();
     return this.transaction(identity, async tx => {
-      if (process.env['ENGAGEMENT_RESERVATIONS_ENABLED'] === 'false') throw new ServiceUnavailableException();
-      const { now } = await this.active(tx), userId = identity.userId;
-      const prior = await tx.pointReservation.findUnique({ where: { userId_operationId: { userId, operationId } } });
-      if (prior) {
-        const expired = prior.state === 'pending' && prior.expiresAt <= now;
-        if (expired) await this.release(tx, userId, operationId);
-        return { created: false, state: expired ? 'released' : prior.state, expiresAt: prior.expiresAt.toISOString(), amount: prior.amount.toString() };
-      }
-      const account = await this.account(tx, userId);
-      if (account.balance - account.reserved < REWARD) throw conflict('POINTS_INSUFFICIENT', '积分不足，请先完成今日任务');
-      if (account.version >= 2147483647) throw new ServiceUnavailableException();
-      const row = await tx.pointReservation.create({ data: { userId, operationId, businessDay: dayDate(businessDay(now)),
-        amount: REWARD, rulesVersion: RULES, state: 'pending', expiresAt: new Date(now.getTime() + 120000) } });
-      await tx.pointsAccount.update({ where: { userId }, data: { reserved: { increment: REWARD }, version: { increment: 1 } } });
-      return { created: true, state: row.state, expiresAt: row.expiresAt.toISOString(), amount: row.amount.toString() };
+      const reservation = await this.reserve(tx, identity.userId, operationId, REWARD, REWARD);
+      if (reservation === 'insufficient') throw conflict('POINTS_INSUFFICIENT', '积分不足，请先完成今日任务');
+      if (reservation === 'deadline') throw new ServiceUnavailableException();
+      return reservation;
     });
   }
 
-  // #112 persists its authorized, validated answer in THIS transaction.
+  async hasQuestionMinimum(tx: Prisma.TransactionClient, userId: string): Promise<boolean> {
+    const account = await tx.pointsAccount.findUnique({ where: { userId }, select: { balance: true, reserved: true } });
+    return account !== null && account.balance - account.reserved >= QUESTION_MINIMUM;
+  }
+
+  /** Called under the same user lock and transaction that grants model sending. */
+  async reserveQuestion(tx: Prisma.TransactionClient, userId: string, operationId: string, estimate: bigint, deadline: Date) {
+    const reservation = await this.reserve(tx, userId, operationId, estimate > 0n ? estimate : 1n, QUESTION_MINIMUM, deadline);
+    if (typeof reservation === 'string') return reservation;
+    if (!reservation.created || reservation.state !== 'pending') throw new ServiceUnavailableException();
+    return 'reserved' as const;
+  }
+
+  private async reserve(tx: Prisma.TransactionClient, userId: string, operationId: string, amount: bigint,
+    minimum: bigint, deadline?: Date) {
+    if (process.env['ENGAGEMENT_RESERVATIONS_ENABLED'] === 'false') throw new ServiceUnavailableException();
+    const { now } = await this.active(tx);
+    const expiresAt = new Date(Math.min(now.getTime() + 120000, deadline?.getTime() ?? Infinity));
+    if (expiresAt <= now) return 'deadline' as const;
+    const prior = await tx.pointReservation.findUnique({ where: { userId_operationId: { userId, operationId } } });
+    if (prior) {
+      const expired = prior.state === 'pending' && prior.expiresAt <= now;
+      if (expired) await this.release(tx, userId, operationId);
+      return { created: false, state: expired ? 'released' : prior.state, expiresAt: prior.expiresAt.toISOString(), amount: prior.amount.toString() };
+    }
+    const account = await this.account(tx, userId);
+    const available = account.balance - account.reserved;
+    if (available < minimum || available < amount) return 'insufficient' as const;
+    if (account.version >= 2147483647) throw new ServiceUnavailableException();
+    const row = await tx.pointReservation.create({ data: { userId, operationId, businessDay: dayDate(businessDay(now)),
+      amount, rulesVersion: RULES, state: 'pending', expiresAt } });
+    await tx.pointsAccount.update({ where: { userId }, data: { reserved: { increment: amount }, version: { increment: 1 } } });
+    return { created: true, state: row.state, expiresAt: row.expiresAt.toISOString(), amount: row.amount.toString() };
+  }
+
   async settleAnswer(tx: Prisma.TransactionClient, identity: Identity, operationId: string) {
     if (!/^[a-f0-9]{32}$/.test(operationId)) throw invalidEngagement();
     await this.sessions.authorizeWrite(tx, identity);
-    const { now } = await this.active(tx), userId = identity.userId;
-    const row = await tx.pointReservation.findUnique({ where: { userId_operationId: { userId, operationId } } });
-    if (!row || row.state === 'released' || (row.state === 'pending' && row.expiresAt <= now)) throw conflict('POINTS_RESERVATION_EXPIRED', '问答额度已释放，请重新发起提问');
+    await this.settleQuestion(tx, identity.userId, operationId, undefined, true);
+  }
+
+  /** The caller persists the checked answer and this receipt in the same transaction. */
+  async settleQuestion(tx: Prisma.TransactionClient, userId: string, operationId: string, quote: bigint | undefined,
+    grantReward: boolean) {
+    const { now } = await this.active(tx);
+    const key = { userId_operationId: { userId, operationId } };
+    const row = await tx.pointReservation.findUnique({ where: key });
+    if (!row || row.state === 'released' || (row.state === 'pending' && row.expiresAt <= now)) {
+      throw conflict('POINTS_RESERVATION_EXPIRED', '问答额度已释放，请重新发起提问');
+    }
     if (row.state === 'settled') return;
     if (row.rulesVersion !== RULES) throw new ServiceUnavailableException('积分规则暂不兼容');
     const account = await this.account(tx, userId);
+    const originalVersion = account.version;
     account.reserved -= row.amount;
-    await this.append(tx, account, 'ai_cost', dayText(row.businessDay), `ai_cost:${operationId}`, -row.amount, now);
-    await this.append(tx, account, 'ai', dayText(row.businessDay), `ai:${dayText(row.businessDay)}`, REWARD, now);
-    await tx.pointReservation.update({ where: { userId_operationId: { userId, operationId } }, data: { state: 'settled' } });
+    const quoted = quote ?? row.amount;
+    if (quoted < 0n || quoted > MAX_POINTS) throw new ServiceUnavailableException('问答积分报价需要核对');
+    const available = account.balance - account.reserved;
+    const charged = quoted < available ? quoted : available;
+    const day = dayText(row.businessDay);
+    if (charged > 0n) await this.append(tx, account, 'ai_cost', day, `ai_cost:${operationId}`, -charged, now);
+    if (grantReward) await this.append(tx, account, 'ai', day, `ai:${day}`, REWARD, now);
+    if (account.version === originalVersion) {
+      if (originalVersion >= 2147483647) throw new ServiceUnavailableException();
+      await tx.pointsAccount.update({ where: { userId }, data: { reserved: account.reserved, version: { increment: 1 } } });
+    }
+    await tx.pointReservation.update({ where: key, data: { state: 'settled' } });
+    return { expiresAt: row.expiresAt, businessDay: day, quoted: quoted.toString(),
+      charged: charged.toString(), covered: (quoted - charged).toString() };
+  }
+
+  async questionDeadlineReached(tx: Prisma.TransactionClient, deadline: Date): Promise<boolean> {
+    return deadline <= await this.clock(tx);
   }
 
   releaseAnswer(identity: Identity, operationId: string) {
     if (!/^[a-f0-9]{32}$/.test(operationId)) throw invalidEngagement();
     return this.transaction(identity, tx => this.release(tx, identity.userId, operationId));
+  }
+
+  releaseQuestion(tx: Prisma.TransactionClient, userId: string, operationId: string) {
+    return this.release(tx, userId, operationId);
   }
 
   private async release(tx: Prisma.TransactionClient, userId: string, operationId: string) {
@@ -254,11 +336,24 @@ export class PointsService {
         if (!['ledger', 'import'].includes(current.kind)) throw new ServiceUnavailableException('任务事件类型不兼容');
         if (current.rulesVersion !== RULES) throw new ServiceUnavailableException('积分规则暂不兼容');
         const { now } = await this.active(tx, true), account = await this.account(tx, event.userId);
-        if (event.kind === 'import') await this.append(tx, account, 'import', dayText(event.businessDay), `import:${dayText(event.businessDay)}`, REWARD, now);
+        let rewardResult: Prisma.InputJsonObject | undefined;
+        if (current.kind === 'import') {
+          const day = dayText(current.businessDay), rewardKey = `import:${day}`;
+          const marker = current.rewardResult;
+          if (marker !== null && (typeof marker !== 'object' || Array.isArray(marker) || Object.keys(marker).join(',') !== 'eligible' || typeof marker['eligible'] !== 'boolean')) {
+            throw new ServiceUnavailableException('批次奖励资格需要核对');
+          }
+          const eligible = marker === null || (marker as { eligible: boolean }).eligible;
+          const prior = await tx.pointEntry.findUnique({ where: { userId_rewardKey: { userId: current.userId, rewardKey } } });
+          const entry = eligible ? await this.append(tx, account, 'import', day, rewardKey, REWARD, now) : undefined;
+          // Legacy source events lack first-batch evidence. Continue daily reward
+          // processing but leave attribution unknown instead of backfilling a guess.
+          if (marker !== null) rewardResult = { granted: !!entry && !prior, reward: entry && !prior ? entry.delta.toString() : '0', rewardEntryId: entry && !prior ? entry.id : null };
+        }
         const days = await tx.activityDay.findMany({ where: { userId: event.userId }, orderBy: { businessDay: 'asc' } });
         if (days.some(day => day.rulesVersion !== RULES)) throw new ServiceUnavailableException('积分规则暂不兼容');
         for (const day of streakMilestones(days.map(item => dayText(item.businessDay)))) await this.append(tx, account, 'streak', day, `streak:${day}`, REWARD, now);
-        await tx.engagementEvent.update({ where: { id: event.id }, data: { processedAt: now } });
+        await tx.engagementEvent.update({ where: { id: event.id }, data: { processedAt: now, ...(rewardResult ? { rewardResult } : {}) } });
       }, { isolationLevel: 'ReadCommitted', maxWait: 1500, timeout: 5000 });
       } catch (error) {
         const reason = error instanceof Prisma.PrismaClientKnownRequestError && /^P[0-9]{4}$/.test(error.code) ? error.code

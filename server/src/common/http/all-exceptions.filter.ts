@@ -66,6 +66,9 @@ const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.IMPORT_SOURCE_CONFLICT,
   ErrorCode.MERCHANT_ALIAS_UNAVAILABLE,
   ErrorCode.REPORT_LIMIT_EXCEEDED,
+  // #103：订阅写入的两种冲突要原样透传，否则客户端只能看到 HTTP_ERROR，无法区分改期冲突与版本过期。
+  ErrorCode.SUBSCRIPTION_VERSION_CONFLICT,
+  ErrorCode.SUBSCRIPTION_RENEWAL_DATE_CONFLICT,
 ]);
 
 /**

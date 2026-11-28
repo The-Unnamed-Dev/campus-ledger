@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, HttpCode, Post, Req } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Param, Post, Req } from '@nestjs/common';
 import { AuthProblem } from '../auth/auth-error.js';
 import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import { ledgerIdempotencyKey } from '../ledger/create-entry.dto.js';
@@ -31,6 +31,12 @@ export class EngagementController {
     const owner = identity(request);
     if (query(request, false).size) throw invalidEngagement();
     return this.points.checkIn(owner, ledgerIdempotencyKey(key), checkInInput(body));
+  }
+  @Get('imports/:batchId')
+  importReward(@Req() request: Request, @Param('batchId') batchId: string) {
+    const owner = identity(request);
+    if (query(request, true).size || !/^[a-f0-9]{32}$/.test(batchId)) throw invalidEngagement();
+    return this.points.importReward(owner, batchId);
   }
   @Get('points/entries')
   entries(@Req() request: Request) {

@@ -17,6 +17,9 @@ describe('小禾出站数据', () => {
     ['点心报销寄到 fixture+food@example.test，联系 138-0000-0000', '点心报销寄到 [已遮盖]，联系 [已遮盖]'],
     ['交易单号：\r\n　TEST-ORDER-137，晚餐', '交易单号：\r\n　[已遮盖]，晚餐'],
     [String.raw`登录令牌："TEST\"TOKEN"，晚餐`, '登录令牌：[已遮盖]，晚餐'],
+    ['报销记录 Authorization: Bearer fixture-opaque-token，晚餐', '报销记录 Authorization: Bearer [已遮盖]，晚餐'],
+    ['authorization：\tBEARER \tAbC._~+/-09==，晚餐', 'authorization：\tBEARER \t[已遮盖]，晚餐'],
+    ['{"Authorization": "Bearer fixture-opaque-token"}，晚餐', '{"Authorization": "Bearer [已遮盖]"}，晚餐'],
     ['配送-13800000000，邮箱 o\'neil@example.test', '配送-[已遮盖]，邮箱 [已遮盖]'],
     ['退款：1234567890123456789012，商户仍在', '退款：[已遮盖]，商户仍在'],
     ['青禾便利店，本月加餐 ¥18.00', '青禾便利店，本月加餐 ¥18.00'],
@@ -31,6 +34,8 @@ describe('小禾出站数据', () => {
     const id = 'abcdef0123456789'.repeat(2);
     expect(redactLedgerText(`交易单号：“${id}-TEST,137”，晚餐，账目 ${id}`, [id]))
       .toBe('交易单号：[已遮盖]，晚餐，账目 [已遮盖]');
+    expect(redactLedgerText(`Authorization: Bearer prefix-${id}-suffix，晚餐`, [id]))
+      .toBe('Authorization: Bearer [已遮盖]，晚餐');
   });
 
   it('完整年度合并连续查询段，区分另行授权的年份和中间间隔', () => {

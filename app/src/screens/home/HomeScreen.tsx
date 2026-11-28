@@ -1,5 +1,5 @@
 import { ComponentRef, RefObject, useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import LinearGradient from 'react-native-linear-gradient';
@@ -14,6 +14,7 @@ import {
   EMPTY,
   Hud,
   Period,
+  periodName,
   QuestList,
   Scene,
   Segmented,
@@ -22,6 +23,8 @@ import {
   Toast,
 } from '../../components/HomeParts';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
+import { useHomeAppearance } from '../../theme/homeAppearance';
+import { darkHomeColors, lightHomeColors } from '../../theme/homeColors';
 import { colors, spacing } from '../../theme/tokens';
 import {
   clearAvatarCache,
@@ -40,12 +43,20 @@ import { SettingsSheet } from './SettingsSheet';
 import { useReminderGate } from '../../reminders/presentationGate';
 import { useEngagement } from '../../engagement/useEngagement';
 import { PointsSheet } from '../../engagement/PointsSheet';
+import { useCampus } from '../../game/useCampus';
+import { CampusMap } from '../../game/CampusMap';
+import { CampusBar, Drawer } from '../../game/CampusParts';
+import { xiaoheLine } from '../../game/campus';
+import { listSubscriptions } from '../../subscriptions/subscriptionApi';
+import { businessToday, DUE_SOON_DAYS, dueSummary } from '../../subscriptions/due';
 
 type SheetKind = 'profile' | 'settings' | 'budget' | 'points';
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
 
 export function HomeScreen({ navigation }: Props) {
   const focused = useIsFocused();
+  const { appearance } = useHomeAppearance();
+  const homeColors = appearance === 'light' ? lightHomeColors : darkHomeColors;
   const { manager, state } = useSession();
   const { profile, load, action, revision, loadFailed } = useHomeProfile();
   const [period, setPeriod] = useState<Period>('month');
@@ -53,8 +64,13 @@ export function HomeScreen({ navigation }: Props) {
   const [toast, setToast] = useState('');
   const budget = useBudget(period);
   const engagement = useEngagement();
+  const game = useCampus();
+  const screen = useWindowDimensions();
   const [totals, setTotals] = useState<{ income: string; expense: string; balance: string }>();
   const [todayItems, setTodayItems] = useState<{ id: string; amount: string; direction: 'income' | 'expense' }[]>([]);
+  // 浮层当天关掉后不会再弹；这条计数保证「不点进订阅页也能看到有东西要到期」。
+  const [dueSubscriptions, setDueSubscriptions] = useState(0);
+  const [overdueSubscriptions, setOverdueSubscriptions] = useState(0);
 
   const loadSummary = useCallback(async () => {
     let scope: ReturnType<typeof manager.scope>;
@@ -83,9 +99,31 @@ export function HomeScreen({ navigation }: Props) {
     }
   }, [manager, period]);
 
+  const loadDueSubscriptions = useCallback(async () => {
+    let scope: ReturnType<typeof manager.scope>;
+    try {
+      scope = manager.scope();
+    } catch {
+      return;
+    }
+    try {
+      const { items } = await listSubscriptions(scope.client, scope.signal);
+      if (!scope.current()) return;
+      const businessDay = businessToday();
+      // 已逾期与即将到期分开计数，首页横幅只提示即将到期，逾期项由订阅页单独呈现。
+      const { dueSoon, overdue } = dueSummary(items, businessDay);
+      setDueSubscriptions(dueSoon + overdue);
+      setOverdueSubscriptions(overdue);
+    } catch {
+      // 首页是概览，读不到订阅时保持安静，不挡住其它内容。
+      if (scope.current()) setDueSubscriptions(0);
+    }
+  }, [manager]);
+
   useFocusEffect(useCallback(() => {
     loadSummary().catch(() => undefined);
-  }, [loadSummary]));
+    loadDueSubscriptions().catch(() => undefined);
+  }, [loadSummary, loadDueSubscriptions]));
   // 弹层打开期间若重新读取失败，继续使用最近一次成功读取的周期数据，避免弹层消失、输入丢失；
   // 版本若已过期，再次保存会得到冲突提示，不会覆盖他人修改。
   const lastBudget = useRef<BudgetView | undefined>(undefined);
@@ -122,6 +160,7 @@ export function HomeScreen({ navigation }: Props) {
     budget.reload();
     loadSummary().catch(() => undefined);
     engagement.reload();
+    game.refresh('entry').catch(() => undefined);
   });
   useReminderGate('home', focused && sheet === null && !recorder.open);
   const open = (kind: SheetKind) => {
@@ -140,9 +179,35 @@ export function HomeScreen({ navigation }: Props) {
     navigation.navigate('PhoneSecurity');
   } : undefined;
 
+  // 校园读取中或已有快照时首页主体给地图；游戏未开放或首次读取失败时保持原布局。
+  const showMap = game.status === 'loading' || !!game.campus;
+  const budgetParts = (
+    <>
+      <Segmented
+        label="预算周期"
+        colorScheme={appearance}
+        options={[
+          { value: 'month', label: '月' },
+          { value: 'week', label: '周' },
+        ]}
+        value={period}
+        onChange={setPeriod}
+      />
+      <BudgetCard
+        period={period}
+        state={budget.state}
+        onAdjust={() => open('budget')}
+        onRetry={budget.reload}
+        adjustRef={budgetRef}
+      />
+    </>
+  );
+  const mapHeight = Math.round(Math.min(screen.width * 1.15, screen.height * 0.56));
+
   return (
     <LinearGradient
-      colors={[colors.surface, colors.background, colors.backgroundDeep]}
+      colors={[homeColors.background, homeColors.backgroundEnd]}
+      locations={[0.25, 1]}
       style={styles.flex}
     >
       <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
@@ -152,7 +217,7 @@ export function HomeScreen({ navigation }: Props) {
               profile ? (
                 <HomeAvatar profile={profile} revision={revision} />
               ) : (
-                <View style={styles.avatarPlaceholder} />
+                <View style={[styles.avatarPlaceholder, appearance === 'light' && styles.lightAvatarPlaceholder]} />
               )
             }
             name={name}
@@ -165,42 +230,74 @@ export function HomeScreen({ navigation }: Props) {
             onPointsPress={() => open('points')}
             pointsRef={pointsRef}
           />
-          <Segmented
-            label="预算周期"
-            options={[
-              { value: 'month', label: '月' },
-              { value: 'week', label: '周' },
-            ]}
-            value={period}
-            onChange={setPeriod}
-          />
-          <BudgetCard
-            period={period}
-            state={budget.state}
-            onAdjust={() => open('budget')}
-            onRetry={budget.reload}
-            adjustRef={budgetRef}
-          />
-          <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
-          <Scene onSettings={() => open('settings')} settingsRef={settingsRef} streakDays={engagement.summary?.streak.currentDays} />
-          <AskBar />
-          <StatsRow period={period} totals={totals} />
+          {showMap ? (
+            <>
+              {game.campus ? <CampusBar campus={game.campus} stale={game.status === 'error'} /> : null}
+              <CampusMap
+                buildings={game.campus?.buildings ?? []}
+                arrivals={game.arrivals}
+                onSettle={game.settle}
+                height={mapHeight}
+                bubble={game.campus ? xiaoheLine(game.campus, game.notice, game.arrivals) : '正在进入青禾校园…'}
+                onSettings={() => open('settings')}
+                settingsRef={settingsRef}
+                active={focused}
+              />
+              <AskBar />
+              <Drawer title="预算与统计">
+                {budgetParts}
+                <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
+                <StatsRow period={period} totals={totals} />
+              </Drawer>
+            </>
+          ) : (
+            <>
+              {budgetParts}
+              <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
+              <Scene onSettings={() => open('settings')} settingsRef={settingsRef} streakDays={engagement.summary?.streak.currentDays} />
+              <AskBar />
+              <StatsRow period={period} totals={totals} />
+            </>
+          )}
+          {game.status === 'error' ? (
+            <>
+              <Feedback colorScheme={appearance} text={game.campus ? '校园暂未同步，记账不受影响' : '青禾校园暂时无法读取，已显示原首页'} error />
+              <Button title="重试校园" colorScheme={appearance} secondary onPress={() => { game.refresh('focus').catch(() => undefined); }} />
+            </>
+          ) : null}
+          {dueSubscriptions > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${dueSubscriptions} 条订阅需要处理${overdueSubscriptions > 0 ? `，其中 ${overdueSubscriptions} 条已逾期` : ''}，打开订阅管理`}
+              accessibilityHint="进入订阅管理查看并确认"
+              onPress={() => navigation.navigate('Subscriptions')}
+              style={styles.dueBanner}
+            >
+              <Text style={styles.dueBannerText}>
+                {overdueSubscriptions > 0
+                  ? `${overdueSubscriptions} 条订阅已逾期，${dueSubscriptions - overdueSubscriptions} 条将在 ${DUE_SOON_DAYS} 天内到期`
+                  : `${dueSubscriptions} 条订阅将在 ${DUE_SOON_DAYS} 天内到期`}
+              </Text>
+              <Text style={styles.dueBannerAction}>去查看 ›</Text>
+            </Pressable>
+          ) : null}
           <QuestList onImport={() => navigation.navigate('ImportBills')}
             tasks={engagement.summary?.tasks} busy={engagement.busy} pending={engagement.pending}
             onCheckIn={engagement.summary ? () => { engagement.checkIn(); } : undefined} />
-          <Feedback text={engagement.error || engagement.message || (!engagement.summary ? '正在读取积分和今日任务' : '')} error={!!engagement.error} />
-          {engagement.error ? <Button title="重试积分和任务" secondary onPress={() => { engagement.reload(); }} /> : null}
+          <Feedback colorScheme={appearance} text={engagement.error || engagement.message || (!engagement.summary ? '正在读取积分和今日任务' : '')} error={!!engagement.error} />
+          {engagement.error ? <Button title="重试积分和任务" colorScheme={appearance} secondary onPress={() => { engagement.reload(); }} /> : null}
           {loadFailed ? (
             <>
-              <Feedback text="个人资料暂时不可用" error />
+              <Feedback colorScheme={appearance} text="个人资料暂时不可用" error />
               <Button
                 title="重试"
+                colorScheme={appearance}
                 secondary
                 onPress={() => action.run(async () => { await load(); })}
               />
             </>
           ) : null}
-          <Feedback text={action.message || state.notice} error={action.failed} />
+          <Feedback colorScheme={appearance} text={action.message || state.notice} error={action.failed} />
         </ScrollView>
         <TabBar
           onImport={() => navigation.navigate('ImportBills')}
@@ -232,10 +329,17 @@ export function HomeScreen({ navigation }: Props) {
           visible
           onClose={close}
           account={account}
+          budgetTitle={`设置${periodName(period)}预算`}
+          budgetReady={budget.state.status === 'ready'}
+          onAdjustBudget={() => setSheet('budget')}
           onPhoneSecurity={openPhoneSecurity}
           onReminderSettings={() => {
             close();
             navigation.navigate('ReminderSettings');
+          }}
+          onSubscriptions={() => {
+            close();
+            navigation.navigate('Subscriptions');
           }}
           onChangePassword={() => {
             if (!account) {
@@ -253,7 +357,7 @@ export function HomeScreen({ navigation }: Props) {
         <BudgetSheet
           visible
           view={sheetBudget}
-          onClose={close}
+          onClose={() => opener.current === settingsRef ? open('settings') : close()}
           onSaved={message => {
             close();
             showToast(message);
@@ -278,7 +382,7 @@ export function HomeScreen({ navigation }: Props) {
         onAbandon={recorder.abandon}
         onInstallmentSaved={recorder.onInstallmentSaved}
       />
-      <Toast text={toast} />
+      <Toast text={toast} colorScheme={appearance} />
     </LinearGradient>
   );
 }
@@ -286,10 +390,23 @@ export function HomeScreen({ navigation }: Props) {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { padding: spacing.md, gap: spacing.md, flexGrow: 1 },
+  dueBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderRadius: 10,
+    backgroundColor: colors.primaryLow,
+  },
+  dueBannerText: { color: colors.text, fontSize: 13, flexShrink: 1 },
+  dueBannerAction: { color: colors.text, fontSize: 13, fontWeight: '600' },
   avatarPlaceholder: {
     width: 52,
     height: 52,
     borderRadius: 100,
     backgroundColor: colors.surfaceHigh,
   },
+  lightAvatarPlaceholder: { backgroundColor: lightHomeColors.surfaceMuted },
 });

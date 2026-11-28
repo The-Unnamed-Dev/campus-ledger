@@ -6,6 +6,8 @@ export interface ReminderPreferences {
   subscriptionEnabled: boolean;
   plannedExpenseEnabled: boolean;
   customBudgetPercent: number | null;
+  /** #103 之前部署的旧服务不返回该字段，读取端需按默认 3 兜底。 */
+  subscriptionLeadDays?: number;
   version: number;
 }
 
@@ -42,6 +44,21 @@ export function saveReminderPreferences(client: ApiClient, values: ReminderPrefe
   return client.put<ReminderPreferences>('/reminders/preferences', values, { signal });
 }
 
+/**
+ * 组装保存请求体。旧后端（#103 之前）不返回也不接受 `subscriptionLeadDays`，
+ * 此时省略该字段，否则旧版接口会因多余字段返回 400。`supportsLeadDays` 由读取端
+ * 根据「响应是否包含 subscriptionLeadDays」判定。
+ */
+export function buildReminderPreferencesPayload(
+  base: ReminderPreferences, customBudgetPercent: number | null,
+  leadDays: number, supportsLeadDays: boolean,
+): ReminderPreferences {
+  const payload: ReminderPreferences = { ...base, customBudgetPercent };
+  if (supportsLeadDays) payload.subscriptionLeadDays = leadDays;
+  else delete payload.subscriptionLeadDays;
+  return payload;
+}
+
 export function listPendingReminders(client: ApiClient, signal: AbortSignal) {
   return client.get<{ groups: PendingReminderGroup[] }>('/reminders/pending', { signal });
 }
@@ -52,6 +69,16 @@ export function listPendingReminders(client: ApiClient, signal: AbortSignal) {
  */
 export function evaluateBudgetAlerts(client: ApiClient, signal: AbortSignal) {
   return client.post<{ evaluated: boolean }>('/reminders/budget-alerts/evaluate', undefined, { signal });
+}
+
+/**
+ * #103：按已登记订阅与提前量生成待确认的续费提醒。
+ * 服务端按「订阅 + 续费日」去重，可安全重复调用，不改订阅本身。
+ */
+export function evaluateSubscriptionReminders(client: ApiClient, signal: AbortSignal) {
+  return client.post<{ evaluated: boolean; created: number }>(
+    '/reminders/subscription-reminders/evaluate', undefined, { signal },
+  );
 }
 
 export async function confirmReminders(client: ApiClient, { group, items }: PendingReminderGroup, signal: AbortSignal) {

@@ -7,12 +7,14 @@ import { businessDateAt } from '../ledger/business-date.js';
 import { LEDGER_SCENES, type LedgerScene } from '../ledger/create-entry.dto.js';
 import { formatMinorAmount } from '../ledger/money.js';
 import { AI_CLOCK, AiAuthorizationService } from './ai-authorization.service.js';
+import { aiInputTooLarge } from './ai-conversation-input.js';
 import { AiDecision, aiConflict, aiYearsRequired } from './ai-input.js';
 import { AiReadPrismaService } from './ai-read-prisma.service.js';
 import { redactLedgerText } from './ai-redaction.js';
 import { selectBillDates, type BillDateRange } from './ai-year-range.js';
 
 type Tx = Prisma.TransactionClient;
+const MAX_LEDGER_ROWS = 6000;
 
 export interface AiInputAuthorization {
   readonly identity: Identity;
@@ -38,7 +40,7 @@ interface LedgerLine {
   note: string | null;
 }
 
-interface AiModelInput {
+export interface AiLedgerModelInput {
   ledger: {
     currency: 'CNY';
     businessDate: string;
@@ -52,7 +54,7 @@ interface AiModelInput {
 
 interface PreparedAiInput {
   readonly authorization: AiInputAuthorization;
-  readonly input: AiModelInput;
+  readonly input: AiLedgerModelInput;
 }
 
 // The transport might already have accepted the request. Recover the original operation.
@@ -98,6 +100,8 @@ export class AiLedgerInputService {
         });
 
         const entries = await tx.ledgerEntry.findMany({
+          // Even the shortest 6,000 serialized lines exceed the 512 KiB request limit.
+          take: MAX_LEDGER_ROWS,
           where: { userId: identity.userId, OR: selection.ranges.map(range => ({
             occurredOn: { gte: day(range.startOn), lte: day(range.endOn) },
           })) },
@@ -105,6 +109,7 @@ export class AiLedgerInputService {
           select: { id: true, occurredOn: true, direction: true, amountMinor: true, category: { select: { name: true } },
             scene: true, merchant: true, note: true },
         });
+        if (entries.length === MAX_LEDGER_ROWS) throw aiInputTooLarge();
         const budget = await tx.budget.findUnique({
           where: { userId_period_startOn: { userId: identity.userId, period: 'month', startOn: day(`${month}-01`) } },
           select: { amountMinor: true },
@@ -154,12 +159,14 @@ export class AiLedgerInputService {
    * The adapter synchronously hands the input to its transport. The returned promise settles
    * independently of the transaction, after releasing the account/session locks.
    */
-  async handoff<T>(prepared: PreparedAiInput, start: (input: AiModelInput) => { response: Promise<T> }): Promise<T> {
+  async handoff<T>(prepared: PreparedAiInput, start: (input: AiLedgerModelInput) => { response: Promise<T> },
+    checkOperation?: (tx: Tx) => Promise<void>): Promise<T> {
     let attempted = false;
     try {
       const { response } = await this.authorization.write(prepared.authorization.identity, async tx => {
         if (!this.ready.delete(prepared)) throw aiConflict();
         await this.requireCurrent(tx, prepared.authorization, true);
+        await checkOperation?.(tx);
         attempted = true;
         const sent = start(prepared.input);
         // The transport can fail before the dispatch transaction has finished releasing locks.
