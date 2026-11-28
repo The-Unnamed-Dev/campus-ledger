@@ -1,0 +1,60 @@
+CREATE TABLE IF NOT EXISTS `ai_classification_jobs` (
+  `id` CHAR(32) NOT NULL,
+  `user_id` CHAR(32) NOT NULL,
+  `operation_key` CHAR(32) NOT NULL,
+  `sequence` BIGINT UNSIGNED NOT NULL,
+  `fingerprint` CHAR(64) NOT NULL,
+  `start_on` DATE NOT NULL,
+  `end_on` DATE NOT NULL,
+  `notice_version` VARCHAR(32) NOT NULL,
+  `consent_revision` CHAR(64) NOT NULL,
+  `security_version` INTEGER NOT NULL,
+  `state` VARCHAR(16) NOT NULL,
+  `reason` VARCHAR(32) NULL,
+  `total_count` INTEGER UNSIGNED NOT NULL,
+  `processed_count` INTEGER UNSIGNED NOT NULL DEFAULT 0,
+  `succeeded_count` INTEGER UNSIGNED NOT NULL DEFAULT 0,
+  `skipped_count` INTEGER UNSIGNED NOT NULL DEFAULT 0,
+  `charged_points` BIGINT NOT NULL DEFAULT 0,
+  `created_at` DATETIME(3) NOT NULL,
+  `updated_at` DATETIME(3) NOT NULL,
+  `completed_at` DATETIME(3) NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE INDEX `ai_classification_jobs_owner_key` (`user_id`, `operation_key`),
+  UNIQUE INDEX `ai_classification_jobs_sequence` (`user_id`, `sequence`),
+  INDEX `ai_classification_jobs_latest` (`user_id`, `created_at`, `id`),
+  INDEX `ai_classification_jobs_recovery` (`state`, `updated_at`),
+  CONSTRAINT `ai_classification_jobs_user_fkey` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS `ai_classification_targets` (
+  `job_id` CHAR(32) NOT NULL,
+  `entry_id` CHAR(32) NOT NULL,
+  `position` INTEGER UNSIGNED NOT NULL,
+  `entry_version` INTEGER NOT NULL,
+  `direction` ENUM('income', 'expense') NOT NULL,
+  `state` VARCHAR(16) NOT NULL DEFAULT 'pending',
+  `batch_id` CHAR(32) NULL,
+  PRIMARY KEY (`job_id`, `entry_id`),
+  UNIQUE INDEX `ai_classification_targets_position` (`job_id`, `position`),
+  INDEX `ai_classification_targets_pending` (`job_id`, `state`, `position`),
+  CONSTRAINT `ai_classification_targets_job_fkey` FOREIGN KEY (`job_id`) REFERENCES `ai_classification_jobs` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS `ai_classification_batches` (
+  `id` CHAR(32) NOT NULL,
+  `job_id` CHAR(32) NOT NULL,
+  `number` INTEGER UNSIGNED NOT NULL,
+  `state` VARCHAR(16) NOT NULL,
+  `generation` INTEGER UNSIGNED NOT NULL DEFAULT 0,
+  `owner_token` CHAR(32) NULL,
+  `lease_until` DATETIME(3) NULL,
+  `expires_at` DATETIME(3) NOT NULL,
+  `created_at` DATETIME(3) NOT NULL,
+  `decision` JSON NULL,
+  `settlement` JSON NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE INDEX `ai_classification_batches_number` (`job_id`, `number`),
+  INDEX `ai_classification_batches_deadline` (`state`, `expires_at`),
+  CONSTRAINT `ai_classification_batches_job_fkey` FOREIGN KEY (`job_id`) REFERENCES `ai_classification_jobs` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;

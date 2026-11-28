@@ -53,6 +53,7 @@ model User {
   profileRequests ProfileRequest[]
   avatarResources AvatarResource[]
   categories        Category[]
+  classificationJobs AiClassificationJob[]
   categoryCreations CategoryCreation[]
   categoryMutations CategoryMutation[]
   ledgerEntries     LedgerEntry[]
@@ -434,6 +435,71 @@ enum AiUsageStatus {
   complete
   missing
   invalid
+}
+
+// #147: durable account-scoped jobs; targets deliberately have no ledger FK so deletion stays possible.
+model AiClassificationJob {
+  id String @id @db.Char(32)
+  userId String @map("user_id") @db.Char(32)
+  operationKey String @map("operation_key") @db.Char(32)
+  sequence BigInt @db.UnsignedBigInt
+  fingerprint String @db.Char(64)
+  startOn DateTime @map("start_on") @db.Date
+  endOn DateTime @map("end_on") @db.Date
+  noticeVersion String @map("notice_version") @db.VarChar(32)
+  consentRevision String @map("consent_revision") @db.Char(64)
+  securityVersion Int @map("security_version")
+  state String @db.VarChar(16)
+  reason String? @db.VarChar(32)
+  totalCount Int @map("total_count") @db.UnsignedInt
+  processedCount Int @default(0) @map("processed_count") @db.UnsignedInt
+  succeededCount Int @default(0) @map("succeeded_count") @db.UnsignedInt
+  skippedCount Int @default(0) @map("skipped_count") @db.UnsignedInt
+  chargedPoints BigInt @default(0) @map("charged_points")
+  createdAt DateTime @map("created_at") @db.DateTime(3)
+  updatedAt DateTime @map("updated_at") @db.DateTime(3)
+  completedAt DateTime? @map("completed_at") @db.DateTime(3)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, map: "ai_classification_jobs_user_fkey")
+  targets AiClassificationTarget[]
+  batches AiClassificationBatch[]
+  @@unique([userId, operationKey], map: "ai_classification_jobs_owner_key")
+  @@unique([userId, sequence], map: "ai_classification_jobs_sequence")
+  @@index([userId, createdAt, id], map: "ai_classification_jobs_latest")
+  @@index([state, updatedAt], map: "ai_classification_jobs_recovery")
+  @@map("ai_classification_jobs")
+}
+
+model AiClassificationTarget {
+  jobId String @map("job_id") @db.Char(32)
+  entryId String @map("entry_id") @db.Char(32)
+  position Int @db.UnsignedInt
+  entryVersion Int @map("entry_version")
+  direction LedgerDirection
+  state String @default("pending") @db.VarChar(16)
+  batchId String? @map("batch_id") @db.Char(32)
+  job AiClassificationJob @relation(fields: [jobId], references: [id], onDelete: Cascade, map: "ai_classification_targets_job_fkey")
+  @@id([jobId, entryId])
+  @@unique([jobId, position], map: "ai_classification_targets_position")
+  @@index([jobId, state, position], map: "ai_classification_targets_pending")
+  @@map("ai_classification_targets")
+}
+
+model AiClassificationBatch {
+  id String @id @db.Char(32)
+  jobId String @map("job_id") @db.Char(32)
+  number Int @db.UnsignedInt
+  state String @db.VarChar(16)
+  generation Int @default(0) @db.UnsignedInt
+  ownerToken String? @map("owner_token") @db.Char(32)
+  leaseUntil DateTime? @map("lease_until") @db.DateTime(3)
+  expiresAt DateTime @map("expires_at") @db.DateTime(3)
+  createdAt DateTime @map("created_at") @db.DateTime(3)
+  decision Json?
+  settlement Json?
+  job AiClassificationJob @relation(fields: [jobId], references: [id], onDelete: Cascade, map: "ai_classification_batches_job_fkey")
+  @@unique([jobId, number], map: "ai_classification_batches_number")
+  @@index([state, expiresAt], map: "ai_classification_batches_deadline")
+  @@map("ai_classification_batches")
 }
 
 model AiModelBudget {

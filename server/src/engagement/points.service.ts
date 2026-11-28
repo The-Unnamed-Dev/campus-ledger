@@ -237,6 +237,11 @@ export class PointsService {
     return account !== null && account.balance - account.reserved >= QUESTION_MINIMUM;
   }
 
+  /** #147: first classification admission uses the existing reservation/account invariants. Caller holds the user lock. */
+  reserveClassification(tx: Prisma.TransactionClient, userId: string, batchId: string, deadline: Date) {
+    return this.reserve(tx, userId, batchId, 50n, 50n, deadline);
+  }
+
   /** Called under the same user lock and transaction that grants model sending. */
   async reserveQuestion(tx: Prisma.TransactionClient, userId: string, operationId: string, estimate: bigint, deadline: Date) {
     const reservation = await this.reserve(tx, userId, operationId, estimate > 0n ? estimate : 1n, QUESTION_MINIMUM, deadline);

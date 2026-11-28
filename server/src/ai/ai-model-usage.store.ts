@@ -107,7 +107,7 @@ export class AiModelUsageStore {
     return { credential, claimedAt: now };
   }
 
-  async hasLiveCall(tx: Tx, userId: string, now: Date): Promise<boolean> {
+  async hasLiveCall(tx: Tx, userId: string, now = this.now()): Promise<boolean> {
     const rows = await tx.$queryRaw<Array<{ operation_id: string }>>`
       SELECT mc.operation_id FROM ai_model_calls mc
       JOIN ai_question_operations op ON op.id = mc.operation_id

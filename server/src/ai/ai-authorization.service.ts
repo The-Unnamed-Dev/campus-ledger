@@ -57,6 +57,12 @@ export class AiAuthorizationService {
       : { revision: initialRevision('consent', identity.userId), granted: false };
   }
 
+  /** Durable job recovery checks an already locked account, without fabricating a login session. */
+  async consentRevisionForUser(tx: Tx, userId: string): Promise<string> {
+    const row = await tx.aiConsent.findUnique({ where: { userId }, select: { revision: true } });
+    return row?.revision ?? initialRevision('consent', userId);
+  }
+
   async scope(tx: Tx, identity: Identity, consent: Consent, locked = false): Promise<Scope> {
     const persisted = locked
       ? (await tx.$queryRaw<Array<{
