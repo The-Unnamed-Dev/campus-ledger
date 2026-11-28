@@ -1,6 +1,6 @@
 import { entryLabel, parseCampus, parseSync, xiaoheLine } from '../src/game/campus';
 import { FAMILY_ART, SITES, WORLD } from '../src/game/campusLayout';
-import { bubbleOpacity, buildingRect, clampCamera, fitCamera, nextSite, siteOf, widthFor, zoomAt } from '../src/game/camera';
+import { aspectOf, bubbleOpacity, buildingRect, clampCamera, fitCamera, nextSite, siteOf, widthFor, zoomAt } from '../src/game/camera';
 
 const view = { width: 390, height: 450, bottom: 86 };
 const usable = view.height - view.bottom;
@@ -80,23 +80,36 @@ describe('楼位表与镜头', () => {
     expect(nextSite(build(30))).toBeUndefined();
   });
 
-  it('任何楼种放在任何楼位：脚底在地块里，不比地块宽太多，不把后排楼挡掉一大块（与矢量版 CAMPUS.widthFor 一致）', () => {
+  it('任何楼种、任何等级放在任何楼位：脚底在地块里，不比地块宽太多，不把后排楼挡掉一大块（与矢量版 CAMPUS.widthFor 一致）', () => {
     for (const s of SITES) {
       expect(s.footX).toBeGreaterThan(s.plot.x);
       expect(s.footX).toBeLessThan(s.plot.x + s.plot.width);
       expect(s.footY).toBeGreaterThan(s.plot.y);
       expect(s.footY).toBeLessThan(s.plot.y + s.plot.height + 30);
-      for (const family of Object.keys(FAMILY_ART) as (keyof typeof FAMILY_ART)[]) {
-        const r = buildingRect(s, family);
+      for (const family of Object.keys(FAMILY_ART) as (keyof typeof FAMILY_ART)[]) for (const level of [1, 2, 3, 4, 5]) {
+        const r = buildingRect(s, family, level);
         expect(r.width).toBeLessThanOrEqual(Math.min(FAMILY_ART[family].width, s.plot.width + 24) + 0.01);
         if (s.maxHeight !== null) expect(r.height).toBeLessThanOrEqual(s.maxHeight + 0.01);
-        expect(r.height / r.width).toBeCloseTo(FAMILY_ART[family].aspect);
+        expect(r.height / r.width).toBeCloseTo(aspectOf(family, level));
         // 最南一排不挡南门院墙（y 2440）。
         if (s.footY > 2600) expect(r.y).toBeGreaterThanOrEqual(2440 - 0.01);
       }
     }
     // 11 号地块只有 287 宽：原样 335 宽的小卖部会压到路，限到 311 以内。
     expect(widthFor(SITES[10], 'store')).toBeLessThanOrEqual(311);
+  });
+
+  it('高等级只长高、不变宽：同一楼位上等级越高楼顶越高（或在高度受限处整体缩小、楼顶不超上限）', () => {
+    for (const family of Object.keys(FAMILY_ART) as (keyof typeof FAMILY_ART)[]) {
+      const aspects = FAMILY_ART[family].aspects;
+      expect(aspects).toHaveLength(5);
+      for (let i = 1; i < 5; i++) expect(aspects[i]).toBeGreaterThanOrEqual(aspects[i - 1] - 1e-4);
+      expect(FAMILY_ART[family].names).toHaveLength(5);
+      // 长高不超过 Lv1 的 25%，在受限楼位上最多缩到 80%
+      expect(aspects[4] / aspects[0]).toBeLessThan(1.25);
+      for (const s of SITES) expect(widthFor(s, family, 5) / widthFor(s, family, 1)).toBeGreaterThan(0.79);
+    }
+    expect(aspectOf('canteen', 9)).toBe(aspectOf('canteen', 5));
   });
 
   it('双指缩放有上下限', () => {

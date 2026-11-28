@@ -1,7 +1,7 @@
 import { ComponentProps, ComponentRef, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, LayoutChangeEvent, PanResponder, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
 import Animated, {
-  cancelAnimation, Easing, SharedValue, useAnimatedStyle, useSharedValue, withDelay, withRepeat, withSequence, withSpring, withTiming,
+  cancelAnimation, Easing, SharedValue, useAnimatedStyle, useFrameCallback, useSharedValue, withDelay, withRepeat, withSequence, withSpring, withTiming,
 } from 'react-native-reanimated';
 import Svg, { Ellipse } from 'react-native-svg';
 import { useMotionReduced } from '../motion/MotionProvider';
@@ -13,7 +13,9 @@ import xiaohe from '../assets/xiaohe.jpg';
 import { FAMILY_ART, WORLD } from './campusLayout';
 import { Built, Building, entryLabel } from './campus';
 import { Camera, bubbleOpacity, buildingRect, clampCamera, fitCamera, paintOrder, siteOf, View as Viewport, widthFor, zoomAt } from './camera';
-import { BUILDING_ART, GLOW, GROUND, Mode, SCENERY } from './campusArt';
+import { BUILDING_ART, GLOW, GROUND, Mode, Part, SCENERY } from './campusArt';
+import { partMotion, phaseAt, restMotion } from './buildingMotion';
+import { CampusAlbum } from './CampusAlbum';
 import { Walker } from './Walker';
 import { CAST, KIDS, objectZ, Occluder } from './walkers';
 
@@ -60,6 +62,18 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
   const frame = useRef<ComponentRef<typeof View>>(null);
   const camX = useSharedValue(0), camY = useSharedValue(0), zoom = useSharedValue(0.2);
   const touched = useRef(false);
+  const [album, setAlbum] = useState(false);
+  const albumRef = useRef<ComponentRef<typeof Pressable>>(null);
+  // 楼上会动的小部件共用一个时钟（秒）；首页不在前台或“移除动画”时停住。
+  const clock = useSharedValue(0);
+  const running = useSharedValue(active && !reduced);
+  const ticker = useFrameCallback(info => { clock.value += (info.timeSincePreviousFrame ?? 16) / 1000; }, false);
+  useEffect(() => {
+    running.value = active && !reduced;
+    ticker.setActive(active && !reduced);
+    // ticker、running 的引用在组件生命周期内不变。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, reduced]);
 
   const fitKey = buildings.map(item => `${item.id}@${item.tile.x},${item.tile.y}`).sort().join('|');
   const moveTo = useCallback((target: Camera, animate: boolean) => {
@@ -162,7 +176,7 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
               const pending = arriving.get(item.id);
               return pending
                 ? <Arrival key={item.id} building={item} order={pending.index} reduced={reduced} mode={mode} />
-                : <Sprite key={item.id} building={item} mode={mode} />;
+                : <Sprite key={item.id} building={item} mode={mode} clock={clock} running={running} />;
             })}
             {CAST.map((item, index) => (
               <Walker key={index} kid={KIDS[item.kid]} start={item.start} night={mode === 'night'} scale={BASE}
@@ -185,6 +199,11 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
         onPress={resetView} style={[styles.chrome, styles.reset, light && styles.lightChrome]}>
         <Icon name="search" size={20} color={chromeIconColor} />
       </Pressable>
+      <Pressable ref={albumRef} accessibilityRole="button" accessibilityLabel="楼的图鉴" accessibilityHint="查看 11 种楼各等级的样子和解锁进度"
+        onPress={() => setAlbum(true)} style={[styles.chrome, styles.albumButton, light && styles.lightChrome]} testID="campus-album-button">
+        <Icon name="file" size={20} color={chromeIconColor} />
+      </Pressable>
+      <CampusAlbum visible={album} buildings={buildings} onClose={() => setAlbum(false)} returnFocus={albumRef} />
       <Animated.View style={[styles.speech, speech]} pointerEvents="none" testID="xiaohe-speech">
         <Image accessibilityIgnoresInvertColors source={xiaohe} style={[styles.mascot, light && styles.lightMascot]} accessibilityLabel="小禾" accessibilityHint="校园向导" />
         <View style={[styles.bubble, light && styles.lightBubble]}>
@@ -195,24 +214,63 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
   );
 }
 
+/** 某栋楼当前等级的素材。 */
+const artOf = (building: Building) => BUILDING_ART[building.family][Math.min(5, Math.max(1, building.level)) - 1];
+
+/** 图片框（相对脚底、以楼种原宽为单位）按楼位上的显示宽度放到世界里。 */
+function placeBox(building: Building, box: { left: number; top: number; width: number; height: number }) {
+  const site = siteOf(building.tile);
+  const width = widthFor(site, building.family, building.level);
+  return { x: site.footX + box.left * width, y: site.footY + box.top * width, width: box.width * width, height: box.height * width };
+}
+
 /** 楼图片在世界中的位置（含影子、超出楼体的部分）：按楼位宽度把楼种原宽的图片框等比缩放。 */
 function spriteRect(building: Building, mode: Mode) {
-  const site = siteOf(building.tile);
-  const width = widthFor(site, building.family);
-  const box = BUILDING_ART[building.family].box[mode];
-  return { x: site.footX + box.left * width, y: site.footY + box.top * width, width: box.width * width, height: box.height * width };
+  return placeBox(building, artOf(building).box[mode]);
 }
 
 function layoutOf(rect: { x: number; y: number; width: number; height: number }) {
   return { left: rect.x * BASE, top: rect.y * BASE, width: rect.width * BASE, height: rect.height * BASE };
 }
 
-function Sprite({ building, mode }: { building: Building; mode: Mode }) {
+function Sprite({ building, mode, clock, running }: { building: Building; mode: Mode; clock: SharedValue<number>; running: SharedValue<boolean> }) {
+  const art = artOf(building), z = objectZ(siteOf(building.tile).footY);
+  const width = widthFor(siteOf(building.tile), building.family, building.level);
   return (
-    <View style={[styles.sprite, layoutOf(spriteRect(building, mode)), { zIndex: objectZ(siteOf(building.tile).footY) }]} testID={`building-${building.id}`}>
-      <Image source={BUILDING_ART[building.family][mode]} style={styles.fill} fadeDuration={0} accessibilityIgnoresInvertColors />
-      {building.level > 1 ? <Text style={styles.level}>{`Lv${building.level}`}</Text> : null}
-    </View>
+    <>
+      <View style={[styles.sprite, layoutOf(spriteRect(building, mode)), { zIndex: z }]} testID={`building-${building.id}`}>
+        <Image source={art[mode]} style={styles.fill} fadeDuration={0} accessibilityIgnoresInvertColors testID={`building-${building.id}-lv${building.level}`} />
+      </View>
+      {/* 会动的小部件与楼同层、画在楼之后（层号相同时按渲染顺序在上面） */}
+      {art.parts.map((part, index) => (
+        <PartView key={index} part={part} rect={placeBox(building, part.box[mode])} unit={part.unit * width}
+          mode={mode} z={z} clock={clock} running={running} />
+      ))}
+    </>
+  );
+}
+
+/** 楼上会动的一个小部件：按矢量版的关键帧变换（转轴、周期、延迟与矢量版一致）。 */
+function PartView({ part, rect, unit, mode, z, clock, running }: {
+  part: Part; rect: { x: number; y: number; width: number; height: number }; unit: number; mode: Mode; z: number;
+  clock: SharedValue<number>; running: SharedValue<boolean>;
+}) {
+  const [ox, oy] = part.box[mode].origin;
+  const px = unit * BASE;   // 关键帧位移（矢量用户坐标）→ 布局点
+  const { anim, period, delay } = part;
+  const style = useAnimatedStyle(() => {
+    const m = running.value ? partMotion(anim, phaseAt(clock.value, period, delay)) : restMotion(anim);
+    return {
+      opacity: m.opacity,
+      transform: [
+        { translateX: m.tx * px }, { translateY: m.ty * px }, { rotate: `${m.rot}deg` },
+        { scaleX: m.sx }, { scaleY: m.sy }, { skewX: `${m.kx}deg` }, { skewY: `${m.ky}deg` },
+      ],
+    };
+  });
+  return (
+    <Animated.Image source={part[mode]} fadeDuration={0} accessibilityIgnoresInvertColors testID="building-part"
+      style={[styles.sprite, layoutOf(rect), { zIndex: z, transformOrigin: `${ox * 100}% ${oy * 100}%` }, style]} />
   );
 }
 
@@ -224,10 +282,10 @@ const Scenery = memo(function SceneryLayer({ mode }: { mode: Mode }) {
   ));
 });
 
-/** 夜间路灯光晕，盖在所有东西上面。 */
+/** 夜间路灯和门柱灯头的光晕，地面投光已烘入地面。 */
 function Glows() {
   const { box } = GLOW;
-  return GLOW.lamps.map(([x, y]) => (
+  return GLOW.centers.map(([x, y]) => (
     <Image key={`${x},${y}`} source={GLOW.source} fadeDuration={0} accessibilityIgnoresInvertColors
       style={[styles.sprite, layoutOf({ x: x + box.left, y: y + box.top, width: box.width, height: box.height }), { zIndex: TOP_Z + 1 }]} />
   ));
@@ -279,7 +337,7 @@ function Arrival({ building, order, reduced, mode }: { building: Building; order
   return (
     <Animated.View style={[styles.sprite, layoutOf(spriteRect(building, mode)), { zIndex: objectZ(siteOf(building.tile).footY) }, style]}
       testID={`arrival-${building.id}`}>
-      <Image source={BUILDING_ART[building.family][mode]} style={styles.fill} fadeDuration={0} accessibilityIgnoresInvertColors />
+      <Image source={artOf(building)[mode]} style={styles.fill} fadeDuration={0} accessibilityIgnoresInvertColors />
     </Animated.View>
   );
 }
@@ -289,7 +347,7 @@ function Label({ built, order, camX, camY, zoom, reduced, viewWidth }: {
   built: Built; order: number; reduced: boolean; viewWidth: number;
   camX: SharedValue<number>; camY: SharedValue<number>; zoom: SharedValue<number>;
 }) {
-  const rect = buildingRect(siteOf(built.building.tile), built.building.family);
+  const rect = buildingRect(siteOf(built.building.tile), built.building.family, built.building.level);
   const anchor = { x: rect.x + rect.width / 2, y: rect.y };
   const opacity = useSharedValue(reduced ? 1 : 0);
   useEffect(() => {
@@ -333,10 +391,6 @@ const styles = StyleSheet.create({
   background: { position: 'absolute', left: 0, top: 0, width: WORLD.width * BASE, height: WORLD.height * BASE },
   sprite: { position: 'absolute' },
   fill: { width: '100%', height: '100%' },
-  level: {
-    position: 'absolute', alignSelf: 'center', top: -6, paddingHorizontal: 4, borderRadius: radius.sm,
-    backgroundColor: colors.primary, color: colors.onPrimary, fontSize: 8, fontWeight: '700',
-  },
   label: {
     position: 'absolute', left: 0, top: 0, width: LABEL_WIDTH, alignItems: 'center',
   },
@@ -352,6 +406,7 @@ const styles = StyleSheet.create({
   lightChrome: { backgroundColor: lightHomeColors.sceneControl, borderColor: lightHomeColors.border },
   gear: { right: spacing.md, top: spacing.md },
   reset: { right: spacing.md, top: spacing.md + 50 },
+  albumButton: { right: spacing.md, top: spacing.md + 100 },
   speech: { position: 'absolute', left: spacing.md, right: spacing.md, bottom: spacing.md, flexDirection: 'row', alignItems: 'flex-end', gap: spacing.sm },
   mascot: { width: 54, height: 54, borderRadius: radius.round, borderWidth: 3, borderColor: colors.bubble },
   bubble: {
