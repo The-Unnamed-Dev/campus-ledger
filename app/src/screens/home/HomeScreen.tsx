@@ -188,9 +188,13 @@ export function HomeScreen({ navigation }: Props) {
     navigation.navigate('PhoneSecurity');
   } : undefined;
 
+  // 校园首页是唯一的首页（旧版插画首页已退役，#130）。游戏应急关闭或首次读取失败时，地图显示空校园并由小禾说明，
+  // 预算与统计直接展开，记账照常。
+  const campusDown = !game.campus && (game.status === 'off' || game.status === 'error');
   const campusBubble = game.campus ? xiaoheLine(game.campus, game.notice, game.arrivals)
-    : game.status === 'off' ? '青禾校园暂未开放'
-      : game.status === 'error' ? '校园暂时无法读取，记账不受影响' : '正在进入青禾校园…';
+    : game.status === 'off' ? '青禾校园暂未开放，记账、预算和统计照常使用。'
+      : game.status === 'error' ? '校园暂时没连上，记账不受影响，可以点下面的“重试校园”。'
+        : '正在进入青禾校园…';
   const budgetParts = (
     <>
       <Segmented
@@ -258,11 +262,19 @@ export function HomeScreen({ navigation }: Props) {
             } : undefined}
           />
           <AskBar onAsk={() => navigation.navigate('AiChat')} />
-          <Drawer title="预算与统计">
-            {budgetParts}
-            <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
-            <StatsRow period={period} totals={totals} />
-          </Drawer>
+          {campusDown ? (
+            <>
+              {budgetParts}
+              <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
+              <StatsRow period={period} totals={totals} />
+            </>
+          ) : (
+            <Drawer title="预算与统计">
+              {budgetParts}
+              <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
+              <StatsRow period={period} totals={totals} />
+            </Drawer>
+          )}
           {game.status === 'error' ? (
             <>
               {game.campus ? <Feedback colorScheme={appearance} text="校园暂未同步，记账不受影响" error /> : null}

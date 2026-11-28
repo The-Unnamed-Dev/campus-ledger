@@ -1,9 +1,8 @@
 import Animated from 'react-native-reanimated';
 import { MotionPressable, useToastMotion } from '../motion/primitives';
 import { ComponentProps, PropsWithChildren, ReactNode } from 'react';
-import { Image, Pressable, type StyleProp, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
+import { Image, Pressable, type StyleProp, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
-import campus from '../assets/campus.jpg';
 import xiaohe from '../assets/xiaohe.jpg';
 import { Button } from './AccountUI';
 import { Icon, IconName } from './Icon';
@@ -402,53 +401,6 @@ export function DayStrip({ items = [], onPress }: {
   );
 }
 
-export function Scene({
-  onSettings,
-  settingsRef,
-  streakDays,
-}: {
-  onSettings: () => void;
-  settingsRef?: ComponentProps<typeof Pressable>['ref'];
-  streakDays?: number;
-}) {
-  const { appearance } = useHomeAppearance();
-  const light = appearance === 'light';
-  const styles = light ? lightStyles : darkStyles;
-  const { width } = useWindowDimensions();
-  const source = Image.resolveAssetSource(campus);
-  const imageHeight = width * ((source?.height ?? 1024) / (source?.width ?? 768));
-  return (
-    <View style={styles.scene}>
-      <Image
-        accessibilityIgnoresInvertColors
-        source={campus}
-        resizeMode="cover"
-        style={[styles.sceneImage, { height: imageHeight }]}
-        accessibilityHint="查看对应信息" accessibilityLabel="校园小路插画：小林走在去食堂的路上"
-      />
-      <View style={styles.ribbon}>
-        <Text style={styles.ribbonBig}>{streakDays ?? EMPTY}</Text>
-        <Text style={styles.ribbonText}>{'连续\n记账'}</Text>
-      </View>
-      <Pressable
-        ref={settingsRef}
-        accessibilityRole="button"
-        accessibilityHint="查看对应信息" accessibilityLabel="设置"
-        onPress={onSettings}
-        style={styles.gear}
-      >
-        <Icon name="gear" size={22} color={light ? lightHomeColors.text : colors.bubble} />
-      </Pressable>
-      <View style={styles.speech}>
-        <Image accessibilityIgnoresInvertColors source={xiaohe} style={styles.mascot} accessibilityHint="查看对应信息" accessibilityLabel="小禾" />
-        <View style={styles.bubble}>
-          <Text style={styles.bubbleText}>{EMPTY}</Text>
-        </View>
-      </View>
-    </View>
-  );
-}
-
 export function AskBar({ onAsk }: { onAsk?: () => void }) {
   const { appearance } = useHomeAppearance();
   const light = appearance === 'light';
@@ -840,41 +792,6 @@ const createStyles = (light: boolean) => StyleSheet.create({
   dayEmpty: { color: light ? lightHomeColors.textSecondary : colors.textSecondary, fontSize: typography.caption, fontFamily: font },
   dayLink: { marginLeft: 'auto', paddingHorizontal: spacing.sm, paddingVertical: 2, borderRadius: radius.sm, backgroundColor: light ? lightHomeColors.surface : colors.surface },
   dayLinkText: { color: light ? lightHomeColors.gold : colors.primary, fontSize: typography.chip, fontWeight: '600' },
-  scene: { height: 318, marginHorizontal: -spacing.md, overflow: 'hidden', borderBottomWidth: 2, borderBottomColor: light ? lightHomeColors.border : colors.border },
-  sceneImage: { position: 'absolute', left: 0, bottom: 0, width: '100%' },
-  ribbon: {
-    position: 'absolute',
-    left: 0,
-    top: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs + 2,
-    backgroundColor: light ? lightHomeColors.surface : colors.surface,
-    borderWidth: 2,
-    borderColor: light ? lightHomeColors.gold : colors.primary,
-    borderLeftWidth: 0,
-    borderTopRightRadius: 10,
-    borderBottomRightRadius: 10,
-  },
-  ribbonBig: { color: light ? lightHomeColors.gold : colors.primary, fontSize: 28, fontWeight: '700' },
-  ribbonText: { color: light ? lightHomeColors.text : colors.text, fontSize: typography.chip, fontWeight: '700' },
-  gear: {
-    position: 'absolute',
-    right: spacing.md,
-    top: spacing.md,
-    width: 42,
-    height: 42,
-    borderRadius: radius.md,
-    backgroundColor: light ? lightHomeColors.sceneControl : colors.scrim,
-    borderWidth: 1,
-    borderColor: light ? lightHomeColors.border : colors.borderHigh,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  speech: { position: 'absolute', left: spacing.md, right: 112, bottom: spacing.md, flexDirection: 'row', alignItems: 'flex-end', gap: spacing.sm },
-  mascot: { width: 54, height: 54, borderRadius: radius.round, borderWidth: 3, borderColor: light ? lightHomeColors.goldBorder : colors.bubble },
   bubble: {
     flex: 1,
     backgroundColor: light ? lightHomeColors.sceneBubble : colors.bubble,

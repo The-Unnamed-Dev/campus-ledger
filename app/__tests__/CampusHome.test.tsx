@@ -90,26 +90,33 @@ test('游戏开启：首页主体是校园地图，预算与统计收进抽屉',
   expect(view.getByText('今天还能盖 3 栋楼，记一笔就开工。')).toBeTruthy();
 });
 
-test('游戏未开放（503 GAME_UNAVAILABLE）：保留校园布局，记账入口可用', async () => {
+test('游戏应急关闭（503 GAME_UNAVAILABLE）：仍是校园首页，小禾说明暂未开放，预算与统计直接展开', async () => {
   const { view, syncCalls } = await setup(() => fail(503, 'GAME_UNAVAILABLE'));
   await waitFor(() => expect(syncCalls().length).toBeGreaterThan(0));
-  await waitFor(() => expect(view.getByText('青禾校园暂未开放')).toBeTruthy());
-  expect(view.getByRole('image', { name: '青禾校园预览' })).toBeTruthy();
+  await waitFor(() => expect(view.getByText('青禾校园暂未开放，记账、预算和统计照常使用。')).toBeTruthy());
+  // 旧版插画首页已退役。
   expect(view.queryByLabelText('校园小路插画：小林走在去食堂的路上')).toBeNull();
-  expect(view.queryByLabelText(/青禾校园地图/)).toBeNull();
+  expect(view.getByRole('image', { name: '青禾校园预览' })).toBeTruthy();
+  expect(view.queryByLabelText(/^青禾币/)).toBeNull();
+  expect(view.queryByRole('button', { name: '预算与统计' })).toBeNull();
+  expect(view.getByRole('button', { name: '预算周期：月' })).toBeTruthy();
   expect(view.queryByText(/青禾校园暂时无法读取/)).toBeNull();
   expect(view.getByRole('button', { name: '记一笔' }).props.accessibilityState.disabled).toBe(false);
 });
 
-test('读取失败：保留校园布局，重试成功后显示真实校园', async () => {
+test('首次读取失败：校园首页提示可重试，重试成功后显示楼', async () => {
   let reply = fail(503, 'SERVICE_UNAVAILABLE');
   const { view } = await setup(() => reply);
-  await waitFor(() => expect(view.getByText('校园暂时无法读取，记账不受影响')).toBeTruthy());
+  await waitFor(() => expect(view.getByText('校园暂时没连上，记账不受影响，可以点下面的“重试校园”。')).toBeTruthy());
   expect(view.getByRole('image', { name: '青禾校园预览' })).toBeTruthy();
+  expect(view.queryByLabelText('校园小路插画：小林走在去食堂的路上')).toBeNull();
+  expect(view.getByRole('button', { name: '预算周期：月' })).toBeTruthy();
   reply = sync([building(1)]);
   await fireEvent.press(view.getByRole('button', { name: '重试校园' }));
   await waitFor(() => expect(view.getByLabelText('青禾校园地图，共 1 栋楼：食堂窗口 1 栋')).toBeTruthy());
-  expect(view.queryByText('校园暂时无法读取，记账不受影响')).toBeNull();
+  expect(view.queryByText(/校园暂时没连上/)).toBeNull();
+  // 有了校园后预算与统计收回抽屉。
+  expect(view.getByRole('button', { name: '预算与统计' })).toBeTruthy();
 });
 
 test('点青禾币打开兑换，未知结果按原请求重试并刷新余额与积分', async () => {
