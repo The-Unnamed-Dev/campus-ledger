@@ -1,7 +1,6 @@
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { Button } from '../components/AccountUI';
 import { Icon } from '../components/Icon';
-import { Sheet } from '../components/Sheet';
 import { MotionPressable } from '../motion/primitives';
 import { useHomeAppearance } from '../theme/homeAppearance';
 import { lightHomeColors } from '../theme/homeColors';
@@ -9,7 +8,7 @@ import { colors, radius, spacing, typography } from '../theme/tokens';
 import type { Building } from './campus';
 import { FAMILY_ART } from './campusLayout';
 import { siteOf } from './camera';
-import { MergeCheck, keeperOf, mergeCostFrom, refundOf, slotsOf, valueOf } from './gameRules';
+import { MergeCheck, mergeCostFrom, refundOf, slotsOf, valueOf } from './gameRules';
 
 const nameOf = (building: Building) => `${FAMILY_ART[building.family].name} Lv${building.level}`;
 
@@ -53,47 +52,30 @@ export function mergeHint(check: MergeCheck, building: Building) {
     case 'max': return '已是最高级 Lv5，不能再合成';
     case 'alone': return `再有一栋${nameOf(building)} 就能合成`;
     case 'short': return `合成要 ${check.cost} 青禾币，还差 ${check.need} 币`;
-    case 'ok': return check.mates.length === 1 ? '高亮的那栋可以和它合成' : `高亮的 ${check.mates.length} 栋都可以和它合成`;
+    case 'ok': return '点地图上的高亮楼选择合成对象';
   }
 }
 
 /** 地图底部的楼信息卡：种类、等级、员工、产量、结算价值，合成与拆除入口。 */
-export function BuildingCard({ building, check, picking, busy, onPick, onMerge, onDemolish, onCancelPick, onClose, onHeight }: {
+export function BuildingCard({ building, check, busy, onMerge, onDemolish, onClose, onHeight, confirmation }: {
   building: Building;
   check: MergeCheck;
-  picking: boolean;
   busy: boolean;
-  onPick: (mate: Building) => void;
   onMerge: () => void;
   onDemolish: () => void;
-  onCancelPick: () => void;
   onClose: () => void;
   /** 卡片高度：地图据此把选中的楼和可合成的楼挪到卡片上方。 */
   onHeight?: (height: number) => void;
+  confirmation?: Confirmation;
 }) {
   const light = useHomeAppearance().appearance === 'light';
   const styles = light ? lightStyles : darkStyles;
   const scheme = light ? 'light' : 'dark';
-  if (picking && check.kind === 'ok') {
-    const labels = mateLabels(building, check.mates);
-    // 地图上点发光的楼，或者直接点下面按地块列出的按钮（读屏也能用）。
-    return (
-      <View style={styles.card} testID="building-card" onLayout={event => onHeight?.(event.nativeEvent.layout.height)}>
-        <Text style={styles.title} accessibilityLiveRegion="polite">选一栋高亮的{nameOf(building)} 来合成</Text>
-        <Text style={styles.hint}>点地图上发光的楼，或点下面的按钮；点空地或“取消”放弃。</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.actions}>
-          {check.mates.map(mate => (
-            <Button key={mate.id} title={labels.get(mate.id) ?? '这栋'} colorScheme={scheme} onPress={() => onPick(mate)} />
-          ))}
-          <Button title="取消" colorScheme={scheme} secondary onPress={onCancelPick} />
-        </ScrollView>
-      </View>
-    );
-  }
   const cost = mergeCostFrom(building.level);
   const canMerge = check.kind === 'ok';
   return (
     <View style={styles.card} testID="building-card" onLayout={event => onHeight?.(event.nativeEvent.layout.height)}>
+      {confirmation ? <ConfirmationContent {...confirmation} busy={busy} /> : <>
       <View style={styles.head}>
         <Text style={styles.title} accessibilityRole="header">{nameOf(building)}</Text>
         <MotionPressable onPress={onClose} accessibilityRole="button" accessibilityLabel="收起楼信息" accessibilityHint="回到小禾的提示" hitSlop={8} style={styles.close}>
@@ -113,6 +95,7 @@ export function BuildingCard({ building, check, picking, busy, onPick, onMerge, 
       <Text style={[styles.hint, check.kind === 'short' && styles.warn]} accessibilityLiveRegion="polite" testID="merge-hint">
         {mergeHint(check, building)}
       </Text>
+      </>}
     </View>
   );
 }
@@ -131,53 +114,46 @@ export type Confirm =
   | { kind: 'merge'; a: Building; b: Building }
   | { kind: 'demolish'; target: Building };
 
-/** 合成、拆除的二次确认。结果未确认时留在这里，按原操作重试。 */
-export function ConfirmSheet({ confirm, coins, busy, error, retry, onConfirm, onClose }: {
-  confirm: Confirm | null;
+interface Confirmation {
+  action: Confirm;
   coins: number;
-  busy: boolean;
   error: string;
   retry: boolean;
-  onConfirm: () => void;
-  onClose: () => void;
-}) {
+  canChangeTarget: boolean;
+  onSubmit: () => void;
+  onBack: () => void;
+}
+
+/** 确认内容复用楼信息卡的位置，地图和合成对象始终可见。 */
+function ConfirmationContent({ action, coins, busy, error, retry, canChangeTarget, onSubmit, onBack }: Confirmation & { busy: boolean }) {
   const light = useHomeAppearance().appearance === 'light';
   const styles = light ? lightStyles : darkStyles;
   const scheme = light ? 'light' : 'dark';
-  const shown = confirm;
-  let title = '', lines: string[] = [], action = '';
-  if (shown?.kind === 'merge') {
-    const cost = mergeCostFrom(shown.a.level);
-    const keep = keeperOf(shown.a, shown.b);
-    title = '合成升级';
-    lines = [
-      `两栋${nameOf(shown.a)} 合成一栋 Lv${shown.a.level + 1}。`,
-      keep.id === shown.a.id
-        ? `升级后留在当前这栋的位置，${directionOf(shown.a, shown.b)}方那栋的地块空出来，今天还能补盖。`
-        : `升级后留在${directionOf(shown.a, shown.b)}方那栋的位置，当前这栋的地块空出来，今天还能补盖。`,
-      `花费 ${cost} 青禾币，余额 ${coins} → ${coins - cost}。`,
-    ];
-    action = '确认合成';
-  } else if (shown?.kind === 'demolish') {
-    const refund = refundOf(shown.target.level);
-    title = '拆除这栋楼？';
-    lines = [
-      `拆除${nameOf(shown.target)}，返还 ${refund} 青禾币（结算价值 ${valueOf(shown.target.level)} 的一半）。`,
-      '地块空出来，员工改为待业。拆除后不能恢复。',
-    ];
-    action = '拆除';
-  }
+  const merge = action.kind === 'merge';
+  const cost = merge ? mergeCostFrom(action.a.level) : refundOf(action.target.level);
+  const title = merge ? '合成升级' : '拆除这栋楼？';
+  const result = merge
+    ? `${nameOf(action.a)} × 2 → Lv${action.a.level + 1}`
+    : `${nameOf(action.target)} · 返还 ${cost} 青禾币`;
+  const description = merge
+    ? `花费 ${cost} 青禾币，余额 ${coins} → ${coins - cost}。`
+    : '拆除后无法恢复，地块空出，员工转为待业。';
+  const detail = merge && canChangeTarget && !retry ? '点其他高亮楼可更换对象' : '';
+  const submitLabel = merge ? '确认合成' : '确认拆除';
+  const insufficient = merge && !retry && coins < cost;
   return (
-    <Sheet visible={!!confirm} title={title} onClose={onClose} closable={!busy} appearance="homeSettings"
-      footer={(
-        <View style={styles.actions}>
-          <Button title="取消" colorScheme={scheme} secondary grow disabled={busy} onPress={onClose} />
-          <Button title={retry ? `重试${action}` : action} colorScheme={scheme} danger={shown?.kind === 'demolish'} grow busy={busy} onPress={onConfirm} />
-        </View>
-      )}>
-      {lines.map(line => <Text key={line} style={styles.sheetLine}>{line}</Text>)}
-      {error ? <Text style={styles.sheetError} accessibilityLiveRegion="assertive">{error}</Text> : null}
-    </Sheet>
+    <>
+      <Text style={styles.title} accessibilityRole="header" accessibilityLiveRegion="polite">{title}</Text>
+      <Text style={styles.result}>{result}</Text>
+      <Text style={[styles.hint, insufficient && styles.warn]}>{insufficient ? `还差 ${cost - coins} 青禾币` : description}</Text>
+      {detail ? <Text style={styles.hint}>{detail}</Text> : null}
+      {error ? <Text style={[styles.hint, styles.warn]} accessibilityLiveRegion="assertive">{error}</Text> : null}
+      <View style={styles.actions}>
+        <Button title="取消" colorScheme={scheme} secondary grow disabled={busy} onPress={onBack} />
+        <Button title={retry ? `重试${submitLabel}` : submitLabel} colorScheme={scheme}
+          danger={!merge} grow disabled={insufficient} busy={busy} onPress={onSubmit} />
+      </View>
+    </>
   );
 }
 
@@ -203,8 +179,7 @@ const createStyles = (light: boolean) => StyleSheet.create({
   actions: { flexDirection: 'row', gap: spacing.sm },
   hint: { color: light ? lightHomeColors.textSecondary : colors.textSecondary, fontSize: typography.caption },
   warn: { color: light ? lightHomeColors.danger : colors.danger },
-  sheetLine: { color: light ? lightHomeColors.text : colors.text, fontSize: typography.body, marginBottom: spacing.sm },
-  sheetError: { color: light ? lightHomeColors.danger : colors.dangerText, fontSize: typography.label, fontWeight: '600' },
+  result: { color: light ? lightHomeColors.text : colors.text, fontSize: typography.label, fontWeight: '600' },
 });
 const darkStyles = createStyles(false);
 const lightStyles = createStyles(true);

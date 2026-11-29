@@ -12,7 +12,7 @@ import { MotionProvider } from '../src/motion/MotionProvider';
 import { mergeBuildings, parseCampus } from '../src/game/campus';
 import { buildingAt, buildingRect, siteOf } from '../src/game/camera';
 import { keeperOf, mergeCheck, mergeCostFrom, refundOf, slotsOf, valueOf } from '../src/game/gameRules';
-import { directionOf, mateLabels, mergeHint } from '../src/game/BuildingPanel';
+import { mateLabels, mergeHint } from '../src/game/BuildingPanel';
 import { ApiClient } from '../src/api/client';
 
 jest.mock('../src/auth/registrationMode', () => ({ directRegistrationEnabled: jest.fn(() => true) }));
@@ -152,7 +152,7 @@ describe('首页地图上的合成与拆除', () => {
     expect(view.getByTestId(`ring-selected-${id(1)}`)).toBeTruthy();
     expect(view.getByTestId(`ring-mate-${id(2)}`)).toBeTruthy();
     expect(view.queryByTestId(`ring-mate-${id(3)}`)).toBeNull();
-    expect(view.getByText('高亮的那栋可以和它合成')).toBeTruthy();
+    expect(view.getByText('点地图上的高亮楼选择合成对象')).toBeTruthy();
 
     // 只有一栋可合成：直接进入确认。
     await fireEvent.press(view.getByRole('button', { name: '合成 · 50 币' }));
@@ -195,26 +195,24 @@ describe('首页地图上的合成与拆除', () => {
     expect(view.getByText('已是最高级 Lv5，不能再合成')).toBeTruthy();
   });
 
-  test('有多栋可合成：先选另一栋（按地块列出），再确认', async () => {
-    const { view, next } = await setup({ sync: () => sync([building(1), building(2), building(7)]) });
+  test('有多栋可合成：在地图选对象，同一张卡显示预览，可以更换或取消', async () => {
+    const { view, next, calls } = await setup({ sync: () => sync([building(1), building(2), building(7)]) });
     await waitFor(() => expect(view.getByLabelText('青禾币 200')).toBeTruthy());
     await next();
-    expect(view.getByText('高亮的 2 栋都可以和它合成')).toBeTruthy();
-    await fireEvent.press(view.getByRole('button', { name: '合成 · 50 币' }));
-    expect(view.getByText('选一栋高亮的食堂窗口 Lv1 来合成')).toBeTruthy();
-    // 按画面方位起名，不用服务端的行列坐标。
+    const map = view.getByTestId('campus-map');
     const [a, b, c] = parseCampus(campus([building(1), building(2), building(7)])).buildings;
-    const labels = mateLabels(a, [b, c]);
-    expect(labels.size).toBe(2);
-    await fireEvent.press(view.getByRole('button', { name: labels.get(c.id) }));
-    await waitFor(() => expect(view.getByText('合成升级')).toBeTruthy());
-    // 第 1 块行优先在前，保留的是当前选中的这栋。
-    expect(view.getByText(`升级后留在当前这栋的位置，${directionOf(a, c)}方那栋的地块空出来，今天还能补盖。`)).toBeTruthy();
-    // 确认页的“取消”（选楼卡片上也有一个）：回到选楼。
-    const cancels = view.getAllByRole('button', { name: '取消' });
-    await fireEvent.press(cancels[cancels.length - 1]);
-    await waitFor(() => expect(view.queryByText('合成升级')).toBeNull());
-    expect(view.getByText('选一栋高亮的食堂窗口 Lv1 来合成')).toBeTruthy();
+    expect(map.props.accessibilityActions).toContainEqual({ name: `merge:${c.id}`, label: `与${mateLabels(a, [b, c]).get(c.id)}合成` });
+    await fireEvent(map, 'accessibilityAction', { nativeEvent: { actionName: `merge:${c.id}` } });
+    expect(view.getByRole('header', { name: '合成升级' })).toBeTruthy();
+    expect(view.getByTestId(`merge-marker-${a.id}`)).toHaveTextContent('原地升级');
+    expect(view.getByTestId(`merge-marker-${c.id}`)).toHaveTextContent('参与合成');
+    await fireEvent(map, 'accessibilityAction', { nativeEvent: { actionName: `merge:${b.id}` } });
+    expect(view.queryByTestId(`merge-marker-${c.id}`)).toBeNull();
+    expect(view.getByTestId(`merge-marker-${b.id}`)).toHaveTextContent('参与合成');
+    expect(calls(url => url.endsWith('/game/merges'))).toHaveLength(0);
+    await fireEvent.press(view.getByRole('button', { name: '取消' }));
+    expect(view.queryByText('合成升级')).toBeNull();
+    expect(view.getByRole('header', { name: '食堂窗口 Lv1' })).toBeTruthy();
   });
 
   test('拆除必须二次确认，显示返还金额；确认后楼消失、币增加', async () => {
@@ -228,9 +226,9 @@ describe('首页地图上的合成与拆除', () => {
     await next();
     await fireEvent.press(view.getByRole('button', { name: '拆除 · 返还 20 币' }));
     await waitFor(() => expect(view.getByText('拆除这栋楼？')).toBeTruthy());
-    expect(view.getByText('拆除食堂窗口 Lv2，返还 20 青禾币（结算价值 40 的一半）。')).toBeTruthy();
+    expect(view.getByText('食堂窗口 Lv2 · 返还 20 青禾币')).toBeTruthy();
     expect(calls(url => url.includes('/game/buildings/'))).toHaveLength(0);
-    await fireEvent.press(view.getByRole('button', { name: '拆除' }));
+    await fireEvent.press(view.getByRole('button', { name: '确认拆除' }));
     await waitFor(() => expect(view.getByLabelText('青禾币 220')).toBeTruthy());
     const [[url, sent]] = calls(u => u.includes('/game/buildings/'));
     expect(url.endsWith(`/game/buildings/${id(1)}`)).toBe(true);
