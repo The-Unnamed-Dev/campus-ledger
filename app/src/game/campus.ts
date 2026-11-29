@@ -3,7 +3,13 @@ import { FAMILY_ART } from './campusLayout';
 
 // Spec 10 §12 快照与补建结果（#127 docs/api/issue-127-game-campus.md）。
 export type Family = keyof typeof FAMILY_ART;
-export interface Building { id: string; family: Family; level: number; tile: { x: number; y: number } }
+export interface Building {
+  id: string; family: Family; level: number; tile: { x: number; y: number };
+  /** 员工（同学）id；#131 之前为空。 */
+  staff: string[];
+  /** 每小时产币；#131 之前为 0。 */
+  hourlyRate: number;
+}
 export interface CampusSnapshot {
   rulesVersion: string;
   businessDay: string;
@@ -44,7 +50,15 @@ function building(value: unknown): Building {
     typeof value.family !== 'string' || !Object.prototype.hasOwnProperty.call(FAMILY_ART, value.family) ||
     !count(value.level) || value.level < 1 || value.level > 5 || !object(value.tile) ||
     !count(value.tile.x) || value.tile.x >= COLUMNS || !count(value.tile.y) || value.tile.y >= ROWS) throw invalid();
-  return { id: value.id, family: value.family as Family, level: value.level, tile: { x: value.tile.x, y: value.tile.y } };
+  // staff、hourlyRate 随 #131 才有值；缺省按空处理，有值则必须合法。
+  const staff = value.staff ?? [];
+  const hourlyRate = value.hourlyRate ?? 0;
+  if (!Array.isArray(staff) || !staff.every(id => typeof id === 'string') ||
+    typeof hourlyRate !== 'number' || !Number.isFinite(hourlyRate) || hourlyRate < 0) throw invalid();
+  return {
+    id: value.id, family: value.family as Family, level: value.level, tile: { x: value.tile.x, y: value.tile.y },
+    staff: [...staff] as string[], hourlyRate,
+  };
 }
 
 export function parseCampus(value: unknown): CampusSnapshot {
@@ -95,6 +109,29 @@ export async function exchangeCampusCoins(client: ApiClient, points: number, key
   const campus = parseCampus(result.campus);
   if (!campus.exchange.available || result.weekRemaining !== campus.exchange.weekRemaining) throw invalid();
   return points;
+}
+
+export interface MergeResult { building: Building; campus: CampusSnapshot }
+export interface DemolishResult { refunded: number; campus: CampusSnapshot }
+
+/** 合成（#129 POST /game/merges）：两栋同种同级的楼；同一次操作的重试必须用原键。 */
+export async function mergeBuildings(client: ApiClient, ids: [string, string], key: string, signal?: AbortSignal): Promise<MergeResult> {
+  const value = await client.post<unknown>('/game/merges', { buildingIds: ids }, { headers: { 'Idempotency-Key': key }, signal });
+  if (!object(value)) throw invalid();
+  const campus = parseCampus(value.campus);
+  const kept = building(value.building);
+  // 合成后的楼必须在快照里，且是被合成的两栋之一（服务端保留行优先靠前的一栋）。
+  if (!ids.includes(kept.id) || !campus.buildings.some(item => item.id === kept.id && item.level === kept.level)) throw invalid();
+  return { building: kept, campus };
+}
+
+/** 拆除（#129 DELETE /game/buildings/{id}）：返还结算价值的一半。 */
+export async function demolishBuilding(client: ApiClient, id: string, key: string, signal?: AbortSignal): Promise<DemolishResult> {
+  const value = await client.delete<unknown>(`/game/buildings/${encodeURIComponent(id)}`, { headers: { 'Idempotency-Key': key }, signal });
+  if (!object(value) || !count(value.refunded)) throw invalid();
+  const campus = parseCampus(value.campus);
+  if (campus.buildings.some(item => item.id === id)) throw invalid();
+  return { refunded: value.refunded, campus };
 }
 
 /** 楼顶小标签：“餐饮 ¥12.5”，收入带加号。 */

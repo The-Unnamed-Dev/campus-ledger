@@ -24,6 +24,7 @@ import {
 import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { useHomeAppearance } from '../../theme/homeAppearance';
 import { darkHomeColors, lightHomeColors } from '../../theme/homeColors';
+import { SettingsAppearanceProvider } from '../../theme/settingsAppearance';
 import { colors, spacing } from '../../theme/tokens';
 import {
   clearAvatarCache,
@@ -50,8 +51,10 @@ import { useCampusExchange } from '../../game/useCampusExchange';
 import { xiaoheLine } from '../../game/campus';
 import { listSubscriptions } from '../../subscriptions/subscriptionApi';
 import { businessToday, DUE_SOON_DAYS, dueSummary } from '../../subscriptions/due';
+import { AnnouncementSheet } from '../../announcements/AnnouncementSheet';
+import { useAnnouncementBadge } from '../../announcements/useAnnouncementBadge';
 
-type SheetKind = 'profile' | 'settings' | 'budget' | 'points' | 'exchange';
+type SheetKind = 'profile' | 'settings' | 'budget' | 'points' | 'exchange' | 'announcements';
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
 
 export function HomeScreen({ navigation }: Props) {
@@ -144,6 +147,7 @@ export function HomeScreen({ navigation }: Props) {
   const coinsRef = useRef<ComponentRef<typeof Pressable>>(null);
   const settingsRef = useRef<ComponentRef<typeof Pressable>>(null);
   const budgetRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const announcementRef = useRef<ComponentRef<typeof Pressable>>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const opener = useRef<RefObject<ComponentRef<typeof Pressable> | null>>(avatarRef);
 
@@ -171,6 +175,7 @@ export function HomeScreen({ navigation }: Props) {
     engagement.reload();
     game.refresh('entry').catch(() => undefined);
   });
+  const announcementBadge = useAnnouncementBadge(focused && sheet === null && !recorder.open);
   useReminderGate('home', focused && sheet === null && !recorder.open);
   const open = (kind: SheetKind) => {
     opener.current = kind === 'settings' ? settingsRef : kind === 'budget' ? budgetRef : kind === 'points' ? pointsRef : avatarRef;
@@ -188,9 +193,13 @@ export function HomeScreen({ navigation }: Props) {
     navigation.navigate('PhoneSecurity');
   } : undefined;
 
+  // 校园首页是唯一的首页（旧版插画首页已退役，#130）。游戏应急关闭或首次读取失败时，地图显示空校园并由小禾说明，
+  // 预算与统计直接展开，记账照常。
+  const campusDown = !game.campus && (game.status === 'off' || game.status === 'error');
   const campusBubble = game.campus ? xiaoheLine(game.campus, game.notice, game.arrivals)
-    : game.status === 'off' ? '青禾校园暂未开放'
-      : game.status === 'error' ? '校园暂时无法读取，记账不受影响' : '正在进入青禾校园…';
+    : game.status === 'off' ? '青禾校园暂未开放，记账、预算和统计照常使用。'
+      : game.status === 'error' ? '校园暂时没连上，记账不受影响，可以点下面的“重试校园”。'
+        : '正在进入青禾校园…';
   const budgetParts = (
     <>
       <Segmented
@@ -212,7 +221,7 @@ export function HomeScreen({ navigation }: Props) {
       />
     </>
   );
-  const mapHeight = Math.round(Math.min(screen.width * 1.15, screen.height * 0.56));
+  const mapHeight = Math.round(Math.max(284, Math.min(screen.width * 1.15, screen.height * 0.56)));
 
   return (
     <LinearGradient
@@ -250,15 +259,28 @@ export function HomeScreen({ navigation }: Props) {
             bubble={campusBubble}
             onSettings={() => open('settings')}
             settingsRef={settingsRef}
+            announcement={{ open: () => setSheet('announcements'), opener: announcementRef, unread: announcementBadge.unread }}
             active={focused && !!game.campus}
             ready={!!game.campus}
+            actions={game.campus ? {
+              coins: game.campus.coins, busy: game.busy, effect: game.effect,
+              merge: game.merge, demolish: game.demolish, onEffectDone: game.finishEffect, onMessage: showToast,
+            } : undefined}
           />
           <AskBar onAsk={() => navigation.navigate('AiChat')} />
-          <Drawer title="预算与统计">
-            {budgetParts}
-            <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
-            <StatsRow period={period} totals={totals} />
-          </Drawer>
+          {campusDown ? (
+            <>
+              {budgetParts}
+              <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
+              <StatsRow period={period} totals={totals} />
+            </>
+          ) : (
+            <Drawer title="预算与统计">
+              {budgetParts}
+              <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
+              <StatsRow period={period} totals={totals} />
+            </Drawer>
+          )}
           {game.status === 'error' ? (
             <>
               {game.campus ? <Feedback colorScheme={appearance} text="校园暂未同步，记账不受影响" error /> : null}
@@ -307,6 +329,9 @@ export function HomeScreen({ navigation }: Props) {
         />
       </SafeAreaView>
 
+      {sheet === 'announcements' ? (
+        <AnnouncementSheet onClose={close} read={announcementBadge.read} onRead={announcementBadge.markRead} returnFocus={announcementRef} />
+      ) : null}
       {sheet === 'points' ? <PointsSheet onClose={close} returnFocus={pointsRef}
         onEndOldCheckIn={engagement.canEndOldCheckIn ? engagement.endOldCheckIn : undefined} /> : null}
       {sheet === 'exchange' && game.campus ? (
@@ -314,20 +339,22 @@ export function HomeScreen({ navigation }: Props) {
           onClose={close} returnFocus={coinsRef} />
       ) : null}
       {sheet === 'profile' && profile ? (
-        <ProfileSheet
-          visible
-          onClose={close}
-          onSaved={message => {
-            close();
-            showToast(message);
-          }}
-          onLogout={onLogout}
-          onPhoneSecurity={openPhoneSecurity}
-          profile={profile}
-          revision={revision}
-          load={load}
-          returnFocus={opener.current}
-        />
+        <SettingsAppearanceProvider>
+          <ProfileSheet
+            visible
+            onClose={close}
+            onSaved={message => {
+              close();
+              showToast(message);
+            }}
+            onLogout={onLogout}
+            onPhoneSecurity={openPhoneSecurity}
+            profile={profile}
+            revision={revision}
+            load={load}
+            returnFocus={opener.current}
+          />
+        </SettingsAppearanceProvider>
       ) : null}
       {sheet === 'settings' ? (
         <SettingsSheet

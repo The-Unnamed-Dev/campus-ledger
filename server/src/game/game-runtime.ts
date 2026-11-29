@@ -13,7 +13,11 @@ export async function databaseNow(tx: Prisma.TransactionClient): Promise<Date> {
 export const GAME_CAPABILITY = Symbol('GAME_CAPABILITY');
 export interface GameCapability { readonly enabled: boolean }
 
-/** Spec 10 §13.2：GAME_ENABLED=true 才开放接口。 */
-export function readGameCapability(): GameCapability {
-  return { enabled: process.env['GAME_ENABLED'] === 'true' };
+/**
+ * Spec 10 §13.2：青禾校园默认开放，校园首页即 App 主界面。
+ * GAME_ENABLED=false（或 0、off，不分大小写）是应急关闭开关：接口返回 503 GAME_UNAVAILABLE，记账不受影响。
+ */
+export function readGameCapability(source: NodeJS.ProcessEnv = process.env): GameCapability {
+  const raw = (source['GAME_ENABLED'] ?? '').trim().toLowerCase();
+  return { enabled: !['false', '0', 'off'].includes(raw) };
 }

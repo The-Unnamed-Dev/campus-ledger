@@ -11,12 +11,12 @@ function AppearanceControl() {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel="切换亮色"
-      accessibilityHint="应用亮色首页外观"
-      accessibilityState={{ selected: appearance === 'light' }}
-      onPress={() => selectAppearance('light')}
+      accessibilityLabel="切换暗色"
+      accessibilityHint="应用暗色首页外观"
+      accessibilityState={{ selected: appearance === 'dark' }}
+      onPress={() => selectAppearance('dark')}
     >
-      <Text>亮色</Text>
+      <Text>暗色</Text>
     </Pressable>
   );
 }
@@ -26,24 +26,24 @@ beforeEach(() => {
   jest.mocked(Keychain.setGenericPassword).mockReset().mockResolvedValue({ service, storage });
 });
 
-test('切换外观即时选中亮色，并将偏好保存到本机', async () => {
+test('无已保存偏好时默认亮色，切换后即时应用暗色并保存', async () => {
   await render(<HomeAppearanceProvider><AppearanceControl /></HomeAppearanceProvider>);
-  const button = () => screen.getByRole('button', { name: '切换亮色' });
+  const button = () => screen.getByRole('button', { name: '切换暗色' });
   expect(button().props.accessibilityState.selected).toBe(false);
   await fireEvent.press(button());
   expect(button().props.accessibilityState.selected).toBe(true);
   await waitFor(() => expect(Keychain.setGenericPassword).toHaveBeenCalledWith(
-    'appearance', 'light', { service },
+    'appearance', 'dark', { service },
   ));
 });
 
-test('重新进入 App 时恢复已保存的亮色偏好', async () => {
+test('重新进入 App 时恢复已保存的暗色偏好', async () => {
   jest.mocked(Keychain.getGenericPassword).mockResolvedValueOnce({
-    username: 'appearance', password: 'light', service, storage,
+    username: 'appearance', password: 'dark', service, storage,
   });
   await render(<HomeAppearanceProvider><AppearanceControl /></HomeAppearanceProvider>);
   await waitFor(() => expect(
-    screen.getByRole('button', { name: '切换亮色' }).props.accessibilityState.selected,
+    screen.getByRole('button', { name: '切换暗色' }).props.accessibilityState.selected,
   ).toBe(true));
   expect(Keychain.setGenericPassword).not.toHaveBeenCalled();
 });

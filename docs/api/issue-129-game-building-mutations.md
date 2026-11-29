@@ -4,7 +4,7 @@
 
 ## 接口
 
-启用 `GAME_ENABLED=true`，按 [#127 校园读取与补建](issue-127-game-campus.md) 获取本人的建筑 id。两条接口均要求有效会话和 `Idempotency-Key`。键为 32～128 位 ASCII 字母、数字、连字符或下划线，一次操作及其重试使用原键。响应设置 `Cache-Control: no-store`。
+游戏默认开放（`GAME_ENABLED=false` 时关闭），按 [#127 校园读取与补建](issue-127-game-campus.md) 获取本人的建筑 id。两条接口均要求有效会话和 `Idempotency-Key`。键为 32～128 位 ASCII 字母、数字、连字符或下划线，一次操作及其重试使用原键。响应设置 `Cache-Control: no-store`。
 
 | 路径 | 请求 | 成功响应 `data` |
 | --- | --- | --- |

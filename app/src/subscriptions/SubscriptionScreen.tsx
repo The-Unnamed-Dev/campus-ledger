@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
@@ -6,7 +6,8 @@ import { requestId } from '../auth/operations';
 import { Button, Feedback, Field, Page, Panel, ui } from '../components/AccountUI';
 import { Sheet } from '../components/Sheet';
 import { DatePickerSheet } from '../screens/ledger/LedgerSheets';
-import { colors, radius, spacing, typography } from '../theme/tokens';
+import { type SettingsPalette, useSettingsAppearance } from '../theme/settingsAppearance';
+import { radius, spacing, typography } from '../theme/tokens';
 import {
   cancelSubscription, createSubscription, cycleLabel, listSubscriptions, nextCreateAnchor,
   releaseCreateAnchor, subscriptionCycles, updateSubscription,
@@ -52,6 +53,8 @@ function validate(form: Form): string | undefined {
 }
 
 export function SubscriptionScreen() {
+  const { appearance, palette } = useSettingsAppearance();
+  const styles = useMemo(() => createStyles(palette, appearance === 'light'), [palette, appearance]);
   const { manager } = useSession();
   const [items, setItems] = useState<Subscription[]>();
   const [loading, setLoading] = useState(true);
@@ -314,7 +317,7 @@ export function SubscriptionScreen() {
           maxLength={60} editable={!saving} placeholder="例如 视频会员" />
         <Field label="每期金额（元）" value={form.amount} onChangeText={(value) => change({ amount: value })}
           keyboardType="decimal-pad" maxLength={13} editable={!saving} placeholder="例如 25.00" />
-        <Text style={ui.caption}>续费周期</Text>
+        <Text style={[ui.caption, { color: palette.textSecondary }]}>续费周期</Text>
         <View style={styles.cycles}>
           {subscriptionCycles.map(({ value, label }) => (
             <Pressable
@@ -352,33 +355,35 @@ export function SubscriptionScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  empty: { color: colors.textSecondary, fontSize: typography.body, lineHeight: 22 },
+const createStyles = (palette: SettingsPalette, light: boolean) => StyleSheet.create({
+  empty: { color: palette.textSecondary, fontSize: typography.body, lineHeight: 22 },
   notice: {
-    backgroundColor: colors.primaryLow, borderRadius: radius.sm, paddingVertical: spacing.sm,
+    backgroundColor: palette.primaryLow, borderRadius: radius.sm, paddingVertical: spacing.sm,
     paddingHorizontal: spacing.md,
   },
-  noticeText: { color: colors.text, fontSize: typography.small, lineHeight: 18 },
+  noticeText: { color: palette.onPrimary, fontSize: typography.small, lineHeight: 18 },
   rowTitle: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   dueBadge: {
-    color: colors.text, fontSize: typography.small, fontWeight: '600',
-    backgroundColor: colors.primaryLow, borderRadius: radius.sm, paddingHorizontal: 6, paddingVertical: 1,
+    color: palette.onPrimary, fontSize: typography.small, fontWeight: '600',
+    backgroundColor: palette.primaryLow, borderRadius: radius.sm, paddingHorizontal: 6, paddingVertical: 1,
   },
-  dueBadgeLate: { backgroundColor: colors.dangerLow },
+  dueBadgeLate: light
+    ? { backgroundColor: palette.dangerTint, color: palette.danger }
+    : { backgroundColor: palette.dangerLow, color: palette.text },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.md, minHeight: 64 },
-  rowDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.borderHigh },
+  rowDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.borderHigh },
   rowMain: { flex: 1, gap: 4 },
-  rowName: { color: colors.text, fontSize: typography.body, fontWeight: '600' },
-  rowNameOff: { color: colors.textSecondary, textDecorationLine: 'line-through' },
-  rowMeta: { color: colors.textSecondary, fontSize: typography.small },
-  rowArrow: { color: colors.textSecondary, fontSize: 22 },
+  rowName: { color: palette.text, fontSize: typography.body, fontWeight: '600' },
+  rowNameOff: { color: palette.textSecondary, textDecorationLine: 'line-through' },
+  rowMeta: { color: palette.textSecondary, fontSize: typography.small },
+  rowArrow: { color: palette.textSecondary, fontSize: 22 },
   cycles: { flexDirection: 'row', gap: spacing.sm },
   cycle: {
     flex: 1, alignItems: 'center', paddingVertical: spacing.sm, borderRadius: radius.sm,
-    borderWidth: 1, borderColor: colors.borderHigh,
+    borderWidth: 1, borderColor: palette.borderHigh,
   },
-  cycleOn: { borderColor: colors.primaryHigh, backgroundColor: colors.primaryLow },
-  cycleText: { color: colors.textSecondary, fontSize: typography.small },
-  cycleTextOn: { color: colors.text, fontWeight: '600' },
+  cycleOn: { borderColor: palette.primaryHigh, backgroundColor: palette.primaryLow },
+  cycleText: { color: palette.textSecondary, fontSize: typography.small },
+  cycleTextOn: { color: palette.onPrimary, fontWeight: '600' },
   footer: { flexDirection: 'row', gap: spacing.sm },
 });

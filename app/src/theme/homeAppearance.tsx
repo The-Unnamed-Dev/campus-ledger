@@ -3,13 +3,14 @@ import * as Keychain from 'react-native-keychain';
 
 export type HomeAppearance = 'dark' | 'light';
 
+const defaultAppearance: HomeAppearance = 'light';
 const service = 'campus-ledger:home-appearance';
 const HomeAppearanceContext = createContext<{
   appearance: HomeAppearance;
   selectAppearance: (appearance: HomeAppearance) => void;
   saveFailed: boolean;
 }>({
-  appearance: 'dark',
+  appearance: defaultAppearance,
   selectAppearance: () => undefined,
   saveFailed: false,
 });
@@ -18,7 +19,7 @@ export function HomeAppearanceProvider({
   children,
   loadPreference = true,
 }: PropsWithChildren<{ loadPreference?: boolean }>) {
-  const [appearance, setAppearance] = useState<HomeAppearance>('dark');
+  const [appearance, setAppearance] = useState<HomeAppearance>(defaultAppearance);
   const [saveFailed, setSaveFailed] = useState(false);
   const selection = useRef(0);
   const writes = useRef(Promise.resolve());
@@ -27,8 +28,9 @@ export function HomeAppearanceProvider({
     if (!loadPreference || selection.current !== 0) return;
     let active = true;
     Keychain.getGenericPassword({ service }).then(saved => {
-      if (active && selection.current === 0 && saved && saved.password === 'light') {
-        setAppearance('light');
+      if (active && selection.current === 0 && saved &&
+          (saved.password === 'light' || saved.password === 'dark')) {
+        setAppearance(saved.password);
       }
     }).catch(() => undefined);
     return () => { active = false; };

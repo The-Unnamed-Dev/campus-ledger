@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Get, Headers, Inject,
+  Body, Controller, Get, Header, Headers, Inject,
   Injectable, Module, NotFoundException, Post, Query, Req, Res,
 } from '@nestjs/common';
 import { IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
@@ -40,8 +40,14 @@ class AnnouncementPage {
   before?: string;
 }
 
-const content = { id: true, title: true, body: true, publishedAt: true } as const;
+const marker = { id: true, publishedAt: true } as const;
+const content = { ...marker, title: true, body: true } as const;
 const audit = { ...content, publisherId: true, targetId: true, targetAccount: true } as const;
+const newestFirst = [{ publishedAt: 'desc' }, { id: 'desc' }] as const;
+
+function visibleTo(userId: string) {
+  return { OR: [{ targetId: null }, { targetId: userId }] };
+}
 
 /** Express 响应对象中本控制器用到的最小面：只做重定向。 */
 interface RedirectResponse {
@@ -91,11 +97,12 @@ class Announcements {
     });
   }
 
-  list(actor: Identity, before: string | undefined, admin: boolean) {
+  list(actor: Identity, before: string | undefined, view: 'admin' | 'inbox' | 'markers') {
     return this.store.transaction(async (tx) => {
       await this.sessions.authorizeRead(tx, actor);
+      const admin = view === 'admin';
       if (admin) await requireAdmin(tx, actor.userId);
-      const where = admin ? {} : { OR: [{ targetId: null }, { targetId: actor.userId }] };
+      const where = admin ? {} : visibleTo(actor.userId);
       const cursor = before ? await tx.announcement.findFirst({
         where: { ...where, id: before }, select: { id: true, publishedAt: true },
       }) : null;
@@ -105,9 +112,9 @@ class Announcements {
           { publishedAt: { lt: cursor.publishedAt } },
           { publishedAt: cursor.publishedAt, id: { lt: cursor.id } },
         ] } : {}] },
-        orderBy: [{ publishedAt: 'desc' }, { id: 'desc' }],
+        orderBy: [...newestFirst],
         take: 51,
-        select: admin ? audit : content,
+        select: admin ? audit : view === 'inbox' ? content : marker,
       });
       const items = rows.slice(0, 50);
       return { items, nextBefore: rows.length > 50 ? items.at(-1)!.id : null };
@@ -152,12 +159,19 @@ class AnnouncementController {
 
   @Get('admin/announcements')
   history(@Req() req: AuthenticatedRequest, @Query() query: AnnouncementPage) {
-    return this.announcements.list(identity(req), query.before, true);
+    return this.announcements.list(identity(req), query.before, 'admin');
   }
 
   @Get('announcements')
+  @Header('Cache-Control', 'no-store')
   inbox(@Req() req: AuthenticatedRequest, @Query() query: AnnouncementPage) {
-    return this.announcements.list(identity(req), query.before, false);
+    return this.announcements.list(identity(req), query.before, 'inbox');
+  }
+
+  @Get('announcements/markers')
+  @Header('Cache-Control', 'no-store')
+  markers(@Req() req: AuthenticatedRequest, @Query() query: AnnouncementPage) {
+    return this.announcements.list(identity(req), query.before, 'markers');
   }
 }
 
