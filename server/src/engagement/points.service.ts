@@ -25,18 +25,23 @@ export class PointsService {
     const control = await tx.engagementControl.findUnique({ where: { id: 1 } });
     const now = await this.clock(tx);
     if (!control?.startedAt || now < control.startedAt) throw new ServiceUnavailableException();
-    const [permissions] = await tx.$queryRaw<Array<{ matched: bigint | number; forbidden: bigint | number; roles: string }>>`
+    const [permissions] = await tx.$queryRaw<Array<{
+      matched: bigint | number; forbidden: bigint | number; roles: string;
+      tableReads: bigint | number; tableInserts: bigint | number;
+    }>>`
       WITH grants_for_points AS (
-        SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES
+        SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE, FALSE AS table_scope FROM information_schema.USER_PRIVILEGES
         UNION ALL
-        SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA = DATABASE()
+        SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE, FALSE FROM information_schema.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA = DATABASE()
         UNION ALL
-        SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'point_entries'
+        SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE, TRUE FROM information_schema.TABLE_PRIVILEGES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'point_entries'
         UNION ALL
-        SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.COLUMN_PRIVILEGES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'point_entries'
+        SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE, FALSE FROM information_schema.COLUMN_PRIVILEGES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'point_entries'
       )
       SELECT COUNT(*) AS matched,
         COUNT(CASE WHEN PRIVILEGE_TYPE NOT IN ('SELECT', 'INSERT', 'USAGE') OR IS_GRANTABLE = 'YES' THEN 1 END) AS forbidden,
+        COUNT(CASE WHEN table_scope AND PRIVILEGE_TYPE = 'SELECT' THEN 1 END) AS tableReads,
+        COUNT(CASE WHEN table_scope AND PRIVILEGE_TYPE = 'INSERT' THEN 1 END) AS tableInserts,
         CURRENT_ROLE() AS roles
       FROM grants_for_points
       WHERE GRANTEE = CONCAT(CHAR(39), LEFT(CURRENT_USER(), CHAR_LENGTH(CURRENT_USER()) - CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(), '@', -1)) - 1),
@@ -46,7 +51,7 @@ export class PointsService {
     // the append-only account is correctly provisioned. Inactive assigned roles
     // require the admin-only activation check in scripts/db/engagement-roles.mjs.
     if (!permissions || permissions.matched <= 0 || (permissions.forbidden !== 0n && permissions.forbidden !== 0) || permissions.roles !== 'NONE') throw new ServiceUnavailableException('积分流水权限未就绪');
-    return { now, startedAt: control.startedAt };
+    return { now, startedAt: control.startedAt, canAppend: permissions.tableReads > 0 && permissions.tableInserts > 0 };
   }
 
   private async transaction<T>(identity: Identity, work: (tx: Prisma.TransactionClient) => Promise<T>, read = false): Promise<T> {
@@ -99,6 +104,28 @@ export class PointsService {
       balance, sequence: { increment: 1 }, version: { increment: 1 }, reserved: account.reserved,
     } }));
     return entry;
+  }
+
+  async campusExchangeAvailable(tx: Prisma.TransactionClient): Promise<boolean> {
+    try {
+      return (await this.active(tx)).canAppend;
+    } catch (error) {
+      if (error instanceof ServiceUnavailableException) return false;
+      throw error;
+    }
+  }
+
+  /** The caller holds the user and campus locks and checks availability in this transaction. */
+  async grantCampusExchange(tx: Prisma.TransactionClient, exchange: {
+    userId: string; id: string; points: number; now: Date;
+  }): Promise<void> {
+    if (!Number.isSafeInteger(exchange.points) || exchange.points <= 0) throw new ServiceUnavailableException();
+    const account = await this.account(tx, exchange.userId);
+    const sequence = account.sequence;
+    await this.append(tx, account, 'campus_exchange', businessDay(exchange.now),
+      `campus-exchange:${exchange.id}`, BigInt(exchange.points), exchange.now);
+    // A pre-existing identity cannot be paired with a new debit, even if its data matches.
+    if (account.sequence === sequence) throw new ServiceUnavailableException();
   }
 
   summary(identity: Identity) {

@@ -38,13 +38,28 @@ describe('青禾校园 HTTP 契约', () => {
     expect(transaction).not.toHaveBeenCalled();
   });
 
-  it('开关关闭时返回 503 GAME_UNAVAILABLE 与 no-store，客户端据此回退原首页', async () => {
+  it('开关关闭时返回 503 GAME_UNAVAILABLE 与 no-store', async () => {
     for (const call of [() => request(app.getHttpServer()).get('/game/campus'),
       () => request(app.getHttpServer()).post('/game/builds/sync')]) {
       const response = await auth(call()).expect(503);
       expect(response.body).toEqual({ error: { code: 'GAME_UNAVAILABLE', message: '青禾校园暂未开放' } });
       expect(response.headers['cache-control']).toBe('no-store');
     }
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('兑换要求本人会话、原始 JSON 正整数、唯一字段和幂等键', async () => {
+    const endpoint = () => request(app.getHttpServer()).post('/game/exchanges');
+    await endpoint().send({ points: 1 }).expect(401);
+    for (const body of ['{"points":0}', '{"points":1.1}', '{"points":1.0000000000000001}',
+      '{"points":"1"}', '{"points":1,"points":2}', '{"points":1,"userId":"other"}']) {
+      const result = await auth(endpoint()).set('Idempotency-Key', 'k'.repeat(48)).type('json').send(body).expect(400);
+      expect(result.body.error.code).toBe('VALIDATION_ERROR');
+      expect(result.headers['cache-control']).toBe('no-store');
+    }
+    const missingKey = await auth(endpoint()).send({ points: 1 }).expect(400);
+    expect(missingKey.body.error.code).toBe('INVALID_IDEMPOTENCY_KEY');
+    await auth(endpoint()).set('Idempotency-Key', 'k'.repeat(48)).send({ points: 1 }).expect(503);
     expect(transaction).not.toHaveBeenCalled();
   });
 

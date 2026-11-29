@@ -15,8 +15,8 @@ export function useEngagement() {
   const [unavailableKey, setUnavailableKey] = useState('');
   const inFlight = useRef<object | undefined>(undefined);
   const sequence = useRef(0), writing = useRef(false), focused = useRef(false);
-  const reload = useCallback(async () => {
-    if (inFlight.current) return;
+  const reload = useCallback(async (afterWrite = false) => {
+    if (inFlight.current && !afterWrite) return;
     const version = ++sequence.current;
     let scope: ReturnType<typeof manager.scope>;
     try { scope = manager.scope(); } catch { return; }

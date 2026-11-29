@@ -70,7 +70,8 @@ export function parsePointPage(value: unknown): PointPage {
     !(value.nextCursor === null || (typeof value.nextCursor === 'string' && value.nextCursor.length > 0 && value.nextCursor.length <= 1024)) ||
     !Array.isArray(value.items) || value.items.length > 100 || !value.items.every(item => object(item) &&
       typeof item.id === 'string' && /^[a-f0-9]{32}$/.test(item.id) && integer(item.sequence) && item.sequence !== '0' &&
-      date(item.businessDay) && timestamp(item.createdAt) && ['checkin', 'import', 'ai', 'ai_cost', 'streak'].includes(String(item.reason)) &&
+      date(item.businessDay) && timestamp(item.createdAt) &&
+      ['checkin', 'import', 'ai', 'ai_cost', 'streak', 'campus_exchange'].includes(String(item.reason)) &&
       typeof item.delta === 'string' && /^-?[1-9][0-9]{0,18}$/.test(item.delta) &&
       BigInt(item.delta) >= -9223372036854775807n && BigInt(item.delta) <= 9223372036854775807n && integer(item.balanceAfter))) throw invalid();
   const page = value as unknown as PointPage;

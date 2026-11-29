@@ -80,6 +80,58 @@ export async function gameMigrationChecks({ root, base, instance, check }) {
     await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
   }
   await gameMutationMigrationChecks({ root, base, instance, check });
+  await gameExchangeMigrationChecks({ root, base, instance, check });
+}
+
+async function gameExchangeMigrationChecks({ root, base, instance, check }) {
+  const name = '20261129120000_game_exchanges';
+  const source = join(root, 'prisma/migrations');
+  const scratch = await mkdtemp(join(base, '.work-game-exchanges-'));
+  const target = join(scratch, 'migrations');
+  const config = join(scratch, 'prisma.config.ts');
+  const candidate = join(target, name, 'migration.sql');
+  const sql = await readFile(join(source, name, 'migration.sql'), 'utf8');
+  try {
+    await cp(join(base, 'fixtures/prisma.config.ts'), config);
+    await cp(join(root, 'prisma/schema.prisma'), join(scratch, 'schema.prisma'));
+    await mkdir(target);
+    for (const version of await readdir(source)) {
+      if (version === 'migration_lock.toml' || version < name) {
+        await cp(join(source, version), join(target, version), { recursive: true });
+      }
+    }
+    await check('兑换迁移在已填充校园上失败后可向前恢复，旧版钱包读写可继续', async () => {
+      const db = await instance.createDatabase();
+      const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
+      const run = () => migrate({ root, config, env });
+      assert.equal((await run()).code, 0);
+      const { userId, now } = await seedLedgerHistory(instance, db);
+      await instance.query(db, `INSERT INTO game_campuses
+        (user_id,rules_version,season,coins,vault_milli,settled_at,created_at)
+        VALUES (?,'campus-v1','2026-11',175,0,?,?)`, [userId, now, now]);
+      const history = await snapshotLedgerHistory(instance, db);
+      await mkdir(dirname(candidate));
+      await writeFile(candidate, sql + '\nINVALID_GAME_EXCHANGE_DDL;\n');
+      assert.notEqual((await run()).code, 0);
+      assert.deepEqual(await instance.query(db, 'SELECT * FROM game_exchanges'), []);
+      await assertFailedHistoryBlocksDeploy(instance, db, run);
+      await writeFile(candidate, sql);
+      const recovery = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'),
+        'migrate', 'resolve', '--applied', name, '--config', config],
+      { cwd: root, env, timeout: 30000, secrets: [instance.url(db), instance.user, instance.password] });
+      assert.equal(recovery.code, 0, recovery.output);
+      assert.equal((await run()).code, 0);
+      await instance.query(db, sql.trim().replace(/;$/, ''));
+      assert.equal(Number((await instance.query(db, 'SELECT coins FROM game_campuses WHERE user_id = ?', [userId]))[0].coins), 175);
+      await instance.query(db, 'UPDATE game_campuses SET coins = coins + 5 WHERE user_id = ?', [userId]);
+      assert.equal(Number((await instance.query(db, 'SELECT coins FROM game_campuses WHERE user_id = ?', [userId]))[0].coins), 180);
+      assert.equal(await snapshotLedgerHistory(instance, db), history);
+    });
+  } finally {
+    assert.equal(dirname(resolve(scratch)), resolve(base));
+    assert.ok(basename(scratch).startsWith('.work-game-exchanges-'));
+    await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
+  }
 }
 
 async function gameMutationMigrationChecks({ root, base, instance, check }) {
@@ -211,7 +263,7 @@ export async function gameChecks({ root, instance, check }) {
   const deployed = await migrate({ root, env });
   assert.equal(deployed.code, 0, deployed.output);
   const runtime = {
-    NODE_ENV: 'test', DATABASE_URL: await instance.runtimeUrl(db), GAME_ENABLED: 'true',
+    NODE_ENV: 'test', DATABASE_URL: await instance.runtimeUrl(db), GAME_ENABLED: 'true', ENGAGEMENT_ENABLED: 'false',
     DB_AUTH_RSA_PUBLIC_KEY: (await instance.query(db, "SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'"))[0].Value,
   };
   const previous = Object.fromEntries(Object.keys(runtime).map((key) => [key, process.env[key]]));
@@ -241,10 +293,11 @@ export async function gameChecks({ root, instance, check }) {
     const prisma = app.get(PrismaService);
     const password = 'test-only game fixture';
     const passwordHash = await app.get(PasswordHasher).hash(password);
-    const users = ['game_owner', 'game_racer', 'game_full', 'game_installment', 'game_first_a', 'game_first_b', 'game_history']
+    const users = ['game_owner', 'game_racer', 'game_full', 'game_installment', 'game_first_a', 'game_first_b', 'game_history',
+      'game_exchanger', 'game_exchange_peer', 'game_exchange_ack']
       .map((account) => ({ id: ledgerId(), account, passwordHash }));
     await prisma.user.createMany({ data: users });
-    const [owner, racer, full, installer, firstA, firstB, historian] = users;
+    const [owner, racer, full, installer, firstA, firstB, historian, exchanger, exchangePeer, exchangeAck] = users;
     const categories = {};
     for (const user of users) {
       categories[user.id] = {};
@@ -318,7 +371,7 @@ export async function gameChecks({ root, instance, check }) {
       assert.deepEqual({ ...snapshot, serverNow: undefined }, {
         rulesVersion: 'campus-v1', businessDay: '2026-11-20', serverNow: undefined, season: '2026-11', seasonScore: 0,
         coins: 200, vault: { amount: 0, cap: 1000 }, land: { columns: 5, rows: 6 }, buildings: [], citizens: [],
-        quota: { used: 0, limit: 5 }, weather: null, streakDays: 0, exchange: { available: false, weekRemaining: 0 },
+        quota: { used: 0, limit: 5 }, weather: null, streakDays: 0, exchange: { available: false, weekRemaining: 20 },
         settledSeason: null,
       });
       assert.equal(await count('game_campuses', owner), 1);
@@ -609,6 +662,139 @@ export async function gameChecks({ root, instance, check }) {
       await demolish(racer, realBuilding).expect(200);
       assert.equal(await count('game_build_sources', racer), 5);
       assert.deepEqual((await sync(racer).expect(200)).body.data.built, []);
+    });
+
+    const exchange = (user, points, key = ledgerKey(), client = http) => client.post('/game/exchanges')
+      .set('Authorization', tokens[user.id]).set('Idempotency-Key', key).send({ points });
+    clock.now = at('2026-11-20T09:00:00.000Z');
+    const exchangeState = async (user) => {
+      const [wallet, account, rewards, records, receipts] = await Promise.all([
+        prisma.gameCampus.findUniqueOrThrow({ where: { userId: user.id } }),
+        prisma.pointsAccount.findUnique({ where: { userId: user.id } }),
+        prisma.pointEntry.findMany({ where: { userId: user.id }, orderBy: { sequence: 'asc' } }),
+        prisma.gameExchange.findMany({ where: { userId: user.id }, orderBy: { createdAt: 'asc' } }),
+        count('game_requests', user),
+      ]);
+      return { coins: wallet.coins, balance: account?.balance ?? 0n, rewards, records, receipts };
+    };
+
+    await check('积分停用时兑换 503 且无写入，启用后两实例同键只扣币和发分一次', async () => {
+      await campus(exchanger).expect(200);
+      await campus(exchangePeer).expect(200);
+      const untouched = await exchangeState(exchanger);
+      const key = ledgerKey();
+      assert.equal(codeOf(await exchange(exchanger, 1, key).expect(503)), 'GAME_EXCHANGE_UNAVAILABLE');
+      assert.deepEqual(await exchangeState(exchanger), untouched);
+      process.env.ENGAGEMENT_ENABLED = 'true';
+      await instance.query(db, "UPDATE engagement_control SET started_at = '2026-11-01 00:00:00' WHERE id = 1");
+      const runtimeUser = decodeURIComponent(new URL(runtime.DATABASE_URL).username);
+      await instance.query(db, `REVOKE INSERT ON \`${db}\`.point_entries FROM ?@'%'`, [runtimeUser]);
+      try {
+        assert.equal((await campusData(exchanger)).exchange.available, false);
+        assert.equal(codeOf(await exchange(exchanger, 1, key).expect(503)), 'GAME_EXCHANGE_UNAVAILABLE');
+        assert.deepEqual(await exchangeState(exchanger), untouched);
+      } finally {
+        await instance.query(db, `GRANT INSERT ON \`${db}\`.point_entries TO ?@'%'`, [runtimeUser]);
+      }
+
+      const [first, replay] = await Promise.all([
+        exchange(exchanger, 1, key).expect(200), exchange(exchanger, 1, key, otherHttp).expect(200),
+      ]);
+      assert.deepEqual(first.body, replay.body);
+      assert.equal(first.body.data.campus.coins, 100);
+      assert.equal(first.body.data.coinsSpent, 100);
+      assert.equal(first.body.data.weekRemaining, 19);
+      const result = await exchangeState(exchanger);
+      assert.equal(result.coins, 100n);
+      assert.equal(result.balance, 1n);
+      assert.equal(result.receipts, 1);
+      assert.equal(result.records.length, 1);
+      assert.equal(result.rewards.length, 1);
+      assert.equal(result.rewards[0].delta, 1n);
+      assert.equal(result.rewards[0].reason, 'campus_exchange');
+      assert.equal(result.rewards[0].rewardKey, `campus-exchange:${result.records[0].id}`);
+      assert.equal(codeOf(await exchange(exchanger, 2, key).expect(409)), 'IDEMPOTENCY_CONFLICT');
+      assert.equal(codeOf(await exchange(exchanger, 2).expect(409)), 'GAME_COINS_INSUFFICIENT');
+      assert.deepEqual(await exchangeState(exchanger), result);
+      assert.equal((await exchangeState(exchangePeer)).coins, 200n);
+    });
+
+    await check('发分或兑换记录写入失败都撤销整次兑换，原键可恢复', async () => {
+      for (const table of ['point_entries', 'game_exchanges']) {
+        const before = await exchangeState(exchangePeer);
+        const key = ledgerKey();
+        await instance.query(db, `CREATE TRIGGER inject_exchange_failure BEFORE INSERT ON ${table}
+          FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'isolated exchange fixture'`);
+        try {
+          assert.equal(codeOf(await exchange(exchangePeer, 1, key).expect(503)), 'SERVICE_UNAVAILABLE');
+          assert.deepEqual(await exchangeState(exchangePeer), before);
+        } finally {
+          await instance.query(db, 'DROP TRIGGER inject_exchange_failure');
+        }
+        await exchange(exchangePeer, 1, key).expect(200);
+      }
+      const after = await exchangeState(exchangePeer);
+      assert.equal(after.coins, 0n);
+      assert.equal(after.balance, 2n);
+      assert.equal(after.records.length, 2);
+      assert.equal(after.receipts, 2);
+    });
+
+    await check('两实例不同键争抢同一周额度不超发，上海周一零点立即换周', async () => {
+      clock.now = at('2026-11-29T15:59:59.999Z');
+      await instance.query(db, 'UPDATE game_campuses SET coins = 4100 WHERE user_id = ?', [exchanger.id]);
+      const before = await campusData(exchanger);
+      assert.equal(before.coins, 4100);
+      assert.deepEqual(before.exchange, { available: true, weekRemaining: 20 });
+      const key = ledgerKey();
+      const results = await Promise.all([exchange(exchanger, 20, key), exchange(exchanger, 20, ledgerKey(), otherHttp)]);
+      assert.deepEqual(results.map(({ status }) => status).sort(), [200, 409],
+        JSON.stringify(results.map(({ status, body }) => [status, body.error?.code])));
+      assert.equal(codeOf(results.find(({ status }) => status === 409)), 'GAME_EXCHANGE_LIMIT');
+      assert.equal((await campusData(exchanger)).exchange.weekRemaining, 0);
+      clock.now = at('2026-11-29T16:00:00.000Z');
+      assert.equal((await campusData(exchanger)).exchange.weekRemaining, 20);
+      const next = await exchange(exchanger, 20).expect(200);
+      assert.equal(next.body.data.weekRemaining, 0);
+      const result = await exchangeState(exchanger);
+      assert.equal(result.coins, 100n);
+      assert.equal(result.balance, 41n);
+      assert.equal(result.rewards.length, 3);
+      assert.equal(result.receipts, 3);
+      assert.deepEqual(result.records.map(({ weekStart }) => weekStart.toISOString().slice(0, 10)),
+        ['2026-11-16', '2026-11-23', '2026-11-30']);
+    });
+
+    await check('兑换提交后确认丢失，另一实例用原键恢复；回执过期仍不会重复扣币', async () => {
+      await campus(exchangeAck).expect(200);
+      const key = ledgerKey();
+      const original = prisma.$transaction;
+      let committed;
+      prisma.$transaction = async (...args) => {
+        const result = await original.apply(prisma, args);
+        if (!committed && result?.coinsSpent === 100) {
+          committed = result;
+          throw new Error('fixture: exchange commit acknowledgement lost');
+        }
+        return result;
+      };
+      try {
+        assert.equal(codeOf(await exchange(exchangeAck, 1, key).expect(503)), 'SERVICE_UNAVAILABLE');
+      } finally {
+        prisma.$transaction = original;
+      }
+      assert.ok(committed);
+      const replay = await exchange(exchangeAck, 1, key, otherHttp).expect(200);
+      assert.deepEqual(replay.body.data, committed);
+      const after = await exchangeState(exchangeAck);
+      assert.equal(after.coins, 100n);
+      assert.equal(after.balance, 1n);
+      assert.equal(after.receipts, 1);
+      assert.equal(after.rewards.length, 1);
+      assert.equal(after.records.length, 1);
+      clock.now = new Date(clock.now.getTime() + 86400000);
+      assert.equal(codeOf(await exchange(exchangeAck, 1, key, otherHttp).expect(409)), 'IDEMPOTENCY_RESULT_UNAVAILABLE');
+      assert.deepEqual(await exchangeState(exchangeAck), after);
     });
   } finally {
     for (const app of apps) await app.close();

@@ -9,8 +9,7 @@ export type CampusNotice = 'quotaFull' | 'landFull';
 
 /**
  * 首页校园：获得焦点时补建并取回快照，记一笔成功后再补建一次（#127 建议的调用时机）。
- * - 503 GAME_UNAVAILABLE → off：首页回到原布局；
- * - 其他失败 → error：同样回到原布局，可重试；已有快照时保留画面，只提示未同步。
+ * 游戏未开放或读取失败时保留校园首页。已有快照时可继续查看上次读取的地图。
  * 本次新建的楼进入 arrivals 队列，地图播放完落地动画后调用 settle 移出。
  */
 export function useCampus() {

@@ -525,6 +525,7 @@ export function QuestList({ onImport, onAi, tasks, onCheckIn, busy = false, pend
           const actionable = kind === 'import' || (kind === 'ai' && !!onAi && !complete && !waiting) ||
             (kind === 'checkin' && !!onCheckIn && !busy && (!complete || pending));
           const label = kind === 'checkin' && busy ? '确认中' : kind === 'checkin' && pending ? '重试签到' : complete ? '已完成' : waiting ? '处理中' : kind === 'checkin' ? '签到' : '前往';
+          const completedAppearance = complete && !(kind === 'checkin' && pending);
           return (
           <View key={quest.title} style={styles.quest}>
             <View style={styles.questIcon}>
@@ -540,8 +541,9 @@ export function QuestList({ onImport, onAi, tasks, onCheckIn, busy = false, pend
               accessibilityRole="button"
               accessibilityLabel={kind === 'import' ? quest.title : `${quest.title}：${label}`}
               accessibilityHint={kind === 'import' ? '打开导入账单' : kind === 'checkin' ? '签到不会生成账目或增加连续记账天数' : '打开小禾对话'}
+              accessibilityValue={kind === 'import' && complete ? { text: label } : undefined}
               accessibilityState={{ disabled: !actionable, busy: kind === 'checkin' && busy }}
-              style={[styles.questAction, !actionable && styles.questActionDisabled]}
+              style={[styles.questAction, (!actionable || completedAppearance) && styles.questActionMuted]}
             >
               <Text style={styles.questActionText}>{label}</Text>
             </Pressable>
@@ -933,7 +935,7 @@ const createStyles = (light: boolean) => StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  questActionDisabled: { opacity: 0.45, minHeight: 34 },
+  questActionMuted: { opacity: 0.45, minHeight: 34 },
   chipGreenText: { color: light ? lightHomeColors.success : colors.success },
   chipRedText: { color: colors.danger },
   questActionText: { color: light ? lightHomeColors.text : colors.text, fontSize: typography.chip + 1, fontWeight: '600' },

@@ -40,7 +40,7 @@ function summary(buildings: Building[]) {
   return `青禾校园地图，共 ${buildings.length} 栋楼：${[...counts].map(([name, n]) => `${name} ${n} 栋`).join('，')}`;
 }
 
-export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSettings, settingsRef, active = true }: {
+export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSettings, settingsRef, active = true, ready = true }: {
   buildings: Building[];
   arrivals: Built[];
   onSettle: (ids: string[]) => void;
@@ -50,6 +50,7 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
   settingsRef?: ComponentProps<typeof Pressable>['ref'];
   /** 首页在前台时同学才走动、云才飘。 */
   active?: boolean;
+  ready?: boolean;
 }) {
   const reduced = useMotionReduced();
   const light = useHomeAppearance().appearance === 'light';
@@ -165,8 +166,9 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
   return (
     <View style={[styles.frame, light && styles.lightFrame, { height }]}>
       <View ref={frame} style={StyleSheet.absoluteFill} onLayout={onLayout}
-        accessible accessibilityRole="image" accessibilityLabel={summary(buildings)}
-        accessibilityHint="单指拖动查看校园，双指缩放；也可用“回到默认视角”按钮" {...responder.panHandlers}>
+        accessible accessibilityRole="image" accessibilityLabel={ready ? summary(buildings) : '青禾校园预览'}
+        accessibilityHint={ready ? '单指拖动查看校园，双指缩放；也可用“回到默认视角”按钮' : undefined}
+        {...(ready ? responder.panHandlers : {})}>
         {view ? (
           <Animated.View style={[styles.world, world]} pointerEvents="none">
             {/* 地面图里已含影子和永远在最后面的景物；其余东西按脚底 y 用 zIndex 排前后（靠下的在前）。 */}
@@ -195,15 +197,15 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
         onPress={onSettings} style={[styles.chrome, styles.gear, light && styles.lightChrome]}>
         <Icon name="gear" size={22} color={chromeIconColor} />
       </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel="回到默认视角" accessibilityHint="镜头重新框住全部楼和相邻空地"
+      {ready ? <Pressable accessibilityRole="button" accessibilityLabel="回到默认视角" accessibilityHint="镜头重新框住全部楼和相邻空地"
         onPress={resetView} style={[styles.chrome, styles.reset, light && styles.lightChrome]}>
         <Icon name="search" size={20} color={chromeIconColor} />
-      </Pressable>
-      <Pressable ref={albumRef} accessibilityRole="button" accessibilityLabel="楼的图鉴" accessibilityHint="查看 11 种楼各等级的样子和解锁进度"
+      </Pressable> : null}
+      {ready ? <Pressable ref={albumRef} accessibilityRole="button" accessibilityLabel="楼的图鉴" accessibilityHint="查看 11 种楼各等级的样子和解锁进度"
         onPress={() => setAlbum(true)} style={[styles.chrome, styles.albumButton, light && styles.lightChrome]} testID="campus-album-button">
         <Icon name="file" size={20} color={chromeIconColor} />
-      </Pressable>
-      <CampusAlbum visible={album} buildings={buildings} onClose={() => setAlbum(false)} returnFocus={albumRef} />
+      </Pressable> : null}
+      <CampusAlbum visible={ready && album} buildings={buildings} onClose={() => setAlbum(false)} returnFocus={albumRef} />
       <Animated.View style={[styles.speech, speech]} pointerEvents="none" testID="xiaohe-speech">
         <Image accessibilityIgnoresInvertColors source={xiaohe} style={[styles.mascot, light && styles.lightMascot]} accessibilityLabel="小禾" accessibilityHint="校园向导" />
         <View style={[styles.bubble, light && styles.lightBubble]}>

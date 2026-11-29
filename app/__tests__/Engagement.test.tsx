@@ -1,4 +1,5 @@
 import React from 'react';
+import { StyleSheet } from 'react-native';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -59,6 +60,21 @@ test('零余额签到显示真实 20 分、任务完成；签到不增加记账�
   await act(async () => { fireEvent.press(view.getByRole('button', { name: '积分余额 20' })); });
   await waitFor(() => expect(view.getByText('本次快照余额 20 积分')).toBeTruthy());
   expect(view.getByText('每日签到')).toBeTruthy(); expect(view.getByText('余额 20')).toBeTruthy();
+});
+
+test('今日任务完成后统一签到的外观，仍能打开导入', async () => {
+  const completed = summary(true);
+  completed.tasks.forEach(task => { task.state = 'completed'; });
+  const { view } = await setup(false, false, {}, url =>
+    url.endsWith('/engagement/summary') ? reply(completed) : undefined);
+
+  const checkIn = await view.findByRole('button', { name: '签到：已完成' });
+  const ask = view.getByRole('button', { name: '问问 AI：已完成' });
+  const importBills = view.getByRole('button', { name: '导入微信账单' });
+  expect(StyleSheet.flatten(ask.props.style)).toEqual(StyleSheet.flatten(checkIn.props.style));
+  expect(StyleSheet.flatten(importBills.props.style)).toEqual(StyleSheet.flatten(checkIn.props.style));
+  expect(importBills).toHaveAccessibilityValue({ text: '已完成' });
+  expect(importBills).toBeEnabled();
 });
 
 test('提交成功后断网保留原键，用户重试恢复结果，不能因首页已完成丢失确认入口', async () => {
@@ -125,4 +141,17 @@ test('接口校验保持 64 位整数精度，拒绝不一致余额、重复任�
   expect(() => parseSummary({ ...value, account: { ...value.account, available: '0' } })).toThrow();
   expect(() => parseSummary({ ...value, tasks: [value.tasks[0], value.tasks[0], value.tasks[2]] })).toThrow();
   expect(() => parsePointPage({ items: [{ sequence: '2', delta: '1.5' }], nextCursor: null, snapshot: { balance: '0', lastSequence: '2', accountVersion: 0 } })).toThrow();
+});
+
+test('新版积分流水兼容签到和青禾币兑换记录', () => {
+  const point = { businessDay: day, createdAt: `${day}T08:00:00.000Z` };
+  const page = {
+    items: [
+      { ...point, id: 'b'.repeat(32), reason: 'campus_exchange', sequence: '2', delta: '1', balanceAfter: '21' },
+      { ...point, id: 'a'.repeat(32), reason: 'checkin', sequence: '1', delta: '20', balanceAfter: '20' },
+    ],
+    nextCursor: null,
+    snapshot: { accountVersion: 2, balance: '21', lastSequence: '2' },
+  };
+  expect(parsePointPage(page)).toEqual(page);
 });

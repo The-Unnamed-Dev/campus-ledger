@@ -20,6 +20,12 @@ export interface Vault {
   phoneReceipts?: PhoneOperationReceipt[];
   checkInReceipts?: CheckInReceipt[];
   archivedCheckInReceipts?: CheckInReceipt[];
+  campusExchangeReceipts?: CampusExchangeReceipt[];
+}
+export interface CampusExchangeReceipt {
+  userId: string;
+  points: number;
+  key: string;
 }
 export interface CheckInReceipt {
   userId: string;
@@ -72,6 +78,13 @@ export function parseVault(text: string): Vault {
         typeof item.key === 'string' && /^[A-Za-z0-9_-]{22,128}$/.test(item.key)) ||
         new Set(data.checkInReceipts.map(item => item.userId)).size !== data.checkInReceipts.length)) ||
     (data.active !== undefined && !credential(data.active)) ||
+    (data.campusExchangeReceipts !== undefined && (
+      !Array.isArray(data.campusExchangeReceipts) ||
+      !data.campusExchangeReceipts.every(item => !!item && typeof item.userId === 'string' &&
+        /^[a-f0-9]{32}$/.test(item.userId) && Number.isSafeInteger(item.points) && item.points > 0 &&
+        typeof item.key === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(item.key)) ||
+      new Set(data.campusExchangeReceipts.map(item => item.userId)).size !== data.campusExchangeReceipts.length
+    )) ||
     (data.phoneReceipts !== undefined &&
       (!Array.isArray(data.phoneReceipts) ||
         !data.phoneReceipts.every(item =>

@@ -1,5 +1,5 @@
-import { PropsWithChildren, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ComponentProps, PropsWithChildren, useState } from 'react';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Icon } from '../components/Icon';
 import { useHomeAppearance } from '../theme/homeAppearance';
 import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
@@ -7,31 +7,52 @@ import { colors, radius, spacing, typography } from '../theme/tokens';
 import { CampusSnapshot, seasonLabel } from './campus';
 
 /** 地图上方的校园状态：青禾币、今日建造 n/5、本月赛季分。连续记账天数沿用 Hud。 */
-export function CampusBar({ campus, stale }: { campus: CampusSnapshot; stale: boolean }) {
+export function CampusBar({ campus, stale, onCoinsPress, coinsRef }: {
+  campus: CampusSnapshot; stale: boolean; onCoinsPress: () => void; coinsRef?: ComponentProps<typeof Pressable>['ref'];
+}) {
   const full = campus.quota.used >= campus.quota.limit;
   const light = useHomeAppearance().appearance === 'light';
   const styles = light ? lightStyles : darkStyles;
   const sprout = light ? lightHomeColors.success : colors.success;
+  const { width, fontScale } = useWindowDimensions();
+  const compact = width < 420 || fontScale > 1.1;
   return (
-    <View style={styles.bar}>
-      <Stat icon={<Icon name="coin" size={16} />} label="青禾币" value={String(campus.coins)} />
-      <Stat icon={<Icon name="sprout" size={16} color={full ? (light ? lightHomeColors.muted : colors.muted) : sprout} />} label="今日建造"
-        value={`${Math.min(campus.quota.used, campus.quota.limit)}/${campus.quota.limit}`} spoken={`今日建造 ${campus.quota.used} 栋，上限 ${campus.quota.limit} 栋`} />
-      <Stat icon={<Icon name="flag" size={16} color={light ? lightHomeColors.gold : colors.primary} />} label={seasonLabel(campus.season)} value={`${campus.seasonScore} 分`} />
+    <View>
+      <View style={styles.bar}>
+        <Stat compact={compact} icon={<Icon name="coin" size={16} />} label="青禾币" value={String(campus.coins)}
+          onPress={onCoinsPress} buttonRef={coinsRef} />
+        <Stat compact={compact} icon={<Icon name="sprout" size={16} color={full ? (light ? lightHomeColors.muted : colors.muted) : sprout} />} label="今日建造"
+          value={`${Math.min(campus.quota.used, campus.quota.limit)}/${campus.quota.limit}`} spoken={`今日建造 ${campus.quota.used} 栋，上限 ${campus.quota.limit} 栋`} />
+        <Stat compact={compact} icon={<Icon name="flag" size={16} color={light ? lightHomeColors.gold : colors.primary} />}
+          label={seasonLabel(campus.season)} value={`${campus.seasonScore} 分`} />
+      </View>
       {stale ? <Text style={styles.stale} accessibilityLiveRegion="polite">未同步</Text> : null}
     </View>
   );
 }
 
-function Stat({ icon, label, value, spoken }: { icon: React.ReactNode; label: string; value: string; spoken?: string }) {
+function Stat({ icon, label, value, spoken, compact, onPress, buttonRef }: {
+  icon: React.ReactNode; label: string; value: string; spoken?: string; compact: boolean;
+  onPress?: () => void; buttonRef?: ComponentProps<typeof Pressable>['ref'];
+}) {
   const styles = useCampusStyles();
-  return (
-    <View style={styles.stat} accessible accessibilityLabel={spoken ?? `${label} ${value}`} accessibilityHint="青禾校园状态">
+  const accessibilityLabel = spoken ?? `${label} ${value}`;
+  const style = [styles.stat, compact && styles.compactStat];
+  const content = (
+    <>
       {icon}
-      <Text style={styles.statLabel}>{label}</Text>
-      <Text style={styles.statValue}>{value}</Text>
-    </View>
+      <View style={[styles.statText, compact && styles.compactStatText]}>
+        <Text style={styles.statLabel}>{label}</Text>
+        <Text style={styles.statValue}>{value}</Text>
+      </View>
+    </>
   );
+  return onPress ? (
+    <Pressable ref={buttonRef} style={({ pressed }) => [style, pressed && styles.pressed]} accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel} accessibilityHint="打开积分兑换" onPress={onPress}>
+      {content}
+    </Pressable>
+  ) : <View style={style} accessible accessibilityLabel={accessibilityLabel} accessibilityHint="青禾校园状态">{content}</View>;
 }
 
 /** 预算与统计收进可展开的抽屉，首页主体让给校园。 */
@@ -53,12 +74,17 @@ export function Drawer({ title, children }: PropsWithChildren<{ title: string }>
 }
 
 const createStyles = (light: boolean) => StyleSheet.create({
-  bar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm },
+  bar: { flexDirection: 'row', alignItems: 'stretch', gap: spacing.xs },
   stat: {
-    flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs,
+    flex: 1, minWidth: 0, minHeight: 48, flexDirection: 'row', justifyContent: 'center', alignItems: 'center',
+    gap: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs,
     borderRadius: radius.round, backgroundColor: light ? lightHomeColors.surface : darkHomeColors.surface,
     borderWidth: 1, borderColor: light ? lightHomeColors.border : colors.border,
   },
+  compactStat: { paddingHorizontal: spacing.xs },
+  statText: { flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  compactStatText: { flexDirection: 'column', alignItems: 'flex-start', gap: 0 },
+  pressed: { backgroundColor: light ? lightHomeColors.surfaceMuted : colors.surfaceHigh },
   statLabel: { color: light ? lightHomeColors.textSecondary : colors.textSecondary, fontSize: typography.small, fontWeight: '600' },
   statValue: { color: light ? lightHomeColors.text : colors.text, fontSize: typography.caption, fontWeight: '700' },
   stale: { color: light ? lightHomeColors.gold : colors.warning, fontSize: typography.small, fontWeight: '600' },

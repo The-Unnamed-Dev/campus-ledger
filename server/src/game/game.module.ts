@@ -1,12 +1,13 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module.js';
+import { EngagementModule } from '../engagement/engagement.module.js';
 import { GameController } from './game.controller.js';
 import { GameRequestCleanupService } from './game-request-cleanup.service.js';
 import { GAME_CAPABILITY, GAME_CLOCK, databaseNow, readGameCapability } from './game-runtime.js';
 import { GameService } from './game.service.js';
 
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, EngagementModule],
   controllers: [GameController],
   providers: [
     GameService,
