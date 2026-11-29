@@ -160,7 +160,8 @@ export class AiConversationStore {
       const active = await tx.aiQuestionOperation.findFirst({
         where: { conversation: { userId: identity.userId }, state: { in: ['preparing', 'sending'] } }, select: { id: true },
       });
-      if (active || await this.modelUsage.hasLiveCall(tx, identity.userId, now)) {
+      const classification = await tx.aiClassificationJob.findFirst({ where: { userId: identity.userId, state: { in: ['queued', 'running'] } }, select: { id: true } });
+      if (active || classification || await this.modelUsage.hasLiveCall(tx, identity.userId, now)) {
         throw new AiDecision({ code: 'REQUEST_IN_PROGRESS', message: '请等待当前问答完成' }, 409);
       }
 
@@ -317,6 +318,9 @@ export class AiConversationStore {
     if (!row) throw unknownConversation();
     return row;
   }
+
+  /** Shared account recovery under the caller's user lock; never sends another model request. */
+  recoverExpired(tx: Tx, userId: string) { return this.expire(tx, userId, this.now()); }
 
   private async expire(tx: Tx, userId: string, now: Date) {
     const rows = await tx.aiQuestionOperation.findMany({

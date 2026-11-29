@@ -8,6 +8,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { businessDateAt } from '../ledger/business-date.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AiDecision, aiConflict, aiConsentRequired, parseYearList } from './ai-input.js';
+import { activeClassification } from './ai-classification-input.js';
 
 export const AI_CLOCK = Symbol('AI_CLOCK');
 
@@ -55,6 +56,12 @@ export class AiAuthorizationService {
       });
     return persisted ? { revision: persisted.revision, granted: Number(persisted.granted) === 1 }
       : { revision: initialRevision('consent', identity.userId), granted: false };
+  }
+
+  /** Durable job recovery checks an already locked account, without fabricating a login session. */
+  async consentRevisionForUser(tx: Tx, userId: string): Promise<string> {
+    const row = await tx.aiConsent.findUnique({ where: { userId }, select: { revision: true } });
+    return row?.revision ?? initialRevision('consent', userId);
   }
 
   async scope(tx: Tx, identity: Identity, consent: Consent, locked = false): Promise<Scope> {
@@ -110,6 +117,14 @@ export class AiAuthorizationService {
         create: { userId: identity.userId, ...replacement }, update: replacement,
         select: { revision: true, granted: true },
       });
+      if (input.granted) {
+        // Granting question access preserves only still-valid one-off classification consent.
+        // An explicit withdrawal already changed the revision, so old jobs cannot be revived.
+        await tx.aiClassificationJob.updateMany({
+          where: { userId: identity.userId, state: activeClassification, consentRevision: current.revision },
+          data: { consentRevision: consent.revision },
+        });
+      }
       return this.state(tx, identity, consent);
     });
   }
