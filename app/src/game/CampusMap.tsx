@@ -12,7 +12,10 @@ import { colors, radius, spacing, typography } from '../theme/tokens';
 import xiaohe from '../assets/xiaohe.jpg';
 import { FAMILY_ART, WORLD } from './campusLayout';
 import { Built, Building, entryLabel } from './campus';
-import { Camera, bubbleOpacity, buildingRect, clampCamera, fitCamera, paintOrder, siteOf, View as Viewport, widthFor, zoomAt } from './camera';
+import { Camera, bubbleOpacity, buildingAt, buildingRect, clampCamera, fitCamera, paintOrder, screenToWorld, siteOf, View as Viewport, widthFor, zoomAt } from './camera';
+import { BuildingCard, Confirm, mateLabels } from './BuildingPanel';
+import { MergeCheck, keeperOf, mergeCheck } from './gameRules';
+import type { ActionOutcome, CampusEffect } from './useCampus';
 import { BUILDING_ART, GLOW, GROUND, Mode, Part, SCENERY } from './campusArt';
 import { partMotion, phaseAt, restMotion } from './buildingMotion';
 import { CampusAlbum } from './CampusAlbum';
@@ -29,6 +32,22 @@ const LABEL_MS = 3600;   // 楼顶标签停留时间
 export const CAMERA_MS = 450;
 // 小禾气泡占用的底部高度（头像 54 + 边距），取景时让开。
 const BUBBLE_INSET = 86;
+/** 手指移动不超过这么多点、且只有一根手指，算一次点按（选楼）。 */
+const TAP_SLOP = 8;
+/** 合成、拆除动画：被并掉 / 拆掉的楼退场 450ms，保留的楼随后弹起；总时长后通知首页再同步。 */
+const LEAVE_MS = 450;
+const EFFECT_MS = 950;
+
+/** 首页传给地图的合成、拆除能力；不传时地图只能看、不能点楼。 */
+export interface CampusActions {
+  coins: number;
+  busy: boolean;
+  effect: CampusEffect | null;
+  merge: (a: Building, b: Building) => Promise<ActionOutcome>;
+  demolish: (target: Building) => Promise<ActionOutcome>;
+  onEffectDone: () => void;
+  onMessage: (text: string) => void;
+}
 
 function summary(buildings: Building[]) {
   if (buildings.length === 0) return '青禾校园地图，还没有楼';
@@ -40,7 +59,7 @@ function summary(buildings: Building[]) {
   return `青禾校园地图，共 ${buildings.length} 栋楼：${[...counts].map(([name, n]) => `${name} ${n} 栋`).join('，')}`;
 }
 
-export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSettings, settingsRef, active = true, ready = true }: {
+export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSettings, settingsRef, active = true, ready = true, actions }: {
   buildings: Building[];
   arrivals: Built[];
   onSettle: (ids: string[]) => void;
@@ -51,6 +70,7 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
   /** 首页在前台时同学才走动、云才飘。 */
   active?: boolean;
   ready?: boolean;
+  actions?: CampusActions;
 }) {
   const reduced = useMotionReduced();
   const light = useHomeAppearance().appearance === 'light';
@@ -65,6 +85,63 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
   const touched = useRef(false);
   const [album, setAlbum] = useState(false);
   const albumRef = useRef<ComponentRef<typeof Pressable>>(null);
+  // 选楼与确认共用一张地图信息卡。
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [confirmError, setConfirmError] = useState({ text: '', retry: false });
+  const [cardHeight, setCardHeight] = useState(0);
+  const selected = actions ? buildings.find(item => item.id === selectedId) : undefined;
+  const cardBuilding = selected ?? (confirm?.kind === 'merge' ? confirm.a : confirm?.target);
+  const check: MergeCheck | undefined = selected && actions ? mergeCheck(buildings, actions.coins, selected) : undefined;
+  const mates = check && (check.kind === 'ok' || check.kind === 'short') ? check.mates : [];
+  const kept = confirm?.kind === 'merge' ? keeperOf(confirm.a, confirm.b) : undefined;
+  const used = confirm?.kind === 'merge' ? (kept?.id === confirm.a.id ? confirm.b : confirm.a) : undefined;
+  const effect = actions?.effect ?? null;
+  useEffect(() => {
+    // 请求在途或结果未知时保留同一确认，以便按原键重试。
+    if (selectedId && !selected && !actions?.busy && !confirmError.retry) {
+      setSelectedId(null);
+      setConfirm(null);
+    }
+  }, [selectedId, selected, actions?.busy, confirmError.retry]);
+  const openConfirm = (next: Confirm) => { setConfirmError({ text: '', retry: false }); setConfirm(next); };
+  const chooseMate = (target: Building) => {
+    if (selected && check?.kind === 'ok' && !actions?.busy && !confirmError.retry && confirm?.kind !== 'demolish') {
+      openConfirm({ kind: 'merge', a: selected, b: target });
+    }
+  };
+  const onTap = (target: Building | undefined) => {
+    if (!actions || actions.busy) return;
+    if (target && check?.kind === 'ok' && mates.some(item => item.id === target.id)) {
+      chooseMate(target);
+      return;
+    }
+    if (confirm) return;
+    // 点楼选中；再点同一栋或点空地收起。
+    setSelectedId(target && target.id !== selectedId ? target.id : null);
+  };
+  const tapRef = useRef(onTap);
+  tapRef.current = onTap;
+  const startMerge = () => {
+    if (!selected || check?.kind !== 'ok') return;
+    const originSite = siteOf(selected.tile);
+    const distance = (item: Building) => {
+      const site = siteOf(item.tile);
+      return Math.hypot(site.footX - originSite.footX, site.footY - originSite.footY);
+    };
+    const closest = check.mates.reduce((nearest, mate) => distance(mate) < distance(nearest) ? mate : nearest);
+    chooseMate(closest);
+  };
+  const runConfirm = async () => {
+    if (!actions || !confirm) return;
+    const outcome = confirm.kind === 'merge' ? await actions.merge(confirm.a, confirm.b) : await actions.demolish(confirm.target);
+    if (outcome.status === 'retry') { setConfirmError({ text: outcome.message, retry: true }); return; }
+    setConfirm(null);
+    setConfirmError({ text: '', retry: false });
+    // 合成后保留行优先靠前的一栋，卡片跟着它显示新等级；拆除或失败则收起。
+    setSelectedId(outcome.status === 'done' && confirm.kind === 'merge' ? keeperOf(confirm.a, confirm.b).id : null);
+    if (outcome.message) actions.onMessage(outcome.message);
+  };
   // 楼上会动的小部件共用一个时钟（秒）；首页不在前台或“移除动画”时停住。
   const clock = useSharedValue(0);
   const running = useSharedValue(active && !reduced);
@@ -86,6 +163,10 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
   const fitted = useRef('');
   useEffect(() => {
     if (!view) return;
+    if (effect) {
+      fitted.current = fitKey;
+      return;
+    }
     const first = fitted.current === '';
     if (fitted.current === fitKey && touched.current) return;
     fitted.current = fitKey;
@@ -93,7 +174,28 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
     moveTo(fitCamera(buildings, view), !first && !reduced);
     // buildings 变化一定伴随 fitKey 变化。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fitKey, view, reduced, moveTo]);
+  }, [fitKey, view, reduced, moveTo, effect]);
+
+  // 楼已经在卡片上方时保持当前镜头，避免在确认时又移动一次。
+  const focusKey = [selected?.id, kept?.id, used?.id].join('|');
+  useEffect(() => {
+    if (!view || !selected || !cardHeight || effect) return;
+    const targets = kept && used ? [kept, used] : [selected, ...mates];
+    const bottom = cardHeight + spacing.md * 2;
+    const camera = { x: camX.value, y: camY.value, zoom: zoom.value };
+    const visible = targets.every(item => {
+      const rect = buildingRect(siteOf(item.tile), item.family, item.level);
+      return (rect.x - camera.x) * camera.zoom >= 0 &&
+        (rect.x + rect.width - camera.x) * camera.zoom <= view.width &&
+        (rect.y - camera.y) * camera.zoom >= 0 &&
+        (rect.y + rect.height - camera.y) * camera.zoom <= view.height - bottom;
+    });
+    if (visible) return;
+    touched.current = true;
+    moveTo(fitCamera(targets, { ...view, bottom }), !reduced);
+    // 只在选中的楼、合成对象或卡片高度变化时取景。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusKey, cardHeight, view]);
 
   const onLayout = (event: LayoutChangeEvent) => {
     const { width, height: h } = event.nativeEvent.layout;
@@ -105,19 +207,31 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
     frame.current?.measureInWindow?.((x: number, y: number) => { origin.current = { x, y }; });
   };
 
-  const gesture = useRef<{ mode: 'none' | 'pan' | 'pinch'; start: Camera; x: number; y: number; distance: number }>(
-    { mode: 'none', start: { x: 0, y: 0, zoom: 1 }, x: 0, y: 0, distance: 1 });
+  const gesture = useRef<{
+    mode: 'none' | 'pan' | 'pinch'; start: Camera; x: number; y: number; distance: number;
+    tap: { x: number; y: number; pageX: number; pageY: number } | null;
+  }>({ mode: 'none', start: { x: 0, y: 0, zoom: 1 }, x: 0, y: 0, distance: 1, tap: null });
+  const buildingsRef = useRef(buildings);
+  buildingsRef.current = buildings;
   const responder = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: () => true,
     onPanResponderTerminationRequest: () => false,
-    onPanResponderGrant: () => { gesture.current.mode = 'none'; touched.current = true; },
+    onPanResponderGrant: event => {
+      const { locationX, locationY, pageX, pageY } = event.nativeEvent;
+      gesture.current.mode = 'none';
+      gesture.current.tap = { x: locationX, y: locationY, pageX, pageY };
+      touched.current = true;
+    },
     onPanResponderMove: event => {
       const current = viewRef.current;
       if (!current) return;
       const touches = event.nativeEvent.touches;
       const camera = { x: camX.value, y: camY.value, zoom: zoom.value };
       const g = gesture.current;
+      // 两指或拖出几个点就不再算点按。
+      if (g.tap && (touches.length >= 2 || (touches.length === 1 &&
+        Math.hypot(touches[0].pageX - g.tap.pageX, touches[0].pageY - g.tap.pageY) > TAP_SLOP))) g.tap = null;
       if (touches.length >= 2) {
         const [a, b] = touches;
         const mid = { x: (a.pageX + b.pageX) / 2 - origin.current.x, y: (a.pageY + b.pageY) / 2 - origin.current.y };
@@ -131,8 +245,15 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
         moveTo(clampCamera({ ...g.start, x: g.start.x - (a.pageX - g.x) / g.start.zoom, y: g.start.y - (a.pageY - g.y) / g.start.zoom }, current), false);
       }
     },
-    onPanResponderRelease: () => { gesture.current.mode = 'none'; },
-    onPanResponderTerminate: () => { gesture.current.mode = 'none'; },
+    onPanResponderRelease: () => {
+      const g = gesture.current;
+      g.mode = 'none';
+      if (!g.tap) return;
+      const point = screenToWorld(g.tap, { x: camX.value, y: camY.value, zoom: zoom.value });
+      g.tap = null;
+      tapRef.current(buildingAt(buildingsRef.current, point));
+    },
+    onPanResponderTerminate: () => { gesture.current.mode = 'none'; gesture.current.tap = null; },
   }), [camX, camY, zoom, moveTo]);
 
   const world = useAnimatedStyle(() => ({
@@ -148,6 +269,21 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
   }));
 
   const arriving = new Map(arrivals.map((item, index) => [item.building.id, { item, index }]));
+  // 读屏可按地块顺序选楼，也可直接在同一张地图上按画面方位选合成对象。
+  const ordered = [...buildings].sort((a, b) => (a.tile.y * 5 + a.tile.x) - (b.tile.y * 5 + b.tile.x));
+  const labels = selected && check?.kind === 'ok' ? mateLabels(selected, mates) : new Map<string, string>();
+  const a11yActions = actions && buildings.length ? [
+    { name: 'nextBuilding', label: '选下一栋楼' },
+    ...Array.from(labels, ([id, label]) => ({ name: `merge:${id}`, label: `与${label}合成` })),
+  ] : undefined;
+  const onA11yAction = (event: { nativeEvent: { actionName: string } }) => {
+    const { actionName } = event.nativeEvent;
+    const mate = mates.find(item => actionName === `merge:${item.id}`);
+    if (mate) { chooseMate(mate); return; }
+    if (actionName !== 'nextBuilding' || !ordered.length || confirm) return;
+    const index = ordered.findIndex(item => item.id === selectedId);
+    setSelectedId(ordered[(index + 1) % ordered.length].id);
+  };
   const sorted = paintOrder(buildings);
   // 同学竖着走时要在这些东西前后换层：独立图层的景物 + 已盖的楼。
   const occluders = useMemo<Occluder[]>(() => [
@@ -167,25 +303,41 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
     <View style={[styles.frame, light && styles.lightFrame, { height }]}>
       <View ref={frame} style={StyleSheet.absoluteFill} onLayout={onLayout}
         accessible accessibilityRole="image" accessibilityLabel={ready ? summary(buildings) : '青禾校园预览'}
-        accessibilityHint={ready ? '单指拖动查看校园，双指缩放；也可用“回到默认视角”按钮' : undefined}
+        accessibilityHint={!ready ? undefined : actions ? '选择楼查看详情；选择高亮楼预览合成' : '单指拖动查看校园，双指缩放'}
+        accessibilityActions={ready ? a11yActions : undefined}
+        onAccessibilityAction={ready ? onA11yAction : undefined} testID="campus-map"
         {...(ready ? responder.panHandlers : {})}>
         {view ? (
           <Animated.View style={[styles.world, world]} pointerEvents="none">
             {/* 地面图里已含影子和永远在最后面的景物；其余东西按脚底 y 用 zIndex 排前后（靠下的在前）。 */}
             <Image source={GROUND[mode]} style={styles.background} fadeDuration={0} accessibilityIgnoresInvertColors testID={`campus-ground-${mode}`} />
             <Scenery mode={mode} />
+            {selected ? <Ring building={selected} tone={used?.id === selected.id ? 'mate' : 'selected'} reduced={reduced || !!used} light={light} /> : null}
+            {mates.map(item => <Ring key={item.id} building={item} tone={kept?.id === item.id ? 'selected' : check?.kind === 'ok' ? 'mate' : 'muted'}
+              reduced={reduced || used?.id === item.id} light={light} />)}
             {sorted.map(item => {
               const pending = arriving.get(item.id);
+              if (effect?.kind === 'merge' && effect.kept.id === item.id) {
+                return <Upgrade key={`${item.id}@${item.level}`} building={item} mode={mode} reduced={reduced} />;
+              }
               return pending
                 ? <Arrival key={item.id} building={item} order={pending.index} reduced={reduced} mode={mode} />
                 : <Sprite key={item.id} building={item} mode={mode} clock={clock} running={running} />;
             })}
+            {effect && !buildings.some(item => item.id === effect.removed.id) ? (
+              <Ghost key={effect.removed.id} building={effect.removed} mode={mode} reduced={reduced}
+                toward={effect.kind === 'merge' ? effect.kept : undefined} />
+            ) : null}
             {CAST.map((item, index) => (
               <Walker key={index} kid={KIDS[item.kid]} start={item.start} night={mode === 'night'} scale={BASE}
                 occluders={occluders} active={active} reduced={reduced} testID={`walker-${index}`} />
             ))}
             <Cloud active={active} reduced={reduced} />
             {mode === 'night' ? <Glows /> : null}
+            {kept && used ? <>
+              <MergeMarker building={kept} label="原地升级" kept light={light} />
+              <MergeMarker building={used} label="参与合成" light={light} />
+            </> : null}
           </Animated.View>
         ) : null}
         {view ? arrivals.map((item, index) => (
@@ -193,6 +345,7 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
         )) : null}
       </View>
       <Settler arrivals={arrivals} onSettle={onSettle} reduced={reduced} />
+      {actions ? <EffectTimer effect={effect} reduced={reduced} onDone={actions.onEffectDone} /> : null}
       <Pressable ref={settingsRef} accessibilityRole="button" accessibilityLabel="设置" accessibilityHint="打开设置"
         onPress={onSettings} style={[styles.chrome, styles.gear, light && styles.lightChrome]}>
         <Icon name="gear" size={22} color={chromeIconColor} />
@@ -206,15 +359,55 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
         <Icon name="file" size={20} color={chromeIconColor} />
       </Pressable> : null}
       <CampusAlbum visible={ready && album} buildings={buildings} onClose={() => setAlbum(false)} returnFocus={albumRef} />
-      <Animated.View style={[styles.speech, speech]} pointerEvents="none" testID="xiaohe-speech">
-        <Image accessibilityIgnoresInvertColors source={xiaohe} style={[styles.mascot, light && styles.lightMascot]} accessibilityLabel="小禾" accessibilityHint="校园向导" />
-        <View style={[styles.bubble, light && styles.lightBubble]}>
-          <Text style={[styles.bubbleText, light && styles.lightBubbleText]} accessibilityLiveRegion="polite">{bubble}</Text>
-        </View>
-      </Animated.View>
+      {actions && cardBuilding ? (
+        <BuildingCard building={cardBuilding}
+          check={check ?? { kind: 'alone' }} busy={actions.busy}
+          onMerge={startMerge} onDemolish={() => openConfirm({ kind: 'demolish', target: cardBuilding })}
+          onClose={() => setSelectedId(null)}
+          confirmation={confirm ? {
+            action: confirm, coins: actions.coins, error: confirmError.text, retry: confirmError.retry,
+            canChangeTarget: mates.length > 1,
+            onSubmit: () => { runConfirm().catch(() => undefined); },
+            onBack: () => { setConfirm(null); setConfirmError({ text: '', retry: false }); },
+          } : undefined}
+          onHeight={h => setCardHeight(Math.round(h))} />
+      ) : null}
+      {/* 楼信息卡占用底部时小禾让开。 */}
+      {selected || confirm ? null : (
+        <Animated.View style={[styles.speech, speech]} pointerEvents="none" testID="xiaohe-speech">
+          <Image accessibilityIgnoresInvertColors source={xiaohe} style={[styles.mascot, light && styles.lightMascot]} accessibilityLabel="小禾" accessibilityHint="校园向导" />
+          <View style={[styles.bubble, light && styles.lightBubble]}>
+            <Text style={[styles.bubbleText, light && styles.lightBubbleText]} accessibilityLiveRegion="polite">{bubble}</Text>
+          </View>
+        </Animated.View>
+      )}
     </View>
   );
 }
+
+function MergeMarker({ building, label, kept = false, light }: { building: Building; label: string; kept?: boolean; light: boolean }) {
+  const site = siteOf(building.tile);
+  const color = light
+    ? (kept ? lightHomeColors.gold : lightHomeColors.success)
+    : (kept ? colors.primary : colors.successHigh);
+  return (
+    <View style={[markerStyles.badge, {
+      left: site.footX * BASE - 35, top: site.footY * BASE + 2,
+      backgroundColor: light ? lightHomeColors.surface : colors.backgroundDeep,
+      borderColor: color,
+    }]} testID={`merge-marker-${building.id}`}>
+      <Text style={[markerStyles.label, { color }]}>{label}</Text>
+    </View>
+  );
+}
+
+const markerStyles = StyleSheet.create({
+  badge: {
+    position: 'absolute', zIndex: TOP_Z + 1, width: 70, alignItems: 'center',
+    paddingVertical: 2, borderRadius: radius.sm, borderWidth: 1,
+  },
+  label: { fontSize: typography.caption, fontWeight: '700' },
+});
 
 /** 某栋楼当前等级的素材。 */
 const artOf = (building: Building) => BUILDING_ART[building.family][Math.min(5, Math.max(1, building.level)) - 1];
@@ -374,6 +567,87 @@ function Label({ built, order, camX, camY, zoom, reduced, viewWidth }: {
 }
 const LABEL_WIDTH = 132;
 
+/** 选中的楼（金色）与可合成的楼（绿色呼吸；币不足时灰色）脚下的光圈，画在楼后、地面之上。 */
+function Ring({ building, tone, reduced, light }: { building: Building; tone: 'selected' | 'mate' | 'muted'; reduced: boolean; light: boolean }) {
+  const site = siteOf(building.tile);
+  const width = widthFor(site, building.family, building.level);
+  const rx = width * 0.6, ry = rx * 0.34;
+  const pulse = useSharedValue(1);
+  useEffect(() => {
+    if (tone !== 'mate' || reduced) { pulse.value = 1; return; }
+    pulse.value = withRepeat(withSequence(withTiming(0.45, { duration: 700 }), withTiming(1, { duration: 700 })), -1, false);
+    return () => cancelAnimation(pulse);
+  }, [tone, reduced, pulse]);
+  const style = useAnimatedStyle(() => ({ opacity: pulse.value }));
+  // 白天地面是浅米色，亮色首页换成深金、深绿，才看得清。
+  const color = tone === 'selected' ? (light ? lightHomeColors.gold : colors.primary)
+    : tone === 'mate' ? (light ? lightHomeColors.success : colors.successHigh) : (light ? lightHomeColors.muted : colors.muted);
+  const rect = { x: site.footX - rx - 6, y: site.footY - ry - 6, width: rx * 2 + 12, height: ry * 2 + 12 };
+  return (
+    <Animated.View pointerEvents="none" style={[styles.sprite, layoutOf(rect), { zIndex: objectZ(site.footY) - 1 }, style]}
+      testID={`ring-${tone}-${building.id}`}>
+      <Svg width="100%" height="100%" viewBox={`0 0 ${rect.width} ${rect.height}`}>
+        <Ellipse cx={rect.width / 2} cy={rect.height / 2} rx={rx} ry={ry} fill={color} fillOpacity={0.22} stroke={color} strokeWidth={8} />
+      </Svg>
+    </Animated.View>
+  );
+}
+
+/** 合成时被并掉的楼飞向保留的那栋并缩小消失；拆除时原地下沉淡出。“移除动画”时不画。 */
+function Ghost({ building, toward, mode, reduced }: { building: Building; toward?: Building; mode: Mode; reduced: boolean }) {
+  const t = useSharedValue(0);
+  useEffect(() => {
+    if (reduced) return;
+    t.value = withTiming(1, { duration: LEAVE_MS, easing: Easing.in(Easing.cubic) });
+    return () => cancelAnimation(t);
+  }, [reduced, t]);
+  const from = siteOf(building.tile);
+  const to = toward ? siteOf(toward.tile) : from;
+  const dx = (to.footX - from.footX) * BASE, dy = (to.footY - from.footY) * BASE;
+  const style = useAnimatedStyle(() => toward ? {
+    opacity: 1 - t.value,
+    transform: [{ translateX: dx * t.value }, { translateY: dy * t.value }, { scale: 1 - 0.6 * t.value }],
+  } : {
+    opacity: 1 - t.value,
+    transform: [{ translateY: 18 * BASE * t.value }, { scaleY: 1 - 0.5 * t.value }],
+  });
+  if (reduced) return null;
+  return (
+    <Animated.View pointerEvents="none" testID={`ghost-${building.id}`}
+      style={[styles.sprite, layoutOf(spriteRect(building, mode)), styles.bottomOrigin, { zIndex: objectZ(from.footY) + 1 }, style]}>
+      <Image source={artOf(building)[mode]} style={styles.fill} fadeDuration={0} accessibilityIgnoresInvertColors />
+    </Animated.View>
+  );
+}
+
+/** 合成后保留的楼：等被并掉的那栋飞到后，换成新等级弹一下并轻振。 */
+function Upgrade({ building, mode, reduced }: { building: Building; mode: Mode; reduced: boolean }) {
+  const scale = useSharedValue(reduced ? 1 : 0.82);
+  useEffect(() => {
+    if (reduced) { scale.value = 1; return; }
+    scale.value = withDelay(LEAVE_MS - 80, withSpring(1, { damping: 7, stiffness: 220, mass: 0.7 }));
+    const timer = setTimeout(() => Vibration.vibrate(16), LEAVE_MS);
+    return () => clearTimeout(timer);
+  }, [reduced, scale]);
+  const style = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
+  return (
+    <Animated.View style={[styles.sprite, layoutOf(spriteRect(building, mode)), styles.bottomOrigin, { zIndex: objectZ(siteOf(building.tile).footY) }, style]}
+      testID={`upgrade-${building.id}`}>
+      <Image source={artOf(building)[mode]} style={styles.fill} fadeDuration={0} accessibilityIgnoresInvertColors testID={`building-${building.id}-lv${building.level}`} />
+    </Animated.View>
+  );
+}
+
+/** 合成、拆除动画播完后通知首页（腾出的地块今天还能补建）。 */
+function EffectTimer({ effect, reduced, onDone }: { effect: CampusEffect | null; reduced: boolean; onDone: () => void }) {
+  useEffect(() => {
+    if (!effect) return;
+    const timer = setTimeout(onDone, reduced ? 0 : EFFECT_MS);
+    return () => clearTimeout(timer);
+  }, [effect, reduced, onDone]);
+  return null;
+}
+
 /** 动画（或静态标签）播放完后把这批新楼移出队列。 */
 function Settler({ arrivals, onSettle, reduced }: { arrivals: Built[]; onSettle: (ids: string[]) => void; reduced: boolean }) {
   const key = arrivals.map(item => item.building.id).join('|');
@@ -419,4 +693,5 @@ const styles = StyleSheet.create({
   lightMascot: { borderColor: lightHomeColors.goldBorder },
   lightBubble: { backgroundColor: lightHomeColors.sceneBubble, borderColor: lightHomeColors.border },
   lightBubbleText: { color: lightHomeColors.text },
+  bottomOrigin: { transformOrigin: 'bottom' },
 });

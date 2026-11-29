@@ -1037,7 +1037,7 @@ model Announcement {
 }
 
 // #127 / Spec 10：青禾校园。只新增表，游戏只读账目与分类，不写账务数据。
-// 单行启用记录：首次在 GAME_ENABLED=true 下访问时写入，早于该时刻创建的账目不补建。
+// 单行启用记录：游戏开放（默认开放，GAME_ENABLED=false 时关闭）后首次访问时写入，早于该时刻创建的账目不补建。
 model GameControl {
   id        Int      @id
   startedAt DateTime @map("started_at") @db.DateTime(3)

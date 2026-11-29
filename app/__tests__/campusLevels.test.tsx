@@ -184,8 +184,8 @@ describe('图鉴与地图上的等级', () => {
 
   it('地图按等级换楼的样子，并叠上会动的部件；图鉴按钮能打开', async () => {
     const buildings = [
-      { id: 'b1', family: 'canteen' as const, level: 3, tile: { x: 0, y: 0 } },
-      { id: 'b2', family: 'library' as const, level: 5, tile: { x: 1, y: 0 } },
+      { id: 'b1', family: 'canteen' as const, level: 3, tile: { x: 0, y: 0 }, staff: [], hourlyRate: 0 },
+      { id: 'b2', family: 'library' as const, level: 5, tile: { x: 1, y: 0 }, staff: [], hourlyRate: 0 },
     ];
     const view = await withAppearance(<CampusMap buildings={buildings} arrivals={[]} height={400} bubble="你好" onSettings={jest.fn()} onSettle={jest.fn()} />);
     await fireEvent(view.getByLabelText(/青禾校园地图/), 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 400 } } });
