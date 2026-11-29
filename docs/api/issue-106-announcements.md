@@ -1,6 +1,6 @@
 # #106 公告接口交接
 
-本批交付公告管理页、发布与发布记录、App 按账号读取接口。Android 公告栏与 #105 资料变更接入由后续批次完成。本批关联 `Refs #106`。
+本页记录公告发布、发布记录、Android 公告栏和未读提示使用的接口。#105 资料变更自动生成的定向公告也由这里的 App 接口读取。
 
 > **管理端归属与范围（#121 更新）**：管理界面已迁移为独立前端 `admin/`（[ADR-03](../adr/ADR_03_管理后台形态.md)），`server/` 不再返回管理页 HTML。**管理端手动发布只面向全员**：界面不提供可见范围选择，发布请求固定 `audience: "all"`，不提交 `account`。后端保留定向公告能力，供 #105 的资料变更流程自动写入，该能力不经管理端界面调用。下面的接口契约本身未变更。
 
@@ -8,6 +8,8 @@
 - `POST /admin/announcements` 要求 Bearer 与 `Idempotency-Key`（22–128 个 URL 安全字符）。JSON 示例为 `{"audience":"all","title":"维护通知","body":"周五 20:00 维护"}`。指定账号时使用 `"audience":"account","account":"alice"`。标题和正文去除首尾空白，分别最多 120、4000 个字符。
 - 成功返回 201，`data` 含 `id,title,body,publishedAt,publisherId,targetId,targetAccount`。全员公告的目标字段为 null。相同管理员及幂等键重试同一内容返回原回执。键与内容不符返回 409。网络中断或 503 时使用原键与原内容重试。
 - `GET /admin/announcements` 返回 `data: { items, nextBefore }`，含发布结果及其审计字段。`GET /announcements` 同格式，只返回全员及当前会话用户可见的定向公告，每项仅含 `id,title,body,publishedAt`。每页最多 50 条，倒序排列。将上一页的 `nextBefore` 作为下一页的 `before`，null 表示末页。客户端只在用户主动打开公告栏时调用读取接口。
+- `GET /announcements/markers` 用于首页未读提示。要求 Bearer，与 App 列表使用同样的账号隔离、顺序和 `before` 分页，每项仅返回 `id,publishedAt`。两个 App 读取接口均返回 `Cache-Control: no-store`。标记接口失败时保留本次会话已知的首页红点状态，首页可继续使用。部署旧版本时，缺少标记接口的环境仍可主动打开公告栏。
+- App 以北京时间为准，从读取时刻回溯三个自然月，目标月无对应日时取该月最后一天，包含截止时刻的公告。此规则同时用于红点和公告栏，服务端的历史记录与审计查询保持完整。点开单条公告时在本机按 API 环境及账号记录已读，未读公告标题显示红点。首页查到一条未读即可显示红点，只有近期范围内的可见公告均已读时才清除。
 - 无效会话返回 401 / AUTHENTICATION_FAILED，普通用户访问管理接口返回 403 / ADMIN_REQUIRED。格式校验失败返回 400 / VALIDATION_ERROR，公告内容、目标账号或分页游标无效返回 400 / ANNOUNCEMENT_INVALID。键与内容冲突返回 409 / IDEMPOTENCY_CONFLICT。正文按纯文本显示。
 - 管理端（`admin/`）登录时先用 `GET /auth/me` 确认身份，再通过 `GET /admin/announcements` 校验管理权限并读取首屏。普通账号的 `GET /auth/me` 成功，管理接口返回 `403 / ADMIN_REQUIRED`，管理端尝试撤销本次会话并留在登录页。发布审计字段 `publisherId`、`publishedAt` 由服务端生成。管理端实现的局部纪律见 [`admin/AGENTS.md`](../../admin/AGENTS.md)。
 - #105 资料变更公告要写入同一公告存储，使用真实操作者和目标的不可变用户 ID。资料写入与公告应处于同一事务，复用原资料操作的幂等标识，避免跨 HTTP 写入出现部分成功。

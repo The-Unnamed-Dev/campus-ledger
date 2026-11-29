@@ -252,7 +252,17 @@ export async function sessionChecks({ root, instance, check }) {
       assert.ok(history.body.data.items.every((item) => item.publisherId === publisher.userId));
       assert.deepEqual((await read(recipient)).body.data.items.map(({ title }) => title).sort(), ['全员公告', '定向公告'].sort());
       assert.deepEqual((await read(unrelated)).body.data.items.map(({ title }) => title), ['全员公告']);
+      const marker = ({ id, publishedAt }) => ({ id, publishedAt });
+      const recipientPage = (await read(recipient)).body.data.items;
+      const markerPath = '/announcements/markers';
+      for (const [actor, expected] of [[recipient, recipientPage], [unrelated, [first.body.data]]]) {
+        const markers = await read(actor, markerPath);
+        assert.equal(markers.status, 200);
+        assert.equal(markers.headers['cache-control'], 'no-store');
+        assert.deepEqual(markers.body.data, { items: expected.map(marker), nextBefore: null });
+      }
       assert.equal((await read(unrelated, '/announcements?before=' + personal.body.data.id)).status, 400);
+      assert.equal((await read(unrelated, markerPath + '?before=' + personal.body.data.id)).status, 400);
       const sameTime = new Date('2025-01-01T00:00:00Z');
       const seed = Array.from({ length: 50 }, (_, index) => ({
         id: id(), publisherId: publisher.userId, keyHash: randomBytes(32).toString('hex'),
@@ -263,6 +273,10 @@ export async function sessionChecks({ root, instance, check }) {
       assert.equal(page.items.length, 50);
       assert.equal(page.nextBefore, page.items.at(-1).id);
       const next = (await read(recipient, '/announcements?before=' + page.nextBefore)).body.data;
+      assert.deepEqual((await read(recipient, markerPath)).body.data,
+        { items: page.items.map(marker), nextBefore: page.nextBefore });
+      assert.deepEqual((await read(recipient, markerPath + '?before=' + page.nextBefore)).body.data,
+        { items: next.items.map(marker), nextBefore: next.nextBefore });
       assert.equal(next.items.length, 2);
       assert.equal(next.nextBefore, null);
       assert.deepEqual([...page.items, ...next.items].slice(2).map((item) => item.id),

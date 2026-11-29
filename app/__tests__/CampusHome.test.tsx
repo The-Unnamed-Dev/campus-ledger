@@ -35,11 +35,16 @@ const sync = (buildings: ReturnType<typeof building>[], built: ReturnType<typeof
   landFull, campus: campus(buildings, used),
 });
 
-async function setup(game: () => Reply, exchange?: (request: RequestInit | undefined) => Reply) {
+async function setup(
+  game: () => Reply,
+  exchange?: (request: RequestInit | undefined) => Reply,
+  announcement?: (url: string) => Reply,
+) {
   let vault = { active: { token: 'a'.repeat(43), expiresAt: new Date(Date.now() + 86400000).toISOString() }, revocations: [], changes: [] };
   const http = jest.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/game/builds/sync')) return respond(game());
     if (url.endsWith('/game/exchanges') && exchange) return respond(exchange(init));
+    if (url.includes('/announcements') && announcement) return respond(announcement(url));
     if (url.endsWith('/auth/me')) return respond(ok({ userId: 'person' }));
     if (url.endsWith('/users/me')) return respond(ok({ userId: 'person', account: 'student', nickname: null, school: null, grade: null, version: 1, avatarUrl: null }));
     if (url.endsWith('/ledger/entries') && init?.method === 'POST') return respond(ok({ id: 'f'.repeat(32) }));
@@ -64,6 +69,51 @@ async function setup(game: () => Reply, exchange?: (request: RequestInit | undef
 
 beforeAll(() => {
   (globalThis as typeof globalThis & { RN$Bridgeless: boolean }).RN$Bridgeless = true;
+});
+
+test('公告只在主动打开后读取，逐条展开清除未读并停止在三个月边界', async () => {
+  const now = Date.now();
+  const latest = { id: 'newest', publishedAt: new Date(now).toISOString() };
+  const earlier = { id: 'earlier', publishedAt: new Date(now - 1000).toISOString() };
+  let failFirstPage = true;
+  const { view, http } = await setup(
+    () => sync([]), undefined, url => {
+      if (url.endsWith('/markers')) return ok({ items: [latest, earlier], nextBefore: null });
+      if (url.endsWith('?before=earlier')) {
+        return ok({ items: [{ id: 'old', publishedAt: '2024-01-01T00:00:00Z', title: '过期公告', body: '隐藏' }], nextBefore: 'old' });
+      }
+      if (failFirstPage) return fail(503, 'SERVICE_UNAVAILABLE');
+      return ok({ items: [
+        { ...latest, title: '校务通知', body: '真实公告正文' },
+        { ...earlier, title: '早先通知', body: '早先公告正文' },
+      ], nextBefore: 'earlier' });
+    },
+  );
+  const bell = await view.findByRole('button', { name: '公告栏，有未读公告' });
+  expect(http.mock.calls.filter(([url]) => url.endsWith('/announcements'))).toHaveLength(0);
+  expect(view.queryByText('真实公告正文')).toBeNull();
+  await fireEvent.press(bell);
+  expect(await view.findByRole('alert', { name: '公告暂未同步，请检查网络后重试' })).toBeTruthy();
+  failFirstPage = false;
+  await fireEvent.press(view.getByRole('button', { name: '重试' }));
+  const announcement = await view.findByRole('button', { name: '校务通知，未读', expanded: false });
+  expect(view.getByRole('button', { name: '早先通知，未读' })).toBeTruthy();
+  expect(view.queryByText('真实公告正文')).toBeNull();
+  await fireEvent.press(announcement);
+  expect(view.getByRole('button', { name: '校务通知', expanded: true })).toBeTruthy();
+  expect(view.getByText('真实公告正文')).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '加载更多' }));
+  expect(view.queryByRole('button', { name: '加载更多' })).toBeNull();
+  expect(view.queryByRole('button', { name: /过期公告/ })).toBeNull();
+  await fireEvent.press(view.getByRole('button', { name: '关闭公告栏' }));
+  await fireEvent.press(await view.findByRole('button', { name: '公告栏，有未读公告' }));
+  expect(await view.findByRole('button', { name: '校务通知', expanded: false })).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '早先通知，未读' }));
+  expect(view.getByText('早先公告正文')).toBeTruthy();
+  expect(view.queryByText('真实公告正文')).toBeNull();
+  await fireEvent.press(view.getByRole('button', { name: '关闭公告栏' }));
+  expect(await view.findByRole('button', { name: '公告栏' })).toBeTruthy();
+  expect(view.queryByRole('button', { name: '公告栏，有未读公告' })).toBeNull();
 });
 beforeEach(() => {
   jest.clearAllMocks();
@@ -101,6 +151,7 @@ test('游戏应急关闭（503 GAME_UNAVAILABLE）：仍是校园首页，小禾
   expect(view.queryByRole('button', { name: '预算与统计' })).toBeNull();
   expect(view.getByRole('button', { name: '预算周期：月' })).toBeTruthy();
   expect(view.queryByText(/青禾校园暂时无法读取/)).toBeNull();
+  expect(view.getByRole('button', { name: '公告栏' })).toBeEnabled();
   expect(view.getByRole('button', { name: '记一笔' }).props.accessibilityState.disabled).toBe(false);
 });
 

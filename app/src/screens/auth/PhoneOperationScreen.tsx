@@ -32,6 +32,7 @@ import {
   ui,
 } from '../../components/AccountUI';
 import { errorMessage, useAction } from './useAction';
+import { useSettingsAppearance } from '../../theme/settingsAppearance';
 
 type Purpose = 'registration' | 'password-reset' | PhoneReceiptPurpose;
 const copy = {
@@ -54,6 +55,8 @@ export function PhoneOperationScreen({
   maskedPhone?: string;
 }) {
   const { manager, state } = useSession();
+  const { palette } = useSettingsAppearance();
+  const caption = [ui.caption, { color: palette.textSecondary }];
   const [account, setAccount] = useState('');
   const [inputPhone, setPhone] = useState('');
   const [password, setPassword] = useState('');
@@ -400,10 +403,10 @@ export function PhoneOperationScreen({
       <Link title={isPublic ? '返回登录' : '返回'} onPress={onBack} />
       <Panel>
         {maskedPhone ? (
-          <Text style={ui.caption}>已绑定手机号：{maskedPhone}</Text>
+          <Text style={caption}>已绑定手机号：{maskedPhone}</Text>
         ) : null}
         {rebind ? (
-          <Text style={ui.caption}>
+          <Text style={caption}>
             请先验证当前手机号，再验证新手机号。当前手机号无法收码时，本期无法换绑。
           </Text>
         ) : null}

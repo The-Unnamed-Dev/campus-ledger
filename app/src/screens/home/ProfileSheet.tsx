@@ -18,7 +18,8 @@ import {
   isIdempotencyConflict,
   isProfileVersionConflict,
 } from '../account/profileState';
-import { colors, typography } from '../../theme/tokens';
+import { useSettingsAppearance } from '../../theme/settingsAppearance';
+import { typography } from '../../theme/tokens';
 
 const MAX_IMAGE = 2097152;
 
@@ -67,6 +68,8 @@ export function ProfileSheet({
   returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
 }) {
   const { manager } = useSession();
+  const { appearance, palette } = useSettingsAppearance();
+  const caption = [styles.caption, { color: palette.textSecondary }];
   const [nickname, setNickname] = useState(profile.nickname ?? '');
   const [selected, setSelected] = useState<Selected>();
   const [preview, setPreview] = useState<string>();
@@ -378,7 +381,7 @@ export function ProfileSheet({
       closable={!busy}
       returnFocus={returnFocus}
     >
-      <Text style={styles.account}>账号：{profile.account}</Text>
+      <Text style={caption}>账号：{profile.account}</Text>
       <View style={styles.avatarRow}>
         <HomeAvatar
           profile={profile}
@@ -407,11 +410,11 @@ export function ProfileSheet({
       />
       <Feedback text={error} error />
       {conflict ? (
-        <View style={styles.conflict}>
-          <Text style={styles.muted}>
+        <View style={[styles.conflict, { borderColor: palette.borderHigh }]}>
+          <Text style={caption}>
             点击更新资料将以服务端内容替换当前编辑。
           </Text>
-          <Text style={styles.muted}>
+          <Text style={caption}>
             服务端当前昵称：{conflict.nickname || EMPTY}
           </Text>
           <Button
@@ -445,6 +448,7 @@ export function ProfileSheet({
       </View>
       {confirmLogout ? (
         <LogoutConfirm
+          colorScheme={appearance}
           onCancel={() => setConfirmLogout(false)}
           onConfirm={onLogout}
           disabled={busy}
@@ -462,9 +466,8 @@ export function ProfileSheet({
 }
 
 const styles = StyleSheet.create({
-  account: { color: colors.muted, fontSize: typography.small + 1 },
+  caption: { fontSize: typography.small + 1 },
   avatarRow: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-  muted: { color: colors.muted, fontSize: typography.small + 1 },
-  conflict: { gap: 8, padding: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.borderHigh },
+  conflict: { gap: 8, padding: 8, borderRadius: 8, borderWidth: 1 },
   rowButtons: { flexDirection: 'row', gap: 10 },
 });

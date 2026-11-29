@@ -12,6 +12,7 @@ import { Icon } from '../../components/Icon';
 import { PickerOption } from '../../components/PickerOption';
 import { Sheet } from '../../components/Sheet';
 import { useReminderGate } from '../../reminders/presentationGate';
+import { useSettingsAppearance } from '../../theme/settingsAppearance';
 import { colors, font, radius, spacing, typography } from '../../theme/tokens';
 import { formatYuan } from '../../budgets/budget';
 import {
@@ -203,6 +204,10 @@ export function DatePickerSheet({
   onPick: (date: string | null) => void;
   onClose: () => void;
 }) {
+  const { appearance, palette } = useSettingsAppearance();
+  const arrow = [styles.calendarArrow, { backgroundColor: palette.surface }];
+  const arrowText = [styles.calendarArrowText, { color: palette.primary }];
+  const hint = [styles.hint, { color: palette.muted }];
   const minMonth = min && min.slice(0, 7) > MIN_MONTH ? min.slice(0, 7) : MIN_MONTH;
   const maxMonth = max && max.slice(0, 7) < MAX_MONTH ? max.slice(0, 7) : MAX_MONTH;
   const initial = (value ?? today).slice(0, 7);
@@ -220,23 +225,23 @@ export function DatePickerSheet({
   return (
     <Sheet visible={visible} title={title} onClose={onClose} returnFocus={returnFocus}>
       <View style={styles.calendarHead}>
-        <Pressable accessibilityRole="button" accessibilityLabel="上一年" accessibilityHint="切换到上一年" disabled={month === minMonth} accessibilityState={{ disabled: month === minMonth }} onPress={() => go(shiftYear(month, -1))} style={styles.calendarArrow}>
-          <Text style={styles.calendarArrowText}>«</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="上一年" accessibilityHint="切换到上一年" disabled={month === minMonth} accessibilityState={{ disabled: month === minMonth }} onPress={() => go(shiftYear(month, -1))} style={arrow}>
+          <Text style={arrowText}>«</Text>
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="上个月" accessibilityHint="切换到上个月" disabled={month === minMonth} accessibilityState={{ disabled: month === minMonth }} onPress={() => go(shiftMonth(month, -1))} style={styles.calendarArrow}>
-          <Text style={styles.calendarArrowText}>‹</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="上个月" accessibilityHint="切换到上个月" disabled={month === minMonth} accessibilityState={{ disabled: month === minMonth }} onPress={() => go(shiftMonth(month, -1))} style={arrow}>
+          <Text style={arrowText}>‹</Text>
         </Pressable>
-        <Text accessibilityRole="header" style={styles.calendarTitle}>{monthTitle(month)}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="下个月" accessibilityHint="切换到下个月" disabled={month === maxMonth} accessibilityState={{ disabled: month === maxMonth }} onPress={() => go(shiftMonth(month, 1))} style={styles.calendarArrow}>
-          <Text style={styles.calendarArrowText}>›</Text>
+        <Text accessibilityRole="header" style={[styles.calendarTitle, { color: palette.text }]}>{monthTitle(month)}</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="下个月" accessibilityHint="切换到下个月" disabled={month === maxMonth} accessibilityState={{ disabled: month === maxMonth }} onPress={() => go(shiftMonth(month, 1))} style={arrow}>
+          <Text style={arrowText}>›</Text>
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="下一年" accessibilityHint="切换到下一年" disabled={month === maxMonth} accessibilityState={{ disabled: month === maxMonth }} onPress={() => go(shiftYear(month, 1))} style={styles.calendarArrow}>
-          <Text style={styles.calendarArrowText}>»</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="下一年" accessibilityHint="切换到下一年" disabled={month === maxMonth} accessibilityState={{ disabled: month === maxMonth }} onPress={() => go(shiftYear(month, 1))} style={arrow}>
+          <Text style={arrowText}>»</Text>
         </Pressable>
       </View>
       <View style={styles.calendarRow}>
         {WEEK_HEADERS.map(day => (
-          <Text key={day} style={styles.calendarWeek}>{day}</Text>
+          <Text key={day} style={[styles.calendarWeek, { color: palette.muted }]}>{day}</Text>
         ))}
       </View>
       <View style={styles.calendarGrid}>
@@ -256,8 +261,15 @@ export function DatePickerSheet({
               onPress={() => { onPick(date); onClose(); }}
               style={styles.calendarCell}
             >
-              <View style={[styles.calendarDay, selected && styles.calendarDaySelected, isToday && !selected && styles.calendarDayToday, off && styles.calendarDayOff]}>
-                <Text style={[styles.calendarDayText, selected && styles.calendarDayTextSelected, off && styles.calendarDayTextOff]}>
+              <View style={[
+                styles.calendarDay, selected && { backgroundColor: appearance === 'light' ? palette.primaryLow : palette.primary },
+                isToday && !selected && [styles.calendarDayToday, { borderColor: palette.primary }], off && styles.calendarDayOff,
+              ]}>
+                <Text style={[
+                  styles.calendarDayText, { color: palette.text },
+                  selected && [styles.calendarDayTextSelected, { color: palette.onPrimary }],
+                  off && { color: palette.muted },
+                ]}>
                   {Number(date.slice(8))}
                 </Text>
               </View>
@@ -266,10 +278,10 @@ export function DatePickerSheet({
         })}
       </View>
       {min !== undefined ? (
-        <Text style={styles.hint}>不能早于起始日期 {min}</Text>
+        <Text style={hint}>不能早于起始日期 {min}</Text>
       ) : null}
       {max !== undefined ? (
-        <Text style={styles.hint}>不能晚于结束日期 {max}</Text>
+        <Text style={hint}>不能晚于结束日期 {max}</Text>
       ) : null}
       <View style={styles.rowButtons}>
         {allowClear ? <Button title="清除" secondary grow onPress={() => { onPick(null); onClose(); }} /> : null}
@@ -1305,20 +1317,18 @@ const styles = StyleSheet.create({
   padKey: { width: '32%', minHeight: 48, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
   padText: { color: colors.text, fontSize: typography.heading, fontWeight: '700', fontFamily: font },
   calendarHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
-  calendarArrow: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: radius.sm, backgroundColor: colors.surface },
-  calendarArrowText: { color: colors.primary, fontSize: typography.heading, fontWeight: '700' },
-  calendarTitle: { flex: 1, textAlign: 'center', color: colors.text, fontSize: typography.body, fontWeight: '700' },
+  calendarArrow: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: radius.sm },
+  calendarArrowText: { fontSize: typography.heading, fontWeight: '700' },
+  calendarTitle: { flex: 1, textAlign: 'center', fontSize: typography.body, fontWeight: '700' },
   calendarRow: { flexDirection: 'row' },
-  calendarWeek: { flex: 1, textAlign: 'center', color: colors.muted, fontSize: typography.chip },
+  calendarWeek: { flex: 1, textAlign: 'center', fontSize: typography.chip },
   calendarGrid: { flexDirection: 'row', flexWrap: 'wrap' },
   calendarCell: { width: '14.2857%', minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingVertical: 3 },
   calendarDay: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  calendarDaySelected: { backgroundColor: colors.primary },
-  calendarDayToday: { borderWidth: 1, borderColor: colors.primary },
+  calendarDayToday: { borderWidth: 1 },
   calendarDayOff: { opacity: 0.28 },
-  calendarDayText: { color: colors.text, fontSize: 13 },
-  calendarDayTextSelected: { color: colors.onPrimary, fontWeight: '700' },
-  calendarDayTextOff: { color: colors.muted },
+  calendarDayText: { fontSize: 13 },
+  calendarDayTextSelected: { fontWeight: '700' },
   hint: { color: colors.muted, fontSize: typography.small },
   rowButtons: { flexDirection: 'row', gap: spacing.sm },
   optList: { gap: 6, marginTop: 8 },

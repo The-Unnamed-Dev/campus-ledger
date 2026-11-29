@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
 import { Button, Feedback, Field, Page, Panel } from '../components/AccountUI';
 import { Sheet } from '../components/Sheet';
-import { colors, radius, spacing, typography } from '../theme/tokens';
+import { type SettingsPalette, useSettingsAppearance } from '../theme/settingsAppearance';
+import { radius, spacing, typography } from '../theme/tokens';
 import {
   cancelPlannedExpense, convertPlannedExpense, createPlannedExpense, listPlannedExpenses,
   newPlannedExpenseId, plannedBusinessToday, plannedDueLabel, plannedExpenseActions, plannedStatusLabel,
@@ -48,6 +49,8 @@ function validate(form: FormState): string | undefined {
 }
 
 export function PlannedExpenseScreen() {
+  const { palette } = useSettingsAppearance();
+  const styles = useMemo(() => createStyles(palette), [palette]);
   const { manager } = useSession();
   const focused = useIsFocused();
   const [items, setItems] = useState<PlannedExpense[]>();
@@ -332,31 +335,31 @@ export function PlannedExpenseScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  summaryLabel: { color: colors.muted, fontSize: typography.small },
-  summaryValue: { color: colors.text, fontSize: 28, fontWeight: '700' },
-  summaryHint: { color: colors.muted, fontSize: typography.small, marginBottom: spacing.sm },
-  empty: { color: colors.muted, fontSize: typography.body, lineHeight: 22, paddingHorizontal: spacing.sm },
+const createStyles = (palette: SettingsPalette) => StyleSheet.create({
+  summaryLabel: { color: palette.muted, fontSize: typography.small },
+  summaryValue: { color: palette.text, fontSize: 28, fontWeight: '700' },
+  summaryHint: { color: palette.muted, fontSize: typography.small, marginBottom: spacing.sm },
+  empty: { color: palette.muted, fontSize: typography.body, lineHeight: 22, paddingHorizontal: spacing.sm },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 10 },
-  rowDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  rowDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.border },
   rowMain: { flex: 1, gap: 2 },
   rowTitle: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  rowName: { color: colors.text, fontSize: typography.body, fontWeight: '600', flexShrink: 1 },
-  rowNameOff: { color: colors.muted, textDecorationLine: 'line-through' },
-  rowMeta: { color: colors.muted, fontSize: typography.small },
-  rowArrow: { color: colors.muted, fontSize: 18 },
+  rowName: { color: palette.text, fontSize: typography.body, fontWeight: '600', flexShrink: 1 },
+  rowNameOff: { color: palette.muted, textDecorationLine: 'line-through' },
+  rowMeta: { color: palette.muted, fontSize: typography.small },
+  rowArrow: { color: palette.muted, fontSize: 18 },
   badge: {
-    color: colors.text, fontSize: 11, paddingHorizontal: 6, paddingVertical: 1,
-    borderRadius: radius.sm, backgroundColor: colors.surfaceHigh,
+    color: palette.text, fontSize: 11, paddingHorizontal: 6, paddingVertical: 1,
+    borderRadius: radius.sm, backgroundColor: palette.surfaceHigh,
   },
-  badgeUrgent: { backgroundColor: colors.primaryLow },
+  badgeUrgent: { backgroundColor: palette.primaryLow, color: palette.onPrimary },
   badgeClosed: {
-    color: colors.muted, fontSize: 11, paddingHorizontal: 6, paddingVertical: 1,
-    borderRadius: radius.sm, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border,
+    color: palette.muted, fontSize: 11, paddingHorizontal: 6, paddingVertical: 1,
+    borderRadius: radius.sm, borderWidth: StyleSheet.hairlineWidth, borderColor: palette.border,
   },
   rowButtons: { flexDirection: 'row', gap: 10 },
-  sheetHint: { color: colors.muted, fontSize: typography.small, lineHeight: 18 },
+  sheetHint: { color: palette.muted, fontSize: typography.small, lineHeight: 18 },
   closedSummary: { gap: 2, paddingVertical: spacing.xs },
-  closedName: { color: colors.text, fontSize: typography.body, fontWeight: '600' },
-  closedMeta: { color: colors.muted, fontSize: typography.small },
+  closedName: { color: palette.text, fontSize: typography.body, fontWeight: '600' },
+  closedMeta: { color: palette.muted, fontSize: typography.small },
 });
