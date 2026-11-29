@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
+import { assertFailedHistoryBlocksDeploy, waitForMigrationLocks } from './failed-history.mjs';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, cp, mkdir, writeFile, rm, rmdir, readFile, readdir, symlink } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -41,6 +41,8 @@ async function migrationChecks({ instance, check }, scratch) {
   delete env.SHADOW_DATABASE_URL;
   const config = join(scratch, 'prisma.config.ts');
   const run = (extra = {}) => migrate({ root, config, env, ...extra });
+  // MySQL 只有在感知连接关闭后才释放命名锁；紧跟上一次部署的那次会抢不到锁，先等它释放。
+  const waitLocks = (database = db) => waitForMigrationLocks(instance, database);
   const snapshot = async () => JSON.stringify({
     data: await instance.query(db, 'SELECT * FROM migration_probe ORDER BY id'),
     history: await instance.query(db, 'SELECT migration_name, checksum, finished_at, rolled_back_at FROM _prisma_migrations ORDER BY migration_name'),
@@ -62,16 +64,21 @@ async function migrationChecks({ instance, check }, scratch) {
     const original = await readFile(file);
     try {
       await writeFile(file, Buffer.concat([original, Buffer.from('\n-- modified after application\n')]));
+      await waitLocks();
       const modified = await run(); assert.notEqual(modified.code, 0); assert.ok(modified.output.includes('checksum'));
       await rm(file);
+      await waitLocks();
       const missing = await run(); assert.notEqual(missing.code, 0); assert.ok(missing.output.includes('缺失'));
     } finally { await writeFile(file, original); }
-    assert.equal((await run()).code, 0);
+    await waitLocks();
+    const recovered = await run();
+    assert.equal(recovered.code, 0, recovered.output);
   });
   await check('部分 DDL 已提交后失败且非零传播', async () => {
     await mkdir(join(scratch, 'migrations/002_partial'));
     await writeFile(join(scratch, 'migrations/002_partial/migration.sql'),
       'CREATE TABLE partial_probe (id INT PRIMARY KEY) ENGINE=InnoDB;\nTHIS IS INVALID SQL;\n');
+    await waitLocks();
     assert.notEqual((await run()).code, 0);
     assert.equal((await instance.query(db, "SHOW TABLES LIKE 'partial_probe'")).length, 1);
     const failed = (await instance.query(db, "SELECT finished_at, rolled_back_at FROM _prisma_migrations WHERE migration_name='002_partial'"))[0];
@@ -86,12 +93,16 @@ async function migrationChecks({ instance, check }, scratch) {
     await instance.rebuild(db);
     await rm(join(scratch, 'migrations/002_partial/migration.sql'));
     await rmdir(join(scratch, 'migrations/002_partial'));
-    assert.equal((await run()).code, 0);
+    await waitLocks();
+    const restored = await run();
+    assert.equal(restored.code, 0, restored.output);
     await instance.query(db, 'INSERT INTO migration_probe VALUES (?, ?)', [1, '人工夹具中文数据']);
     assert.equal((await instance.query(db, 'SELECT value FROM migration_probe'))[0].value, '人工夹具中文数据');
     assert.equal((await instance.query(db, "SHOW TABLES LIKE 'partial_probe'")).length, 0);
     assert.equal((await instance.query(db, 'SELECT migration_name FROM _prisma_migrations')).length, 1);
-    assert.equal((await run()).code, 0);
+    await waitLocks();
+    const repeated = await run();
+    assert.equal(repeated.code, 0, repeated.output);
   });
   await check('非本任务库不可重建或读取', async () => {
     await assert.rejects(instance.rebuild('existing_prod'));
@@ -184,7 +195,9 @@ async function migrationChecks({ instance, check }, scratch) {
     const before = await history();
     assert.deepEqual(before.map((row) => row.migration_name), migrations);
     assert.ok(before.every((row) => row.finished_at !== null && row.rolled_back_at === null));
-    assert.equal((await migrate({ root, env: businessEnv })).code, 0);
+    await waitLocks(empty);
+    const again = await migrate({ root, env: businessEnv });
+    assert.equal(again.code, 0, again.output);
     assert.deepEqual(await history(), before);
     assert.equal((await instance.query(empty, 'SELECT value FROM existing_probe WHERE id=1'))[0].value, '已有人工中文数据');
     for (const table of expected) {
@@ -219,6 +232,7 @@ async function migrationChecks({ instance, check }, scratch) {
     const insert = 'INSERT INTO announcements (id, publisher_id, key_hash, fingerprint, title, body) VALUES (?, ?, ?, ?, ?, ?)';
     await instance.query(database, insert, ['b'.repeat(32), userId, 'c'.repeat(64), 'd'.repeat(64), '保留公告', '正文']);
     await cp(join(source, migration), join(staged, 'migrations', migration), { recursive: true });
+    await waitLocks(database);
     const upgraded = await deploy(database);
     assert.equal(upgraded.code, 0, upgraded.output);
     assert.equal((await instance.query(database, 'SELECT title FROM announcements'))[0].title, '保留公告');
@@ -228,6 +242,7 @@ async function migrationChecks({ instance, check }, scratch) {
     try {
       // The alternate SQL exists only in the isolated fixture and leaves a real failed Prisma row.
       await writeFile(stagedSql, sql + '\nTHIS IS INVALID SQL;\n');
+      await waitLocks(failedDatabase);
       assert.notEqual((await deploy(failedDatabase)).code, 0);
     } finally {
       await cp(join(source, migration, 'migration.sql'), stagedSql);
@@ -270,6 +285,7 @@ async function migrationChecks({ instance, check }, scratch) {
     const ddl = await readFile(join(source, migration, 'migration.sql'), 'utf8');
     await instance.query(database, ddl);
     await cp(join(source, migration), join(staged, 'migrations', migration), { recursive: true });
+    await waitLocks(database);
     const upgrade = await deploy();
     assert.equal(upgrade.code, 0, upgrade.output);
     assert.equal((await instance.query(database, 'SELECT account FROM users'))[0].account, 'existing105');
@@ -307,6 +323,7 @@ async function migrationChecks({ instance, check }, scratch) {
     // 重跑同一份 DDL：脚本必须幂等。
     await instance.query(database, ddl);
     await cp(join(source, migration), join(staged, 'migrations', migration), { recursive: true });
+    await waitLocks(database);
     const upgrade = await deploy();
     assert.equal(upgrade.code, 0, upgrade.output);
     assert.equal((await instance.query(database, 'SELECT account FROM users'))[0].account, 'existing_role');
