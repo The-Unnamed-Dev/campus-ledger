@@ -14,6 +14,7 @@ export interface CampusSnapshot {
   buildings: Building[];
   quota: { used: number; limit: number };
   streakDays: number;
+  exchange: { available: boolean; weekRemaining: number };
 }
 export interface BuiltEntry { direction: 'income' | 'expense'; amount: string; categoryName: string | null }
 export interface Built { building: Building; entry: BuiltEntry }
@@ -21,6 +22,8 @@ export interface SyncResult { built: Built[]; landFull: boolean; campus: CampusS
 
 export const COLUMNS = 5;
 export const ROWS = 6;
+export const COINS_PER_POINT = 100;
+const WEEKLY_EXCHANGE_LIMIT = 20;
 
 const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
@@ -28,6 +31,13 @@ const count = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const date = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
 const invalid = () => new ApiError('INVALID_RESPONSE', '校园数据暂时无法核对，请重试');
+
+function parseExchangeStatus(value: unknown): CampusSnapshot['exchange'] {
+  if (value === undefined) return { available: false, weekRemaining: 0 };
+  if (!object(value) || typeof value.available !== 'boolean' ||
+    !count(value.weekRemaining) || value.weekRemaining > WEEKLY_EXCHANGE_LIMIT) throw invalid();
+  return { available: value.available, weekRemaining: value.weekRemaining };
+}
 
 function building(value: unknown): Building {
   if (!object(value) || typeof value.id !== 'string' || value.id.length === 0 ||
@@ -52,6 +62,7 @@ export function parseCampus(value: unknown): CampusSnapshot {
     seasonScore: value.seasonScore, coins: value.coins, streakDays: value.streakDays,
     land: { columns: COLUMNS, rows: ROWS }, buildings,
     quota: { used: value.quota.used, limit: value.quota.limit },
+    exchange: parseExchangeStatus(value.exchange),
   };
 }
 
@@ -76,6 +87,14 @@ export function parseSync(value: unknown): SyncResult {
 /** 补建并取回完整快照；接口天然幂等，重复、并发调用安全。 */
 export async function syncCampus(client: ApiClient, signal: AbortSignal) {
   return parseSync(await client.post<unknown>('/game/builds/sync', undefined, { signal }));
+}
+
+export async function exchangeCampusCoins(client: ApiClient, points: number, key: string, signal: AbortSignal) {
+  const result = await client.post<unknown>('/game/exchanges', { points }, { headers: { 'Idempotency-Key': key }, signal });
+  if (!object(result) || result.points !== points || result.coinsSpent !== points * COINS_PER_POINT) throw invalid();
+  const campus = parseCampus(result.campus);
+  if (!campus.exchange.available || result.weekRemaining !== campus.exchange.weekRemaining) throw invalid();
+  return points;
 }
 
 /** 楼顶小标签：“餐饮 ¥12.5”，收入带加号。 */

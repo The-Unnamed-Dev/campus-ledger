@@ -8,6 +8,8 @@ export const LAND = { columns: 5, rows: 6 } as const;
 export const DAILY_BUILD_LIMIT = 5;
 export const INITIAL_COINS = 200n;
 export const VAULT_CAP = 1000;
+export const COINS_PER_POINT = 100;
+export const WEEKLY_EXCHANGE_LIMIT = 20;
 /** Spec 10 §10 等级分，下标为等级。 */
 const LEVEL_SCORE = [0, 1, 3, 8, 20, 50] as const;
 export const MAX_BUILDING_LEVEL = 5;
@@ -80,6 +82,13 @@ export function businessDayBounds(day: string): { start: Date; end: Date } {
   const start = new Date(`${day}T00:00:00+08:00`);
   if (Number.isNaN(start.getTime())) throw new RangeError('INVALID_BUSINESS_DAY');
   return { start, end: new Date(start.getTime() + 24 * 60 * 60 * 1000) };
+}
+
+/** 将上海业务日换成该周周一的 MySQL DATE，不使用本机时区。 */
+export function exchangeWeekStart(day: string): Date {
+  const monday = new Date(`${day}T00:00:00Z`);
+  monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+  return monday;
 }
 
 /** Spec 10 §2.2：赛季 = 自然月。 */

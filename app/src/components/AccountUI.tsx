@@ -188,6 +188,7 @@ export function Field({
   prefix,
   action,
   hint,
+  colorScheme = 'dark',
   ...props
 }: TextInputProps & {
   label: string;
@@ -196,15 +197,17 @@ export function Field({
   prefix?: string;
   action?: ReactNode;
   hint?: string;
+  colorScheme?: HomeAppearance;
 }) {
   const [visible, setVisible] = useState(false);
+  const light = colorScheme === 'light';
   return (
     <View style={ui.field}>
       <View style={ui.labelRow}>
-        <Text style={ui.label}>{label}</Text>
+        <Text style={[ui.label, light && ui.lightLabel]}>{label}</Text>
         {hint ? <Text style={ui.hint}>{hint}</Text> : null}
       </View>
-      <View style={[ui.inputRow, !!error && ui.inputError]}>
+      <View style={[ui.inputRow, light && ui.lightInputRow, !!error && (light ? ui.lightInputError : ui.inputError)]}>
         {prefix ? (
           <View
             style={ui.prefix}
@@ -218,11 +221,11 @@ export function Field({
           {...props}
           accessibilityLabel={label}
           accessibilityHint={error}
-          placeholderTextColor={colors.muted}
+          placeholderTextColor={light ? lightHomeColors.muted : colors.muted}
           secureTextEntry={secret && !visible}
           autoCapitalize={props.autoCapitalize ?? 'none'}
           autoCorrect={props.autoCorrect ?? false}
-          style={ui.input}
+          style={[ui.input, light && ui.lightInput]}
         />
         {action}
         {secret ? (
@@ -240,7 +243,7 @@ export function Field({
         ) : null}
       </View>
       {error ? (
-        <Text accessibilityRole="alert" style={ui.error}>
+        <Text accessibilityRole="alert" style={[ui.error, light && ui.lightFieldError]}>
           {error}
         </Text>
       ) : null}
@@ -395,6 +398,11 @@ export const ui = StyleSheet.create({
     gap: spacing.sm,
   },
   label: { color: colors.textSecondary, fontSize: typography.label },
+  lightLabel: { color: lightHomeColors.textSecondary },
+  lightInputRow: { backgroundColor: lightHomeColors.surface, borderColor: lightHomeColors.border },
+  lightInput: { color: lightHomeColors.text },
+  lightInputError: { borderColor: lightHomeColors.danger },
+  lightFieldError: { color: lightHomeColors.danger },
   hint: { color: colors.muted, fontSize: typography.caption },
   inputRow: {
     borderRadius: radius.md,

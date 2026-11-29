@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
+import { assertFailedHistoryBlocksDeploy, waitForMigrationLocks } from './failed-history.mjs';
 import { randomBytes } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -66,6 +66,8 @@ export async function installmentMigrationChecks({ root, base, instance, check }
       assert.deepEqual(tables.map(row => row.name), ['ledger_installment_batches']);
       await instance.rebuild(database);
       await rm(join(migrations, migrationName), { recursive: true });
+      // 重建库不释放命名锁：上一次失败部署的会话退出后再部署旧历史。
+      await waitForMigrationLocks(instance, database);
       assert.equal((await run()).code, 0);
       await seed();
       await mkdir(join(migrations, migrationName));

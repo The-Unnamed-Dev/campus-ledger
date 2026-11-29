@@ -49,6 +49,7 @@ const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.CATEGORY_FALLBACK_REQUIRED,
   ErrorCode.IDEMPOTENCY_RESULT_UNAVAILABLE,
   ErrorCode.GAME_COINS_INSUFFICIENT,
+  ErrorCode.GAME_EXCHANGE_LIMIT,
   ErrorCode.GAME_MERGE_INVALID,
   ErrorCode.GAME_MAX_LEVEL,
   ErrorCode.GAME_BUILDING_INVALID,
@@ -184,7 +185,9 @@ export function toErrorResponse(exception: unknown): { status: number; body: Err
         : '记账暂时不可用，请稍后使用原幂等键重试';
       return { status, body: { error: { code: payload.code, message } } };
     }
-    // Spec 10 §13.2：游戏未启用时客户端据此回退原首页，因此需要可区分的机器码。
+    if (status === 503 && isStructuredPayload(payload) && payload.code === ErrorCode.GAME_EXCHANGE_UNAVAILABLE) {
+      return { status, body: { error: { code: ErrorCode.GAME_EXCHANGE_UNAVAILABLE, message: '积分兑换暂不可用' } } };
+    }
     if (status === 503 && isStructuredPayload(payload) && payload.code === ErrorCode.GAME_UNAVAILABLE) {
       return { status, body: { error: { code: ErrorCode.GAME_UNAVAILABLE, message: '青禾校园暂未开放' } } };
     }

@@ -16,7 +16,6 @@ import {
   Period,
   periodName,
   QuestList,
-  Scene,
   Segmented,
   StatsRow,
   TabBar,
@@ -46,11 +45,13 @@ import { PointsSheet } from '../../engagement/PointsSheet';
 import { useCampus } from '../../game/useCampus';
 import { CampusMap } from '../../game/CampusMap';
 import { CampusBar, Drawer } from '../../game/CampusParts';
+import { CampusExchangeSheet } from '../../game/CampusExchangeSheet';
+import { useCampusExchange } from '../../game/useCampusExchange';
 import { xiaoheLine } from '../../game/campus';
 import { listSubscriptions } from '../../subscriptions/subscriptionApi';
 import { businessToday, DUE_SOON_DAYS, dueSummary } from '../../subscriptions/due';
 
-type SheetKind = 'profile' | 'settings' | 'budget' | 'points';
+type SheetKind = 'profile' | 'settings' | 'budget' | 'points' | 'exchange';
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
 
 export function HomeScreen({ navigation }: Props) {
@@ -65,12 +66,19 @@ export function HomeScreen({ navigation }: Props) {
   const budget = useBudget(period);
   const engagement = useEngagement();
   const game = useCampus();
+  const exchange = useCampusExchange(async () => {
+    await Promise.all([game.refresh('focus'), engagement.reload(true)]);
+  });
   const screen = useWindowDimensions();
   const [totals, setTotals] = useState<{ income: string; expense: string; balance: string }>();
   const [todayItems, setTodayItems] = useState<{ id: string; amount: string; direction: 'income' | 'expense' }[]>([]);
   // 浮层当天关掉后不会再弹；这条计数保证「不点进订阅页也能看到有东西要到期」。
   const [dueSubscriptions, setDueSubscriptions] = useState(0);
   const [overdueSubscriptions, setOverdueSubscriptions] = useState(0);
+
+  useEffect(() => {
+    if (sheet === 'exchange' && !game.campus) setSheet(null);
+  }, [sheet, game.campus]);
 
   const loadSummary = useCallback(async () => {
     let scope: ReturnType<typeof manager.scope>;
@@ -133,6 +141,7 @@ export function HomeScreen({ navigation }: Props) {
   const sheetBudget = lastBudget.current?.period === period ? lastBudget.current : undefined;
   const avatarRef = useRef<ComponentRef<typeof Pressable>>(null);
   const pointsRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const coinsRef = useRef<ComponentRef<typeof Pressable>>(null);
   const settingsRef = useRef<ComponentRef<typeof Pressable>>(null);
   const budgetRef = useRef<ComponentRef<typeof Pressable>>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -179,8 +188,9 @@ export function HomeScreen({ navigation }: Props) {
     navigation.navigate('PhoneSecurity');
   } : undefined;
 
-  // 校园读取中或已有快照时首页主体给地图；游戏未开放或首次读取失败时保持原布局。
-  const showMap = game.status === 'loading' || !!game.campus;
+  const campusBubble = game.campus ? xiaoheLine(game.campus, game.notice, game.arrivals)
+    : game.status === 'off' ? '青禾校园暂未开放'
+      : game.status === 'error' ? '校园暂时无法读取，记账不受影响' : '正在进入青禾校园…';
   const budgetParts = (
     <>
       <Segmented
@@ -230,38 +240,28 @@ export function HomeScreen({ navigation }: Props) {
             onPointsPress={() => open('points')}
             pointsRef={pointsRef}
           />
-          {showMap ? (
-            <>
-              {game.campus ? <CampusBar campus={game.campus} stale={game.status === 'error'} /> : null}
-              <CampusMap
-                buildings={game.campus?.buildings ?? []}
-                arrivals={game.arrivals}
-                onSettle={game.settle}
-                height={mapHeight}
-                bubble={game.campus ? xiaoheLine(game.campus, game.notice, game.arrivals) : '正在进入青禾校园…'}
-                onSettings={() => open('settings')}
-                settingsRef={settingsRef}
-                active={focused}
-              />
-              <AskBar onAsk={() => navigation.navigate('AiChat')} />
-              <Drawer title="预算与统计">
-                {budgetParts}
-                <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
-                <StatsRow period={period} totals={totals} />
-              </Drawer>
-            </>
-          ) : (
-            <>
-              {budgetParts}
-              <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
-              <Scene onSettings={() => open('settings')} settingsRef={settingsRef} streakDays={engagement.summary?.streak.currentDays} />
-              <AskBar onAsk={() => navigation.navigate('AiChat')} />
-              <StatsRow period={period} totals={totals} />
-            </>
-          )}
+          {game.campus ? <CampusBar campus={game.campus} stale={game.status === 'error'} coinsRef={coinsRef}
+            onCoinsPress={() => { exchange.clearFeedback(); setSheet('exchange'); }} /> : null}
+          <CampusMap
+            buildings={game.campus?.buildings ?? []}
+            arrivals={game.arrivals}
+            onSettle={game.settle}
+            height={mapHeight}
+            bubble={campusBubble}
+            onSettings={() => open('settings')}
+            settingsRef={settingsRef}
+            active={focused && !!game.campus}
+            ready={!!game.campus}
+          />
+          <AskBar onAsk={() => navigation.navigate('AiChat')} />
+          <Drawer title="预算与统计">
+            {budgetParts}
+            <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
+            <StatsRow period={period} totals={totals} />
+          </Drawer>
           {game.status === 'error' ? (
             <>
-              <Feedback colorScheme={appearance} text={game.campus ? '校园暂未同步，记账不受影响' : '青禾校园暂时无法读取，已显示原首页'} error />
+              {game.campus ? <Feedback colorScheme={appearance} text="校园暂未同步，记账不受影响" error /> : null}
               <Button title="重试校园" colorScheme={appearance} secondary onPress={() => { game.refresh('focus').catch(() => undefined); }} />
             </>
           ) : null}
@@ -309,6 +309,10 @@ export function HomeScreen({ navigation }: Props) {
 
       {sheet === 'points' ? <PointsSheet onClose={close} returnFocus={pointsRef}
         onEndOldCheckIn={engagement.canEndOldCheckIn ? engagement.endOldCheckIn : undefined} /> : null}
+      {sheet === 'exchange' && game.campus ? (
+        <CampusExchangeSheet campus={game.campus} stale={game.status !== 'ready'} exchange={exchange}
+          onClose={close} returnFocus={coinsRef} />
+      ) : null}
       {sheet === 'profile' && profile ? (
         <ProfileSheet
           visible

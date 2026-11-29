@@ -80,7 +80,7 @@ Authorization: Bearer <token>
 |---|---|---|
 | 401 | `AUTHENTICATION_FAILED` | 重新登录 |
 | 400 | `VALIDATION_ERROR` | 去掉查询参数或请求体 |
-| 503 | `GAME_UNAVAILABLE` | 游戏未开放，前端回退原首页，不影响记账 |
+| 503 | `GAME_UNAVAILABLE` | 游戏未开放，前端提示暂未开放，不影响记账 |
 | 503 | `SERVICE_UNAVAILABLE` | 数据库不可用或结果未知；稍后重试 `sync`（天然幂等，不会重复建楼） |
 
 ## 联调状态

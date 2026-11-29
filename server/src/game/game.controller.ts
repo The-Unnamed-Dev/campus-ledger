@@ -26,6 +26,7 @@ const isEmptyObject = (body: unknown): boolean =>
 const buildingId = (value: unknown): value is string =>
   typeof value === 'string' && value.length === 32 && /^[0-9a-f]+$/.test(value);
 const mergeFields = new Set(['buildingIds']);
+const exchangeFields = new Set(['points']);
 
 function mergeIds(request: GameRequest, body: unknown): [string, string] {
   if (!isJson(request)) throw invalid();
@@ -74,6 +75,23 @@ export class GameController {
   merge(@Req() request: GameRequest, @Headers('idempotency-key') key: unknown, @Body() body: unknown) {
     const identity = identityOf(request);
     return this.game.merge(identity, ledgerIdempotencyKey(key), mergeIds(request, body));
+  }
+
+  @Post('exchanges')
+  @HttpCode(200)
+  exchange(@Req() request: GameRequest, @Headers('idempotency-key') key: unknown, @Body() body: unknown) {
+    const identity = identityOf(request);
+    if (!isJson(request)) throw invalid();
+    try {
+      validateRawLedgerBody(request.rawBody, exchangeFields);
+      // JSON.parse 会把部分小数舍入为整数，用原始数值字面量校验。
+      if (!/^\s*\{\s*"(?:[^"\\]|\\.)+"\s*:\s*[1-9][0-9]*\s*\}\s*$/.test(request.rawBody!.toString('utf8'))) throw invalid();
+    } catch {
+      throw invalid();
+    }
+    const points = (body as { points?: unknown }).points;
+    if (typeof points !== 'number' || !Number.isSafeInteger(points)) throw invalid();
+    return this.game.exchange(identity, ledgerIdempotencyKey(key), points);
   }
 
   @Delete('buildings/:id')
