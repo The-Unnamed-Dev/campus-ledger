@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
+import { assertFailedHistoryBlocksDeploy, waitForMigrationLocks } from './failed-history.mjs';
 import { randomBytes } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -81,6 +81,8 @@ export async function profileMigrationChecks({ root, base, instance, check }) {
         // Spec 01 local/test path: rebuild only this invocation's disposable DB, restore the identical artificial recovery point.
         await instance.rebuild(database);
         await rm(join(scratch, 'migrations', name), { recursive: true });
+        // 重建库不释放命名锁：上一次失败部署的会话退出后再部署旧历史。
+        await waitForMigrationLocks(instance, database);
         assert.equal((await run()).code, 0); await seed(database);
         assert.equal(await oldData(database), before);
         assert.deepEqual(await instance.query(database, 'SELECT migration_name,checksum FROM _prisma_migrations ORDER BY migration_name'), history);
