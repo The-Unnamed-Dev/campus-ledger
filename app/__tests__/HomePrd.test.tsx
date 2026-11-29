@@ -71,6 +71,9 @@ async function setup(guest = false) {
     if (url.endsWith('/auth/logout')) {
       return reply(200, {});
     }
+    if (url.endsWith('/game/builds/sync')) {
+      return reply(503, 'GAME_UNAVAILABLE');
+    }
     if (url.includes('/budgets')) {
       if (init?.method === 'PUT') {
         const body = JSON.parse(init.body as string);
@@ -171,7 +174,6 @@ test('登录后进入首页，昵称未设置时用账号兜底且占位不显�
   expect(view.getByRole('button', { name: '设置' })).toBeTruthy();
   expect(view.getAllByText('—').length).toBeGreaterThan(0);
   // 预算卡读取服务端真实值；其余尚未接入的数字仍为占位。
-  await fireEvent.press(view.getByRole('button', { name: '预算与统计' }));
   await waitFor(() => expect(view.getByText(/本月已支出 ¥0\.00/)).toBeTruthy());
   expect(view.getByText('未设置')).toBeTruthy();
   const bills = view.getByRole('button', { name: '账单' });
@@ -302,7 +304,6 @@ test('设置弹层退出需二次确认，取消保留页面，确认回到登�
 
 test('预算设置弹层真实保存并回显（详细场景见 HomeBudget.test.tsx）', async () => {
   const { view, http } = await setup();
-  await fireEvent.press(view.getByRole('button', { name: '预算与统计' }));
   await waitFor(() => expect(view.getByRole('button', { name: '设置预算' })).toBeTruthy());
   await fireEvent.press(view.getByRole('button', { name: '设置预算' }));
   await waitFor(() => expect(view.getByLabelText('预算金额（元）')).toBeTruthy());
