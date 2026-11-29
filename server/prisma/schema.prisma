@@ -76,6 +76,7 @@ model User {
   gameDailyQuotas    GameDailyQuota[]
   gameCitizens       GameCitizen[]
   gameRequests       GameRequest[]
+  gameExchanges      GameExchange[]
   pointsAccount     PointsAccount?
   pointEntries      PointEntry[]
   pointRequests     PointRequest[]
@@ -1099,6 +1100,19 @@ model GameRequest {
   @@id([userId, keyHash])
   @@index([receiptExpiresAt])
   @@map("game_requests")
+}
+
+model GameExchange {
+  id        String   @id @db.Char(32)
+  userId    String   @map("user_id") @db.Char(32)
+  weekStart DateTime @map("week_start") @db.Date
+  coins     BigInt
+  points    Int      @db.TinyInt
+  createdAt DateTime @map("created_at") @db.DateTime(3)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([userId, weekStart])
+  @@map("game_exchanges")
 }
 
 // #104: an expected expense that occupies its month's budget until it is converted

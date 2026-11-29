@@ -152,6 +152,7 @@ async function setup(initial: {
     </SafeAreaProvider>,
   );
   await waitFor(() => expect(view.getByRole('button', { name: '编辑个人资料' })).toBeTruthy());
+  await fireEvent.press(view.getByRole('button', { name: '预算与统计' }));
   const calls = () => http.mock.calls as unknown as Call[];
   return {
     view,

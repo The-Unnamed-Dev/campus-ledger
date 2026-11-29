@@ -1,5 +1,5 @@
 import { ApiClient, ApiError } from '../api/client';
-import { CheckInReceipt, Credential, emptyVault, PhoneOperationReceipt, SecureStore, Vault } from './vault';
+import { CampusExchangeReceipt, CheckInReceipt, Credential, emptyVault, PhoneOperationReceipt, SecureStore, Vault } from './vault';
 
 function uniqueCredentials(values: Credential[]) {
   return Array.from(
@@ -533,6 +533,23 @@ export class SessionManager {
   }
   phoneReceipt(userId: string) {
     return this.vault.phoneReceipts?.find(item => item.userId === userId);
+  }
+  campusExchangeReceipt(userId: string) {
+    return this.vault.campusExchangeReceipts?.find(item => item.userId === userId);
+  }
+  async rememberCampusExchange(receipt: CampusExchangeReceipt, current: () => boolean) {
+    await this.save(vault => {
+      if (!current()) throw new Error('会话已改变，请重新登录后操作');
+      if (vault.campusExchangeReceipts?.some(item => item.userId === receipt.userId)) {
+        throw new Error('上次兑换结果尚未确认，请重试原操作');
+      }
+      return { ...vault, campusExchangeReceipts: [...(vault.campusExchangeReceipts ?? []), receipt] };
+    });
+  }
+  async clearCampusExchange(userId: string, key: string) {
+    await this.save(vault => ({ ...vault,
+      campusExchangeReceipts: vault.campusExchangeReceipts?.filter(item => item.userId !== userId || item.key !== key),
+    }));
   }
   checkInReceipt(userId: string) {
     return this.vault.checkInReceipts?.find(item => item.userId === userId);
