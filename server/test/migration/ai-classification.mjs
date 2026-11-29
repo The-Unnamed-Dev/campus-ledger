@@ -89,13 +89,14 @@ export async function classificationChecks({ root, instance, check }) {
   const { EngagementWorker } = await load('engagement/engagement.module.js');
   const { PointsService } = await load('engagement/points.service.js');
   const { AI_FETCH } = await load('ai/ai-model-client.js');
-  const { AI_CLOCK } = await load('ai/ai-authorization.service.js');
   const { AiModelCredentials } = await load('ai/ai-model-credentials.js');
+  const { AI_CLOCK } = await load('ai/ai-authorization.service.js');
   const db = await instance.createDatabase();
   const migrationEnv = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
   assert.equal((await migrate({ root, env: migrationEnv })).code, 0);
   await instance.query(db, "UPDATE engagement_control SET started_at='2026-11-01' WHERE id=1");
   const env = { NODE_ENV: 'test', DATABASE_URL: await instance.runtimeUrl(db), AI_CLASSIFICATION_ENABLED: 'true',
+    AI_MODEL_DAILY_BUDGET_YUAN: '20', AI_MODEL_PROJECT_COST_NANOS: '40,2000,8000',
     LEDGER_MUTATIONS_ENABLED: '1', ENGAGEMENT_ENABLED: 'true', ENGAGEMENT_RESERVATIONS_ENABLED: 'true',
     DB_AUTH_RSA_PUBLIC_KEY: (await instance.query(db, "SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'"))[0].Value };
   const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
@@ -106,6 +107,7 @@ export async function classificationChecks({ root, instance, check }) {
   async function open(ready = true, aiNow, modelEnabled) {
     let builder = Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AUTH_CONFIG).useValue(auth)
       .overrideProvider(AI_CLASSIFICATION_EXECUTOR_READY).useValue(ready)
+      .overrideProvider(AiModelCredentials).useValue({ enabled: () => true, candidates: () => [{ slot: 1 }], rejected() {} })
       .overrideProvider(AiClassificationWorker).useValue({}).overrideProvider(EngagementWorker).useValue({})
       .overrideProvider(AI_FETCH).useValue(async () => { sends++; throw new Error('unexpected model call'); });
     if (aiNow) builder = builder.overrideProvider(AI_CLOCK).useValue(() => aiNow);
@@ -321,7 +323,7 @@ export async function classificationChecks({ root, instance, check }) {
         assert.equal(job.reason, reason); assert.equal((await balance(actor)).reserved, 0n); assert.equal((await balance(actor)).balance, 50n);
       }
     });
-    await check('公开执行器缺口保持硬关闭，环境变量不能绕过；全部路径零模型调用', async () => {
+    await check('执行器未就绪时环境变量不能绕过；任务底座测试全程零模型调用', async () => {
       const disabled = await open(false), actor = await account(); await entry(actor);
       await put(actor, id(), input, request(disabled.getHttpServer())).expect(503);
       assert.equal((await balance(actor)).reserved, 0n); assert.equal(sends, 0);

@@ -35,6 +35,7 @@ export const migrationStages = [
 ];
 
 export const httpStages = [
+  ['ai', 'AI 分类模型执行与批次原子结算', async (ctx) => (await import('./ai-classification-execution.mjs')).classificationExecutionChecks(ctx)],
   ['ai', 'AI 分类任务与积分预留恢复', async (ctx) => (await import('./ai-classification.mjs')).classificationChecks(ctx)],
   ['ai', '小禾授权和出站数据', async (ctx) => (await import('./ai.mjs')).aiChecks(ctx)],
   ['ai', '小禾真实问答与原操作恢复', async (ctx) => (await import('./ai-conversation.mjs')).aiConversationChecks(ctx)],

@@ -1,12 +1,12 @@
 # AI 自动分类任务接口
 
-总交付 [#145](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/145)，本批任务底座 [#147](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/147)，所属 Epic #97。工程规则见 [Spec 14](../specs/spec_14_AI账单自动分类契约.md)，模型调用与结算由 #148 接通，目标环境验收由 #149 完成，App 页面属 #146。
+总交付 [#145](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/145)，任务底座 [#147](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/147)，本批执行与结算 [#148](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/148)，所属 Epic #97。工程规则见 [Spec 14](../specs/spec_14_AI账单自动分类契约.md)，目标环境验收由 #149 完成，App 页面属 #146。
 
 ## 本批可用范围
 
-实现持久任务、目标快照、本人查询、latest、取消和截止回收。**执行器尚未接入，公开新任务入口保持硬关闭**，`AI_CLASSIFICATION_ENABLED=true` 单独配置仍返回 503。测试通过 Nest 注入替代执行器就绪状态验证受理事务，正式部署不提供绕过方法。不能把本批接口当作可用的分类功能启用，也不能凭 queued 状态宣称已经调用模型。
+实现持久任务、目标快照、本人查询、latest、取消、后台模型分类与原子结算。功能默认关闭；隔离环境配置 `AI_CLASSIFICATION_ENABLED=true`、账本写入和积分开关、有效模型凭据与项目预算后可运行。非空任务缺少可用模型配置在受理前返回 503。生产启用仍等待 #149 的环境验收，不由本批自动开启。不能凭 queued 状态宣称已经分类。
 
-既有小禾消费问答入口、模型传输、密钥池、用量预算和积分规则继续使用原实现。本批复用其鉴权事务、操作键格式、过期问答终结与积分预留/释放，不增加外部服务。后续分类专用输入和批次写入仍共用该模型传输与预算。
+复用小禾模型传输、密钥池、脱敏、计量、定价及同一个项目预算与席位池。分类专用结构化输入不带问答历史或金额；批次使用独立稳定身份与 `classification_range` 用量范围。积分扣费流水保持旧 `reason=ai_cost`，增加可选 `aiPurpose=classification|question`，旧 App 仍可解析；分类不产生问答奖励。
 
 ## 请求
 
@@ -30,7 +30,7 @@ Authorization: Bearer <access-token>
 
 | 请求 | 响应 |
 | --- | --- |
-| `PUT /ai/classification-jobs/{operationId}` | 就绪后的非空受理为 202；空任务及已终态重放为 200。当前公开新发保持 503。 |
+| `PUT /ai/classification-jobs/{operationId}` | 就绪后的非空受理为 202；空任务及已终态重放为 200。默认停用或配置未就绪返回 503。 |
 | `GET /ai/classification-jobs/latest` | 本人最近受理任务，无任务返回 `{ "data": null }`。稳定序号保证同毫秒任务仍按受理先后恢复。 |
 | `GET /ai/classification-jobs/{operationId}` | 200，本人原任务，不调用模型或扣积分。 |
 | `POST /ai/classification-jobs/{operationId}/cancel` | 请求体省略或 `{}`，返回 200，重复操作恢复原终态。关闭弹窗不等于取消。 |
@@ -39,7 +39,7 @@ Authorization: Bearer <access-token>
 
 沿用统一 `{ "data": ... }` 出口和 `Cache-Control: no-store`。任务对象包括
 
-以下为隔离测试受理的响应示例，当前公开入口仍停用。
+以下为隔离测试受理的响应示例，生产入口仍停用。
 
 ```json
 {
@@ -62,7 +62,7 @@ Authorization: Bearer <access-token>
 
 `totalCount` 固定为受理时的本人未分类目标，不含后续新增账目。`remainingCount` 从固定目标当前仍存在且未分类的账目读取，会随手工分类或删除改变；不等于总数减本任务成功数。积分量是十进制整数字符串。
 
-本批不会产生分类成功或实际模型扣费，故新受理的 processed/succeeded/skipped/charged 均为零。空集合直接 `completed / no_entries`，无积分门槛或预留。未就绪执行器不允许真实受理，不能为等待下一阶段而长时间占用用户积分。
+新受理时 processed/succeeded/skipped/charged 为零，只有批次事务成功后才增长。后台每批处理最多10笔；手工修改导致跳过时仍保留真实成功数与实际调用费用。空集合直接 `completed / no_entries`，无积分门槛或预留。后台推进无需客户端 GET，也不依赖原登录会话一直存活。
 
 ## 失败与恢复
 
@@ -82,6 +82,11 @@ Authorization: Bearer <access-token>
 | `stopped / authorization_revoked` | 受理后授权修订改变，包括从已关闭状态再次明确撤回。 |
 | `stopped / account_changed` | 账号停用或安全版本改变。 |
 | `stopped / service_paused` | 分类入口或账本修改门禁已暂停。 |
+| `stopped / points_exhausted` | 已确认批次后可用积分归零，不再调用下一批；已完成部分保留。 |
+| `stopped / budget_limit` 或 `capacity_limit` | 共用项目预算或凭据席位不足，停止且释放预留，不隐式重发。 |
+| `stopped / category_unavailable` | 分类候选缺失或等待期间已变化，由用户核对后明确开始新任务。 |
+| `stopped / input_too_large` | 一笔账目加完整候选仍超过请求上限，保留原数据，不裁掉候选。 |
+| `failed / invalid_output`、`provider_rejected`、`provider_limit`、`credentials_rejected` | 本批不写账、不扣用户积分，已发生调用的项目成本仍记录。 |
 
 受理快照、首次 50 分预留和任务回执在同一数据库事务提交。取消或回收若释放失败，原任务保持待核对，不报告已释放。复用积分对账与 append-only 约束，不增加分类奖励。
 
@@ -95,6 +100,8 @@ Authorization: Bearer <access-token>
 
 所有处理问答授权写入的实例也须包含本次授权续接修复，混合部署期间保持分类关闭。否则旧实例的授权开启仍可能使新实例受理的分类失效。
 
-本批只有兼容新增表，没有既有行回填。目标不对活动账目建立外键，既有删除流程可以继续。具体结构以 Prisma 模型为准。回退前保持入口关闭，按 [Spec 14 §9](../specs/spec_14_AI账单自动分类契约.md#9-迁移启用与回退) 终结预留并保留事实；不能删除任务表恢复服务。
+#147 以兼容方式新增任务资产，本批沿用这些表，没有既有行回填。目标不对活动账目建立外键，既有删除流程可以继续。具体结构以 Prisma 模型为准。回退前保持入口关闭，按 [Spec 14 §9](../specs/spec_14_AI账单自动分类契约.md#9-迁移启用与回退) 终结预留并保留事实；不能删除任务表恢复服务。
 
 自测入口为 `npm run preflight:server` 和 `npm run preflight:db:groups -- migration ai engagement ledger import`。本批真实 MySQL 验证使用合成账号和账目，不读取真实用户数据。#148 与 #149 完成前，公开分类及生产模型配置继续停用。
+
+执行、暂停与回收操作见[自动分类运行检查](../runbooks/AI自动分类运行检查.md)。批次决策只保存目标版本、分类指纹及选择映射，不落盘模型原文或账单副本。网络等待在数据库事务外；发送资格确认未知时不交付模型，已持久化的有效决策只重试本地结算。分类、审计、目标回执、积分和进度在同一事务生效。

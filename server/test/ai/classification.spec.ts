@@ -10,6 +10,7 @@ import { configureApp } from '../../src/bootstrap.js';
 import { classificationKey, parseClassification } from '../../src/ai/ai-classification-input.js';
 import { AiClassificationStore } from '../../src/ai/ai-classification.store.js';
 import { AiClassificationWorker } from '../../src/ai/ai-classification.worker.js';
+import type { AiClassificationService } from '../../src/ai/ai-classification.service.js';
 
 const body = { startOn: '2024-02-29', endOn: '9999-12-31', consent: { accepted: true as const, noticeVersion: 'classification-v1' as const } };
 describe('自动分类范围与一次性授权', () => {
@@ -86,11 +87,13 @@ describe('无需客户端查询的任务恢复调度', () => {
   it('扫描失败后继续下一轮，关闭后停止调度', async () => {
     jest.useFakeTimers();
     const recover = jest.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('fixture failure')).mockResolvedValue(undefined);
-    const worker = new AiClassificationWorker({ recover } as unknown as AiClassificationStore);
+    const executor = { sweep: jest.fn(async () => {}), shutdown: jest.fn(async () => {}) };
+    const worker = new AiClassificationWorker({ recover } as unknown as AiClassificationStore, executor as unknown as AiClassificationService);
     try {
       worker.onModuleInit();
       await jest.advanceTimersByTimeAsync(1000); expect(recover).toHaveBeenCalledTimes(1);
-      await jest.advanceTimersByTimeAsync(10000); expect(recover).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(1000); expect(recover).toHaveBeenCalledTimes(2);
+      expect(executor.sweep).toHaveBeenCalledTimes(1);
       await worker.onModuleDestroy(); await jest.advanceTimersByTimeAsync(20000);
       expect(recover).toHaveBeenCalledTimes(2);
     } finally { await worker.onModuleDestroy(); }
@@ -99,7 +102,8 @@ describe('无需客户端查询的任务恢复调度', () => {
     jest.useFakeTimers();
     let finish!: () => void;
     const recover = jest.fn(() => new Promise<void>(resolve => { finish = resolve; }));
-    const worker = new AiClassificationWorker({ recover } as unknown as AiClassificationStore);
+    const worker = new AiClassificationWorker({ recover } as unknown as AiClassificationStore,
+      { sweep: async () => {}, shutdown: async () => {} } as unknown as AiClassificationService);
     worker.onModuleInit(); await jest.advanceTimersByTimeAsync(1000);
     let closed = false; const shutdown = worker.onModuleDestroy().then(() => { closed = true; });
     await jest.advanceTimersByTimeAsync(30000); expect(closed).toBe(false); expect(recover).toHaveBeenCalledTimes(1);
