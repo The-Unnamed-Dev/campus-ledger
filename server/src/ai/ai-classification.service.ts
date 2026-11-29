@@ -27,6 +27,7 @@ interface FrozenDecision {
 interface Dispatch {
   job: AiClassificationJob; batch: AiClassificationBatch; credential: AiModelCredential;
   prepared: PreparedClassification; skips: string[]; categories: FrozenDecision['categories'];
+  readonly redactionIds: readonly string[];
 }
 
 @Injectable()
@@ -113,12 +114,14 @@ export class AiClassificationService {
     if (!entries.length) {
       await tx.aiClassificationTarget.updateMany({ where: { jobId: job.id, entryId: { in: skips }, state: 'pending' }, data: { batchId: batch.id, state: 'skipped' } });
       await this.points.releaseQuestion(tx, job.userId, batch.id);
-      await this.complete(tx, job, batch, 0, skips.length, '0', { quoted: '0', charged: '0', covered: '0' }, now);
+      await this.complete(tx, job, batch, 0, skips.length, '0', { quoted: '0', charged: '0', covered: '0', audits: [] }, now);
       return;
     }
     const candidates = await tx.category.findMany({ where: { userId: job.userId, direction: { in: [...new Set(entries.map(row => row.direction))] } }, orderBy: { id: 'asc' } });
+    // Preserve the complete read boundary even when serialization shrinks or handoff drops targets/directions.
+    const redactionIds = [job.userId, job.id, job.operationKey, batch.id, ...targets.map(row => row.entryId), ...candidates.map(row => row.id)];
     let prepared: PreparedClassification;
-    try { prepared = prepareClassification(entries, candidates, [job.userId, job.id, job.operationKey, batch.id]); }
+    try { prepared = prepareClassification(entries, candidates, redactionIds); }
     catch (error) {
       if (!(error instanceof ClassificationFailure)) throw error;
       await this.store.stop(tx, job, 'stopped', error.message, now); return;
@@ -137,7 +140,7 @@ export class AiClassificationService {
     await tx.aiClassificationTarget.updateMany({ where: { jobId: job.id, entryId: { in: selected }, state: 'pending' }, data: { state: 'claimed', batchId: batch.id } });
     const sending = await tx.aiClassificationBatch.update({ where: { id: owned.id }, data: { state: 'sending' } });
     await tx.aiClassificationJob.update({ where: { id: job.id }, data: { state: 'running', updatedAt: now } });
-    return { job, batch: sending, credential: admission.credential, prepared, skips,
+    return { job, batch: sending, credential: admission.credential, prepared, skips, redactionIds,
       categories: candidates.filter(row => prepared.categories.some(value => value.id === row.id)).map(row => ({ id: row.id, direction: row.direction, stamp: stamp(row) })) };
   }
 
@@ -147,6 +150,39 @@ export class AiClassificationService {
     if (!active(job) || batch.state !== 'sending' || batch.ownerToken !== dispatch.batch.ownerToken || batch.generation !== dispatch.batch.generation) return;
     if (!await this.eligible(tx, job, batch, await this.clock(tx))) return;
     return { job, batch };
+  }
+
+  /** Re-read immediately before transport under the same user lock as ledger/category mutations. */
+  private async refreshForSend(tx: Tx, dispatch: Dispatch, job: AiClassificationJob, batch: AiClassificationBatch) {
+    const rows = await tx.ledgerEntry.findMany({ where: { userId: job.userId,
+      id: { in: dispatch.prepared.entries.map(row => row.id) }, categoryId: null,
+      occurredOn: { gte: job.startOn, lte: job.endOn } },
+    select: { id: true, version: true, direction: true, merchant: true, note: true } });
+    const entries = dispatch.prepared.entries.flatMap(original => {
+      const row = rows.find(row => row.id === original.id && row.version === original.version && row.direction === original.direction);
+      return row ? [row] : [];
+    });
+    const skips = [...dispatch.skips, ...dispatch.prepared.entries.filter(original => !entries.some(row => row.id === original.id)).map(row => row.id)];
+    if (!entries.length) {
+      await tx.aiClassificationTarget.updateMany({ where: { jobId: job.id, batchId: batch.id, state: 'claimed' }, data: { state: 'skipped' } });
+      await this.points.releaseQuestion(tx, job.userId, batch.id);
+      await this.complete(tx, job, batch, 0, skips.length, '0', { quoted: '0', charged: '0', covered: '0', audits: [] }, await this.clock(tx));
+      return false;
+    }
+    const directions = [...new Set(entries.map(row => row.direction))];
+    const candidates = await tx.category.findMany({ where: { userId: job.userId, direction: { in: directions } }, orderBy: { id: 'asc' } });
+    const frozen = dispatch.categories.filter(row => directions.includes(row.direction));
+    if (candidates.length !== frozen.length || candidates.some(row => !frozen.some(previous =>
+      previous.id === row.id && previous.direction === row.direction && previous.stamp === stamp(row)))) {
+      await this.store.stop(tx, job, 'stopped', 'category_unavailable', await this.clock(tx));
+      return false;
+    }
+    const prepared = prepareClassification(entries, candidates, dispatch.redactionIds);
+    if (prepared.entries.length !== entries.length) throw new ServiceUnavailableException();
+    dispatch.prepared = prepared;
+    dispatch.skips = skips;
+    dispatch.categories = frozen;
+    return true;
   }
 
   private async send(dispatch: Dispatch) {
@@ -167,12 +203,17 @@ export class AiClassificationService {
     try {
       try {
         await this.transaction(dispatch.job.userId, async tx => {
+          const batch = await tx.aiClassificationBatch.findUniqueOrThrow({ where: { id: dispatch.batch.id } });
+          if (batch.ownerToken !== dispatch.batch.ownerToken || batch.generation !== dispatch.batch.generation) return;
+          // Even a cancelled/expired job can prove this exact original holder never handed off.
+          verified = true;
           const current = await this.current(tx, dispatch);
           if (!current) return;
-          verified = true;
+          if (!this.credentials.enabled() || this.stopped) return;
+          if (!await this.refreshForSend(tx, dispatch, current.job, current.batch)) return;
           const now = await this.clock(tx);
+          if (!await this.eligible(tx, current.job, current.batch, now)) return;
           const remaining = current.batch.expiresAt.getTime() - now.getTime();
-          if (remaining <= 0 || !this.credentials.enabled() || this.stopped) return;
           handed = true;
           response = this.client.start(dispatch.credential, dispatch.prepared.body, remaining, cancellation.signal).response;
           void response.catch(() => {});
@@ -252,6 +293,7 @@ export class AiClassificationService {
     if (!quote || quote.quotePoints === null) throw new ServiceUnavailableException();
     const now = await this.clock(tx);
     let succeeded = 0;
+    const audits: Array<{ entryId: string; auditId: string }> = [];
     for (const entry of [...decision.entries].sort((a, b) => a.id.localeCompare(b.id))) {
       const choice = decision.choices.find(row => row.entryId === entry.id)!;
       if (!decision.categories.some(row => row.id === choice.categoryId && row.direction === entry.direction)) throw new ServiceUnavailableException();
@@ -261,8 +303,10 @@ export class AiClassificationService {
       }, data: { categoryId: choice.categoryId, version: { increment: 1 }, updatedAt: now } });
       if (changed.count) {
         succeeded++;
-        await tx.ledgerAudit.create({ data: { id: id(), userId: job.userId, entryId: entry.id,
+        const auditId = id();
+        await tx.ledgerAudit.create({ data: { id: auditId, userId: job.userId, entryId: entry.id,
           operation: 'edit', source: 'ai_classification', createdAt: now } });
+        audits.push({ entryId: entry.id, auditId });
       }
       await tx.aiClassificationTarget.update({ where: { jobId_entryId: { jobId: job.id, entryId: entry.id } },
         data: { state: changed.count ? 'succeeded' : 'skipped' } });
@@ -271,7 +315,7 @@ export class AiClassificationService {
     const receipt = await this.points.settleClassification(tx, job.userId, batch.id, quote.quotePoints);
     if (!receipt) throw new ServiceUnavailableException();
     const { expiresAt, ...settlement } = receipt;
-    await this.complete(tx, job, batch, succeeded, targets.length - succeeded, receipt.charged, settlement, now);
+    await this.complete(tx, job, batch, succeeded, targets.length - succeeded, receipt.charged, { ...settlement, audits }, now);
     if (batch.expiresAt <= await this.clock(tx) || await this.points.questionDeadlineReached(tx, expiresAt)) throw new ServiceUnavailableException();
   }
 

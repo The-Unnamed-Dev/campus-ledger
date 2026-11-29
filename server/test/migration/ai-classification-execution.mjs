@@ -36,7 +36,7 @@ export async function classificationExecutionChecks({ root, instance, check }) {
   assert.equal((await migrate({ root, env: { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) } })).code, 0);
   await instance.query(db, "UPDATE engagement_control SET started_at='2026-11-01' WHERE id=1");
   const clock = { now: new Date('2026-11-29T05:00:00Z') };
-  const env = { NODE_ENV: 'test', DATABASE_URL: await instance.runtimeUrl(db), AI_CLASSIFICATION_ENABLED: 'true',
+  const env = { NODE_ENV: 'test', DATABASE_URL: await instance.runtimeUrl(db), AI_CLASSIFICATION_ENABLED: 'true', AI_CLASSIFICATION_ACCEPTING: 'true',
     LEDGER_MUTATIONS_ENABLED: '1', ENGAGEMENT_ENABLED: 'true', ENGAGEMENT_RESERVATIONS_ENABLED: 'true',
     AI_MODEL_ENABLED: 'true', AI_MODEL_ACTIVE_SLOT: '1', AI_MODEL_CONFIG_VERSION: 'classification-fixture',
     AI_MODEL_DAILY_BUDGET_YUAN: '100000', AI_MODEL_DEFAULT_KEY_1: 'fixture-classification-key-one',
@@ -90,6 +90,25 @@ export async function classificationExecutionChecks({ root, instance, check }) {
     const batchOf = user => prisma.aiClassificationBatch.findFirstOrThrow({ where: { job: { userId: user.userId } }, orderBy: { number: 'desc' } });
     async function start(user) { await put(user, id()); return jobOf(user); }
     async function recover(user) { for (let n = 0; n < 10 && ['queued', 'running'].includes((await jobOf(user)).state); n++) await store.recover(); }
+    const api = (user, method, path) => client[method](path).set('Authorization', `Bearer ${user.token}`)
+      .set('Idempotency-Key', randomBytes(24).toString('base64url'));
+    async function afterClaim(job, change) {
+      const original = prisma.$transaction.bind(prisma); let changed = false;
+      prisma.$transaction = async (fn, options) => {
+        const result = await original(fn, options);
+        if (!changed && result?.prepared && result.job.id === job.id) { changed = true; await change(result); }
+        return result;
+      };
+      try { await execute.runJob(job.id); assert.equal(changed, true, 'claim boundary was not reached'); }
+      finally { prisma.$transaction = original; }
+    }
+    async function assertNotSent(user, calls) {
+      assert.equal(upstream.calls.length, calls);
+      const call = await prisma.aiModelCall.findUniqueOrThrow({ where: { operationId: (await batchOf(user)).id } });
+      assert.equal(call.dispatch, 'not_sent'); assert.equal(call.budgetCharge, 0n); assert.ok(call.leaseUntil <= clock.now);
+      assert.equal((await balance(user)).reserved, 0n); assert.equal((await balance(user)).balance, 70n);
+      assert.equal((await view(user)).chargedPoints, '0');
+    }
     async function fault(model, method, predicate, work) {
       const original = prisma.$transaction.bind(prisma); let injected = false;
       prisma.$transaction = (fn, options) => original(tx => fn(new Proxy(tx, { get(target, property) {
@@ -106,6 +125,125 @@ export async function classificationExecutionChecks({ root, instance, check }) {
       try { await work(); assert.equal(injected, true, `fault was not reached: ${model}.${method}`); }
       finally { prisma.$transaction = original; }
     }
+    await check('返修：资格提交后正式API删除目标，原备注不发送且免费完成', async () => {
+      const user = await actor(), job = await start(user), calls = upstream.calls.length;
+      await afterClaim(job, () => api(user, 'delete', `/ledger/entries/${user.entries[0].id}`).set('X-Ledger-Version', '1').expect(200));
+      await assertNotSent(user, calls);
+      const result = await view(user); assert.equal(result.status, 'completed'); assert.equal(result.skippedCount, 1);
+      assert.equal(await prisma.ledgerEntry.count({ where: { userId: user.userId } }), 0);
+    });
+    await check('返修：资格提交后修改内容、日期或手工分类，失效目标均免费跳过', async () => {
+      for (const change of ['note', 'range', 'category']) {
+        const user = await actor(), job = await start(user), calls = upstream.calls.length;
+        const category = await prisma.category.findFirstOrThrow({ where: { userId: user.userId, direction: 'expense' } });
+        const patch = change === 'note' ? { note: '已修改的备注' } : change === 'range' ? { occurredOn: '2027-01-01' } : { categoryId: category.id };
+        await afterClaim(job, () => api(user, 'patch', `/ledger/entries/${user.entries[0].id}`).send({ version: 1, ...patch }).expect(200));
+        await assertNotSent(user, calls);
+        assert.equal((await view(user)).skippedCount, 1);
+        assert.equal(await prisma.ledgerAudit.count({ where: { userId: user.userId, source: 'ai_classification' } }), 0);
+      }
+    });
+    await check('返修：资格提交后删除部分目标，重建连续序号且只发送剩余方向及候选', async () => {
+      const user = await actor(70n, 2), job = await start(user), calls = upstream.calls.length;
+      await afterClaim(job, () => api(user, 'delete', `/ledger/entries/${user.entries[0].id}`).set('X-Ledger-Version', '1').expect(200));
+      assert.equal(upstream.calls.length - calls, 1);
+      const sent = upstream.calls.at(-1).data;
+      assert.deepEqual(sent.entries.map(row => [row.entryIndex, row.direction]), [[1, 'income']]);
+      assert.deepEqual(sent.categories.map(row => [row.categoryIndex, row.direction, row.name]), [[1, 'income', '其他']]);
+      const result = await view(user); assert.equal(result.succeededCount, 1); assert.equal(result.skippedCount, 1);
+      assert.equal(result.chargedPoints, '10'); assert.equal((await balance(user)).balance, 60n); assert.equal((await balance(user)).reserved, 0n);
+    });
+    await check('返修：重建请求保留初始脱敏集合，失效目标及被剔除方向的分类ID不泄漏', async () => {
+      const user = await actor(70n, 2);
+      const expense = await prisma.category.findFirstOrThrow({ where: { userId: user.userId, direction: 'expense' } });
+      await prisma.ledgerEntry.update({ where: { id: user.entries[1].id }, data: { note: `关联${user.entries[0].id}及${expense.id}` } });
+      const job = await start(user), calls = upstream.calls.length;
+      await afterClaim(job, () => api(user, 'delete', `/ledger/entries/${user.entries[0].id}`).set('X-Ledger-Version', '1').expect(200));
+      assert.equal(upstream.calls.length - calls, 1);
+      const sent = upstream.calls.at(-1); assert.equal(sent.data.entries.length, 1);
+      assert.ok(!sent.raw.includes(user.entries[0].id), 'removed target identifier escaped redaction');
+      assert.ok(!sent.raw.includes(expense.id), 'removed direction category identifier escaped redaction');
+      assert.equal((await view(user)).succeededCount, 1); assert.equal((await view(user)).skippedCount, 1);
+    });
+    await check('返修：缩减超大输入后重建仍遮盖未入本批目标和其方向分类ID', async () => {
+      const user = await actor(70n, 2);
+      const [retained, excluded] = [...user.entries].sort((a, b) => a.id.localeCompare(b.id));
+      const excludedCategory = await prisma.category.findFirstOrThrow({ where: { userId: user.userId, direction: excluded.direction } });
+      // Valid schema-sized category names make the full second direction exceed the 512KiB payload cap.
+      await prisma.category.createMany({ data: Array.from({ length: 4000 }, (_, index) => ({
+        id: id(), userId: user.userId, direction: excluded.direction, name: '甲'.repeat(27) + String(index).padStart(5, '0'), icon: 'other',
+      })) });
+      await prisma.ledgerEntry.update({ where: { id: retained.id }, data: { note: `关联${excluded.id}及${excludedCategory.id}` } });
+      const job = await start(user), calls = upstream.calls.length;
+      await afterClaim(job, dispatch => { assert.equal(dispatch.prepared.entries.length, 1); });
+      assert.equal(upstream.calls.length - calls, 1); const sent = upstream.calls.at(-1);
+      assert.equal(sent.data.entries.length, 1); assert.ok(!sent.raw.includes(excluded.id)); assert.ok(!sent.raw.includes(excludedCategory.id));
+      assert.equal((await view(user)).processedCount, 1);
+      await client.post(`/ai/classification-jobs/${job.operationKey}/cancel`).set('Authorization', `Bearer ${user.token}`).send({}).expect(200);
+    });
+    await check('返修：资格提交后候选改名、新增或删除均不发送旧候选且释放预算', async () => {
+      for (const change of ['rename', 'add', 'delete']) {
+        const user = await actor();
+        const category = (await api(user, 'post', '/categories').send({ name: '原候选', direction: 'expense', icon: 'other' }).expect(201)).body.data;
+        const job = await start(user), calls = upstream.calls.length;
+        await afterClaim(job, () => change === 'rename'
+          ? api(user, 'patch', `/categories/${category.id}`).send({ name: '新候选' }).expect(200)
+          : change === 'delete' ? api(user, 'delete', `/categories/${category.id}`).expect(200)
+            : api(user, 'post', '/categories').send({ name: '新增候选', direction: 'expense', icon: 'other' }).expect(201));
+        await assertNotSent(user, calls);
+        assert.equal((await view(user)).reason, 'category_unavailable');
+        assert.equal(await prisma.ledgerEntry.count({ where: { userId: user.userId, categoryId: { not: null } } }), 0);
+      }
+    });
+    await check('返修：原持有者交付前取消，确认未发送后释放预算和席位', async () => {
+      const user = await actor(), job = await start(user), calls = upstream.calls.length;
+      await afterClaim(job, () => client.post(`/ai/classification-jobs/${job.operationKey}/cancel`).set('Authorization', `Bearer ${user.token}`).send({}).expect(200));
+      await assertNotSent(user, calls); assert.equal((await view(user)).status, 'cancelled');
+    });
+    for (const malformed of ['duplicate', 'incomplete']) await check(`返修：${malformed}回复不生成决策、不写账扣分，真实项目成本保留`, async () => {
+      const user = await actor(), job = await start(user), calls = upstream.calls.length;
+      upstream.respond = async data => {
+        if (malformed === 'duplicate') return response(data, undefined, '[{"entryIndex":1,"categoryIndex":null,"categoryIndex":null}]');
+        const body = await response(data).json(); body.output[0].status = 'incomplete'; return globalThis.Response.json(body);
+      };
+      try { await execute.runJob(job.id); } finally { upstream.respond = async data => response(data); }
+      const result = await view(user); assert.equal(result.reason, 'invalid_output'); assert.equal(result.status, 'failed');
+      assert.equal(result.chargedPoints, '0'); assert.equal((await balance(user)).balance, 70n); assert.equal((await balance(user)).reserved, 0n);
+      assert.equal(upstream.calls.length - calls, 1);
+      assert.equal(await prisma.ledgerEntry.count({ where: { userId: user.userId, categoryId: { not: null } } }), 0);
+      assert.equal(await prisma.ledgerAudit.count({ where: { userId: user.userId, source: 'ai_classification' } }), 0);
+      const batch = await batchOf(user); assert.equal(batch.decision, null);
+      const call = await prisma.aiModelCall.findUniqueOrThrow({ where: { operationId: batch.id } });
+      assert.equal(call.dispatch, 'sent'); assert.equal(call.usageStatus, 'complete'); assert.equal(call.budgetCharge, 200000n);
+    });
+    await check('返修：同一账目二次分类的批次回执关联各自独立审计ID，重放不重复审计', async () => {
+      const user = await actor(), batches = [];
+      for (let round = 0; round < 2; round++) {
+        const job = await start(user); await execute.runJob(job.id); await peerExecute.runJob(job.id);
+        const batch = await prisma.aiClassificationBatch.findFirstOrThrow({ where: { jobId: job.id }, orderBy: { number: 'desc' } }); batches.push(batch);
+        assert.equal(batch.settlement.audits.length, 1);
+        const link = batch.settlement.audits[0]; assert.equal(link.entryId, user.entries[0].id);
+        const audit = await prisma.ledgerAudit.findUniqueOrThrow({ where: { id: link.auditId } });
+        assert.equal(audit.userId, user.userId); assert.equal(audit.entryId, link.entryId); assert.equal(audit.source, 'ai_classification');
+        if (round === 0) await api(user, 'patch', `/ledger/entries/${user.entries[0].id}`).send({ version: 2, categoryId: null }).expect(200);
+      }
+      assert.notEqual(batches[0].settlement.audits[0].auditId, batches[1].settlement.audits[0].auditId);
+      assert.equal(await prisma.ledgerAudit.count({ where: { userId: user.userId, source: 'ai_classification' } }), 2);
+    });
+    await check('返修：单独停受理仍可恢复原键、取消和排空已受理多批任务', async () => {
+      const user = await actor(100n, 11), job = await start(user), fresh = await actor(), cancelUser = await actor(), cancelled = await start(cancelUser);
+      process.env.AI_CLASSIFICATION_ACCEPTING = 'false';
+      try {
+        await put(user, job.operationKey);
+        await client.put(`/ai/classification-jobs/${id()}`).set('Authorization', `Bearer ${fresh.token}`).send(input).expect(503);
+        assert.equal((await balance(fresh)).reserved, 0n); assert.equal(await prisma.aiClassificationJob.count({ where: { userId: fresh.userId } }), 0);
+        await client.post(`/ai/classification-jobs/${cancelled.operationKey}/cancel`).set('Authorization', `Bearer ${cancelUser.token}`).send({}).expect(200);
+        await execute.runJob(job.id); await peerExecute.runJob(job.id);
+        const result = await view(user); assert.equal(result.status, 'completed'); assert.equal(result.succeededCount, 11); assert.equal(result.chargedPoints, '20');
+        assert.equal((await balance(user)).reserved, 0n); assert.equal((await balance(cancelUser)).reserved, 0n);
+        assert.equal((await client.put(`/ai/classification-jobs/${job.operationKey}`).set('Authorization', `Bearer ${user.token}`).send(input).expect(200)).body.data.status, 'completed');
+      } finally { process.env.AI_CLASSIFICATION_ACCEPTING = env.AI_CLASSIFICATION_ACCEPTING; }
+    });
     await check('模型未就绪拒绝受理且不占积分，普通记账仍可用', async () => {
       const user = await actor(), calls = upstream.calls.length;
       process.env.AI_MODEL_ENABLED = 'false';

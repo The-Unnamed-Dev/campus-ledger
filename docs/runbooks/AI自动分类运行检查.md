@@ -31,9 +31,11 @@ FROM point_reservations WHERE state = 'pending' AND expires_at <= UTC_TIMESTAMP(
 
 在同一原键查询结果中核对成功、跳过、实扣和核对时间。用量汇总须包含 classification_range 与既有问答范围；不可仅统计问答关联表。
 
+成功批次的settlement含最小 `audits` 关联（entryId、auditId），可逐笔核对编辑审计，区分同一账目的多次分类。历史回执无此字段仍保留原含义；只核对标识，不复制账单原文。明确未发送的用量记录为not_sent、预算为0，可能已发送或资格确认未知的记录不能人工改为not_sent。
+
 ## 暂停、异常与恢复
 
-1. 各实例关闭 `AI_CLASSIFICATION_ENABLED` 后，保持兼容服务和恢复 worker 存活。核对任务终结、预留释放、原模型席位截止及未知项目成本保留；查询、取消和正常账本仍可使用。
+1. 温和排空：在各实例保持 `AI_CLASSIFICATION_ENABLED=true` 并设置 `AI_CLASSIFICATION_ACCEPTING=false`，拒绝新任务而继续已受理任务；原键恢复、查询和取消不受影响。该可选开关未配置时沿用原有受理行为，非法值拒绝新受理。紧急停止执行：关闭 `AI_CLASSIFICATION_ENABLED` 或账本停写，保持兼容服务和恢复 worker 存活，核对任务终结、预留释放、原模型席位截止及未知项目成本保留。两种模式及各实例配置一致性由 #149 的目标环境负责人演练，本MR只提供能力和本地证据，不执行ECS变更。
 2. 发送前事务确认丢失时查询原批次，不手动重新调模型。已保存 ready 决策会在原截止前重试本地提交；sending 且无持久决策的批次按原截止终结。不要改 deadline、重置 state、清空预算或更换批次身份。
 3. 关注 `AI_CLASSIFICATION_SCAN_UNCONFIRMED`、`AI_CLASSIFICATION_BATCH_UNCONFIRMED`、`AI_CLASSIFICATION_RECOVERY_UNCONFIRMED` 与既有用量/积分对账日志。先检查数据库连接、运行权限和配置，再核对原事实。不得据异常日志宣称已退款或已成功。
 4. 如需回退不支持分类的旧服务，先按 [Spec 14 §9](../specs/spec_14_AI账单自动分类契约.md#9-迁移启用与回退) 排空和核对。保留任务、批次、目标、用量与积分事实，不删表、不撤销已确认分类。

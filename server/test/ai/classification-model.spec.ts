@@ -11,6 +11,13 @@ const entries = [
 ];
 
 describe('classification model boundary', () => {
+  test.each([
+    '[{"entryIndex":1,"categoryIndex":1,"categoryIndex":1},{"entryIndex":2,"categoryIndex":2}]',
+    '[{"entryIndex":1,"entryIndex":1,"categoryIndex":1},{"entryIndex":2,"categoryIndex":2}]',
+    String.raw`[{"entryIndex":1,"categoryIndex":1,"category\u0049ndex":1},{"entryIndex":2,"categoryIndex":2}]`,
+  ])('rejects duplicate JSON members before a decision can be persisted: %s', text => {
+    expect(() => parseClassification(text, prepareClassification(entries, categories))).toThrow('invalid_answer');
+  });
   test('only sends temporary indices, direction and redacted text; preserves distinct candidates', () => {
     const prepared = prepareClassification(entries, categories, ['user-private']);
     const body = JSON.parse(prepared.body);

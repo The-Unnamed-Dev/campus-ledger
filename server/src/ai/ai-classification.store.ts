@@ -64,7 +64,8 @@ export class AiClassificationStore {
         return this.view(tx, previous);
       }
       // Admission remains independently gated from query, cancellation and recovery.
-      if (!this.executorReady || process.env.AI_CLASSIFICATION_ENABLED !== 'true' || process.env.LEDGER_MUTATIONS_ENABLED !== '1') {
+      if (!this.executorReady || process.env.AI_CLASSIFICATION_ENABLED !== 'true' ||
+        (process.env.AI_CLASSIFICATION_ACCEPTING !== undefined && process.env.AI_CLASSIFICATION_ACCEPTING !== 'true') || process.env.LEDGER_MUTATIONS_ENABLED !== '1') {
         throw new ServiceUnavailableException('自动分类暂不可用');
       }
       const active = await tx.aiClassificationJob.findFirst({ where: { userId, state: activeClassification } });

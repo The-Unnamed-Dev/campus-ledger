@@ -2,6 +2,7 @@ import type { LedgerDirection } from '../generated/prisma/client.js';
 import { AI_MAX_OUTPUT_TOKENS, AI_REQUEST_BYTES } from './ai-model-client.js';
 import { AI_MODEL } from './ai-model-credentials.js';
 import { redactLedgerText } from './ai-redaction.js';
+import { parseUniqueJson } from './ai-json.js';
 
 export interface ClassificationEntry {
   id: string; version: number; direction: LedgerDirection; merchant: string | null; note: string | null;
@@ -21,7 +22,7 @@ const INSTRUCTIONS = [
 export function prepareClassification(input: readonly ClassificationEntry[], candidates: readonly ClassificationCategory[],
   knownIds: readonly string[] = []): PreparedClassification {
   if (!input.length || input.length > 10) throw new ClassificationFailure('invalid_answer');
-  const allIds = [...knownIds, ...input.map(row => row.id), ...candidates.map(row => row.id)];
+  const allIds = [...new Set([...knownIds, ...input.map(row => row.id), ...candidates.map(row => row.id)])];
   for (let count = input.length; count > 0; count--) {
     const entries = input.slice(0, count);
     const directions = new Set(entries.map(row => row.direction));
@@ -48,7 +49,7 @@ export function prepareClassification(input: readonly ClassificationEntry[], can
 /** A complete valid result is necessary before anything may be persisted or charged. */
 export function parseClassification(text: string, prepared: PreparedClassification): ClassificationChoice[] {
   let result: unknown;
-  try { result = JSON.parse(text); } catch { throw new ClassificationFailure('invalid_answer'); }
+  try { result = parseUniqueJson(text); } catch { throw new ClassificationFailure('invalid_answer'); }
   if (!Array.isArray(result) || result.length !== prepared.entries.length) throw new ClassificationFailure('invalid_answer');
   const seen = new Set<number>();
   return result.map((value: unknown) => {
