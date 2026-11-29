@@ -8,6 +8,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { businessDateAt } from '../ledger/business-date.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AiDecision, aiConflict, aiConsentRequired, parseYearList } from './ai-input.js';
+import { activeClassification } from './ai-classification-input.js';
 
 export const AI_CLOCK = Symbol('AI_CLOCK');
 
@@ -116,6 +117,14 @@ export class AiAuthorizationService {
         create: { userId: identity.userId, ...replacement }, update: replacement,
         select: { revision: true, granted: true },
       });
+      if (input.granted) {
+        // Granting question access preserves only still-valid one-off classification consent.
+        // An explicit withdrawal already changed the revision, so old jobs cannot be revived.
+        await tx.aiClassificationJob.updateMany({
+          where: { userId: identity.userId, state: activeClassification, consentRevision: current.revision },
+          data: { consentRevision: consent.revision },
+        });
+      }
       return this.state(tx, identity, consent);
     });
   }

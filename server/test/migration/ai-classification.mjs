@@ -90,6 +90,7 @@ export async function classificationChecks({ root, instance, check }) {
   const { PointsService } = await load('engagement/points.service.js');
   const { AI_FETCH } = await load('ai/ai-model-client.js');
   const { AI_CLOCK } = await load('ai/ai-authorization.service.js');
+  const { AiModelCredentials } = await load('ai/ai-model-credentials.js');
   const db = await instance.createDatabase();
   const migrationEnv = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
   assert.equal((await migrate({ root, env: migrationEnv })).code, 0);
@@ -102,12 +103,13 @@ export async function classificationChecks({ root, instance, check }) {
   const apps = [];
   let sends = 0;
   const auth = { mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) };
-  async function open(ready = true, aiNow) {
+  async function open(ready = true, aiNow, modelEnabled) {
     let builder = Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AUTH_CONFIG).useValue(auth)
       .overrideProvider(AI_CLASSIFICATION_EXECUTOR_READY).useValue(ready)
       .overrideProvider(AiClassificationWorker).useValue({}).overrideProvider(EngagementWorker).useValue({})
       .overrideProvider(AI_FETCH).useValue(async () => { sends++; throw new Error('unexpected model call'); });
     if (aiNow) builder = builder.overrideProvider(AI_CLOCK).useValue(() => aiNow);
+    if (modelEnabled === false) builder = builder.overrideProvider(AiModelCredentials).useValue({ enabled: () => false, candidates: () => [], rejected() {} });
     const module = await builder.compile();
     const app = module.createNestApplication(); apps.push(app); app.useLogger(false); configureApp(app); await app.init(); return app;
   }
@@ -135,6 +137,73 @@ export async function classificationChecks({ root, instance, check }) {
     async function expire(actor) {
       await prisma.aiClassificationBatch.updateMany({ where: { job: { userId: actor.userId } }, data: { expiresAt: new Date('2026-01-01') } });
     }
+    const consent = async (actor, granted) => {
+      const current = (await client.get('/ai/consent').set('Authorization', `Bearer ${actor.token}`).expect(200)).body.data;
+      return (await client.put('/ai/consent').set('Authorization', `Bearer ${actor.token}`)
+        .send({ revision: current.revision, granted }).expect(200)).body.data;
+    };
+    const runtimeUser = decodeURIComponent(new URL(env.DATABASE_URL).username);
+    const grantJobs = (verb, privilege) => instance.query(db, `${verb} ${privilege} ON \`${db}\`.ai_classification_jobs ${verb === 'GRANT' ? 'TO' : 'FROM'} ?@'%'`, [runtimeUser]);
+    await check('仅开启问答延续分类授权；明确撤回后再开启不能恢复旧任务（双实例）', async () => {
+      for (const initiallyEnabled of [false, true]) for (const withdraw of [false, true]) {
+        const actor = await account(), key = id();
+        if (initiallyEnabled) await consent(actor, true);
+        await entry(actor); await put(actor, key).expect(202);
+        const before = await prisma.aiClassificationJob.findUniqueOrThrow({ where: { userId_operationKey: { userId: actor.userId, operationKey: key } } });
+        if (withdraw) await consent(actor, false);
+        const enabled = await consent(actor, true);
+        assert.equal(enabled.granted, true);
+        const current = await prisma.aiClassificationJob.findUniqueOrThrow({ where: { id: before.id } });
+        assert.equal(current.consentRevision === enabled.revision, !withdraw);
+        await Promise.all([store.recover(), peerStore.recover()]);
+        for (let pass = 0; pass < 4; pass++) await store.recover();
+        const result = (await get(actor, key).expect(200)).body.data;
+        assert.equal(result.status, withdraw ? 'stopped' : 'queued');
+        assert.equal(result.reason, withdraw ? 'authorization_revoked' : null);
+        assert.equal((await balance(actor)).reserved, withdraw ? 0n : 50n);
+        if (!withdraw) await cancel(actor, key).expect(200);
+      }
+    });
+    await check('授权续接写入权限不足时整体回滚，补授权后原修订可重试', async () => {
+      const actor = await account(), key = id(); await entry(actor); await put(actor, key).expect(202);
+      const initial = (await client.get('/ai/consent').set('Authorization', `Bearer ${actor.token}`).expect(200)).body.data;
+      await grantJobs('REVOKE', 'UPDATE');
+      try {
+        await client.put('/ai/consent').set('Authorization', `Bearer ${actor.token}`).send({ revision: initial.revision, granted: true }).expect(503);
+      } finally { await grantJobs('GRANT', 'UPDATE'); }
+      assert.equal(await prisma.aiConsent.findUnique({ where: { userId: actor.userId } }), null);
+      const current = await prisma.aiClassificationJob.findUniqueOrThrow({ where: { userId_operationKey: { userId: actor.userId, operationKey: key } } });
+      assert.equal(current.consentRevision, initial.revision); assert.equal((await balance(actor)).reserved, 50n);
+      const enabled = (await client.put('/ai/consent').set('Authorization', `Bearer ${actor.token}`).send({ revision: initial.revision, granted: true }).expect(200)).body.data;
+      assert.equal((await prisma.aiClassificationJob.findUniqueOrThrow({ where: { id: current.id } })).consentRevision, enabled.revision);
+      await cancel(actor, key).expect(200);
+    });
+    await check('拒绝非JSON取消与GET请求体时不改变任务和预留，合法空JSON仍可取消', async () => {
+      const actor = await account(), key = id(); await entry(actor); await put(actor, key).expect(202);
+      for (const contentType of ['text/plain', 'application/octet-stream', 'application/x-www-form-urlencoded']) {
+        await client.post(`/ai/classification-jobs/${key}/cancel`).set('Authorization', `Bearer ${actor.token}`)
+          .set('Content-Type', contentType).send(contentType === 'application/x-www-form-urlencoded' ? '=' : '{}').expect(400);
+        assert.equal((await get(actor, key).expect(200)).body.data.status, 'queued'); assert.equal((await balance(actor)).reserved, 50n);
+      }
+      const denied = await get(actor, key).send({}).expect(400); assert.equal(denied.body.error.code, 'INVALID_REQUEST');
+      await cancel(actor, key).expect(200); assert.equal((await balance(actor)).reserved, 0n);
+    });
+    await check('分类入口关闭时readyz不代替AI权限冒烟：缺SELECT新问答503，补授权后准入200', async () => {
+      const isolated = await open(false, undefined, false), target = request(isolated.getHttpServer()), actor = await account();
+      const enabled = await consent(actor, true);
+      const foreground = (await target.put('/ai/foreground').set('Authorization', `Bearer ${actor.token}`)
+        .send({ revision: enabled.foreground.revision, consentRevision: enabled.revision }).expect(200)).body.data.foreground.revision;
+      const conversation = (await target.put('/ai/conversations/current').set('Authorization', `Bearer ${actor.token}`).send({ foregroundRevision: foreground }).expect(200)).body.data.id;
+      const operationKey = id();
+      const ask = () => target.put(`/ai/conversations/${conversation}/operations/${operationKey}`).set('Authorization', `Bearer ${actor.token}`).send({ question: '合成权限冒烟' });
+      await grantJobs('REVOKE', 'SELECT');
+      try { await target.get('/readyz').expect(200); await ask().expect(503); }
+      finally { await grantJobs('GRANT', 'SELECT'); }
+      assert.equal(await prisma.aiQuestionOperation.count({ where: { conversationId: conversation } }), 0);
+      const accepted = await ask().expect(200);
+      assert.equal(accepted.body.data.reason, 'unavailable'); // Model intentionally disabled: this checks admission, not provider availability.
+      assert.equal(await prisma.aiQuestionOperation.count({ where: { conversationId: conversation } }), 1);
+    });
     await check('49/50准入、空账零收费、缺其他分类不占用额度', async () => {
       const empty = await account(0n), low = await account(49n), old = await account();
       await prisma.category.deleteMany({ where: { userId: empty.userId } });
