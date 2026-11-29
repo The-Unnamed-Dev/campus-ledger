@@ -199,10 +199,10 @@ test('补建出新楼：先播放落地并显示标签，结束后移出队列',
   await waitFor(() => expect(view.getByText('新楼落成：书店！')).toBeTruthy());
   await fireEvent(view.getByLabelText(/青禾校园地图/), 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 450 } } });
   expect(view.getByTestId('arrival-b2')).toBeTruthy();
-  // 已有的楼直接画出，新楼播落地；空地本身就是铺好的地块，不再另铺地基。暗色首页配夜晚的校园，8 个同学在走。
+  // 已有的楼直接画出，新楼播落地。默认亮色首页配白天的校园，8 个同学在走。
   expect(view.getByTestId('building-b1')).toBeTruthy();
   expect(view.queryByTestId('building-b3')).toBeNull();
-  expect(view.getByTestId('campus-ground-night')).toBeTruthy();
+  expect(view.getByTestId('campus-ground-day')).toBeTruthy();
   expect(view.getAllByTestId(/^walker-/)).toHaveLength(8);
   expect(view.getByText('餐饮 ¥12.5')).toBeTruthy();
   await waitFor(() => expect(view.queryByTestId('arrival-b2')).toBeNull(), { timeout: 5000 });
