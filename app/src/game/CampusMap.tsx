@@ -59,7 +59,10 @@ function summary(buildings: Building[]) {
   return `青禾校园地图，共 ${buildings.length} 栋楼：${[...counts].map(([name, n]) => `${name} ${n} 栋`).join('，')}`;
 }
 
-export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSettings, settingsRef, active = true, ready = true, actions }: {
+export function CampusMap({
+  buildings, arrivals, onSettle, height, bubble, onSettings, settingsRef,
+  active = true, ready = true, actions, announcement,
+}: {
   buildings: Building[];
   arrivals: Built[];
   onSettle: (ids: string[]) => void;
@@ -67,6 +70,7 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
   bubble: string;
   onSettings: () => void;
   settingsRef?: ComponentProps<typeof Pressable>['ref'];
+  announcement?: { open: () => void; opener: ComponentProps<typeof Pressable>['ref']; unread: boolean };
   /** 首页在前台时同学才走动、云才飘。 */
   active?: boolean;
   ready?: boolean;
@@ -358,6 +362,16 @@ export function CampusMap({ buildings, arrivals, onSettle, height, bubble, onSet
         onPress={() => setAlbum(true)} style={[styles.chrome, styles.albumButton, light && styles.lightChrome]} testID="campus-album-button">
         <Icon name="file" size={20} color={chromeIconColor} />
       </Pressable> : null}
+      {announcement ? (
+        <Pressable ref={announcement.opener} accessibilityRole="button"
+          accessibilityLabel={announcement.unread ? '公告栏，有未读公告' : '公告栏'}
+          accessibilityHint="打开公告栏查看公告"
+          hitSlop={3}
+          onPress={announcement.open} style={[styles.chrome, styles.announcementButton, light && styles.lightChrome]}>
+          <Icon name="bell" size={22} color={chromeIconColor} />
+          {announcement.unread ? <View style={styles.unreadDot} importantForAccessibility="no" pointerEvents="none" /> : null}
+        </Pressable>
+      ) : null}
       <CampusAlbum visible={ready && album} buildings={buildings} onClose={() => setAlbum(false)} returnFocus={albumRef} />
       {actions && cardBuilding ? (
         <BuildingCard building={cardBuilding}
@@ -683,6 +697,11 @@ const styles = StyleSheet.create({
   gear: { right: spacing.md, top: spacing.md },
   reset: { right: spacing.md, top: spacing.md + 50 },
   albumButton: { right: spacing.md, top: spacing.md + 100 },
+  announcementButton: { right: spacing.md, top: spacing.md + 150 },
+  unreadDot: {
+    position: 'absolute', right: spacing.xs, top: spacing.xs,
+    width: 9, height: 9, borderRadius: radius.round, backgroundColor: colors.dangerFill,
+  },
   speech: { position: 'absolute', left: spacing.md, right: spacing.md, bottom: spacing.md, flexDirection: 'row', alignItems: 'flex-end', gap: spacing.sm },
   mascot: { width: 54, height: 54, borderRadius: radius.round, borderWidth: 3, borderColor: colors.bubble },
   bubble: {

@@ -115,6 +115,31 @@ describe('announcement HTTP routes', () => {
     await list(bob, '/announcements?before=' + targeted.body.data.id).expect(400);
   });
 
+  it('returns only visible markers and a cursor, with session checks and no caching', async () => {
+    const path = '/announcements/markers';
+    await request(app.getHttpServer()).get(path).expect(401);
+    expect((await list(alice, path).expect('Cache-Control', 'no-store').expect(200)).body.data)
+      .toEqual({ items: [], nextBefore: null });
+    const global = await post(admin, draft).expect(201);
+    const personal = await post(admin, { ...draft, audience: 'account', account: 'alice' },
+      'announcement-test-key-02').expect(201);
+    expect((await list(alice, path).expect(200)).body.data).toEqual({
+      items: [
+        { id: global.body.data.id, publishedAt: global.body.data.publishedAt },
+        { id: personal.body.data.id, publishedAt: personal.body.data.publishedAt },
+      ],
+      nextBefore: null,
+    });
+    expect((await list(bob, path).expect(200)).body.data).toEqual({
+      items: [{ id: global.body.data.id, publishedAt: global.body.data.publishedAt }],
+      nextBefore: null,
+    });
+    await list(bob, path + '?account=alice').expect(400);
+    await list(bob, path + '?before=' + personal.body.data.id).expect(400);
+    blocked = true;
+    await list(alice, path).expect(401);
+  });
+
   it('rejects mismatched audience, missing targets, blank content and extra fields', async () => {
     for (const input of [{ ...draft, account: 'alice' }, { ...draft, audience: 'account' },
       { ...draft, audience: 'account', account: 'unknown' }, { ...draft, title: ' ' },

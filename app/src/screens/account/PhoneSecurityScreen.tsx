@@ -16,6 +16,7 @@ import {
 import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { PhoneOperationScreen } from '../auth/PhoneOperationScreen';
 import { useAction } from '../auth/useAction';
+import { useSettingsAppearance } from '../../theme/settingsAppearance';
 
 const receiptText: Record<PhoneReceiptPurpose, string> = {
   'password-change': '上次密码修改已确认成功',
@@ -29,6 +30,8 @@ export function PhoneSecurityScreen({
   const { manager, state } = useSession();
   const action = useAction();
   const { run } = action;
+  const { palette } = useSettingsAppearance();
+  const caption = [ui.caption, { color: palette.textSecondary }];
   const [binding, setBinding] = useState<PhoneBinding>();
   const [status, setStatus] = useState<'loading' | 'ready' | 'unavailable'>(
     'loading',
@@ -97,7 +100,7 @@ export function PhoneSecurityScreen({
         {status === 'ready' ? (
           binding?.state === 'bound' ? (
             <>
-              <Text style={ui.caption}>
+              <Text style={caption}>
                 已绑定手机号：{binding.maskedPhone}
               </Text>
               <Button
@@ -114,7 +117,7 @@ export function PhoneSecurityScreen({
             </>
           ) : (
             <>
-              <Text style={ui.caption}>
+              <Text style={caption}>
                 尚未绑定手机号。绑定后可修改或找回密码。
               </Text>
               <Button

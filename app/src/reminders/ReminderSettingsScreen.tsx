@@ -4,7 +4,8 @@ import { useIsFocused } from '@react-navigation/native';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
 import { Button, Feedback, Field, Page, Panel, ui } from '../components/AccountUI';
-import { colors, spacing, typography } from '../theme/tokens';
+import { spacing, typography } from '../theme/tokens';
+import { useSettingsAppearance } from '../theme/settingsAppearance';
 import {
   notificationStatus, openNotificationSettings, requestNotificationPermission, sendTestNotification,
   type NotificationStatus,
@@ -28,13 +29,14 @@ const notificationMessages: Record<NotificationStatus, string> = {
 function ReminderSwitch({ label, value, onChange, disabled }: {
   label: string; value: boolean; onChange: (next: boolean) => void; disabled: boolean;
 }) {
+  const { palette } = useSettingsAppearance();
   return (
     <View style={styles.switchRow}>
-      <Text style={styles.switchLabel}>{label}</Text>
+      <Text style={[styles.switchLabel, { color: palette.text }]}>{label}</Text>
       <Switch accessibilityLabel={label} accessibilityHint="切换此类提醒的接收偏好"
         value={value} onValueChange={onChange} disabled={disabled}
-        trackColor={{ false: colors.borderHigh, true: colors.primaryLow }}
-        thumbColor={value ? colors.primaryHigh : colors.textSecondary} />
+        trackColor={{ false: palette.borderHigh, true: palette.primaryLow }}
+        thumbColor={value ? palette.primaryHigh : palette.textSecondary} />
     </View>
   );
 }
@@ -86,6 +88,8 @@ function NotificationControls() {
 }
 
 export function ReminderSettingsScreen() {
+  const { palette } = useSettingsAppearance();
+  const caption = [ui.caption, { color: palette.textSecondary }];
   const focused = useIsFocused();
   useReminderGate('overlay', focused);
   const { manager, state } = useSession();
@@ -222,14 +226,14 @@ export function ReminderSettingsScreen() {
           <Panel>
             <ReminderSwitch label="预算预警" value={preferences.budgetEnabled}
               disabled={saving} onChange={(value) => change('budgetEnabled', value)} />
-            <Text style={ui.caption}>用于周预算和月预算。预设阈值为 80% 和 100%。</Text>
+            <Text style={caption}>用于周预算和月预算。预设阈值为 80% 和 100%。</Text>
             <Field label="预算用掉多少 % 时提醒" value={customPercent} onChangeText={(value) => {
               setCustomPercent(value);
               setFeedback('');
             }} keyboardType="number-pad" maxLength={5} editable={!saving && preferences.budgetEnabled}
               placeholder="选填，例如 80" hint="不是预算金额"
               error={invalidPercent ? '请输入 1 到 10000 的整数，或留空。' : undefined} />
-            <Text style={ui.caption}>
+            <Text style={caption}>
               填 80 表示花掉预算的 80% 时提醒；预算金额在首页预算卡「调整预算」里修改。
             </Text>
           </Panel>
@@ -243,7 +247,7 @@ export function ReminderSettingsScreen() {
               editable={!saving && supportsSubscriptionLead && preferences.subscriptionEnabled}
               placeholder="例如 3"
               error={invalidSubscriptionLead ? '请输入 0 到 30 的整数。' : undefined} />
-            <Text style={ui.caption}>
+            <Text style={caption}>
               {supportsSubscriptionLead
                 ? '单个订阅可以单独设置提前量，未设置时使用这里的值。'
                 : '当前服务版本暂不支持设置提前量，将使用默认值。'}
@@ -257,7 +261,7 @@ export function ReminderSettingsScreen() {
               editable={!saving && supportsPlannedLead && preferences.plannedExpenseEnabled}
               placeholder="留空表示不修改"
               error={invalidPlannedLead ? '请输入 0 到 30 的整数，或留空。' : undefined} />
-            <Text style={ui.caption}>
+            <Text style={caption}>
               {supportsPlannedLead
                 ? '到期当天一定提醒；提前量决定提前多少天进入待确认列表。留空表示保留当前值。'
                 : '当前服务版本暂不支持设置提前量，将使用默认值。'}
@@ -275,6 +279,6 @@ export function ReminderSettingsScreen() {
 
 const styles = StyleSheet.create({
   switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md, minHeight: 44 },
-  switchLabel: { color: colors.text, fontSize: typography.body, flexShrink: 1 },
+  switchLabel: { fontSize: typography.body, flexShrink: 1 },
   section: { gap: spacing.sm },
 });

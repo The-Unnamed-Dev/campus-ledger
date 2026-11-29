@@ -16,6 +16,7 @@ import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useHomeAppearance } from '../theme/homeAppearance';
 import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
+import { useSettingsAppearance } from '../theme/settingsAppearance';
 import { colors, font, radius, spacing, typography } from '../theme/tokens';
 import { useReminderGate } from '../reminders/presentationGate';
 
@@ -44,7 +45,8 @@ export function Sheet({
   appearance?: 'homeSettings';
 }>) {
   const { appearance: homeAppearance } = useHomeAppearance();
-  const settings = appearance === 'homeSettings';
+  const { appearance: settingsAppearance } = useSettingsAppearance();
+  const settings = appearance === 'homeSettings' || settingsAppearance !== undefined;
   const light = settings && homeAppearance === 'light';
   const settingsGradient = light
     ? [lightHomeColors.surface, lightHomeColors.backgroundEnd]

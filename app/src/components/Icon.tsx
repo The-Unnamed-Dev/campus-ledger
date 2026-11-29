@@ -26,6 +26,7 @@ export type IconName =
   | 'shield'
   | 'coin'
   | 'file'
+  | 'bell'
   | 'calendar';
 
 // 路径照搬 Demo v0.3 quest.js 的图标定义。
@@ -120,6 +121,8 @@ function glyph(name: IconName): ReactNode {
       );
     case 'file':
       return <Path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v5h5M9 13h6M9 17h6" />;
+    case 'bell':
+      return <Path d="M18 9a6 6 0 0 0-12 0c0 4-1 5.5-2.5 7.2-.3.4 0 .8.5.8h16c.5 0 .8-.4.5-.8C19 14.5 18 13 18 9ZM10.3 20a2 2 0 0 0 3.4 0" />;
     case 'calendar':
       return <><Rect x="3" y="5" width="18" height="16" rx="2" /><Path d="M7 3v4M17 3v4M3 11h18M7 15h2M13 15h2M7 18h2" /></>;
   }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { Linking } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useSession } from '../auth/context';
@@ -24,6 +24,7 @@ import { LedgerScreen } from '../screens/ledger/LedgerScreen';
 import { CalendarScreen } from '../screens/calendar/CalendarScreen';
 import type { CalendarSelection } from '../screens/calendar/calendar';
 import { useHomeAppearance } from '../theme/homeAppearance';
+import { SettingsAppearanceProvider } from '../theme/settingsAppearance';
 import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { colors } from '../theme/tokens';
 import { ReminderSettingsScreen } from '../reminders/ReminderSettingsScreen';
@@ -53,8 +54,18 @@ export type RootStackParamList = {
   PhoneOperation: { purpose: PhoneReceiptPurpose; maskedPhone?: string };
 };
 const Stack = createNativeStackNavigator<RootStackParamList>();
+
+function settingsScreenLayout({ children }: { children: ReactNode }) {
+  return <SettingsAppearanceProvider>{children}</SettingsAppearanceProvider>;
+}
+
 export function RootNavigator() {
   const lightHome = useHomeAppearance().appearance === 'light';
+  const settingsHeader = {
+    headerShown: true,
+    headerStyle: { backgroundColor: lightHome ? lightHomeColors.background : darkHomeColors.settingsBackground },
+    headerTintColor: lightHome ? lightHomeColors.text : colors.text,
+  };
   const { manager, state } = useSession();
   const phoneMode = phoneAuthEnabled();
   const [reset, setReset] = useState<ResetSecret>();
@@ -161,36 +172,6 @@ export function RootNavigator() {
             }}
           />
           <Stack.Screen
-            name="ReminderSettings"
-            component={ReminderSettingsScreen}
-            options={{
-              title: '提醒设置',
-              headerShown: true,
-              headerStyle: { backgroundColor: colors.backgroundDeep },
-              headerTintColor: colors.text,
-            }}
-          />
-          <Stack.Screen
-            name="Subscriptions"
-            component={SubscriptionScreen}
-            options={{
-              title: '订阅管理',
-              headerShown: true,
-              headerStyle: { backgroundColor: colors.backgroundDeep },
-              headerTintColor: colors.text,
-            }}
-          />
-          <Stack.Screen
-            name="PlannedExpenses"
-            component={PlannedExpenseScreen}
-            options={{
-              title: '计划支出',
-              headerShown: true,
-              headerStyle: { backgroundColor: colors.backgroundDeep },
-              headerTintColor: colors.text,
-            }}
-          />
-          <Stack.Screen
             name="ImportBills"
             component={ImportScreen}
             options={{ title: '导入账单' }}
@@ -218,32 +199,39 @@ export function RootNavigator() {
             component={AccountScreen}
             options={{ title: '我的账户' }}
           />
-          <Stack.Screen
-            name="Profile"
-            component={ProfileScreen}
-            options={{ title: '个人资料' }}
-          />
-          {phoneMode ? (
-            <>
-              <Stack.Screen
-                name="PhoneSecurity"
-                component={PhoneSecurityScreen}
-                options={{ title: '手机号与安全' }}
-              />
-              <Stack.Screen name="PhoneOperation" component={ProtectedPhoneOperationScreen} />
-            </>
-          ) : (
+          <Stack.Group screenOptions={{
+            statusBarStyle: lightHome ? 'dark' : 'light',
+            contentStyle: { backgroundColor: settingsHeader.headerStyle.backgroundColor },
+          }} screenLayout={settingsScreenLayout}>
             <Stack.Screen
-              name="ChangePassword"
-              component={ChangePasswordScreen}
-              options={{
-                title: '修改密码',
-                headerShown: true,
-                headerStyle: { backgroundColor: colors.backgroundDeep },
-                headerTintColor: colors.text,
-              }}
+              name="ReminderSettings"
+              component={ReminderSettingsScreen}
+              options={{ ...settingsHeader, title: '提醒设置' }}
             />
-          )}
+            <Stack.Screen
+              name="Subscriptions"
+              component={SubscriptionScreen}
+              options={{ ...settingsHeader, title: '订阅管理' }}
+            />
+            <Stack.Screen
+              name="PlannedExpenses"
+              component={PlannedExpenseScreen}
+              options={{ ...settingsHeader, title: '计划支出' }}
+            />
+            <Stack.Screen name="Profile" component={ProfileScreen} options={{ title: '个人资料' }} />
+            {phoneMode ? (
+              <>
+                <Stack.Screen name="PhoneSecurity" component={PhoneSecurityScreen} options={{ title: '手机号与安全' }} />
+                <Stack.Screen name="PhoneOperation" component={ProtectedPhoneOperationScreen} />
+              </>
+            ) : (
+              <Stack.Screen
+                name="ChangePassword"
+                component={ChangePasswordScreen}
+                options={{ ...settingsHeader, title: '修改密码' }}
+              />
+            )}
+          </Stack.Group>
         </>
       ) : (
         <>

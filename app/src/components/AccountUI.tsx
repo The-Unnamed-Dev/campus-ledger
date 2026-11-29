@@ -16,6 +16,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import LinearGradient from 'react-native-linear-gradient';
 import type { HomeAppearance } from '../theme/homeAppearance';
 import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
+import { useSettingsAppearance } from '../theme/settingsAppearance';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 
 type ButtonTone = 'primary' | 'secondary' | 'danger';
@@ -72,9 +73,10 @@ export function Page({
   title,
   children,
 }: PropsWithChildren<{ title?: string }>) {
+  const { palette } = useSettingsAppearance();
   return (
     <LinearGradient
-      colors={[colors.surface, colors.background, colors.backgroundDeep]}
+      colors={[palette.surface, palette.background, palette.backgroundDeep]}
       style={ui.flex}
     >
       <SafeAreaView edges={['bottom', 'left', 'right']} style={ui.flex}>
@@ -87,7 +89,7 @@ export function Page({
             keyboardShouldPersistTaps="handled"
           >
             {title ? (
-              <Text accessibilityRole="header" style={ui.title}>
+              <Text accessibilityRole="header" style={[ui.title, { color: palette.text }]}>
                 {title}
               </Text>
             ) : null}
@@ -102,14 +104,15 @@ export function Panel({
   children,
   paper = false,
 }: PropsWithChildren<{ paper?: boolean }>) {
+  const { appearance, palette } = useSettingsAppearance();
   return (
     <LinearGradient
       colors={
         paper
           ? [colors.paper, colors.paper]
-          : [colors.surfaceHigh, colors.surface]
+          : [palette.surfaceHigh, palette.surface]
       }
-      style={[ui.panel, paper && ui.paper]}
+      style={[ui.panel, appearance && { backgroundColor: palette.surface, borderColor: palette.border, shadowColor: palette.shadow }, paper && ui.paper]}
     >
       {children}
     </LinearGradient>
@@ -123,7 +126,7 @@ export function Button({
   secondary = false,
   danger = false,
   grow = false,
-  colorScheme = 'dark',
+  colorScheme,
   appearance,
   ref,
 }: {
@@ -138,12 +141,14 @@ export function Button({
   appearance?: 'settings';
   ref?: ComponentProps<typeof Pressable>['ref'];
 }) {
+  const { appearance: inherited, palette: inheritedPalette } = useSettingsAppearance();
+  const scheme = colorScheme ?? inherited ?? 'dark';
   const settings = appearance === 'settings';
   const tone = danger ? 'danger' : secondary ? 'secondary' : 'primary';
-  const palette = buttonPalettes[colorScheme][tone];
-  const edge = { borderColor: palette.border };
-  const gradient = settings
-    ? settingsButtonGradients[colorScheme][tone] ?? palette.gradient
+  const palette = buttonPalettes[scheme][tone];
+  const edge = { borderColor: inherited && secondary && !danger ? inheritedPalette.borderHigh : palette.border };
+  const gradient = settings || inherited
+    ? settingsButtonGradients[scheme][tone] ?? palette.gradient
     : palette.gradient;
   return (
     <MotionPressable
@@ -188,7 +193,7 @@ export function Field({
   prefix,
   action,
   hint,
-  colorScheme = 'dark',
+  colorScheme,
   ...props
 }: TextInputProps & {
   label: string;
@@ -200,21 +205,22 @@ export function Field({
   colorScheme?: HomeAppearance;
 }) {
   const [visible, setVisible] = useState(false);
-  const light = colorScheme === 'light';
+  const { appearance, palette } = useSettingsAppearance();
+  const light = (colorScheme ?? appearance) === 'light';
   return (
     <View style={ui.field}>
       <View style={ui.labelRow}>
         <Text style={[ui.label, light && ui.lightLabel]}>{label}</Text>
-        {hint ? <Text style={ui.hint}>{hint}</Text> : null}
+        {hint ? <Text style={[ui.hint, light && { color: lightHomeColors.muted }]}>{hint}</Text> : null}
       </View>
-      <View style={[ui.inputRow, light && ui.lightInputRow, !!error && (light ? ui.lightInputError : ui.inputError)]}>
+      <View style={[ui.inputRow, appearance && { backgroundColor: palette.backgroundDeep, borderColor: palette.borderHigh }, light && ui.lightInputRow, !!error && (light ? ui.lightInputError : ui.inputError)]}>
         {prefix ? (
           <View
-            style={ui.prefix}
+            style={[ui.prefix, light && { borderRightColor: lightHomeColors.border }]}
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
           >
-            <Text style={ui.prefixText}>{prefix}</Text>
+            <Text style={[ui.prefixText, light && ui.lightLabel]}>{prefix}</Text>
           </View>
         ) : null}
         <TextInput
@@ -238,7 +244,7 @@ export function Field({
             onPress={() => setVisible(!visible)}
             style={ui.reveal}
           >
-            <Text style={ui.revealText}>{visible ? '隐藏' : '显示'}</Text>
+            <Text style={[ui.revealText, light && { color: lightHomeColors.gold }]}>{visible ? '隐藏' : '显示'}</Text>
           </Pressable>
         ) : null}
       </View>
@@ -265,6 +271,7 @@ export function FieldAction({
   busy?: boolean;
   disabled?: boolean;
 }) {
+  const { palette } = useSettingsAppearance();
   return (
     <Pressable
       accessibilityRole="button"
@@ -275,14 +282,15 @@ export function FieldAction({
       disabled={disabled || busy}
       style={({ pressed }) => [
         ui.fieldAction,
+        { borderLeftColor: palette.borderHigh },
         (disabled || busy) && ui.disabled,
         pressed && ui.pressed,
       ]}
     >
       {busy ? (
-        <ActivityIndicator size="small" color={colors.text} />
+        <ActivityIndicator size="small" color={palette.text} />
       ) : (
-        <Text style={ui.fieldActionText}>{title}</Text>
+        <Text style={[ui.fieldActionText, { color: palette.primary }]}>{title}</Text>
       )}
     </Pressable>
   );
@@ -291,13 +299,14 @@ export function FieldAction({
 export function Feedback({
   text,
   error = false,
-  colorScheme = 'dark',
+  colorScheme,
 }: {
   text?: string;
   error?: boolean;
   colorScheme?: HomeAppearance;
 }) {
-  const light = colorScheme === 'light';
+  const { appearance } = useSettingsAppearance();
+  const light = (colorScheme ?? appearance) === 'light';
   return text ? (
     <View style={[ui.feedback, light && ui.lightFeedback]}>
       <Text
@@ -320,6 +329,7 @@ export function Link({
   title: string;
   onPress: () => void;
 }) {
+  const { palette } = useSettingsAppearance();
   return (
     <Pressable
       accessibilityRole="button"
@@ -328,7 +338,7 @@ export function Link({
       onPress={onPress}
       style={ui.linkButton}
     >
-      <Text style={ui.link}>{title}</Text>
+      <Text style={[ui.link, { color: palette.primary }]}>{title}</Text>
     </Pressable>
   );
 }
