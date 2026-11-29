@@ -58,6 +58,16 @@ describe('自动分类接口认证、路由与统一出口', () => {
   it('已终结的发起重放返回200', async () => {
     store.accept.mockResolvedValueOnce({ status: 'completed' }); await call('put', key).send(body).expect(200);
   });
+  it.each(['text/plain', 'application/octet-stream', 'application/x-www-form-urlencoded'])('未解析或非JSON取消请求体不能取消任务：%s', async contentType => {
+    await call('post', `${key}/cancel`).set('Content-Type', contentType).send(contentType === 'application/x-www-form-urlencoded' ? '=' : '{}').expect(400);
+    expect(store.cancel).not.toHaveBeenCalled();
+  });
+  it('GET请求体使用统一INVALID_REQUEST错误码，合法空请求体可取消', async () => {
+    const response = await call('get', key).send({}).expect(400);
+    expect(response.body.error.code).toBe('INVALID_REQUEST');
+    await call('post', `${key}/cancel`).expect(200);
+    expect(store.cancel).toHaveBeenCalledWith(identity, key);
+  });
   it('拒绝查询参数、GET请求体和取消的未知字段', async () => {
     await call('get', `${key}?userId=other`).expect(400); await call('get', 'latest?x=1').expect(400);
     await call('put', `${key}?x=1`).send(body).expect(400); await call('get', key).send({}).expect(400);

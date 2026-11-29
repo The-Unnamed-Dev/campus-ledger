@@ -6,7 +6,7 @@ import { rejectQueryBody, type QueryRequestLike } from '../common/http/query-bod
 import { classificationKey, invalidClassification, parseClassification } from './ai-classification-input.js';
 import { AiClassificationStore } from './ai-classification.store.js';
 
-type JobRequest = AuthenticatedRequest & QueryRequestLike & { originalUrl: string; method: string };
+type JobRequest = AuthenticatedRequest & QueryRequestLike & { originalUrl: string; method: string; headers: { 'content-type'?: string } };
 function identityOf(request: JobRequest) {
   if (!request.identity) throw new AuthProblem('AUTHENTICATION_FAILED');
   if (request.method === 'GET') rejectQueryBody(request);
@@ -33,8 +33,11 @@ export class AiClassificationController {
   @Post(':operationId/cancel')
   async cancel(@Req() request: JobRequest, @Param('operationId') key: string, @Body() body: unknown,
     @Res({ passthrough: true }) response: ServerResponse) {
+    const identity = identityOf(request);
+    if (body === undefined) rejectQueryBody(request);
+    else if (request.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') throw invalidClassification();
     if (body !== undefined && (body === null || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length)) throw invalidClassification();
-    const result = await this.store.cancel(identityOf(request), classificationKey(key));
+    const result = await this.store.cancel(identity, classificationKey(key));
     response.statusCode = 200;
     return result;
   }
