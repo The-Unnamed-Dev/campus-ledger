@@ -35,10 +35,11 @@ const sync = (buildings: ReturnType<typeof building>[], built: ReturnType<typeof
   landFull, campus: campus(buildings, used),
 });
 
-async function setup(game: () => Reply) {
+async function setup(game: () => Reply, exchange?: (request: RequestInit | undefined) => Reply) {
   let vault = { active: { token: 'a'.repeat(43), expiresAt: new Date(Date.now() + 86400000).toISOString() }, revocations: [], changes: [] };
   const http = jest.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/game/builds/sync')) return respond(game());
+    if (url.endsWith('/game/exchanges') && exchange) return respond(exchange(init));
     if (url.endsWith('/auth/me')) return respond(ok({ userId: 'person' }));
     if (url.endsWith('/users/me')) return respond(ok({ userId: 'person', account: 'student', nickname: null, school: null, grade: null, version: 1, avatarUrl: null }));
     if (url.endsWith('/ledger/entries') && init?.method === 'POST') return respond(ok({ id: 'f'.repeat(32) }));
@@ -89,24 +90,54 @@ test('游戏开启：首页主体是校园地图，预算与统计收进抽屉',
   expect(view.getByText('今天还能盖 3 栋楼，记一笔就开工。')).toBeTruthy();
 });
 
-test('游戏未开放（503 GAME_UNAVAILABLE）：保持原首页，不提示错误', async () => {
+test('游戏未开放（503 GAME_UNAVAILABLE）：保留校园布局，记账入口可用', async () => {
   const { view, syncCalls } = await setup(() => fail(503, 'GAME_UNAVAILABLE'));
   await waitFor(() => expect(syncCalls().length).toBeGreaterThan(0));
-  await waitFor(() => expect(view.getByLabelText('校园小路插画：小林走在去食堂的路上')).toBeTruthy());
+  await waitFor(() => expect(view.getByText('青禾校园暂未开放')).toBeTruthy());
+  expect(view.getByRole('image', { name: '青禾校园预览' })).toBeTruthy();
+  expect(view.queryByLabelText('校园小路插画：小林走在去食堂的路上')).toBeNull();
   expect(view.queryByLabelText(/青禾校园地图/)).toBeNull();
   expect(view.queryByText(/青禾校园暂时无法读取/)).toBeNull();
   expect(view.getByRole('button', { name: '记一笔' }).props.accessibilityState.disabled).toBe(false);
 });
 
-test('读取失败：回到原首页并可重试，重试成功后显示地图', async () => {
+test('读取失败：保留校园布局，重试成功后显示真实校园', async () => {
   let reply = fail(503, 'SERVICE_UNAVAILABLE');
   const { view } = await setup(() => reply);
-  await waitFor(() => expect(view.getByText('青禾校园暂时无法读取，已显示原首页')).toBeTruthy());
-  expect(view.getByLabelText('校园小路插画：小林走在去食堂的路上')).toBeTruthy();
+  await waitFor(() => expect(view.getByText('校园暂时无法读取，记账不受影响')).toBeTruthy());
+  expect(view.getByRole('image', { name: '青禾校园预览' })).toBeTruthy();
   reply = sync([building(1)]);
   await fireEvent.press(view.getByRole('button', { name: '重试校园' }));
   await waitFor(() => expect(view.getByLabelText('青禾校园地图，共 1 栋楼：食堂窗口 1 栋')).toBeTruthy());
-  expect(view.queryByText('青禾校园暂时无法读取，已显示原首页')).toBeNull();
+  expect(view.queryByText('校园暂时无法读取，记账不受影响')).toBeNull();
+});
+
+test('点青禾币打开兑换，未知结果按原请求重试并刷新余额与积分', async () => {
+  let coins = 200;
+  const campusState = () => ({ ...campus([]), coins, exchange: { available: true, weekRemaining: coins === 200 ? 20 : 19 } });
+  const send = jest.fn((request: RequestInit | undefined): Reply => {
+    expect(request?.body).toBe('{"points":1}');
+    if (send.mock.calls.length === 1) return fail(503, 'SERVICE_UNAVAILABLE');
+    coins = 100;
+    return ok({ points: 1, coinsSpent: 100, weekRemaining: 19, campus: campusState() });
+  });
+  const { view, http } = await setup(() => ok({ built: [], landFull: false, campus: campusState() }), send);
+  const reads = () => http.mock.calls.filter(([url]) => url.endsWith('/engagement/summary')).length;
+  await fireEvent.press(await view.findByRole('button', { name: '青禾币 200' }));
+  expect(view.getByRole('header', { name: '青禾币兑换积分' })).toBeTruthy();
+  expect(view.getByText('本次扣除 100 青禾币')).toBeTruthy();
+  await fireEvent.changeText(view.getByLabelText('兑换积分'), '3');
+  expect(view.getByRole('button', { name: '确认兑换' })).toBeDisabled();
+  await fireEvent.changeText(view.getByLabelText('兑换积分'), '1');
+  await fireEvent.press(view.getByRole('button', { name: '确认兑换' }));
+  await waitFor(() => expect(view.getByText(/兑换结果尚未确认/)).toBeTruthy());
+  const before = reads();
+  await fireEvent.press(view.getByRole('button', { name: '重试原兑换' }));
+  await waitFor(() => expect(view.getByText('兑换成功，获得 1 积分')).toBeTruthy());
+  await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[0][0]?.headers).toEqual(send.mock.calls[1][0]?.headers);
+  await waitFor(() => expect(view.getByText('100 枚')).toBeTruthy());
 });
 
 test('已有地图后同步失败：保留画面并标“未同步”', async () => {

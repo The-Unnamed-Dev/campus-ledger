@@ -33,7 +33,7 @@ summary 中的 `account` 为 `{ balance, reserved, available, version }`，积�
 
 同键重放返回原结果，granted 不能用来判断“这次网络请求又发了一次奖励”。客户端恢复确认后重新读 summary。不同键重复签到返回原签到身份、granted=false 和 reward="0"。
 
-流水返回 `{ items, nextCursor, snapshot }`。items 项为 id、sequence、businessDay、createdAt、reason、delta、balanceAfter；sequence、delta、balanceAfter 均为整数文本。reason 为 checkin、import、ai、ai_cost 或 streak。snapshot 固定首次查询的账户版本、余额与最大流水序号；翻页期间的新流水不会混入该快照，刷新后取得新快照。nextCursor 为 null 表示结束。
+流水返回 `{ items, nextCursor, snapshot }`。items 项为 id、sequence、businessDay、createdAt、reason、delta、balanceAfter；sequence、delta、balanceAfter 均为整数文本。初始 reason 包含 checkin、import、ai、ai_cost 和 streak；新增类型见 [#136 兑换接口交接](issue-136-game-exchanges.md)。snapshot 固定首次查询的账户版本、余额与最大流水序号；翻页期间的新流水不会混入该快照，刷新后取得新快照。nextCursor 为 null 表示结束。
 
 ## 失败与恢复
 

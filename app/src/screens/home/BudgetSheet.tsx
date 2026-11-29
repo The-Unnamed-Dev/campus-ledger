@@ -13,6 +13,8 @@ import {
   periodRangeText,
   plannedAllocationUnavailable,
 } from '../../budgets/budget';
+import { useHomeAppearance } from '../../theme/homeAppearance';
+import { lightHomeColors } from '../../theme/homeColors';
 import { colors, spacing, typography } from '../../theme/tokens';
 
 // 带入当前金额时去掉多余的 0，便于修改。
@@ -62,6 +64,8 @@ export function BudgetSheet({
   returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
 }) {
   const { manager } = useSession();
+  const { appearance } = useHomeAppearance();
+  const captionColor = appearance === 'light' ? lightHomeColors.textSecondary : colors.muted;
   const [amount, setAmount] = useState(view.budget ? editable(view.budget.amount) : '');
   const [fieldError, setFieldError] = useState<string>();
   const [notice, setNotice] = useState('');
@@ -132,11 +136,12 @@ export function BudgetSheet({
     <Sheet
       visible={visible}
       title={`设置${name}预算`}
+      appearance="homeSettings"
       onClose={onClose}
       closable={!busy}
       returnFocus={returnFocus}
     >
-      <Text style={styles.range}>
+      <Text style={[styles.range, { color: captionColor }]}>
         {periodRangeText(view.start, view.end)} · {name}已支出 {spent}{planned}
       </Text>
       <Field
@@ -148,6 +153,7 @@ export function BudgetSheet({
           setNotice('');
         }}
         error={fieldError}
+        colorScheme={appearance}
         keyboardType="decimal-pad"
         maxLength={16}
         placeholder="例如 1500"
@@ -155,19 +161,20 @@ export function BudgetSheet({
           save();
         }}
       />
-      <Text style={styles.hint}>
+      <Text style={[styles.hint, { color: captionColor }]}>
         {view.budget ? `当前预算 ${formatYuan(view.budget.amount)}` : '当前未设置'}
         。周预算和月预算分别设置，互不影响。
       </Text>
-      <Feedback text={notice} error />
+      <Feedback text={notice} error colorScheme={appearance} />
       <View style={styles.rowButtons}>
-        <Button title="取消" secondary onPress={onClose} disabled={busy} grow />
+        <Button title="取消" secondary onPress={onClose} disabled={busy} colorScheme={appearance} grow />
         <Button
           title="保存"
           onPress={() => {
             save();
           }}
           busy={busy}
+          colorScheme={appearance}
           grow
         />
       </View>
@@ -176,7 +183,7 @@ export function BudgetSheet({
 }
 
 const styles = StyleSheet.create({
-  range: { color: colors.muted, fontSize: typography.small + 1 },
-  hint: { color: colors.muted, fontSize: typography.small },
+  range: { fontSize: typography.small + 1 },
+  hint: { fontSize: typography.small },
   rowButtons: { flexDirection: 'row', gap: spacing.sm },
 });

@@ -4,14 +4,16 @@ import {
 } from '@nestjs/common';
 import { SessionService, type Identity } from '../auth/session.service.js';
 import { ErrorCode } from '../common/errors/error-codes.js';
+import { PointsService } from '../engagement/points.service.js';
 import { Prisma, type CategoryIcon, type GameBuilding, type LedgerDirection } from '../generated/prisma/client.js';
 import { businessDateAt } from '../ledger/business-date.js';
 import { digestIdempotencyKey } from '../ledger/ledger-idempotency.js';
 import { formatMinorAmount } from '../ledger/money.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
-  businessDayBounds, DAILY_BUILD_LIMIT, demolitionRefund, familyOf, freeTiles, GAME_RULES_VERSION, INITIAL_COINS, LAND,
-  MAX_BUILDING_LEVEL, mergeCost, seasonOf, seasonScore, staffForLevel, VAULT_CAP,
+  businessDayBounds, COINS_PER_POINT, DAILY_BUILD_LIMIT, demolitionRefund, exchangeWeekStart, familyOf, freeTiles,
+  GAME_RULES_VERSION, INITIAL_COINS, LAND, MAX_BUILDING_LEVEL, mergeCost, seasonOf, seasonScore, staffForLevel,
+  VAULT_CAP, WEEKLY_EXCHANGE_LIMIT,
 } from './game-rules.js';
 import { GAME_CAPABILITY, GAME_CLOCK, type GameCapability, type GameClock } from './game-runtime.js';
 
@@ -21,7 +23,8 @@ const gameId = (): string => randomBytes(16).toString('hex');
 const dayDate = (day: string): Date => new Date(`${day}T00:00:00Z`);
 
 interface Context { userId: string; now: Date; day: string; startedAt: Date }
-type BuildingScope = 'merge:v1' | 'demolish:v1';
+type MutationScope = 'merge:v1' | 'demolish:v1' | 'exchange:v1';
+type ExchangeStatus = { available: boolean; weekRemaining: number };
 const conflict = (code: ErrorCode, message: string) => new ConflictException({ code, message });
 
 /**
@@ -67,6 +70,7 @@ export class GameService {
     private readonly sessions: SessionService,
     @Inject(GAME_CLOCK) private readonly clock: GameClock,
     @Inject(GAME_CAPABILITY) private readonly capability: GameCapability,
+    private readonly points: PointsService,
   ) {}
 
   /** Spec 10 §12：读取也可能首次建档，因此与写接口一样在事务内锁定本人。 */
@@ -165,8 +169,36 @@ export class GameService {
     });
   }
 
+  exchange(identity: Identity, key: string, points: number) {
+    return this.mutate(identity, key, 'exchange:v1', [String(points)], async (tx, ctx) => {
+      if (!await this.points.campusExchangeAvailable(tx)) {
+        throw new ServiceUnavailableException({ code: ErrorCode.GAME_EXCHANGE_UNAVAILABLE });
+      }
+      const weekStart = exchangeWeekStart(ctx.day);
+      const weekRemaining = await this.exchangeRemaining(tx, ctx.userId, weekStart);
+      if (points > weekRemaining) throw conflict(ErrorCode.GAME_EXCHANGE_LIMIT, '兑换数量超过本周剩余额度');
+      const coinsSpent = points * COINS_PER_POINT;
+      const coins = BigInt(coinsSpent);
+      const wallet = await tx.gameCampus.findUniqueOrThrow({ where: { userId: ctx.userId }, select: { coins: true } });
+      if (wallet.coins < coins) throw conflict(ErrorCode.GAME_COINS_INSUFFICIENT, '青禾币余额不足');
+
+      const id = gameId();
+      await tx.gameCampus.update({ where: { userId: ctx.userId }, data: { coins: { decrement: coins } } });
+      await this.points.grantCampusExchange(tx, { userId: ctx.userId, id, points, now: ctx.now });
+      await tx.gameExchange.create({ data: { id, userId: ctx.userId, weekStart, coins, points, createdAt: ctx.now } });
+      const remaining = weekRemaining - points;
+      return { points, coinsSpent, weekRemaining: remaining,
+        campus: await this.snapshot(tx, ctx, { available: true, weekRemaining: remaining }) };
+    });
+  }
+
+  private async exchangeRemaining(tx: Prisma.TransactionClient, userId: string, weekStart: Date): Promise<number> {
+    const used = await tx.gameExchange.aggregate({ where: { userId, weekStart }, _sum: { points: true } });
+    return Math.max(0, WEEKLY_EXCHANGE_LIMIT - (used._sum.points ?? 0));
+  }
+
   private mutate<T extends Prisma.InputJsonObject>(
-    identity: Identity, key: string, scope: BuildingScope, payload: readonly string[],
+    identity: Identity, key: string, scope: MutationScope, payload: readonly string[],
     work: (tx: Prisma.TransactionClient, ctx: Context) => Promise<T>,
   ) {
     const keyHash = digestIdempotencyKey(key);
@@ -193,7 +225,7 @@ export class GameService {
     });
   }
 
-  private async snapshot(tx: Prisma.TransactionClient, ctx: Context) {
+  private async snapshot(tx: Prisma.TransactionClient, ctx: Context, knownExchange?: ExchangeStatus) {
     const campus = await tx.gameCampus.findUniqueOrThrow({ where: { userId: ctx.userId } });
     const buildings = await tx.gameBuilding.findMany({
       where: { userId: ctx.userId }, orderBy: [{ tileY: 'asc' }, { tileX: 'asc' }],
@@ -212,6 +244,10 @@ export class GameService {
     const quota = await tx.gameDailyQuota.findUnique({
       where: { userId_businessDay: { userId: ctx.userId, businessDay: dayDate(ctx.day) } },
     });
+    const exchange = knownExchange ?? {
+      available: await this.points.campusExchangeAvailable(tx),
+      weekRemaining: await this.exchangeRemaining(tx, ctx.userId, exchangeWeekStart(ctx.day)),
+    };
     return {
       rulesVersion: campus.rulesVersion,
       businessDay: ctx.day,
@@ -222,12 +258,12 @@ export class GameService {
       vault: { amount: Number(campus.vaultMilli / 1000n), cap: VAULT_CAP },
       land: { columns: LAND.columns, rows: LAND.rows },
       buildings: buildings.map((building) => presentBuilding(building, staffByBuilding.get(building.id))),
-      // 以下字段由后续子 issue 接入：同学 #131、天气 #131、连续天数 Spec 09、兑换 #136、赛季结算 #135。
+      // 以下字段由后续子 issue 接入：同学 #131、天气 #131、连续天数 Spec 09、赛季结算 #135。
       citizens: [],
       quota: { used: quota?.used ?? 0, limit: DAILY_BUILD_LIMIT },
       weather: null,
       streakDays: 0,
-      exchange: { available: false, weekRemaining: 0 },
+      exchange,
       settledSeason: null,
     };
   }
