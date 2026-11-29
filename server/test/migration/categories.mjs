@@ -10,7 +10,7 @@ import request from 'supertest';
 import { command, migrate } from '../../scripts/db/command.mjs';
 import { categoryMutationChecks } from './category-mutations.mjs';
 import { seedLedgerHistory, snapshotLedgerHistory } from './ledger-fixture.mjs';
-import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
+import { assertFailedHistoryBlocksDeploy, waitForMigrationLocks } from './failed-history.mjs';
 
 const id = () => randomBytes(16).toString('hex');
 const key = () => randomBytes(24).toString('base64url');
@@ -61,6 +61,8 @@ export async function categoryMigrationChecks({ root, base, instance, check }) {
           // 仅重建本任务拥有的无真实数据数据库；重新部署旧历史及同一人工账号夹具。
           await instance.rebuild(database);
           await rm(join(scratch, 'migrations', name), { recursive: true });
+          // 重建库不释放命名锁：上一次失败部署的会话退出后再部署旧历史。
+          await waitForMigrationLocks(instance, database);
           assert.equal((await run()).code, 0); await seed(database);
           await mkdir(join(scratch, 'migrations', name)); await writeFile(file, sql, 'utf8');
           assert.equal((await run()).code, 0);

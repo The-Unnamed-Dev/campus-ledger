@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { assertFailedHistoryBlocksDeploy } from './failed-history.mjs';
+import { assertFailedHistoryBlocksDeploy, waitForMigrationLocks } from './failed-history.mjs';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { migrate } from '../../scripts/db/command.mjs';
@@ -36,6 +36,8 @@ export async function accountFailureChecks({ root, base, instance, check }) {
         const database = await instance.createDatabase();
         const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(database) };
         const run = () => migrate({ root, config: join(scratch, 'prisma.config.ts'), env });
+        // 上一个边界的迁移进程可能还没被 MySQL 感知到断连，注入故障前先等锁。
+        await waitForMigrationLocks(instance, database);
         assert.notEqual((await run()).code, 0);
         assert.equal((await instance.query(database, "SHOW TABLES LIKE 'users'")).length, 1);
         assert.equal((await instance.query(database, 'SELECT value FROM account_before_probe'))[0].value, '既有人工数据');
@@ -43,14 +45,21 @@ export async function accountFailureChecks({ root, base, instance, check }) {
         assert.equal(history.finished_at, null); assert.equal(history.rolled_back_at, null);
         await assertFailedHistoryBlocksDeploy(instance, database, run);
         // 本任务拥有且确认没有业务用户的可丢弃库，按 Spec 01 显式恢复，不自动 down/resolve。
-        assert.equal(Number((await instance.query(database, 'SELECT COUNT(*) AS n FROM users'))[0].n), 0);
+        assert.equal(Number((await instance.query(database, 'SELECT COUNT(*) AS n FROM users'))[0].n), 0,
+          '故障迁移不应留下业务用户，出现即为需要人工核对的副作用');
         await instance.rebuild(database);
         await writeFile(join(scratch, 'migrations', first, 'migration.sql'), sql, 'utf8');
-        assert.equal((await run()).code, 0);
+        // 重建库不会释放命名锁；上一次失败部署的会话真正退出后再恢复部署。
+        await waitForMigrationLocks(instance, database);
+        const recovered = await run();
+        assert.equal(recovered.code, 0, recovered.output);
         assert.equal((await instance.query(database, 'SELECT value FROM account_before_probe'))[0].value, '既有人工数据');
         const completed = await instance.query(database, 'SELECT migration_name, finished_at FROM _prisma_migrations');
-        assert.equal(completed.length, names.length + 1); assert.ok(completed.every((row) => row.finished_at));
-        assert.equal((await run()).code, 0);
+        assert.equal(completed.length, names.length + 1, '恢复后的历史条数与迁移目录不一致');
+        assert.ok(completed.every((row) => row.finished_at));
+        await waitForMigrationLocks(instance, database);
+        const repeated = await run();
+        assert.equal(repeated.code, 0, repeated.output);
       } finally {
         await removeScratch(scratch, base);
       }
