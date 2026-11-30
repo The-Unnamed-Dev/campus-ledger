@@ -11,9 +11,10 @@ import { businessToday, periodStart } from '../src/budgets/budget';
 import { localDate, monthStart, monthTitle, shiftMonth } from '../src/screens/ledger/ledgerFormat';
 import type { Category, CategoryShare, LedgerEntry } from '../src/screens/ledger/ledgerApi';
 
-// 账单页只用 useFocusEffect，不需要真实导航器；用 useEffect 模拟焦点回调。
+// 用 useEffect 模拟导航焦点回调。
 jest.mock('@react-navigation/native', () => ({
   ...jest.requireActual('@react-navigation/native'),
+  useIsFocused: () => true,
   useFocusEffect: (effect: () => void) => {
     const runtime = jest.requireActual('react') as typeof import('react');
     runtime.useEffect(effect, [effect]);

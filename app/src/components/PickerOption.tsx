@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
+import { useSettingsAppearance } from '../theme/settingsAppearance';
 import { colors, font, radius, typography } from '../theme/tokens';
 import { Icon } from './Icon';
 
@@ -7,13 +8,17 @@ import { Icon } from './Icon';
 export function PickerOption({ label, hint, selected, onPress, leading }: {
   label: string; hint?: string; selected: boolean; onPress: () => void; leading?: ReactNode;
 }) {
+  const { appearance, palette } = useSettingsAppearance();
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label}
       accessibilityHint={hint} accessibilityState={{ selected }} onPress={onPress}
-      style={[styles.option, selected && styles.selected]}>
+      style={[styles.option, selected && styles.selected, appearance && {
+        borderColor: selected ? palette.primary : palette.border,
+        backgroundColor: selected ? palette.selectionTint : palette.backgroundDeep,
+      }]}>
       {leading}
-      <Text style={styles.label}>{label}</Text>
-      {selected ? <Icon name="check" size={22} color={colors.primary} /> : null}
+      <Text style={[styles.label, { color: palette.text }]}>{label}</Text>
+      {selected ? <Icon name="check" size={22} color={palette.primary} /> : null}
     </Pressable>
   );
 }

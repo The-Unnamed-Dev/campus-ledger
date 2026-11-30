@@ -15,6 +15,7 @@ export interface EngagementSummary {
 export interface PointItem {
   id: string; sequence: string; businessDay: string; createdAt: string;
   reason: string; delta: string; balanceAfter: string;
+  aiPurpose?: 'classification' | 'question';
 }
 export interface PointPage {
   items: PointItem[]; nextCursor: string | null;
@@ -72,6 +73,8 @@ export function parsePointPage(value: unknown): PointPage {
       typeof item.id === 'string' && /^[a-f0-9]{32}$/.test(item.id) && integer(item.sequence) && item.sequence !== '0' &&
       date(item.businessDay) && timestamp(item.createdAt) &&
       ['checkin', 'import', 'ai', 'ai_cost', 'streak', 'campus_exchange'].includes(String(item.reason)) &&
+      (item.aiPurpose === undefined || (item.reason === 'ai_cost' &&
+        (item.aiPurpose === 'classification' || item.aiPurpose === 'question'))) &&
       typeof item.delta === 'string' && /^-?[1-9][0-9]{0,18}$/.test(item.delta) &&
       BigInt(item.delta) >= -9223372036854775807n && BigInt(item.delta) <= 9223372036854775807n && integer(item.balanceAfter))) throw invalid();
   const page = value as unknown as PointPage;

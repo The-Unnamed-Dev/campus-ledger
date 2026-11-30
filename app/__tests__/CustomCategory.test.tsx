@@ -17,6 +17,7 @@ import { useAddEntry } from '../src/screens/ledger/useAddEntry';
 
 jest.mock('@react-navigation/native', () => ({
   ...jest.requireActual('@react-navigation/native'),
+  useIsFocused: () => true,
   useFocusEffect: (effect: () => void) => {
     const runtime = jest.requireActual('react') as typeof import('react');
     runtime.useEffect(effect, [effect]);

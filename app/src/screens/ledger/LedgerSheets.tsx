@@ -1,4 +1,4 @@
-import { ComponentRef, RefObject, useEffect, useRef, useState } from 'react';
+import { ComponentRef, RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { MotionPressable, useModalMotion } from '../../motion/primitives';
@@ -12,8 +12,8 @@ import { Icon } from '../../components/Icon';
 import { PickerOption } from '../../components/PickerOption';
 import { Sheet } from '../../components/Sheet';
 import { useReminderGate } from '../../reminders/presentationGate';
-import { useSettingsAppearance } from '../../theme/settingsAppearance';
-import { colors, font, radius, spacing, typography } from '../../theme/tokens';
+import { useSettingsAppearance, type SettingsPalette } from '../../theme/settingsAppearance';
+import { font, radius, spacing, typography } from '../../theme/tokens';
 import { formatYuan } from '../../budgets/budget';
 import {
   SCENE_LABELS, WEEK_HEADERS, calendarCells, dateTitle, monthTitle, shiftMonth, shiftYear,
@@ -116,10 +116,12 @@ export function IconBadge({ icon, size = 34 }: { icon: string; size?: number }) 
   return <ArtBadge art={CUSTOM_ART[icon] ?? CUSTOM_ART.other} size={size} />;
 }
 
+const badgeStyle = StyleSheet.create({ badge: { alignItems: 'center', justifyContent: 'center', borderRadius: 11 } }).badge;
+
 function ArtBadge({ art, size }: { art: { color: string; paths: string[] }; size: number }) {
   return (
     <View
-      style={[styles.badge, { width: size, height: size, backgroundColor: art.color }]}
+      style={[badgeStyle, { width: size, height: size, backgroundColor: art.color }]}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
@@ -169,6 +171,7 @@ function appendAmount(current: string, key: string): string {
 }
 
 export function NumberPad({ onKey, disabled = false }: { onKey: (key: string) => void; disabled?: boolean }) {
+  const { styles } = useLedgerSheetTheme();
   return (
     <View style={styles.pad}>
       {PAD_KEYS.map(key => (
@@ -204,7 +207,7 @@ export function DatePickerSheet({
   onPick: (date: string | null) => void;
   onClose: () => void;
 }) {
-  const { appearance, palette } = useSettingsAppearance();
+  const { appearance, palette, styles } = useLedgerSheetTheme();
   const arrow = [styles.calendarArrow, { backgroundColor: palette.surface }];
   const arrowText = [styles.calendarArrowText, { color: palette.primary }];
   const hint = [styles.hint, { color: palette.muted }];
@@ -302,6 +305,7 @@ export function CategoryPickerSheet({
   forEntry?: boolean;
   returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
 }) {
+  const { styles, palette: colors } = useLedgerSheetTheme();
   const list = Array.isArray(categories) ? categories : [];
   return (
     <Sheet visible={visible} title="选择分类" onClose={onClose} returnFocus={returnFocus}>
@@ -353,6 +357,7 @@ export function EntryDetailSheet({
   onSave: (payload: DetailPayload) => void;
   onDelete: () => void;
 }) {
+  const { styles, palette: colors } = useLedgerSheetTheme();
   const [amount, setAmount] = useState(entry.amount);
   const [occurredOn, setOccurredOn] = useState(entry.occurredOn);
   const [categoryId, setCategoryId] = useState(entry.categoryId);
@@ -517,6 +522,7 @@ export function DeleteConfirmSheet({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const { styles } = useLedgerSheetTheme();
   const object = entry.merchant?.trim() || entry.note?.trim() || '未填写对象';
   return (
     <Sheet visible={visible} title="删除这笔账目？" onClose={onCancel} closable={!busy}>
@@ -546,6 +552,7 @@ export function NewCategorySheet({ visible, direction, categories, actions, onCl
   onClose: (unconfirmed: boolean) => void;
   onCreated: (category: Category) => void;
 }) {
+  const { styles } = useLedgerSheetTheme();
   const [name, setName] = useState('');
   const [icon, setIcon] = useState<CategoryIcon>('other');
   const [error, setError] = useState('');
@@ -634,6 +641,7 @@ export function DeleteCategorySheet({ category, actions, onClose, onDeleted }: {
   onClose: (unconfirmed: boolean) => void;
   onDeleted: (category: Category) => void;
 }) {
+  const { styles } = useLedgerSheetTheme();
   const [phase, setPhase] = useState<'checking' | 'confirm' | 'blocked'>('checking');
   const [count, setCount] = useState<number | null>(null);
   const [error, setError] = useState('');
@@ -735,6 +743,7 @@ export function AddEntrySheet({
   categoryActions?: CategoryEditorActions;
   onInstallmentSaved?: () => void;
 }) {
+  const { styles, palette: colors, appearance } = useLedgerSheetTheme();
   const { present, panelStyle, onShow } = useModalMotion(visible);
   const reduced = useMotionReduced();
   const [direction, setDirection] = useState<Direction>('expense');
@@ -1034,7 +1043,7 @@ export function AddEntrySheet({
         </SafeAreaView>
         {/* 分类提示浮在面板上、不占布局，避免面板高度变化（PRD §10）；不拦截触摸。 */}
         <View pointerEvents="none" style={styles.recToast}>
-          <Toast text={notice} />
+          <Toast text={notice} colorScheme={appearance} />
         </View>
       </LinearGradient>
       </Animated.View>
@@ -1102,6 +1111,7 @@ function InstallmentSheet({
   onSaved: () => void;
   returnFocus: RefObject<ComponentRef<typeof Pressable> | null>;
 }) {
+  const { styles } = useLedgerSheetTheme();
   const operation = useInstallment(onSaved);
   const [total, setTotal] = useState(amount);
   const [periods, setPeriods] = useState('3');
@@ -1217,7 +1227,13 @@ function InstallmentSheet({
   );
 }
 
-const styles = StyleSheet.create({
+function useLedgerSheetTheme() {
+  const { palette, appearance } = useSettingsAppearance();
+  const styles = useMemo(() => createStyles(palette), [palette]);
+  return { palette, appearance, styles };
+}
+
+const createStyles = (colors: SettingsPalette) => StyleSheet.create({
   installmentTotal: { color: colors.text, fontSize: typography.heading, fontFamily: font, fontWeight: '700' },
   installmentStrong: { color: colors.text, fontSize: typography.body, fontWeight: '700' },
   installmentRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
@@ -1291,7 +1307,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.transparent,
   },
-  catCellSelected: { borderColor: colors.primary, backgroundColor: 'rgba(245,195,78,0.16)' },
+  catCellSelected: { borderColor: colors.primary, backgroundColor: colors.primaryTint },
   catName: { color: colors.paperInk, fontSize: typography.chip },
   catScroll: {
     backgroundColor: colors.paper,
@@ -1312,7 +1328,6 @@ const styles = StyleSheet.create({
   tagRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   twoCols: { flexDirection: 'row', gap: spacing.sm },
   flexField: { flex: 1 },
-  badge: { alignItems: 'center', justifyContent: 'center', borderRadius: 11 },
   pad: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
   padKey: { width: '32%', minHeight: 48, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
   padText: { color: colors.text, fontSize: typography.heading, fontWeight: '700', fontFamily: font },

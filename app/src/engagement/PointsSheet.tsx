@@ -53,7 +53,7 @@ export function PointsSheet({ onClose, returnFocus, onEndOldCheckIn }: {
     {page ? <Text style={textStyle}>本次快照余额 {page.snapshot.balance} 积分</Text> : null}
     {page?.items.length === 0 ? <Text style={textStyle}>还没有积分流水，完成签到可获得积分</Text> : null}
     {page?.items.map(item => <View key={item.id} style={styles.row}>
-      <View style={styles.detail}><Text style={textStyle}>{names[item.reason]}</Text><Text style={captionStyle}>{item.businessDay}</Text></View>
+      <View style={styles.detail}><Text style={textStyle}>{item.aiPurpose === 'classification' ? 'AI 自动分类' : names[item.reason]}</Text><Text style={captionStyle}>{item.businessDay}</Text></View>
       <Text style={textStyle}>{item.delta.startsWith('-') ? item.delta : `+${item.delta}`} 积分</Text>
       <Text style={captionStyle}>余额 {item.balanceAfter}</Text>
     </View>)}

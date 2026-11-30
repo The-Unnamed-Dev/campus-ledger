@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
-import { Animated, Easing, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { Animated, Easing, PixelRatio, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useFocusEffect } from '@react-navigation/native';
 import LinearGradient from 'react-native-linear-gradient';
@@ -19,7 +19,8 @@ import { Button, Feedback, Page, Panel } from '../../components/AccountUI';
 import { Icon } from '../../components/Icon';
 import { Chip, Segmented, TabBar, Toast } from '../../components/HomeParts';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
-import { colors, font, radius, spacing, typography } from '../../theme/tokens';
+import { useSettingsAppearance, type SettingsPalette } from '../../theme/settingsAppearance';
+import { font, radius, spacing, typography } from '../../theme/tokens';
 import {
   SCENE_LABELS, compactYuan, dateTitle, dayTotals, groupByDate, localDate, monthStart,
   monthTitle, rangeOf, shiftMonth, shortDateTitle, signedAmount,
@@ -45,6 +46,8 @@ import { categoryEvents } from './customCategory';
 import { dailyBounds } from './dailyLedger';
 import { useLedgerPage } from './useLedgerPage';
 import { ReportExport } from './ReportExport';
+import { AutoClassificationSheet } from './AutoClassificationSheet';
+import { useClassification } from './useClassification';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Ledger' | 'DailyLedger'>;
 type Tab = 'detail' | 'category' | 'trend';
@@ -78,7 +81,8 @@ function errorText(error: unknown): string {
 }
 
 // PRD .cbar：柱条按分类着色，740ms cubic-bezier(.2,.8,.2,1) 从 0 生长。
-function ShareRow({ item, category, onPress }: {
+function ShareRow({ item, category, onPress, styles }: {
+  styles: ReturnType<typeof createStyles>;
   item: CategoryShare['categories'][number];
   category?: Category;
   onPress: () => void;
@@ -129,7 +133,9 @@ function ShareRow({ item, category, onPress }: {
   );
 }
 
-function EntryRow({ item, category, last, onPress, selectable, selected }: {
+function EntryRow({ item, category, last, onPress, selectable, selected, styles, appearance }: {
+  styles: ReturnType<typeof createStyles>;
+  appearance: ReturnType<typeof useSettingsAppearance>['appearance'];
   item: LedgerEntry;
   category?: Category;
   last: boolean;
@@ -165,7 +171,7 @@ function EntryRow({ item, category, last, onPress, selectable, selected }: {
         <Text style={styles.recTitle} numberOfLines={1}>{title}</Text>
         <View style={styles.recSub}>
           {classification ? <Text style={styles.recSubText}>{classification}</Text> : null}
-          <Chip text={source}
+          <Chip text={source} colorScheme={appearance}
             tone={item.source === 'wechat' ? 'gold' : 'green'} />
           {period ? <Text style={styles.recSubText}>{period}</Text> : null}
           {remark ? <Text style={styles.recSubText}>{remark}</Text> : null}
@@ -180,6 +186,11 @@ function EntryRow({ item, category, last, onPress, selectable, selected }: {
 
 export function LedgerScreen({ navigation, route }: Props) {
   const { manager, state } = useSession();
+  const { appearance, palette: colors } = useSettingsAppearance();
+  const styles = useMemo(() => createStyles(colors), [colors]);
+  const { width, fontScale } = useWindowDimensions();
+  const stackActions = width / fontScale < 285;
+  const chartHighlight = appearance === 'light' ? colors.primary : colors.primaryHigh;
   const isDaily = route.name === 'DailyLedger';
   const selectedDate = route.params && 'date' in route.params ? route.params.date : '';
   const aiBasis = route.params && 'aiBasis' in route.params ? route.params.aiBasis : undefined;
@@ -313,6 +324,16 @@ export function LedgerScreen({ navigation, route }: Props) {
       if (id === trendSeq.current) setTrendLoading(false);
     }
   }, [manager, calendarMonth, trendPeriod]);
+
+  const [classificationOpen, setClassificationOpen] = useState(false);
+  const classificationTrigger = useRef<ComponentRef<typeof Pressable>>(null);
+  const classification = useClassification(classificationOpen, () => {
+    reload().catch(() => undefined);
+    loadShare().catch(() => undefined);
+    // 分类视图每次切入会重查；正在展示的趋势也需要更新当前统计。
+    if (tab === 'trend') loadTrend().catch(() => undefined);
+  });
+  useEffect(() => { setClassificationOpen(false); }, [state.userId]);
 
   useEffect(() => {
     setSelected(null);
@@ -694,7 +715,7 @@ export function LedgerScreen({ navigation, route }: Props) {
       <Button title="返回月历" onPress={() => navigation.goBack()} /></Panel></Page>;
   }
   return (
-    <LinearGradient colors={[colors.surface, colors.background, colors.backgroundDeep]} style={styles.flex}>
+    <LinearGradient colors={[colors.background, colors.backgroundDeep]} style={styles.flex}>
       <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
         <ScrollView
           ref={scroll}
@@ -721,8 +742,12 @@ export function LedgerScreen({ navigation, route }: Props) {
             <Button title="返回月历" secondary onPress={() => navigation.goBack()} />
             <Text style={styles.hint}>仅查看 {selectedDate} · {direction === 'all' ? '全部收支' : direction === 'income' ? '仅收入' : '仅支出'} · {activeCategory}</Text>
           </> : <>
-            <Button title="日历筛选" secondary onPress={() => navigation.navigate('Calendar')} />
-            <Segmented
+            <View style={[styles.toolbar, stackActions && styles.toolbarStack]}>
+              <Button title="日历筛选" grow={!stackActions} secondary onPress={() => navigation.navigate('Calendar')} />
+              <Button title={classification.active ? '自动分类 · 进行中' : '自动分类'}
+                grow={!stackActions} ref={classificationTrigger} onPress={() => setClassificationOpen(true)} />
+            </View>
+            <Segmented colorScheme={appearance}
             label="账单视图"
             options={[
               { value: 'detail', label: '明细' },
@@ -742,7 +767,7 @@ export function LedgerScreen({ navigation, route }: Props) {
               ) : null}
               <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.panel}>
                 <View style={styles.filters}>
-                  {!isDaily ? <Segmented
+                  {!isDaily ? <Segmented colorScheme={appearance}
                     small
                     label="时间段"
                     options={[
@@ -788,7 +813,7 @@ export function LedgerScreen({ navigation, route }: Props) {
                       </View>
                     </View>
                   ) : null}
-                  <Segmented
+                  <Segmented colorScheme={appearance}
                     small
                     label="收支类型"
                     options={[
@@ -892,6 +917,7 @@ export function LedgerScreen({ navigation, route }: Props) {
                     >
                       {group.items.map((item, index) => (
                         <EntryRow
+                          styles={styles} appearance={appearance}
                           key={item.id}
                           item={item}
                           category={categoryOf(item.categoryId)}
@@ -941,6 +967,7 @@ export function LedgerScreen({ navigation, route }: Props) {
                     const category = item.categoryId ? categoryOf(item.categoryId) : undefined;
                     return (
                       <ShareRow
+                        styles={styles}
                         key={item.categoryId ?? 'none'}
                         item={item}
                         category={category}
@@ -1147,7 +1174,7 @@ export function LedgerScreen({ navigation, route }: Props) {
                                 <SvgText
                                   key={`bar-label-${index}`}
                                   x={chartX(index)} y={chartY(days[index] ?? 0) - labelSize * 0.5}
-                                  fill={colors.primaryHigh} fontSize={labelSize} textAnchor="middle"
+                                  fill={chartHighlight} fontSize={labelSize} textAnchor="middle"
                                 >
                                   {yuan(days[index] ?? 0).replace(/\.00$/, '')}
                                 </SvgText>
@@ -1160,10 +1187,10 @@ export function LedgerScreen({ navigation, route }: Props) {
                                 <TrendLine key={`${calendarMonth}-${trendPeriod}-${trendDirection}`} points={cumPts} />
                               ) : null}
                               <Circle cx={chartX(throughIndex)} cy={chartY(runCents)} r={4.5}
-                                fill={colors.primaryHigh} stroke={colors.chartDotEdge} strokeWidth={2} />
+                                fill={chartHighlight} stroke={colors.chartDotEdge} strokeWidth={2} />
                               <SvgText
                                 x={chartX(throughIndex) - 6} y={chartY(runCents) - 6}
-                                fill={colors.primaryHigh} fontSize={labelSize} textAnchor="end"
+                                fill={chartHighlight} fontSize={labelSize} textAnchor="end"
                               >
                                 {yuan(runCents)}
                               </SvgText>
@@ -1180,7 +1207,7 @@ export function LedgerScreen({ navigation, route }: Props) {
                           {trendView === 'daily' ? barDays.map(day => (
                             <SvgText
                               key={`bar-day-${day}`} x={chartX(day - 1)} y={H - 8}
-                              fill={colors.primaryHigh} fontSize={labelSize} textAnchor="middle"
+                              fill={chartHighlight} fontSize={labelSize} textAnchor="middle"
                             >
                               {day}
                             </SvgText>
@@ -1318,7 +1345,7 @@ export function LedgerScreen({ navigation, route }: Props) {
           ) : null}
         </ScrollView>
         {!isDaily ? <TabBar
-          active="ledger"
+          active="ledger" followHomeAppearance
           onHome={() => navigation.navigate('Home')}
           onLedger={() => undefined}
           onAi={() => aiBasis ? navigation.goBack() : navigation.navigate('AiChat')}
@@ -1327,6 +1354,10 @@ export function LedgerScreen({ navigation, route }: Props) {
         /> : null}
       </SafeAreaView>
 
+      {classificationOpen ? <AutoClassificationSheet
+        classification={classification} returnFocus={classificationTrigger}
+        onClose={() => setClassificationOpen(false)}
+      /> : null}
       <CategoryPickerSheet
         visible={pickerOpen}
         categories={pickerList}
@@ -1394,22 +1425,24 @@ export function LedgerScreen({ navigation, route }: Props) {
         onAbandon={recorder.abandon}
         onInstallmentSaved={recorder.onInstallmentSaved}
       />
-      <Toast text={toast} />
+      <Toast text={toast} colorScheme={appearance} />
     </LinearGradient>
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (colors: SettingsPalette) => StyleSheet.create({
   flex: { flex: 1 },
   content: { padding: spacing.md, gap: 8, flexGrow: 1 },
   title: { color: colors.text, fontSize: 24, fontWeight: '700', fontFamily: font, marginTop: 2, marginBottom: 4 },
+  toolbar: { flexDirection: 'row', gap: spacing.sm },
+  toolbarStack: { flexDirection: 'column' },
   titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   panel: { borderRadius: 16, borderWidth: 1, borderColor: colors.border, marginTop: 4 },
   trendPanel: { borderRadius: 16, borderWidth: 1, borderColor: colors.border, marginTop: 4, overflow: 'hidden' },
   trendTabs: {
     flexDirection: 'row',
-    backgroundColor: 'rgba(0,0,0,0.15)',
+    backgroundColor: colors.surface,
     borderBottomWidth: 1,
     borderColor: colors.border,
   },
@@ -1421,7 +1454,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 3,
     borderColor: colors.transparent,
   },
-  trendTabActive: { backgroundColor: 'rgba(255,255,255,0.05)', borderColor: colors.primary },
+  trendTabActive: { backgroundColor: colors.surfaceHigh, borderColor: colors.primary },
   trendTabText: { color: colors.textSecondary, fontSize: 14.5, fontWeight: '600' },
   trendTabTextActive: { color: colors.text, fontWeight: '700' },
   trendBody: { padding: 14, gap: 4 },
@@ -1433,14 +1466,14 @@ const styles = StyleSheet.create({
   trendArrowText: { color: colors.muted, fontSize: 18, fontWeight: '700' },
   trendArrowDisabled: { opacity: 0.3 },
   trendPaceChip: {
-    color: '#ff9a92',
-    backgroundColor: 'rgba(220,84,76,0.2)',
+    color: colors.danger,
+    backgroundColor: colors.dangerTint,
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 8,
     fontSize: 12,
   },
-  trendPaceChipGood: { color: colors.success, backgroundColor: 'rgba(107,212,141,0.16)' },
+  trendPaceChipGood: { color: colors.success, backgroundColor: colors.successTint },
   trendBudget: { color: colors.muted, fontSize: 12 },
   trendPeriods: { flexDirection: 'row', gap: 6, marginTop: 8 },
   trendPeriodButton: {
@@ -1535,7 +1568,7 @@ const styles = StyleSheet.create({
   dayHeadText: { color: colors.muted, fontSize: 12.5, fontFamily: font },
   listPanel: { paddingHorizontal: 12 },
   rec: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 11 },
-  recDivider: { borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.07)' },
+  recDivider: { borderBottomWidth: 1, borderBottomColor: colors.chartGrid },
   recMain: { flex: 1, minWidth: 0 },
   recTitle: { color: colors.text, fontSize: 15, fontWeight: '600', fontFamily: font },
   recSub: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginTop: 3 },
@@ -1552,7 +1585,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.backgroundDeep,
   },
   pickOn: { borderColor: colors.primary, backgroundColor: colors.primary },
-  pickMark: { color: colors.text, fontSize: 13, fontWeight: '700', lineHeight: 16 },
+  pickMark: { color: colors.onPrimary, fontSize: 13, fontWeight: '700', lineHeight: 16 },
   bulkBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm },
   bulkText: { color: colors.textSecondary, fontSize: 13, fontFamily: font },
   bulkConfirm: {
@@ -1611,12 +1644,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: 4,
     borderRadius: 8,
-    backgroundColor: 'rgba(0,0,0,0.2)',
+    backgroundColor: colors.backgroundDeep,
     borderWidth: 1,
     borderColor: colors.transparent,
   },
-  calendarCellToday: { borderColor: colors.primary, backgroundColor: 'rgba(245,195,78,0.12)' },
-  calExpense: { color: '#ff8f86', fontSize: 10.5, lineHeight: 12 },
+  calendarCellToday: { borderColor: colors.primary, backgroundColor: colors.selectionTint },
+  calExpense: { color: colors.dangerText, fontSize: 10.5, lineHeight: 12 },
   calIncome: { color: colors.success, fontSize: 10.5, lineHeight: 12 },
   calendarDayText: { color: colors.text, fontSize: typography.chip },
   calendarDayMuted: { color: colors.muted },
