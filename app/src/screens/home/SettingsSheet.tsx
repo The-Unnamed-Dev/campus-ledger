@@ -58,12 +58,11 @@ export function SettingsSheet({
       <View style={styles.controls}>
         <View style={styles.appearance}>
           <Segmented
+            {...controlAppearance}
             label="首页外观"
-            colorScheme={appearance}
             options={appearanceOptions}
             value={appearance}
             onChange={selectAppearance}
-            square
           />
           {saveFailed ? (
             <Text accessibilityLiveRegion="polite" style={[styles.saveError, light && styles.lightSaveError]}>

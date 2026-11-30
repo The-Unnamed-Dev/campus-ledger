@@ -1,6 +1,6 @@
 import { type ComponentRef, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { Button, Feedback, Field, Panel } from '../../components/AccountUI';
+import { Button, Feedback, Field } from '../../components/AccountUI';
 import { Segmented } from '../../components/HomeParts';
 import { Sheet } from '../../components/Sheet';
 import { validDate } from '../calendar/calendar';
@@ -92,7 +92,7 @@ export function ImportRowEditor({
   }
 
   return (
-    <Panel>
+    <>
       <Field
         label="金额（元）"
         keyboardType="decimal-pad"
@@ -101,6 +101,7 @@ export function ImportRowEditor({
         editable={!disabled}
       />
       <Segmented<Direction | ''>
+        filledSelection
         label="收支方向"
         options={[
           { value: 'expense', label: '支出' },
@@ -135,6 +136,7 @@ export function ImportRowEditor({
       />
       {allowAlias ? (
         <Segmented
+          filledSelection
           label="商户修正"
           options={[
             { value: 'once', label: '只改本次' },
@@ -169,7 +171,7 @@ export function ImportRowEditor({
         disabled={disabled}
       />
       <Button
-        title="收起修正"
+        title="返回详情"
         onPress={onClose}
         disabled={disabled}
         secondary
@@ -224,6 +226,6 @@ export function ImportRowEditor({
           </View>
         </Sheet>
       ) : null}
-    </Panel>
+    </>
   );
 }

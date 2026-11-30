@@ -4,6 +4,7 @@ import { useSession } from '../../auth/context';
 import type { SessionManager } from '../../auth/session';
 import { Button, Feedback, ui } from '../../components/AccountUI';
 import { type ImportReward, loadImportReward } from '../../engagement/engagement';
+import { useSettingsAppearance } from '../../theme/settingsAppearance';
 
 export function ImportRewardFeedback({ batchId }: { batchId: string }) {
   const { manager, state } = useSession();
@@ -12,6 +13,7 @@ export function ImportRewardFeedback({ batchId }: { batchId: string }) {
 }
 
 function BatchReward({ batchId, manager, userId }: { batchId: string; manager: SessionManager; userId: string }) {
+  const { palette } = useSettingsAppearance();
   const [result, setResult] = useState<ImportReward>();
   const [busy, setBusy] = useState(false), [error, setError] = useState(false), [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -55,8 +57,8 @@ function BatchReward({ batchId, manager, userId }: { batchId: string; manager: S
           : result.state === 'not_granted' ? '当日导入任务奖励归属其他批次，本批次没有新增任务奖励'
             : '本批次缺少可核对的奖励记录，请稍后重试或查看积分流水';
   return <View>
-    <Text accessibilityRole="header" style={ui.heading}>本批次任务奖励</Text>
-    {result?.businessDay ? <Text style={ui.caption}>所属业务日 {result.businessDay}</Text> : null}
+    <Text accessibilityRole="header" style={[ui.heading, { color: palette.text }]}>本批次任务奖励</Text>
+    {result?.businessDay ? <Text style={[ui.caption, { color: palette.textSecondary }]}>所属业务日 {result.businessDay}</Text> : null}
     <Feedback text={message} error={error || result?.state === 'unavailable'} />
     {error || result?.state === 'unavailable' ? <Button title="重试核对任务奖励" secondary disabled={busy} onPress={() => setAttempt(value => value + 1)} /> : null}
   </View>;

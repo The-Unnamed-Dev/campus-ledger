@@ -6,11 +6,13 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  type StyleProp,
   StyleSheet,
   Text,
   TextInput,
   TextInputProps,
   View,
+  type ViewStyle,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import LinearGradient from 'react-native-linear-gradient';
@@ -103,8 +105,19 @@ export function Page({
 export function Panel({
   children,
   paper = false,
-}: PropsWithChildren<{ paper?: boolean }>) {
+  solid = false,
+  style,
+}: PropsWithChildren<{ paper?: boolean; solid?: boolean; style?: StyleProp<ViewStyle> }>) {
   const { appearance, palette } = useSettingsAppearance();
+  const panelStyle = [
+    ui.panel,
+    appearance && { backgroundColor: palette.surface, borderColor: palette.border, shadowColor: palette.shadow },
+    paper && ui.paper,
+    style,
+  ];
+
+  if (solid) return <View style={panelStyle}>{children}</View>;
+
   return (
     <LinearGradient
       colors={
@@ -112,7 +125,7 @@ export function Panel({
           ? [colors.paper, colors.paper]
           : [palette.surfaceHigh, palette.surface]
       }
-      style={[ui.panel, appearance && { backgroundColor: palette.surface, borderColor: palette.border, shadowColor: palette.shadow }, paper && ui.paper]}
+      style={panelStyle}
     >
       {children}
     </LinearGradient>
@@ -123,9 +136,11 @@ export function Button({
   onPress,
   busy = false,
   disabled = false,
+  dimWhenDisabled = true,
   secondary = false,
   danger = false,
   grow = false,
+  compact = false,
   colorScheme,
   appearance,
   ref,
@@ -134,9 +149,11 @@ export function Button({
   onPress: () => void;
   busy?: boolean;
   disabled?: boolean;
+  dimWhenDisabled?: boolean;
   secondary?: boolean;
   danger?: boolean;
   grow?: boolean;
+  compact?: boolean;
   colorScheme?: HomeAppearance;
   appearance?: 'settings';
   ref?: ComponentProps<typeof Pressable>['ref'];
@@ -147,6 +164,7 @@ export function Button({
   const tone = danger ? 'danger' : secondary ? 'secondary' : 'primary';
   const palette = buttonPalettes[scheme][tone];
   const edge = { borderColor: inherited && secondary && !danger ? inheritedPalette.borderHigh : palette.border };
+  const shadow = settings && danger ? darkHomeColors.dangerShadow : edge.borderColor;
   const gradient = settings || inherited
     ? settingsButtonGradients[scheme][tone] ?? palette.gradient
     : palette.gradient;
@@ -161,12 +179,11 @@ export function Button({
       accessibilityState={{ disabled: disabled || busy, busy }}
       style={[
         ui.buttonOuter,
-        edge,
-        settings && ui.squareButton,
-        settings && grow && ui.settingsRowButton,
-        settings && danger && ui.settingsDangerOuter,
+        { backgroundColor: shadow, borderBottomColor: shadow },
+        (settings || compact) && ui.thinButtonShadow,
+        compact && ui.compactButtonRadius,
         grow && ui.grow,
-        (disabled || busy) && ui.disabled,
+        (busy || (disabled && dimWhenDisabled)) && ui.disabled,
       ]}
     >
       <LinearGradient
@@ -174,12 +191,13 @@ export function Button({
         style={[
           ui.button,
           edge,
-          settings && ui.squareButton,
           settings && grow && ui.settingsRowButtonFill,
+          compact && ui.compactButton,
+          compact && ui.compactButtonRadius,
         ]}
       >
         {busy ? <ActivityIndicator color={palette.text} /> : null}
-        <Text style={[ui.buttonText, { color: palette.text }]}>
+        <Text style={[ui.buttonText, compact && ui.compactButtonText, { color: palette.text }]}>
           {title}
         </Text>
       </LinearGradient>
@@ -394,10 +412,11 @@ export const ui = StyleSheet.create({
   lightFeedback: { borderColor: lightHomeColors.goldBorder },
   lightFeedbackError: { color: lightHomeColors.danger },
   lightFeedbackText: { color: lightHomeColors.textSecondary },
-  squareButton: { borderRadius: 0 },
-  settingsRowButton: { borderBottomWidth: 5 },
+  thinButtonShadow: { borderBottomWidth: 2 },
+  compactButtonRadius: { borderRadius: radius.sm },
+  compactButton: { minHeight: 42, paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, borderWidth: 1.5 },
+  compactButtonText: { fontSize: typography.caption },
   settingsRowButtonFill: { flexGrow: 1, minHeight: 43, paddingVertical: spacing.xs },
-  settingsDangerOuter: { borderBottomColor: darkHomeColors.dangerShadow },
   pressed: { transform: [{ translateY: 2 }] },
   disabled: { opacity: 0.5 },
   field: { gap: spacing.sm },

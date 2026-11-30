@@ -20,7 +20,6 @@ import { useSettingsAppearance } from '../theme/settingsAppearance';
 import { colors, font, radius, spacing, typography } from '../theme/tokens';
 import { useReminderGate } from '../reminders/presentationGate';
 
-const AnimatedGradient = Animated.createAnimatedComponent(LinearGradient);
 const AnimatedBackdrop = Animated.createAnimatedComponent(Pressable);
 
 // 底部弹层：Android 返回键、遮罩关闭、视图模态与关闭后焦点返回。
@@ -30,6 +29,7 @@ export function Sheet({
   onClose,
   closable = true,
   returnFocus,
+  contentKey,
   footer,
   blocksReminders = true,
   appearance,
@@ -40,6 +40,7 @@ export function Sheet({
   onClose: () => void;
   closable?: boolean;
   returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
+  contentKey?: string;
   footer?: ReactNode;
   blocksReminders?: boolean;
   appearance?: 'homeSettings';
@@ -47,7 +48,7 @@ export function Sheet({
   const { appearance: homeAppearance } = useHomeAppearance();
   const { appearance: settingsAppearance } = useSettingsAppearance();
   const settings = appearance === 'homeSettings' || settingsAppearance !== undefined;
-  const light = settings && homeAppearance === 'light';
+  const light = settings && (settingsAppearance ?? homeAppearance) === 'light';
   const settingsGradient = light
     ? [lightHomeColors.surface, lightHomeColors.backgroundEnd]
     : [darkHomeColors.settingsBackground, darkHomeColors.settingsBackground];
@@ -78,23 +79,26 @@ export function Sheet({
       {/* edge-to-edge 下 adjustResize 不再缩小窗口，Android 也需按键盘高度整体上移弹层 */}
       <KeyboardAvoidingView behavior="padding" style={styles.scrim} pointerEvents={visible ? 'auto' : 'none'} accessibilityElementsHidden={!visible} importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}>
         <AnimatedBackdrop
-          style={[styles.backdrop, backdropStyle]}
+          style={[StyleSheet.absoluteFill, styles.backdrop, backdropStyle]}
           accessibilityRole="button"
           accessibilityLabel="关闭弹层" accessibilityHint="关闭当前弹层"
           accessibilityState={{ disabled: !closable }}
           disabled={!closable}
           onPress={closable ? onClose : undefined}
         />
-        <AnimatedGradient
-          colors={settings ? settingsGradient : [colors.surfaceHigh, colors.background]}
-          style={[styles.sheet, light && styles.lightSheet, panelStyle]}
-        >
+        <Animated.View style={[styles.sheet, light && styles.lightSheet, panelStyle]}>
+          <LinearGradient
+            colors={settings ? settingsGradient : [colors.surfaceHigh, colors.background]}
+            style={StyleSheet.absoluteFill}
+            pointerEvents="none"
+          />
           <View accessibilityViewIsModal style={styles.content}>
             <View style={[styles.grab, light && styles.lightGrab]} />
             <Text accessibilityRole="header" style={[styles.title, light && styles.lightTitle]}>
               {title}
             </Text>
             <ScrollView
+              key={contentKey}
               keyboardShouldPersistTaps="handled"
               contentContainerStyle={styles.body}
               style={styles.flex}
@@ -104,7 +108,7 @@ export function Sheet({
             {footer ? <View style={styles.footer}>{footer}</View> : null}
             <SafeAreaView edges={['bottom']} />
           </View>
-        </AnimatedGradient>
+        </Animated.View>
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -112,16 +116,18 @@ export function Sheet({
 
 const styles = StyleSheet.create({
   scrim: { flex: 1, justifyContent: 'flex-end' },
-  backdrop: { flex: 1, backgroundColor: colors.scrim },
+  backdrop: { backgroundColor: colors.scrim },
   sheet: {
     maxHeight: '90%',
     borderTopLeftRadius: radius.sheet,
     borderTopRightRadius: radius.sheet,
-    borderTopWidth: 2,
-    borderTopColor: colors.primary,
+    borderWidth: 1.5,
+    borderBottomWidth: 0,
+    borderColor: colors.primary,
+    overflow: 'hidden',
   },
   content: { maxHeight: '100%' },
-  lightSheet: { borderTopColor: lightHomeColors.goldBorder },
+  lightSheet: { borderColor: lightHomeColors.goldBorder },
   lightGrab: { backgroundColor: lightHomeColors.border },
   lightTitle: { color: lightHomeColors.text },
   flex: { flexGrow: 0, flexShrink: 1 },

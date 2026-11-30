@@ -22,6 +22,7 @@ import {
 import type { BudgetState } from '../budgets/useBudget';
 import { type HomeAppearance, useHomeAppearance } from '../theme/homeAppearance';
 import { darkHomeColors, homeRecordButtonColors, lightHomeColors } from '../theme/homeColors';
+import { useSettingsAppearance } from '../theme/settingsAppearance';
 import { colors, font, radius, spacing, typography } from '../theme/tokens';
 
 export type Period = 'month' | 'week';
@@ -53,12 +54,20 @@ export function Segmented<T extends string>(props: {
   small?: boolean;
   filledSelection?: boolean;
   colorScheme?: HomeAppearance;
-  square?: boolean;
+  appearance?: 'settings';
 }) {
-  const { label, options, value, onChange, disabled = false, small = false, colorScheme = 'dark', square = false } = props;
+  const {
+    label, options, value, onChange, disabled = false, small = false,
+    appearance, filledSelection = false,
+  } = props;
+  const { appearance: settingsAppearance } = useSettingsAppearance();
+  const colorScheme = props.colorScheme ?? settingsAppearance ?? 'dark';
+  const darkFilled = filledSelection && colorScheme === 'dark' && settingsAppearance === 'dark';
+  const settings = appearance === 'settings';
   const styles = colorScheme === 'light' ? lightStyles : darkStyles;
   return (
-    <View style={[styles.tabs, square && styles.squareTab]} accessibilityHint="查看对应信息" accessibilityLabel={label}>
+    <View style={[styles.tabs, darkFilled && styles.darkFilledTabs]}
+      accessibilityHint="查看对应信息" accessibilityLabel={label}>
       {options.map(option => {
         const selected = option.value === value;
         return (
@@ -73,8 +82,8 @@ export function Segmented<T extends string>(props: {
               styles.tab,
               small && styles.tabSmall,
               selected && styles.tabSelected,
-              square && styles.squareTabOption,
-              square && selected && colorScheme === 'dark' && styles.darkSettingsSelected,
+              settings && styles.settingsTabOption,
+              selected && (darkFilled || (settings && colorScheme === 'dark')) && styles.darkSettingsSelected,
             ]}
           >
             <Text style={[styles.tabText, small && styles.tabTextSmall, selected && styles.tabTextSelected]}>
@@ -90,13 +99,14 @@ export function Segmented<T extends string>(props: {
 export function Chip({
   text,
   tone = 'default',
-  colorScheme = 'dark',
+  colorScheme,
 }: {
   text: string;
   tone?: 'default' | 'gold' | 'green' | 'red';
   colorScheme?: HomeAppearance;
 }) {
-  const styles = colorScheme === 'light' ? lightStyles : darkStyles;
+  const { appearance } = useSettingsAppearance();
+  const styles = (colorScheme ?? appearance) === 'light' ? lightStyles : darkStyles;
   return (
     <View style={[
       styles.chip,
@@ -648,9 +658,9 @@ const createStyles = (light: boolean) => StyleSheet.create({
   },
   tabSmall: { minHeight: 34 },
   tabSelected: { backgroundColor: light ? lightHomeColors.background : colors.surfaceHigh, borderColor: light ? lightHomeColors.goldBorder : colors.primary },
-  squareTab: { borderRadius: 0 },
-  squareTabOption: { borderRadius: 0, minHeight: 42 },
+  settingsTabOption: { minHeight: 42 },
   darkSettingsSelected: { backgroundColor: darkHomeColors.settingsSelected },
+  darkFilledTabs: { backgroundColor: darkHomeColors.surface, borderColor: darkHomeColors.border },
   tabText: { color: light ? lightHomeColors.textSecondary : colors.textSecondary, fontSize: 14.5, fontWeight: '600', fontFamily: font },
   tabTextSmall: { fontSize: 13 },
   tabTextSelected: { color: light ? lightHomeColors.text : colors.text },
@@ -658,7 +668,7 @@ const createStyles = (light: boolean) => StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: spacing.xs,
     borderRadius: 6,
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: light ? lightHomeColors.surfaceMuted : 'rgba(255,255,255,0.1)',
   },
   chipGold: { backgroundColor: 'rgba(245,195,78,0.16)' },
   chipGreen: { backgroundColor: colors.successTint },
@@ -856,7 +866,7 @@ const createStyles = (light: boolean) => StyleSheet.create({
   },
   questActionMuted: { opacity: 0.45, minHeight: 34 },
   chipGreenText: { color: light ? lightHomeColors.success : colors.success },
-  chipRedText: { color: colors.danger },
+  chipRedText: { color: light ? lightHomeColors.danger : colors.danger },
   questActionText: { color: light ? lightHomeColors.text : colors.text, fontSize: typography.chip + 1, fontWeight: '600' },
   tabbar: {
     flexDirection: 'row',

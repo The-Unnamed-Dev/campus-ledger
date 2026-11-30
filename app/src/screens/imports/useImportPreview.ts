@@ -56,6 +56,7 @@ type State = {
 };
 
 const initial: State = { stage: 'select' };
+const initialFilter: PreviewFilter = 'auto';
 const uploadRetryCodes = new Set([
   'TIMEOUT',
   'NETWORK_ERROR',
@@ -108,7 +109,8 @@ function batchMessage(batch: Pick<ImportBatch, 'state'>) {
 
 export function useImportPreview(manager: SessionManager, userId?: string) {
   const [state, setState] = useState<State>(initial);
-  const [busy, setBusy] = useState(false);
+  const [activity, setActivity] = useState<'action' | 'page' | null>(null);
+  const busy = activity !== null;
   const operation = useRef<AbortController | null>(null);
   const upload = useRef<Upload | null>(null);
   const reading = useRef<Read | null>(null);
@@ -193,7 +195,7 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
       reading.current = null;
       cancelling.current = null;
       updating.current = null;
-      setBusy(false);
+      setActivity(null);
       setState(message ? { ...initial, message } : initial);
     },
     [releaseUpload],
@@ -223,11 +225,12 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
       signal: AbortSignal,
       current: () => boolean,
     ) => Promise<T>,
+    kind: 'action' | 'page' = 'action',
   ): Promise<T | undefined> {
     if (operation.current) return;
     const controller = new AbortController();
     operation.current = controller;
-    setBusy(true);
+    setActivity(kind);
     let scope: ReturnType<SessionManager['scope']> | undefined;
     const abort = () => {
       controller.abort();
@@ -256,7 +259,7 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
       scope?.signal.removeEventListener('abort', abort);
       if (operation.current === controller) {
         operation.current = null;
-        setBusy(false);
+        setActivity(null);
       }
     }
   }
@@ -465,8 +468,7 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
         batch,
         name: request.file.name,
         page: 1,
-        // #94: show the rows that still need the user first; the rest are already defaulted.
-        filter: 'review',
+        filter: initialFilter,
       };
       setState({ stage: 'parse', name: request.file.name });
       await read(scope, signal, current);
@@ -523,13 +525,13 @@ export function useImportPreview(manager: SessionManager, userId?: string) {
         filter,
       };
       await read(scope, signal, current);
-    });
-  // #94: land on the rows that still need the user, not on all of them.
-  const filter = state.filter ?? 'review';
+    }, 'page');
+  const filter = state.filter ?? initialFilter;
 
   return {
     state,
     busy,
+    pageLoading: activity === 'page',
     filter,
     aliasStorage,
     retryAliasStorage: () => {

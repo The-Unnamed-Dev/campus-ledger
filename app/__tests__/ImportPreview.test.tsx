@@ -190,9 +190,8 @@ it('uploads the selected bytes and reads the same batch and version', async () =
   expect(headers.get('Authorization')).toBe(`Bearer ${token}`);
   expect(headers.get('Content-Type')).toBe(XLSX_TYPE);
   expect(headers.get('Idempotency-Key')).toBe(key);
-  // #94: the first view lands on the rows that still need the user.
   expect(http.mock.calls[1][0]).toContain(
-    `/imports/${batch.id}?version=1&page=1&limit=20&filter=review`,
+    `/imports/${batch.id}?version=1&page=1&limit=20&filter=auto`,
   );
   expect(view.result.current.state).toMatchObject({
     stage: 'preview',
@@ -317,18 +316,15 @@ it('reports the unavailable session without opening the picker', async () => {
   expect(pick).not.toHaveBeenCalled();
 });
 
-it('上传后先落在待核对页，切到全部后照常翻页', async () => {
+it('上传后默认显示自动页，可以翻页并切到待核对', async () => {
   const { view, http } = await setup();
+  let resolveReview!: (value: Response) => void;
+  const reviewRead = new Promise<Response>(resolve => {
+    resolveReview = resolve;
+  });
   pick.mockResolvedValue(file());
   http
     .mockResolvedValueOnce(response(batch))
-    .mockResolvedValueOnce(
-      response({
-        ...page,
-        rows: [{ ordinal: 21 }, { ordinal: 23 }],
-        pagination: { ...page.pagination, totalRows: 2, reviewRows: 2 },
-      }),
-    )
     .mockResolvedValueOnce(
       response({
         ...page,
@@ -347,25 +343,20 @@ it('上传后先落在待核对页，切到全部后照常翻页', async () => {
           reviewRows: 2,
         },
       }),
-    );
+    )
+    .mockReturnValueOnce(reviewRead);
 
   await act(() => view.result.current.choose());
   expect(http.mock.calls[1][0]).toContain(
-    'version=1&page=1&limit=20&filter=review',
-  );
-  expect(view.result.current.filter).toBe('review');
-  expect(
-    view.result.current.state.preview?.rows.map(row => row.ordinal),
-  ).toEqual([21, 23]);
-
-  await act(() => view.result.current.setFilter('auto'));
-  expect(http.mock.calls[2][0]).toContain(
     'version=1&page=1&limit=20&filter=auto',
   );
   expect(view.result.current.filter).toBe('auto');
+  expect(
+    view.result.current.state.preview?.rows.map(row => row.ordinal),
+  ).toEqual([0]);
 
   await act(() => view.result.current.goToPage(2));
-  expect(http.mock.calls[3][0]).toContain(
+  expect(http.mock.calls[2][0]).toContain(
     'version=1&page=2&limit=20&filter=auto',
   );
   expect(
@@ -375,6 +366,28 @@ it('上传后先落在待核对页，切到全部后照常翻页', async () => {
     page: 2,
     totalRows: 24,
   });
+
+  let switching: Promise<void> | undefined;
+  await act(async () => {
+    switching = view.result.current.setFilter('review');
+  });
+  expect(http.mock.calls[3][0]).toContain(
+    'version=1&page=1&limit=20&filter=review',
+  );
+  expect(view.result.current).toMatchObject({ busy: true, pageLoading: true, filter: 'auto' });
+  await act(async () => {
+    resolveReview(response({
+      ...page,
+      rows: [{ ordinal: 21 }, { ordinal: 23 }],
+      pagination: { ...page.pagination, totalRows: 2, reviewRows: 2 },
+    }));
+    await switching;
+  });
+  expect(view.result.current.pageLoading).toBe(false);
+  expect(view.result.current.filter).toBe('review');
+  expect(
+    view.result.current.state.preview?.rows.map(row => row.ordinal),
+  ).toEqual([21, 23]);
 });
 
 it('applies the batch default pass and reloads the version it returns', async () => {

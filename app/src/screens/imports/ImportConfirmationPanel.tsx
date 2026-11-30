@@ -1,5 +1,6 @@
 import { Text } from 'react-native';
 import { Button, Feedback, Panel, ui } from '../../components/AccountUI';
+import { useSettingsAppearance } from '../../theme/settingsAppearance';
 import type { ConfirmationRequest } from './importApi';
 import type { ConfirmationReview } from './importConfirmation';
 import type { useImportConfirmation } from './useImportConfirmation';
@@ -13,17 +14,19 @@ type Props = {
 };
 
 function ReviewTotals({ review }: { review: ConfirmationReview }) {
+  const { palette } = useSettingsAppearance();
+  const caption = [ui.caption, { color: palette.textSecondary }];
   return (
     <>
-      <Text style={ui.caption}>
+      <Text style={caption}>
         收入 ¥{review.income} · 支出 ¥{review.expense}
       </Text>
-      <Text style={ui.caption}>
+      <Text style={caption}>
         跳过重复 {review.duplicateSkips} 行 · 不计入特殊 {review.specialSkips}{' '}
         行
       </Text>
       {review.otherSkips ? (
-        <Text style={ui.caption}>其他跳过 {review.otherSkips} 行</Text>
+        <Text style={caption}>其他跳过 {review.otherSkips} 行</Text>
       ) : null}
     </>
   );
@@ -35,6 +38,9 @@ export function ImportConfirmationPanel({
   onLedger,
   onHome,
 }: Props) {
+  const { palette } = useSettingsAppearance();
+  const heading = [ui.heading, { color: palette.text }];
+  const caption = [ui.caption, { color: palette.textSecondary }];
   const { state, busy, finish, retry, submit } = confirmation;
   switch (state.stage) {
     case 'idle':
@@ -62,10 +68,10 @@ export function ImportConfirmationPanel({
     case 'ready':
       return (
         <Panel>
-          <Text accessibilityRole="header" style={ui.heading}>
+          <Text accessibilityRole="header" style={heading}>
             确认入账
           </Text>
-          <Text style={ui.caption}>
+          <Text style={caption}>
             本次将入账 {state.review.entries.length} 行
           </Text>
           <ReviewTotals review={state.review} />
@@ -81,10 +87,10 @@ export function ImportConfirmationPanel({
     case 'result':
       return (
         <Panel>
-          <Text accessibilityRole="header" style={ui.heading}>
+          <Text accessibilityRole="header" style={heading}>
             导入完成
           </Text>
-          <Text style={ui.caption}>
+          <Text style={caption}>
             已入账 {state.receipt.entries.length} 行
           </Text>
           {state.review ? <ReviewTotals review={state.review} /> : null}
