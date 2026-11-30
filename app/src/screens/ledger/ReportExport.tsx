@@ -1,5 +1,5 @@
 import { useFocusEffect } from '@react-navigation/native';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { ApiError } from '../../api/client';
@@ -12,7 +12,8 @@ import {
   reportDocuments, reportRequest, stageReport,
   type ReportFormat,
 } from '../../reports/reportDocuments';
-import { colors, font, radius, spacing, typography } from '../../theme/tokens';
+import { useSettingsAppearance, type SettingsPalette } from '../../theme/settingsAppearance';
+import { font, radius, spacing, typography } from '../../theme/tokens';
 import { localDate } from './ledgerFormat';
 import { DatePickerSheet } from './LedgerSheets';
 
@@ -44,6 +45,8 @@ function reportError(error: unknown) {
 }
 
 export function ReportExport() {
+  const { appearance, palette: colors } = useSettingsAppearance();
+  const styles = useMemo(() => createStyles(colors), [colors]);
   const { manager, state } = useSession();
   const trigger = useRef<React.ComponentRef<typeof Pressable>>(null);
   const active = useRef<Operation | null>(null);
@@ -161,9 +164,9 @@ export function ReportExport() {
     <>
       <Pressable ref={trigger} accessibilityRole="button" accessibilityLabel="导出报表"
         accessibilityHint="选择日期区间和文件格式" onPress={show}
-        style={({ pressed }) => [styles.iconButton, pressed && styles.iconPressed]}>
+        style={({ pressed }) => [styles.iconButton, appearance === 'light' && styles.lightIconButton, pressed && styles.iconPressed]}>
         <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.iconContent}>
-          <Icon name="download" size={24} />
+          <Icon name="download" size={24} color={colors.text} />
         </LinearGradient>
       </Pressable>
       {open ? (
@@ -196,7 +199,7 @@ export function ReportExport() {
               ) : null}
               <View style={styles.group}>
                 <Text style={styles.caption}>文件格式</Text>
-                <Segmented<ReportFormat | ''> label="文件格式" options={formats} value={format} onChange={setFormat} />
+                <Segmented<ReportFormat | ''> colorScheme={appearance} label="文件格式" options={formats} value={format} onChange={setFormat} />
               </View>
               <Feedback text={feedback?.text} error={feedback?.error} />
               <View style={styles.row}>
@@ -243,11 +246,12 @@ export function ReportExport() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (colors: SettingsPalette) => StyleSheet.create({
   iconButton: {
     width: 44, height: 44, borderRadius: radius.md, borderWidth: 2, borderBottomWidth: 3,
     borderColor: colors.borderHigh, backgroundColor: colors.surface, overflow: 'hidden',
   },
+  lightIconButton: { borderColor: colors.primary },
   iconPressed: { transform: [{ translateY: 1 }] },
   iconContent: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   group: { gap: spacing.xs },

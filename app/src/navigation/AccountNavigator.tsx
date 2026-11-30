@@ -176,11 +176,13 @@ export function RootNavigator() {
             component={ImportScreen}
             options={{ title: '导入账单' }}
           />
-          <Stack.Screen
-            name="Ledger"
-            component={LedgerScreen}
-            options={{ title: '账单' }}
-          />
+          <Stack.Group screenLayout={settingsScreenLayout} screenOptions={{
+            statusBarStyle: lightHome ? 'dark' : 'light',
+            contentStyle: { backgroundColor: settingsHeader.headerStyle.backgroundColor },
+          }}>
+            <Stack.Screen name="Ledger" component={LedgerScreen} options={{ title: '账单' }} />
+            <Stack.Screen name="DailyLedger" component={LedgerScreen} options={{ title: '当日账单' }} />
+          </Stack.Group>
           <Stack.Screen
             name="AiChat"
             component={AiScreen}
@@ -193,7 +195,6 @@ export function RootNavigator() {
             }}
           />
           <Stack.Screen name="Calendar" component={CalendarScreen} options={{ title: '账单日历' }} />
-          <Stack.Screen name="DailyLedger" component={LedgerScreen} options={{ title: '当日账单' }} />
           <Stack.Screen
             name="Account"
             component={AccountScreen}

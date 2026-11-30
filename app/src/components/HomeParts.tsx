@@ -507,8 +507,9 @@ export function QuestList({ onImport, onAi, tasks, onCheckIn, busy = false, pend
   );
 }
 
-export function TabBar({ active = 'home', onHome, onLedger, onAdd, onAi, onImport }: {
+export function TabBar({ active = 'home', onHome, onLedger, onAdd, onAi, onImport, followHomeAppearance = false }: {
   active?: 'home' | 'ledger' | 'ai' | 'import';
+  followHomeAppearance?: boolean;
   onHome?: () => void;
   onLedger?: () => void;
   onAdd?: () => void;
@@ -517,7 +518,7 @@ export function TabBar({ active = 'home', onHome, onLedger, onAdd, onAi, onImpor
 }) {
   const { appearance } = useHomeAppearance();
   const home = active === 'home';
-  const homeTheme = home || active === 'ai';
+  const homeTheme = home || active === 'ai' || followHomeAppearance;
   const lightHome = homeTheme && appearance === 'light';
   const styles = lightHome ? lightStyles : darkStyles;
   const activeColor = lightHome ? lightHomeColors.gold : homeTheme ? colors.primaryHigh : colors.primary;
