@@ -18,15 +18,16 @@ import { AI_CLASSIFICATION_CLOCK, AI_CLASSIFICATION_EXECUTOR_READY } from './ai-
 import { AiClassificationStore } from './ai-classification.store.js';
 import { AiClassificationController } from './ai-classification.controller.js';
 import { AiClassificationWorker } from './ai-classification.worker.js';
+import { AiClassificationService } from './ai-classification.service.js';
 
 @Module({
   imports: [AuthModule, EngagementModule],
   controllers: [AiController, AiConversationController, AiClassificationController],
   providers: [AiAuthorizationService, AiReadPrismaService, AiLedgerInputService,
     AiConversationStore, AiConversationService, AiModelClient, AiModelUsageStore, AiTokenPricing,
-    AiClassificationStore, AiClassificationWorker,
+    AiClassificationStore, AiClassificationWorker, AiClassificationService,
     { provide: AI_CLASSIFICATION_CLOCK, useValue: databaseNow },
-    { provide: AI_CLASSIFICATION_EXECUTOR_READY, useValue: false },
+    { provide: AI_CLASSIFICATION_EXECUTOR_READY, useValue: true },
     { provide: AiModelCredentials, useClass: EnvironmentAiModelCredentials },
     { provide: AI_FETCH, useValue: globalThis.fetch },
     { provide: AI_CLOCK, useValue: (): Date => new Date() }],

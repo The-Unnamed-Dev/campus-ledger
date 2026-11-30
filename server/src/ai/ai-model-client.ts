@@ -3,6 +3,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { AiLedgerModelInput } from './ai-ledger-input.service.js';
 import { AI_MODEL, type AiModelCredential } from './ai-model-credentials.js';
 import { AI_API_KEY_MIN_LENGTH, containsAiApiKey } from './ai-redaction.js';
+import { parseUniqueJson } from './ai-json.js';
 
 export const AI_FETCH = Symbol('AI_FETCH');
 export const AI_ENDPOINT = 'https://agi.tongji.edu.cn/v1/responses';
@@ -105,7 +106,7 @@ async function boundedJson(response: Response): Promise<Record<string, unknown> 
       if (size > RESPONSE_BYTES) throw new Error('Response exceeds configured limit');
       chunks.push(value);
     }
-    return object(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))));
+    return object(parseUniqueJson(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))));
   } catch {
     void reader.cancel().catch(() => {});
   } finally {
@@ -113,13 +114,14 @@ async function boundedJson(response: Response): Promise<Record<string, unknown> 
   }
 }
 
-function assistantText(body: Record<string, unknown>): string | undefined {
+function assistantText(body: Record<string, unknown>, allowIncomplete = false): string | undefined {
   if (!Array.isArray(body.output)) return;
   const messages: string[] = [];
   for (const raw of body.output as unknown[]) {
     const message = object(raw);
     if (message?.type === 'reasoning') continue;
     if (message?.type !== 'message' || message.role !== 'assistant' || !Array.isArray(message.content)) return;
+    if (Object.hasOwn(message, 'status') && message.status !== 'completed' && !(allowIncomplete && message.status === 'incomplete')) return;
     for (const rawPart of message.content as unknown[]) {
       const part = object(rawPart);
       if (part?.type !== 'output_text' || typeof part.text !== 'string') return;
@@ -150,7 +152,7 @@ async function readModelStream(response: Response, credential: AiModelCredential
     const data = value.split(/\r?\n/).filter(line => line.startsWith('data:'))
       .map(line => line.slice(5).trimStart()).join('\n');
     if (!data || data === '[DONE]') return;
-    const event = object(JSON.parse(data));
+    const event = object(parseUniqueJson(data));
     if (!event) return;
     const body = object(event.response);
     switch (event.type) {
@@ -269,7 +271,7 @@ export class AiModelClient {
       if (stream?.unsafe) return failure('invalid_answer', usage);
       if (modelMatches && (body.status === 'incomplete' || body.status === 'completed') &&
         object(body.incomplete_details)?.reason === 'max_output_tokens') {
-        const text = assistantText(body) ?? stream?.text;
+        const text = assistantText(body, true) ?? stream?.text;
         const reasoning = text ? undefined : stream?.reasoning;
         const content = text ?? reasoning;
         if (content && forbiddenOutput(content, credential)) return failure('invalid_answer', usage);

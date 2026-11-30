@@ -11,6 +11,8 @@ import { AiAuthorizationService } from './ai-authorization.service.js';
 import { AiModelUsageStore } from './ai-model-usage.store.js';
 import { AiDecision } from './ai-input.js';
 import { AiConversationStore } from './ai-conversation.store.js';
+import { AiModelCredentials } from './ai-model-credentials.js';
+import { projectCostRates, projectDailyBudget } from './ai-token-pricing.js';
 
 type Tx = Prisma.TransactionClient;
 const id = () => randomBytes(16).toString('hex');
@@ -22,10 +24,12 @@ const terminal = (job: AiClassificationJob) => !['queued', 'running'].includes(j
 export class AiClassificationStore {
   private readonly logger = new Logger(AiClassificationStore.name);
   private recoveryCursor?: string;
+  private recoveryCutoff?: Date;
   constructor(private readonly prisma: PrismaService, private readonly authorization: AiAuthorizationService,
     private readonly points: PointsService, private readonly usage: AiModelUsageStore, private readonly conversations: AiConversationStore,
     @Inject(AI_CLASSIFICATION_CLOCK) private readonly clock: EngagementClock,
-    @Inject(AI_CLASSIFICATION_EXECUTOR_READY) private readonly executorReady: boolean) {}
+    @Inject(AI_CLASSIFICATION_EXECUTOR_READY) private readonly executorReady: boolean,
+    private readonly credentials: AiModelCredentials) {}
 
   private async view(tx: Tx, job: AiClassificationJob) {
     if (job.processedCount !== job.succeededCount + job.skippedCount || job.processedCount > job.totalCount || job.chargedPoints < 0n) {
@@ -59,8 +63,9 @@ export class AiClassificationStore {
         if (previous.fingerprint !== fingerprint) throw classificationConflict('IDEMPOTENCY_CONFLICT', '请求标识与原分类范围不一致');
         return this.view(tx, previous);
       }
-      // #148 installs the actual executor. An environment variable alone cannot enable this partial delivery.
-      if (!this.executorReady || process.env.AI_CLASSIFICATION_ENABLED !== 'true' || process.env.LEDGER_MUTATIONS_ENABLED !== '1') {
+      // Admission remains independently gated from query, cancellation and recovery.
+      if (!this.executorReady || process.env.AI_CLASSIFICATION_ENABLED !== 'true' ||
+        (process.env.AI_CLASSIFICATION_ACCEPTING !== undefined && process.env.AI_CLASSIFICATION_ACCEPTING !== 'true') || process.env.LEDGER_MUTATIONS_ENABLED !== '1') {
         throw new ServiceUnavailableException('自动分类暂不可用');
       }
       const active = await tx.aiClassificationJob.findFirst({ where: { userId, state: activeClassification } });
@@ -73,6 +78,9 @@ export class AiClassificationStore {
       const targets = await tx.ledgerEntry.findMany({ where: { userId, categoryId: null, occurredOn: { gte: day(input.startOn), lte: day(input.endOn) } },
         orderBy: [{ occurredOn: 'asc' }, { id: 'asc' }], select: { id: true, version: true, direction: true } });
       const directions = [...new Set(targets.map(target => target.direction))];
+      if (targets.length && (!this.credentials.enabled() || !this.credentials.candidates().length || !projectDailyBudget() || !projectCostRates())) {
+        throw new ServiceUnavailableException('自动分类模型暂不可用');
+      }
       for (const direction of directions) {
         const fallback = await tx.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM categories WHERE user_id = ${userId} AND direction = ${direction} AND name = '其他' FOR SHARE`;
@@ -123,7 +131,8 @@ export class AiClassificationStore {
     });
   }
 
-  private async stop(tx: Tx, job: AiClassificationJob, state: string, reason: string, now: Date) {
+  /** Internal worker entry. The caller must hold this job's user lock. */
+  async stop(tx: Tx, job: AiClassificationJob, state: string, reason: string, now: Date) {
     const batches = await tx.aiClassificationBatch.findMany({ where: { jobId: job.id, state: { in: ['preparing', 'sending', 'ready'] } }, orderBy: { number: 'asc' } });
     for (const batch of batches) {
       await this.points.releaseQuestion(tx, job.userId, batch.id);
@@ -132,12 +141,23 @@ export class AiClassificationStore {
     return tx.aiClassificationJob.update({ where: { id: job.id }, data: { state, reason, completedAt: now, updatedAt: now } });
   }
 
+  /** Checks durable range consent, never fabricates a foreground/login session. Caller holds the user lock. */
+  async failureReason(tx: Tx, job: AiClassificationJob): Promise<string | undefined> {
+    const user = await tx.user.findUnique({ where: { id: job.userId }, select: { enabled: true, securityVersion: true } });
+    if (!user?.enabled || user.securityVersion !== job.securityVersion) return 'account_changed';
+    if (await this.authorization.consentRevisionForUser(tx, job.userId) !== job.consentRevision) return 'authorization_revoked';
+    if (process.env.LEDGER_MUTATIONS_ENABLED !== '1' || process.env.AI_CLASSIFICATION_ENABLED !== 'true') return 'service_paused';
+    return undefined;
+  }
+
   /** Database recovery has no model dependency and runs even when new admission is disabled. */
   async recover() {
     // A failed first page must not permanently starve later accounts. Restart begins a new bounded pass.
-    const candidates = await this.prisma.aiClassificationJob.findMany({ where: { state: activeClassification,
+    if (!this.recoveryCutoff) this.recoveryCutoff = await this.clock(this.prisma);
+    const candidates = await this.prisma.aiClassificationJob.findMany({ where: { state: activeClassification, createdAt: { lte: this.recoveryCutoff },
       ...(this.recoveryCursor ? { id: { gt: this.recoveryCursor } } : {}) }, orderBy: { id: 'asc' }, take: 50 });
     this.recoveryCursor = candidates.at(-1)?.id;
+    if (!candidates.length) this.recoveryCutoff = undefined;
     for (const candidate of candidates) {
       try {
         await this.prisma.$transaction(async tx => {
@@ -145,14 +165,10 @@ export class AiClassificationStore {
           const job = await tx.aiClassificationJob.findUnique({ where: { id: candidate.id } });
           if (!job || terminal(job)) return;
           const now = await this.clock(tx);
-          const user = await tx.user.findUnique({ where: { id: job.userId }, select: { enabled: true, securityVersion: true } });
           const batch = await tx.aiClassificationBatch.findFirst({ where: { jobId: job.id, state: { in: ['preparing', 'sending', 'ready'] } }, orderBy: { number: 'asc' } });
-          let reason: string | undefined;
-          if (!user?.enabled || user.securityVersion !== job.securityVersion) reason = 'account_changed';
-          else if (await this.authorization.consentRevisionForUser(tx, job.userId) !== job.consentRevision) reason = 'authorization_revoked';
-          else if (process.env.LEDGER_MUTATIONS_ENABLED !== '1' || process.env.AI_CLASSIFICATION_ENABLED !== 'true') reason = 'service_paused';
-          else if (!batch || batch.expiresAt <= now) reason = batch?.state === 'sending' ? 'outcome_unknown' : 'deadline';
-          else {
+          let reason = await this.failureReason(tx, job);
+          if (!reason && (!batch || batch.expiresAt <= now)) reason = batch && ['sending', 'ready'].includes(batch.state) ? 'outcome_unknown' : 'deadline';
+          if (!reason && batch) {
             const reservation = await tx.pointReservation.findUnique({ where: { userId_operationId: { userId: job.userId, operationId: batch.id } } });
             if (!reservation || reservation.state !== 'pending' || reservation.expiresAt <= now) reason = 'deadline';
           }

@@ -51,6 +51,19 @@ describe('小禾请求参数', () => {
 });
 
 describe('同济 AGI Responses', () => {
+  it.each(['incomplete', 'in_progress', 'failed', null])('外层completed不能覆盖内部助手状态%s（JSON与SSE）', async status => {
+    const body = { model: AI_MODEL, status: 'completed', output: [{ ...text('不完整答案'), status }],
+      usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 0 }, output_tokens: 0 } };
+    for (const streaming of [false, true]) {
+      const client = new AiModelClient(async () => streaming
+        ? new Response(`data: ${JSON.stringify({ type: 'response.completed', response: body })}\n\n`,
+          { headers: { 'Content-Type': 'text/event-stream' } }) : Response.json(body));
+      const result = await client.start(credential, serializeModelRequest(ledger, streaming), 1000,
+        new AbortController().signal, streaming ? async () => {} : undefined).response;
+      expect(result).toEqual({ kind: 'failure', reason: 'invalid_answer',
+        usage: { inputTokens: 100, cachedInputTokens: 0, outputTokens: 0 } });
+    }
+  });
   it('流式正文早于终态发布，始终在终态计量', async () => {
     let upstream!: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>({ start(controller) { upstream = controller; } });

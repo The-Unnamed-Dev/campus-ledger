@@ -12,7 +12,7 @@ import { AiTokenPricing, defaultTokenPrice, pointsForCost, projectCostRates, pro
 
 type Tx = Prisma.TransactionClient;
 type BudgetEnvironment = 'development' | 'test' | 'production';
-export type AiUsageScope = 'current_year' | 'additional_years';
+export type AiUsageScope = 'current_year' | 'additional_years' | 'classification_range';
 export type AiAdmissionFailure = 'budget_limit' | 'capacity_limit' | 'unavailable' | 'deadline' | 'points_insufficient';
 type Admission = { credential: AiModelCredential; claimedAt: Date } | { reason: AiAdmissionFailure };
 type Observation =
@@ -40,6 +40,18 @@ export class AiModelUsageStore {
   async claim(tx: Tx, operation: AiQuestionOperation, snapshot: AiInputAuthorization,
     candidates: readonly AiModelCredential[], requestBytes: number): Promise<Admission> {
     if (!await this.points.hasQuestionMinimum(tx, snapshot.identity.userId)) return { reason: 'points_insufficient' };
+    return this.claimShared(tx, operation, snapshot.identity.userId,
+      snapshot.years.length === 1 ? 'current_year' : 'additional_years', candidates, requestBytes);
+  }
+
+  async claimClassification(tx: Tx, operation: { id: string; expiresAt: Date }, userId: string,
+    candidates: readonly AiModelCredential[], requestBytes: number): Promise<Admission> {
+    if (!await this.points.hasClassificationReservation(tx, userId, operation.id)) return { reason: 'points_insufficient' };
+    return this.claimShared(tx, operation, userId, 'classification_range', candidates, requestBytes);
+  }
+
+  private async claimShared(tx: Tx, operation: { id: string; expiresAt: Date }, userId: string, scope: AiUsageScope,
+    candidates: readonly AiModelCredential[], requestBytes: number): Promise<Admission> {
     const environment = process.env.NODE_ENV;
     const cap = projectDailyBudget();
     const rates = projectCostRates();
@@ -56,7 +68,7 @@ export class AiModelUsageStore {
     if (operation.expiresAt <= now) return { reason: 'deadline' };
 
     const busy = await tx.aiModelCall.findMany({
-      where: { environment, leaseUntil: { gt: now } },
+      where: { environment, dispatch: { not: 'not_sent' }, leaseUntil: { gt: now } },
       select: { slot: true, credentialLeaseKey: true },
     });
     const available = candidates.map(credential => ({
@@ -88,13 +100,13 @@ export class AiModelUsageStore {
     }
 
     // Admission uses an estimate. User settlement and the platform budget use their own metering rules.
-    const estimatedInputTokens = Math.ceil(requestBytes / 4);
-    const inputRate = Math.max(price.rates.cached, price.rates.uncached);
-    const estimate = pointsForCost(BigInt(estimatedInputTokens) * BigInt(inputRate));
-    const reserved = await this.points.reserveQuestion(tx, snapshot.identity.userId, operation.id, estimate, operation.expiresAt);
-    if (reserved !== 'reserved') return { reason: reserved === 'insufficient' ? 'points_insufficient' : reserved };
-
-    const scope: AiUsageScope = snapshot.years.length === 1 ? 'current_year' : 'additional_years';
+    if (scope !== 'classification_range') {
+      const estimatedInputTokens = Math.ceil(requestBytes / 4);
+      const inputRate = Math.max(price.rates.cached, price.rates.uncached);
+      const estimate = pointsForCost(BigInt(estimatedInputTokens) * BigInt(inputRate));
+      const reserved = await this.points.reserveQuestion(tx, userId, operation.id, estimate, operation.expiresAt);
+      if (reserved !== 'reserved') return { reason: reserved === 'insufficient' ? 'points_insufficient' : reserved };
+    }
     await tx.aiModelCall.create({ data: {
       operationId: operation.id, environment, model: credential.model, provider: credential.provider,
       scope, budgetDay, slot: credential.slot, credentialLeaseKey: leaseKey, claimedAt: now,
@@ -110,9 +122,11 @@ export class AiModelUsageStore {
   async hasLiveCall(tx: Tx, userId: string, now = this.now()): Promise<boolean> {
     const rows = await tx.$queryRaw<Array<{ operation_id: string }>>`
       SELECT mc.operation_id FROM ai_model_calls mc
-      JOIN ai_question_operations op ON op.id = mc.operation_id
-      JOIN ai_conversations conv ON conv.id = op.conversation_id
-      WHERE conv.user_id = ${userId} AND mc.lease_until > ${now} LIMIT 1`;
+      LEFT JOIN ai_question_operations op ON op.id = mc.operation_id
+      LEFT JOIN ai_conversations conv ON conv.id = op.conversation_id
+      LEFT JOIN ai_classification_batches batch ON batch.id = mc.operation_id
+      LEFT JOIN ai_classification_jobs job ON job.id = batch.job_id
+      WHERE (conv.user_id = ${userId} OR job.user_id = ${userId}) AND mc.dispatch <> 'not_sent' AND mc.lease_until > ${now} LIMIT 1`;
     return rows.length > 0;
   }
 
@@ -125,18 +139,25 @@ export class AiModelUsageStore {
     }
   }
 
+  /** Caller has established that the original holder did not hand this call to the transport. */
+  markNotSent(tx: Tx, operationId: string) {
+    const now = this.now();
+    return tx.aiModelCall.updateMany({
+      where: { operationId, observedAt: null },
+      data: { dispatch: 'not_sent', budgetCharge: 0n, leaseUntil: now, observedAt: now },
+    });
+  }
+
   private async writeObservation(operationId: string, observation: Observation): Promise<void> {
     const recorded = await this.prisma.aiModelCall.findUniqueOrThrow({ where: { operationId } });
     if (recorded.observedAt) return;
-    const now = this.now();
-    const where = { operationId, observedAt: null };
     if (observation.dispatch === 'not_sent') {
-      await this.prisma.aiModelCall.updateMany({
-        where, data: { dispatch: 'not_sent', budgetCharge: 0n, leaseUntil: now, observedAt: now },
-      });
+      await this.markNotSent(this.prisma, operationId);
       return;
     }
 
+    const now = this.now();
+    const where = { operationId, observedAt: null };
     const { inputTokens, outputTokens, cachedInputTokens, invalid } = observation.usage ?? {};
     const cached = cachedInputTokens ?? (inputTokens === 0 ? 0 : undefined);
     const complete = !invalid && inputTokens !== undefined && outputTokens !== undefined && cached !== undefined;

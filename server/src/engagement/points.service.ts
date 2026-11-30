@@ -243,7 +243,8 @@ export class PointsService {
       } }, orderBy: { sequence: 'desc' }, take: limit + 1 });
       const items = rows.slice(0, limit).map(row => ({ id: row.id, sequence: row.sequence.toString(),
         businessDay: dayText(row.businessDay), createdAt: row.createdAt.toISOString(), reason: row.reason,
-        delta: row.delta.toString(), balanceAfter: row.balanceAfter.toString() }));
+        delta: row.delta.toString(), balanceAfter: row.balanceAfter.toString(),
+        ...(row.reason === 'ai_cost' && { aiPurpose: row.rewardKey.startsWith('ai_classification_cost:') ? 'classification' : 'question' }) }));
       return { items, snapshot, nextCursor: rows.length > limit ? this.encode(identity.userId, { snapshot, last: items.at(-1)!.sequence }) : null };
     }, true);
   }
@@ -267,6 +268,19 @@ export class PointsService {
   /** #147: first classification admission uses the existing reservation/account invariants. Caller holds the user lock. */
   reserveClassification(tx: Prisma.TransactionClient, userId: string, batchId: string, deadline: Date) {
     return this.reserve(tx, userId, batchId, 50n, 50n, deadline);
+  }
+
+  /** Later classification batches have no question/first-batch minimum. Caller holds the user lock. */
+  async reserveNextClassification(tx: Prisma.TransactionClient, userId: string, batchId: string, deadline: Date) {
+    const account = await this.account(tx, userId);
+    const available = account.balance - account.reserved;
+    return this.reserve(tx, userId, batchId, available < 50n ? available : 50n, 1n, deadline);
+  }
+
+  async hasClassificationReservation(tx: Prisma.TransactionClient, userId: string, batchId: string) {
+    await this.active(tx);
+    const row = await tx.pointReservation.findUnique({ where: { userId_operationId: { userId, operationId: batchId } } });
+    return !!row && row.state === 'pending' && row.amount > 0n && row.expiresAt > await this.clock(tx);
   }
 
   /** Called under the same user lock and transaction that grants model sending. */
@@ -308,6 +322,15 @@ export class PointsService {
   /** The caller persists the checked answer and this receipt in the same transaction. */
   async settleQuestion(tx: Prisma.TransactionClient, userId: string, operationId: string, quote: bigint | undefined,
     grantReward: boolean) {
+    return this.settleModel(tx, userId, operationId, quote, grantReward, 'ai_cost');
+  }
+
+  settleClassification(tx: Prisma.TransactionClient, userId: string, batchId: string, quote: bigint) {
+    return this.settleModel(tx, userId, batchId, quote, false, 'ai_classification_cost');
+  }
+
+  private async settleModel(tx: Prisma.TransactionClient, userId: string, operationId: string, quote: bigint | undefined,
+    grantReward: boolean, costKey: 'ai_cost' | 'ai_classification_cost') {
     const { now } = await this.active(tx);
     const key = { userId_operationId: { userId, operationId } };
     const row = await tx.pointReservation.findUnique({ where: key });
@@ -324,7 +347,7 @@ export class PointsService {
     const available = account.balance - account.reserved;
     const charged = quoted < available ? quoted : available;
     const day = dayText(row.businessDay);
-    if (charged > 0n) await this.append(tx, account, 'ai_cost', day, `ai_cost:${operationId}`, -charged, now);
+    if (charged > 0n) await this.append(tx, account, 'ai_cost', day, `${costKey}:${operationId}`, -charged, now);
     if (grantReward) await this.append(tx, account, 'ai', day, `ai:${day}`, REWARD, now);
     if (account.version === originalVersion) {
       if (originalVersion >= 2147483647) throw new ServiceUnavailableException();
