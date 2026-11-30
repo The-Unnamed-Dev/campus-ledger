@@ -43,6 +43,8 @@ export type ImportRow = {
     status: string;
     occurredOn: string;
     amountMinor: string;
+    transactionType?: string;
+    direction?: Direction | null;
   } | null;
   sourceFields: Record<string, string> | null;
   sourceTime: string | null;

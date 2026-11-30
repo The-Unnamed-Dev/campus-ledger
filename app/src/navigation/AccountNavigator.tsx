@@ -174,7 +174,11 @@ export function RootNavigator() {
           <Stack.Screen
             name="ImportBills"
             component={ImportScreen}
-            options={{ title: '导入账单' }}
+            options={{
+              title: '导入账单',
+              statusBarStyle: lightHome ? 'dark' : 'light',
+              contentStyle: { backgroundColor: lightHome ? lightHomeColors.background : darkHomeColors.background },
+            }}
           />
           <Stack.Group screenLayout={settingsScreenLayout} screenOptions={{
             statusBarStyle: lightHome ? 'dark' : 'light',

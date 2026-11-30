@@ -1,5 +1,5 @@
 import React from 'react';
-import { render } from '@testing-library/react-native';
+import { fireEvent, render } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import type { Preview, ImportRow } from '../src/screens/imports/importApi';
 import { ImportScreen } from '../src/screens/imports/ImportScreen';
@@ -28,9 +28,6 @@ jest.mock('../src/screens/imports/useImportConfirmation', () => ({
 jest.mock('../src/screens/imports/ImportConfirmationPanel', () => ({
   ImportConfirmationPanel: () => null,
 }));
-jest.mock('../src/screens/imports/ImportRowEditor', () => ({
-  ImportRowEditor: () => null,
-}));
 
 const mockFlow = { current: {} as Record<string, unknown> };
 
@@ -38,14 +35,17 @@ const duplicateRow: ImportRow = {
   ordinal: 1,
   kind: 'ready',
   source: { sheet: '微信明细', row: 12 },
-  normalized: null,
+  normalized: {
+    merchant: '瑞幸咖啡', status: '支付成功', occurredOn: '2026-11-17',
+    amountMinor: '7', direction: 'expense', transactionType: '商户消费',
+  },
   sourceFields: null,
   sourceTime: null,
   problems: [],
   review: {
     decision: 'skip',
     explicit: false,
-    duplicate: { reason: 'history', firstOrdinal: null },
+    duplicate: { reason: 'in_file', firstOrdinal: 0 },
     duplicateOverride: false,
     eligible: false,
     blockers: ['DUPLICATE_NOT_OVERRIDDEN'],
@@ -91,6 +91,7 @@ const autoRow: ImportRow = {
 const skippedRow: ImportRow = {
   ...autoRow,
   ordinal: 2,
+  source: { ...autoRow.source, row: 9 },
   review: {
     ...autoRow.review!,
     decision: 'skip',
@@ -103,6 +104,7 @@ const skippedRow: ImportRow = {
 function preview(over: {
   rows?: ImportRow[];
   review?: Partial<NonNullable<NonNullable<Preview['summary']>['review']>>;
+  reviewRows?: number;
   selection?: { count: number; income: string; expense: string };
 }): Preview {
   return {
@@ -129,7 +131,7 @@ function preview(over: {
         ...over.review,
       },
     },
-    pagination: { page: 1, limit: 20, totalRows: 2, reviewRows: 2 },
+    pagination: { page: 1, limit: 20, totalRows: 2, reviewRows: over.reviewRows ?? 2 },
     rows: over.rows ?? [duplicateRow],
   };
 }
@@ -175,12 +177,17 @@ async function mount(view: Preview, filter = 'review') {
 }
 
 describe('导入确认页的默认决策展示', () => {
-  it('把 48 行能自动确认的和 2 行要人判断的分开说清', async () => {
-    const view = await mount(preview({}));
-    expect(view.getByText('48 行将入账')).toBeTruthy();
-    expect(view.getByText(/2 行待你处理 · 疑似重复 2/)).toBeTruthy();
-    expect(view.getByText('自动确认这 48 行')).toBeTruthy();
-    expect(view.getByText(/其余 48 行没有异常/)).toBeTruthy();
+  it('待核对摘要只显示各异常类型的数量', async () => {
+    const view = await mount(preview({
+      reviewRows: 4,
+      review: { include: 46, pendingAuto: 46, pendingDuplicate: 1, pendingConfirmation: 2, pendingInvalid: 1 },
+    }));
+    expect(view.getByText('疑似重复 1')).toBeTruthy();
+    expect(view.getByText('需补确认 2')).toBeTruthy();
+    expect(view.getByText('无法解析 1')).toBeTruthy();
+    expect(view.queryByText('46 行将入账')).toBeNull();
+    expect(view.getByText('自动确认这 46 行')).toBeTruthy();
+    expect(view.getByText(/其余 46 行没有异常/)).toBeTruthy();
     expect(
       view.getByRole('button', { name: /确认入账 · 还有 50 行未决定/ }),
     ).toBeDisabled();
@@ -190,6 +197,7 @@ describe('导入确认页的默认决策展示', () => {
     const view = await mount(
       preview({
         rows: [autoRow, skippedRow],
+        reviewRows: 0,
         review: {
           include: 47,
           skip: 3,
@@ -200,10 +208,62 @@ describe('导入确认页的默认决策展示', () => {
         },
       }),
     );
+    expect(view.getAllByText('食堂三楼')).toHaveLength(2);
+    expect(view.getAllByText('¥12.50')).toHaveLength(2);
+    expect(view.queryByText('已自动确认')).toBeNull();
+    expect(view.queryByText('你已跳过')).toBeNull();
+    await fireEvent.press(view.getByRole('button', { name: /^查看第 8 行详情/ }));
     expect(view.getByText('已自动确认')).toBeTruthy();
+    await fireEvent.press(view.getByRole('button', { name: '关闭弹层' }));
+    await fireEvent.press(view.getByRole('button', { name: /^查看第 9 行详情/ }));
     expect(view.getByText('你已跳过')).toBeTruthy();
-    expect(view.getByText(/系统自动确认 45 行 · 你确认 2 行/)).toBeTruthy();
+    await fireEvent.press(view.getByRole('button', { name: '关闭弹层' }));
+    expect(view.queryByText('47 行将入账')).toBeNull();
+    expect(view.queryByText('微信支付账单.xlsx')).toBeNull();
     expect(view.getByRole('button', { name: '确认入账' })).toBeEnabled();
+  });
+
+  it('待核对列表保留名称和金额，详情与处理表单通过弹层打开', async () => {
+    const view = await mount(preview({}));
+    expect(view.getByRole('button', { name: '全选 (2)' })).toBeEnabled();
+    expect(view.queryByText(/逐行勾选/)).toBeNull();
+    expect(view.getByText('瑞幸咖啡')).toBeTruthy();
+    expect(view.getByText('¥0.07')).toBeTruthy();
+    expect(view.getByText('2026-11-17')).toBeTruthy();
+    expect(view.getByText('同一文件内已有相同交易单号')).toBeTruthy();
+    expect(view.queryByText('原始状态：支付成功')).toBeNull();
+    expect(view.queryByRole('button', { name: '处理第 12 行' })).toBeNull();
+
+    await fireEvent.press(view.getByRole('checkbox', { name: '勾选第 12 行' }));
+    expect(view.getByRole('button', { name: '确认这 1 行' })).toBeEnabled();
+    expect(view.getByRole('button', { name: '跳过这 1 行' })).toBeEnabled();
+
+    await fireEvent.press(view.getByRole('button', { name: /^查看第 12 行详情/ }));
+    expect(view.getByRole('header', { name: '第 12 行详情' })).toBeTruthy();
+    expect(view.getByText('原始状态：支付成功')).toBeTruthy();
+    expect(view.getByText('交易类型：商户消费')).toBeTruthy();
+    expect(view.getByText('交易日期：2026-11-17')).toBeTruthy();
+    expect(view.getByRole('button', { name: '跳过第 12 行' })).toBeEnabled();
+
+    await fireEvent.press(view.getByRole('button', { name: '处理第 12 行' }));
+    expect(view.getByRole('header', { name: '处理第 12 行' })).toBeTruthy();
+    expect(view.getByLabelText('金额（元）')).toBeTruthy();
+    await fireEvent.press(view.getByRole('button', { name: '关闭弹层' }));
+    expect(view.queryByLabelText('金额（元）')).toBeNull();
+    expect(view.getByRole('button', { name: /^查看第 12 行详情/ })).toBeTruthy();
+  });
+
+  it.each(['auto', 'confirmed'])('有待核对记录时，%s 页签仍隐藏入账摘要', async filter => {
+    const view = await mount(preview({}), filter);
+    expect(view.getByRole('button', { name: '预览筛选：待核对 (2)' })).toBeTruthy();
+    expect(view.queryByText('48 行将入账')).toBeNull();
+    expect(view.queryByText('疑似重复 2')).toBeNull();
+  });
+
+  it('只有可自动确认的记录时，自动页保留确认操作', async () => {
+    const view = await mount(preview({ reviewRows: 0, rows: [], review: { pendingDuplicate: 0 } }), 'auto');
+    expect(view.getByRole('button', { name: '自动确认这 48 行' })).toBeEnabled();
+    expect(view.queryByText('48 行将入账')).toBeNull();
   });
 
   it('整份都是重复时不给空确认的机会，主按钮改为结束导入', async () => {
@@ -217,8 +277,9 @@ describe('导入确认页的默认决策展示', () => {
         },
       }),
     );
-    expect(view.getByText('0 行将入账')).toBeTruthy();
-    expect(view.getByText(/50 行待你处理 · 疑似重复 50/)).toBeTruthy();
+    expect(view.getByText('疑似重复 50')).toBeTruthy();
+    expect(view.queryByText('需补确认 0')).toBeNull();
+    expect(view.queryByText('无法解析 0')).toBeNull();
     expect(
       view.getByRole('button', { name: '没有要入账的行 · 结束本次导入' }),
     ).toBeEnabled();
@@ -237,8 +298,7 @@ describe('导入确认页的默认决策展示', () => {
         },
       }),
     );
-    expect(view.getByText(/你改过但没选入账 1/)).toBeTruthy();
-    expect(view.getByText(/你改过的行不会被自动确认/)).toBeTruthy();
+    expect(view.getByText('你改过但没选入账的 1 行需要在下方逐行选定')).toBeTruthy();
     expect(
       view.getByRole('button', { name: /确认入账 · 还有 1 行未决定/ }),
     ).toBeDisabled();
