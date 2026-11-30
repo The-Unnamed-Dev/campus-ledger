@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -81,6 +82,60 @@ export async function gameMigrationChecks({ root, base, instance, check }) {
   }
   await gameMutationMigrationChecks({ root, base, instance, check });
   await gameExchangeMigrationChecks({ root, base, instance, check });
+  await gameCitizenMigrationChecks({ root, base, instance, check });
+}
+
+async function gameCitizenMigrationChecks({ root, base, instance, check }) {
+  const name = '20261130180000_game_citizen_visits';
+  const source = join(root, 'prisma/migrations');
+  const scratch = await mkdtemp(join(base, '.work-game-citizens-'));
+  const target = join(scratch, 'migrations');
+  const config = join(scratch, 'prisma.config.ts');
+  try {
+    await cp(join(base, 'fixtures/prisma.config.ts'), config);
+    await cp(join(root, 'prisma/schema.prisma'), join(scratch, 'schema.prisma'));
+    await mkdir(target);
+    for (const version of await readdir(source)) {
+      if (version === 'migration_lock.toml' || version < name) {
+        await cp(join(source, version), join(target, version), { recursive: true });
+      }
+    }
+    await check('到访迁移保留既有校园，部分 DDL 可恢复并兼容旧版钱包写入', async () => {
+      const db = await instance.createDatabase();
+      const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
+      const run = () => migrate({ root, config, env });
+      const baseline = await run();
+      assert.equal(baseline.code, 0, baseline.output);
+      const { userId } = await seedLedgerHistory(instance, db);
+      await instance.query(db, `INSERT INTO game_campuses
+        (user_id,rules_version,season,coins,vault_milli,settled_at,created_at)
+        VALUES (?,'campus-v1','2026-11',260,1234,'2026-11-20','2026-11-20')`, [userId]);
+      const rows = () => instance.query(db, 'SELECT user_id, coins, vault_milli, settled_at FROM game_campuses');
+      const before = await rows();
+      const sql = await readFile(join(source, name, 'migration.sql'), 'utf8');
+      const candidate = join(target, name, 'migration.sql');
+      await mkdir(dirname(candidate));
+      await writeFile(candidate, `${sql}\nINVALID_GAME_DDL;`);
+      assert.notEqual((await run()).code, 0);
+      assert.equal((await instance.query(db, "SHOW TABLES LIKE 'game_visit_days'")).length, 1);
+      assert.equal((await instance.query(db, "SHOW COLUMNS FROM game_campuses LIKE 'vault_remainder'")).length, 1);
+      await assertFailedHistoryBlocksDeploy(instance, db, run);
+      await writeFile(candidate, sql);
+      const resolved = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'),
+        'migrate', 'resolve', '--rolled-back', name, '--config', config],
+      { cwd: root, env, timeout: 30000, secrets: [instance.url(db), instance.user, instance.password] });
+      assert.equal(resolved.code, 0, resolved.output);
+      const upgraded = await run();
+      assert.equal(upgraded.code, 0, upgraded.output);
+      assert.deepEqual(await rows(), before);
+      await instance.query(db, 'UPDATE game_campuses SET coins = coins + 5 WHERE user_id = ?', [userId]);
+      assert.equal((await rows())[0].coins, 265n);
+    });
+  } finally {
+    assert.equal(dirname(resolve(scratch)), resolve(base));
+    assert.ok(basename(scratch).startsWith('.work-game-citizens-'));
+    await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
+  }
 }
 
 async function gameExchangeMigrationChecks({ root, base, instance, check }) {
@@ -257,7 +312,7 @@ export async function gameChecks({ root, instance, check }) {
   const { PasswordHasher } = await code('auth/password-hasher.js');
   const { PrismaService } = await code('prisma/prisma.service.js');
   const { LEDGER_CAPABILITY } = await code('ledger/ledger-capability.js');
-  const { GAME_CLOCK, databaseNow } = await code('game/game-runtime.js');
+  const { GAME_CLOCK, GAME_WEATHER_READS, databaseNow } = await code('game/game-runtime.js');
   const db = await instance.createDatabase();
   const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
   const deployed = await migrate({ root, env });
@@ -270,13 +325,14 @@ export async function gameChecks({ root, instance, check }) {
   Object.assign(process.env, runtime);
   // 北京时间 2026-11-20 10:00；null 表示改用数据库真实时间。
   const clock = { now: new Date('2026-11-20T02:00:00.000Z') };
+  const weatherTransactions = new WeakSet();
   const apps = [];
   try {
     const open = async () => {
       const module = await Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(AUTH_CONFIG).useValue({ mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) })
         .overrideProvider(GAME_CLOCK).useValue(async (tx) => {
-          await clock.gate?.(tx);
+          if (!weatherTransactions.has(tx)) await clock.gate?.(tx);
           return clock.now ?? databaseNow(tx);
         })
         .overrideProvider(LEDGER_CAPABILITY).useValue({ mutationsEnabled: true, installmentsEnabled: true })
@@ -286,6 +342,12 @@ export async function gameChecks({ root, instance, check }) {
       app.useLogger(false);
       configureApp(app);
       await app.init();
+      const weatherReads = app.get(GAME_WEATHER_READS);
+      const read = weatherReads.$transaction.bind(weatherReads);
+      weatherReads.$transaction = (work, options) => read((tx) => {
+        weatherTransactions.add(tx);
+        return work(tx);
+      }, options);
       return app;
     };
     const app = await open();
@@ -294,10 +356,11 @@ export async function gameChecks({ root, instance, check }) {
     const password = 'test-only game fixture';
     const passwordHash = await app.get(PasswordHasher).hash(password);
     const users = ['game_owner', 'game_racer', 'game_full', 'game_installment', 'game_first_a', 'game_first_b', 'game_history',
-      'game_exchanger', 'game_exchange_peer', 'game_exchange_ack']
+      'game_exchanger', 'game_exchange_peer', 'game_exchange_ack', 'game_visits', 'game_workers', 'game_weather']
       .map((account) => ({ id: ledgerId(), account, passwordHash }));
     await prisma.user.createMany({ data: users });
-    const [owner, racer, full, installer, firstA, firstB, historian, exchanger, exchangePeer, exchangeAck] = users;
+    const [owner, racer, full, installer, firstA, firstB, historian, exchanger, exchangePeer, exchangeAck, visitorHost, employer,
+      weatherOwner] = users;
     const categories = {};
     for (const user of users) {
       categories[user.id] = {};
@@ -368,12 +431,15 @@ export async function gameChecks({ root, instance, check }) {
         assert.equal(result.headers['cache-control'], 'no-store');
       }
       const snapshot = results[0].body.data;
-      assert.deepEqual({ ...snapshot, serverNow: undefined }, {
+      assert.deepEqual({ ...snapshot, serverNow: undefined, citizens: undefined }, {
         rulesVersion: 'campus-v1', businessDay: '2026-11-20', serverNow: undefined, season: '2026-11', seasonScore: 0,
-        coins: 200, vault: { amount: 0, cap: 1000 }, land: { columns: 5, rows: 6 }, buildings: [], citizens: [],
-        quota: { used: 0, limit: 5 }, weather: null, streakDays: 0, exchange: { available: false, weekRemaining: 20 },
+        coins: 200, vault: { amount: 0, cap: 1000 }, land: { columns: 5, rows: 6 }, buildings: [], citizens: undefined,
+        quota: { used: 0, limit: 5 }, weather: 'cloudy', streakDays: 0, exchange: { available: false, weekRemaining: 20 },
         settledSeason: null,
       });
+      assert.equal(snapshot.citizens.length, 1);
+      assert.equal(snapshot.citizens[0].status, 'visitor');
+      assert.ok(results.every((result) => result.body.data.citizens[0].id === snapshot.citizens[0].id));
       assert.equal(await count('game_campuses', owner), 1);
       const control = await instance.query(db,
         "SELECT DATE_FORMAT(started_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS startedAt FROM game_control");
@@ -540,10 +606,11 @@ export async function gameChecks({ root, instance, check }) {
       keeper = await addBuilding(firstA, 2, 4);
       removed = await addBuilding(firstA, 2, 0, 1);
       staff = [keeper, removed, keeper, removed].map((buildingId, index) => ({
-        id: ledgerId(), userId: firstA.id, templateKey: `test-${index}`, status: 'resident',
+        id: ledgerId(), userId: firstA.id, templateKey: ['lin-xiaoman', 'chen-yu', 'zhou-ziran', 'xu-qinghe'][index], status: 'resident',
         buildingId, visitDay: at('2026-11-20T00:00:00Z'), residentAt: clock.now,
         assignedAt: new Date(clock.now.getTime() + index),
       }));
+      await prisma.gameCitizen.deleteMany({ where: { userId: firstA.id, status: 'visitor' } });
       await prisma.gameCitizen.createMany({ data: staff });
       const keys = [ledgerKey(), ledgerKey()];
       const results = await Promise.all([merge(firstA, [removed, keeper], keys[0]),
@@ -555,7 +622,7 @@ export async function gameChecks({ root, instance, check }) {
       assert.equal(codeOf(results[1 - winner]), 'GAME_MERGE_INVALID');
       assert.equal(results[winner].headers['cache-control'], 'no-store');
       assert.deepEqual(originalMerge.building, {
-        id: keeper, family: 'club', level: 3, tile: { x: 4, y: 0 }, staff: staff.slice(0, 2).map(({ id }) => id), hourlyRate: 0,
+        id: keeper, family: 'club', level: 3, tile: { x: 4, y: 0 }, staff: staff.slice(0, 2).map(({ id }) => id), hourlyRate: 22,
       });
       assert.deepEqual(originalMerge.campus.buildings, [originalMerge.building]);
       assert.equal(originalMerge.campus.coins, 50);
@@ -580,6 +647,172 @@ export async function gameChecks({ root, instance, check }) {
       assert.equal(codeOf(await demolish(firstA, keeper, mergeKey).expect(409)), 'IDEMPOTENCY_CONFLICT');
       assert.equal(await prisma.gameCitizen.count({ where: { userId: firstA.id, buildingId: null, assignedAt: null } }), 4);
       assert.equal(await count('game_requests', firstA), 2);
+    });
+
+    const invite = (user, id, key = ledgerKey(), client = http) => client.post(`/game/citizens/${id}/residence`)
+      .set('Authorization', tokens[user.id]).set('Idempotency-Key', key);
+    const job = (user, id, buildingId, client = http) => client.put(`/game/citizens/${id}/job`)
+      .set('Authorization', tokens[user.id]).set('Idempotency-Key', ledgerKey()).send({ buildingId });
+    const collect = (user, key = ledgerKey(), client = http) => client.post('/game/collect')
+      .set('Authorization', tokens[user.id]).set('Idempotency-Key', key);
+
+    await check('连续六天到访三位，两个实例当天只生成一次，午夜换访客且入住者保留', async () => {
+      const saved = clock.now;
+      clock.now = at('2026-12-01T15:59:59.999Z');
+      try {
+        await prisma.activityDay.createMany({ data: ['11-26', '11-27', '11-28', '11-29', '11-30', '12-01'].map((suffix) => ({
+          userId: visitorHost.id, businessDay: at(`2026-${suffix}T00:00:00Z`), rulesVersion: 'points-v1',
+        })) });
+        const [read, build] = await Promise.all([campus(visitorHost, otherHttp).expect(200), sync(visitorHost).expect(200)]);
+        const snapshot = read.body.data;
+        assert.equal(snapshot.streakDays, 6);
+        assert.equal(snapshot.citizens.length, 3);
+        assert.deepEqual(build.body.data.campus.citizens, snapshot.citizens);
+        assert.equal(await count('game_visit_days', visitorHost), 1);
+        const [guest, stale] = snapshot.citizens;
+        assert.equal(codeOf(await invite(firstB, guest.id).expect(409)), 'GAME_CITIZEN_INVALID');
+        assert.equal(codeOf(await job(visitorHost, guest.id, null).expect(409)), 'GAME_CITIZEN_INVALID');
+        const key = ledgerKey();
+        const [join, repeat] = await Promise.all([invite(visitorHost, guest.id, key).expect(200),
+          invite(visitorHost, guest.id, key, otherHttp).expect(200)]);
+        assert.deepEqual(join.body.data, repeat.body.data);
+        assert.equal(join.body.data.citizen.status, 'resident');
+        assert.equal(join.body.data.campus.coins, 200);
+        assert.equal((await campusData(visitorHost)).citizens.length, 3);
+        clock.now = at('2026-12-01T16:00:00.000Z');
+        assert.deepEqual((await invite(visitorHost, guest.id, key, otherHttp).expect(200)).body.data, join.body.data);
+        assert.equal(codeOf(await invite(visitorHost, stale.id).expect(409)), 'GAME_CITIZEN_INVALID');
+        const next = (await sync(visitorHost).expect(200)).body.data.campus;
+        assert.equal(next.businessDay, '2026-12-02');
+        assert.deepEqual(next.citizens.filter(({ status }) => status === 'resident').map(({ id }) => id), [guest.id]);
+        assert.equal(next.citizens.filter(({ status }) => status === 'visitor').length, 3);
+        assert.ok(next.citizens.filter(({ status }) => status === 'visitor').every(({ id, templateKey }) =>
+          !snapshot.citizens.some((prior) => prior.id === id) && templateKey !== guest.templateKey));
+        assert.equal(await count('game_visit_days', visitorHost), 2);
+      } finally {
+        clock.now = saved;
+      }
+    });
+
+    await check('同一岗位并发只分配一次，跨用户拒绝，换岗和拆楼只影响之后的产量，并发只领一次', async () => {
+      const saved = clock.now;
+      const start = at('2026-12-03T02:00:00.000Z');
+      const advance = (hours) => { clock.now = new Date(start.getTime() + hours * 3_600_000); };
+      advance(0);
+      try {
+        const canteen = await addBuilding(employer, 1, 0, 0, 'canteen');
+        const store = await addBuilding(employer, 1, 1, 0, 'store');
+        const foreign = await addBuilding(visitorHost, 1, 0, 0, 'canteen');
+        await prisma.budget.create({ data: { userId: employer.id, period: 'month', startOn: at('2026-12-01T00:00:00Z'),
+          amountMinor: 10_000n, version: 1 } });
+        // 两位厨艺都是 5，同一岗位无论谁胜出都应每小时产 9.9 币。
+        const workers = ['lin-xiaoman', 'yan-qiao'].map((templateKey) => ({ id: ledgerId(), userId: employer.id, templateKey,
+          status: 'resident', visitDay: at('2026-12-03T00:00:00Z'), residentAt: start }));
+        await prisma.gameCitizen.createMany({ data: workers });
+        assert.equal(codeOf(await job(employer, workers[0].id, foreign).expect(409)), 'GAME_BUILDING_INVALID');
+        assert.equal(codeOf(await job(visitorHost, workers[0].id, foreign).expect(409)), 'GAME_CITIZEN_INVALID');
+        const jobs = await Promise.all([job(employer, workers[0].id, canteen), job(employer, workers[1].id, canteen, otherHttp)]);
+        assert.deepEqual(jobs.map(({ status }) => status).sort(), [200, 409]);
+        const winner = jobs.find(({ status }) => status === 200).body.data;
+        assert.equal(codeOf(jobs.find(({ status }) => status === 409)), 'GAME_JOB_FULL');
+        assert.equal(winner.citizen.matchScore, 5);
+        assert.equal(winner.citizen.mood, 'happy');
+        assert.equal(winner.campus.weather, 'sunny');
+        assert.equal(winner.campus.buildings[0].hourlyRate, 9.9);
+        assert.equal(winner.campus.vault.amount, 0);
+        advance(1);
+        const moved = (await job(employer, winner.citizen.id, store).expect(200)).body.data;
+        assert.equal(moved.campus.vault.amount, 9);
+        assert.equal(moved.campus.buildings[0].hourlyRate, 0);
+        assert.equal(moved.campus.buildings[1].hourlyRate, winner.citizen.abilities.social === 4 ? 7.92 : 5.94);
+        advance(2);
+        const departed = (await job(employer, winner.citizen.id, null).expect(200)).body.data;
+        const firstTotal = winner.citizen.abilities.social === 4 ? 17 : 15;
+        assert.equal(departed.campus.vault.amount, firstTotal);
+        assert.equal(departed.citizen.buildingId, null);
+        assert.equal(departed.citizen.mood, null);
+        const key = ledgerKey();
+        const claims = await Promise.all([collect(employer, key).expect(200), collect(employer, ledgerKey(), otherHttp).expect(200)]);
+        assert.deepEqual(claims.map(({ body }) => body.data.collected).sort((a, b) => a - b), [0, firstTotal]);
+        assert.deepEqual((await collect(employer, key).expect(200)).body.data, claims[0].body.data);
+        assert.equal((await campusData(employer)).coins, 200 + firstTotal);
+        await job(employer, winner.citizen.id, canteen).expect(200);
+        advance(202);
+        const removed = (await demolish(employer, canteen).expect(200)).body.data;
+        assert.equal(removed.campus.vault.amount, 1000);
+        assert.equal(removed.campus.citizens.find(({ id }) => id === winner.citizen.id).buildingId, null);
+        assert.equal((await collect(employer).expect(200)).body.data.collected, 1000);
+        assert.equal((await campusData(employer)).coins, 1205 + firstTotal);
+        const decemberExpense = async (user, amount) => {
+          const id = await entry(user, 'food', clock.now, amount);
+          await prisma.ledgerEntry.update({ where: { id }, data: { occurredOn: at('2026-12-03T00:00:00Z') } });
+        };
+        await decemberExpense(visitorHost, 99_999);
+        assert.equal((await campusData(employer)).weather, 'sunny');
+        await decemberExpense(employer, 8000);
+        assert.equal((await campusData(employer)).weather, 'overcast');
+        await decemberExpense(employer, 2001);
+        assert.equal((await campusData(employer)).weather, 'rainy');
+      } finally {
+        clock.now = saved;
+      }
+    });
+
+    await check('天气聚合暂停时本人仍可记账、读预算及重放，跨月后按结算所在月重新读取天气', async () => {
+      const originalNow = clock.now;
+      clock.now = at('2026-11-30T15:59:59.999Z');
+      const reads = app.get(GAME_WEATHER_READS);
+      const originalRead = reads.$transaction;
+      let startAggregate, resumeAggregate, paused = false, readsWithBudget = 0, pending;
+      const started = new Promise((done) => { startAggregate = done; });
+      const resumed = new Promise((done) => { resumeAggregate = done; });
+      try {
+        await prisma.budget.createMany({ data: [
+          { userId: weatherOwner.id, period: 'month', startOn: at('2026-11-01T00:00:00Z'), amountMinor: 10_000n, version: 1 },
+          { userId: weatherOwner.id, period: 'month', startOn: at('2026-12-01T00:00:00Z'), amountMinor: 0n, version: 1 },
+        ] });
+        const key = ledgerKey();
+        const original = await collect(weatherOwner, key).expect(200);
+        assert.equal(original.body.data.campus.weather, 'sunny');
+        reads.$transaction = (work, options) => originalRead((tx) => {
+          const wrapped = new Proxy(tx, { get(target, property, receiver) {
+            if (property !== '$queryRaw') return Reflect.get(target, property, receiver);
+            return async (sql, ...args) => {
+              if (sql?.sql?.includes('SUM(amount_minor)')) {
+                readsWithBudget += 1;
+                if (!paused) {
+                  paused = true;
+                  startAggregate();
+                  await resumed;
+                }
+              }
+              return target.$queryRaw(sql, ...args);
+            };
+          } });
+          return work(wrapped);
+        }, options);
+        pending = campus(weatherOwner).timeout(10000).then((response) => response);
+        await Promise.race([started, pending.then(({ status }) => { throw new Error(`天气聚合未暂停，HTTP ${status}`); }),
+          delay(3000, null, { ref: false }).then(() => { throw new Error('未到达天气聚合'); })]);
+        await http.post('/ledger/entries').set('Authorization', tokens[weatherOwner.id]).set('Idempotency-Key', ledgerKey())
+          .send({ direction: 'expense', amount: '1.00', occurredOn: '2026-11-20' }).timeout(3500).expect(201);
+        const budget = await http.get('/budgets?period=month&start=2026-11-01')
+          .set('Authorization', tokens[weatherOwner.id]).timeout(3500).expect(200);
+        assert.ok(Number(budget.body.data.progress.spent) >= 1);
+        clock.now = at('2026-11-30T16:00:00.000Z');
+        assert.deepEqual((await collect(weatherOwner, key).timeout(3500).expect(200)).body.data, original.body.data);
+        resumeAggregate();
+        const result = await pending;
+        assert.equal(result.status, 200, JSON.stringify(result.body));
+        assert.equal(result.body.data.businessDay, '2026-12-01');
+        assert.equal(result.body.data.weather, 'overcast');
+        assert.equal(readsWithBudget, 2);
+      } finally {
+        resumeAggregate();
+        reads.$transaction = originalRead;
+        await pending?.catch(() => {});
+        clock.now = originalNow;
+      }
     });
 
     await check('越权、相同楼、种类或等级不同、满级、余额不足时不改任何业务数据', async () => {

@@ -3,27 +3,37 @@ import {
   ConflictException, HttpException, Inject, Injectable, InternalServerErrorException, Logger, ServiceUnavailableException,
 } from '@nestjs/common';
 import { SessionService, type Identity } from '../auth/session.service.js';
+import { currentBudgetCycles } from '../budgets/budget-input.js';
+import { budgetPeriodKey, readSpentMinor } from '../budgets/budget-progress.js';
+import type { BudgetReadPrismaService } from '../budgets/budget-read-prisma.service.js';
 import { ErrorCode } from '../common/errors/error-codes.js';
 import { PointsService } from '../engagement/points.service.js';
-import { Prisma, type CategoryIcon, type GameBuilding, type LedgerDirection } from '../generated/prisma/client.js';
+import { currentStreak, dayText } from '../engagement/rules.js';
+import { Prisma, type CategoryIcon, type GameBuilding, type GameCampus, type LedgerDirection } from '../generated/prisma/client.js';
 import { businessDateAt } from '../ledger/business-date.js';
 import { digestIdempotencyKey } from '../ledger/ledger-idempotency.js';
 import { formatMinorAmount } from '../ledger/money.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { matchScore, pickVisitors, presentCitizen } from './game-citizens.js';
+import { hourlyMilli, MILLI_PER_COIN, settleVault, VAULT_CAP_MILLI, weatherForBudget, type Weather } from './game-production.js';
 import {
   businessDayBounds, COINS_PER_POINT, DAILY_BUILD_LIMIT, demolitionRefund, exchangeWeekStart, familyOf, freeTiles,
-  GAME_RULES_VERSION, INITIAL_COINS, LAND, MAX_BUILDING_LEVEL, mergeCost, seasonOf, seasonScore, staffForLevel,
+  GAME_RULES_VERSION, INITIAL_COINS, jobsForLevel, LAND, MAX_BUILDING_LEVEL, mergeCost, seasonOf, seasonScore, staffForLevel,
   VAULT_CAP, WEEKLY_EXCHANGE_LIMIT,
 } from './game-rules.js';
-import { GAME_CAPABILITY, GAME_CLOCK, type GameCapability, type GameClock } from './game-runtime.js';
+import { GAME_CAPABILITY, GAME_CLOCK, GAME_WEATHER_READS, type GameCapability, type GameClock } from './game-runtime.js';
 
 const TRANSACTION_TIMEOUT_MS = 5000;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
+const WEATHER_ATTEMPTS = 3;
+const REFRESH_WEATHER = Symbol('REFRESH_WEATHER');
 const gameId = (): string => randomBytes(16).toString('hex');
 const dayDate = (day: string): Date => new Date(`${day}T00:00:00Z`);
 
 interface Context { userId: string; now: Date; day: string; startedAt: Date }
-type MutationScope = 'merge:v1' | 'demolish:v1' | 'exchange:v1';
+type MutationScope = 'merge:v1' | 'demolish:v1' | 'exchange:v1' | 'residence:v1' | 'job:v1' | 'collect:v1';
+type Mutation = { keyHash: string; scope: MutationScope; fingerprint: string };
+type WeatherSample = { month: string; sampledAt: Date; weather: Weather };
 type ExchangeStatus = { available: boolean; weekRemaining: number };
 const conflict = (code: ErrorCode, message: string) => new ConflictException({ code, message });
 
@@ -54,10 +64,10 @@ interface Candidate {
   categoryName: string | null;
 }
 
-function presentBuilding(building: GameBuilding, staff: string[] = []) {
+function presentBuilding(building: GameBuilding, staff: string[] = [], rate = 0n) {
   return {
     id: building.id, family: building.family, level: building.level,
-    tile: { x: building.tileX, y: building.tileY }, staff, hourlyRate: 0,
+    tile: { x: building.tileX, y: building.tileY }, staff, hourlyRate: Number(rate) / Number(MILLI_PER_COIN),
   };
 }
 
@@ -70,21 +80,28 @@ export class GameService {
     private readonly sessions: SessionService,
     @Inject(GAME_CLOCK) private readonly clock: GameClock,
     @Inject(GAME_CAPABILITY) private readonly capability: GameCapability,
+    @Inject(GAME_WEATHER_READS) private readonly weatherReads: BudgetReadPrismaService,
     private readonly points: PointsService,
   ) {}
 
   /** Spec 10 §12：读取也可能首次建档，因此与写接口一样在事务内锁定本人。 */
   campus(identity: Identity) {
-    return this.run(identity, (tx, ctx) => this.snapshot(tx, ctx));
+    return this.run(identity, async (tx, ctx, weather) => {
+      const streak = await this.streak(tx, ctx);
+      await this.ensureVisitors(tx, ctx, streak);
+      return this.snapshot(tx, ctx, weather, streak);
+    });
   }
 
   /** Spec 10 §4.3：把今天创建、尚未建楼的账目补建成 Lv1 楼。 */
   sync(identity: Identity) {
-    return this.run(identity, async (tx, ctx) => {
+    return this.run(identity, async (tx, ctx, weather) => {
+      const streak = await this.streak(tx, ctx);
+      await this.ensureVisitors(tx, ctx, streak);
       const quotaKey = { userId: ctx.userId, businessDay: dayDate(ctx.day) };
       const used = (await tx.gameDailyQuota.findUnique({ where: { userId_businessDay: quotaKey } }))?.used ?? 0;
       const remaining = DAILY_BUILD_LIMIT - used;
-      const built: Array<{ building: ReturnType<typeof presentBuilding>; entry: Record<string, unknown> }> = [];
+      const built: Array<{ building: ReturnType<typeof presentBuilding>; entry: Prisma.InputJsonObject }> = [];
       let landFull = false;
       if (remaining > 0) {
         const occupied = await tx.gameBuilding.findMany({ where: { userId: ctx.userId }, select: { tileX: true, tileY: true } });
@@ -115,12 +132,12 @@ export class GameService {
           });
         }
       }
-      return { built, landFull, campus: await this.snapshot(tx, ctx) };
+      return { built, landFull, campus: await this.snapshot(tx, ctx, weather, streak) };
     });
   }
 
   merge(identity: Identity, key: string, ids: readonly [string, string]) {
-    return this.mutate(identity, key, 'merge:v1', [...ids].sort(), async (tx, ctx) => {
+    return this.mutate(identity, key, 'merge:v1', [...ids].sort(), async (tx, ctx, weather) => {
       const buildings = await tx.gameBuilding.findMany({
         where: { userId: ctx.userId, id: { in: [...ids] } },
         orderBy: [{ tileY: 'asc' }, { tileX: 'asc' }],
@@ -148,15 +165,16 @@ export class GameService {
       if (released.length) await tx.gameCitizen.updateMany({
         where: { userId: ctx.userId, id: { in: released } }, data: { buildingId: null, assignedAt: null },
       });
-      const upgraded = await tx.gameBuilding.update({ where: { userId: ctx.userId, id: kept.id }, data: { level } });
+      await tx.gameBuilding.update({ where: { userId: ctx.userId, id: kept.id }, data: { level } });
       await tx.gameBuilding.delete({ where: { userId: ctx.userId, id: removed.id } });
       await tx.gameCampus.update({ where: { userId: ctx.userId }, data: { coins: { decrement: fee } } });
-      return { building: presentBuilding(upgraded, staff.kept.map(({ id }) => id)), campus: await this.snapshot(tx, ctx) };
+      const snapshot = await this.snapshot(tx, ctx, weather);
+      return { building: snapshot.buildings.find(({ id }) => id === kept.id)!, campus: snapshot };
     });
   }
 
   demolish(identity: Identity, key: string, id: string) {
-    return this.mutate(identity, key, 'demolish:v1', [id], async (tx, ctx) => {
+    return this.mutate(identity, key, 'demolish:v1', [id], async (tx, ctx, weather) => {
       const building = await tx.gameBuilding.findUnique({ where: { userId: ctx.userId, id } });
       if (!building) throw conflict(ErrorCode.GAME_BUILDING_INVALID, '找不到该建筑');
       const refund = demolitionRefund(building.level);
@@ -165,12 +183,61 @@ export class GameService {
       });
       await tx.gameBuilding.delete({ where: { userId: ctx.userId, id } });
       await tx.gameCampus.update({ where: { userId: ctx.userId }, data: { coins: { increment: refund } } });
-      return { refunded: Number(refund), campus: await this.snapshot(tx, ctx) };
+      return { refunded: Number(refund), campus: await this.snapshot(tx, ctx, weather) };
+    });
+  }
+
+  residence(identity: Identity, key: string, id: string) {
+    return this.mutate(identity, key, 'residence:v1', [id], async (tx, ctx, weather) => {
+      const visitor = await tx.gameCitizen.findFirst({
+        where: { id, userId: ctx.userId, status: 'visitor', visitDay: dayDate(ctx.day) },
+        select: { id: true },
+      });
+      if (!visitor) throw conflict(ErrorCode.GAME_CITIZEN_INVALID, '该同学今天未到访或已入住');
+      const citizen = await tx.gameCitizen.update({
+        where: { id, userId: ctx.userId }, data: { status: 'resident', residentAt: ctx.now },
+      });
+      return { citizen: presentCitizen(citizen), campus: await this.snapshot(tx, ctx, weather) };
+    });
+  }
+
+  job(identity: Identity, key: string, id: string, buildingId: string | null) {
+    return this.mutate(identity, key, 'job:v1', [id, buildingId], async (tx, ctx, weather) => {
+      const resident = await tx.gameCitizen.findFirst({ where: { id, userId: ctx.userId, status: 'resident' } });
+      if (!resident) throw conflict(ErrorCode.GAME_CITIZEN_INVALID, '请选择已入住的本人同学');
+      let family: string | undefined;
+      if (buildingId !== null) {
+        const building = await tx.gameBuilding.findUnique({ where: { id: buildingId, userId: ctx.userId } });
+        if (!building) throw conflict(ErrorCode.GAME_BUILDING_INVALID, '找不到该建筑');
+        family = building.family;
+        if (resident.buildingId !== buildingId) {
+          const staff = await tx.gameCitizen.count({ where: { userId: ctx.userId, buildingId, status: 'resident' } });
+          if (staff >= jobsForLevel(building.level)) throw conflict(ErrorCode.GAME_JOB_FULL, '该建筑的岗位已满');
+        }
+      }
+      // 选择当前岗位不改变派工顺序，合成时仍按原派工时间保留员工。
+      const citizen = resident.buildingId === buildingId ? resident : await tx.gameCitizen.update({
+        where: { id, userId: ctx.userId }, data: { buildingId, assignedAt: buildingId === null ? null : ctx.now },
+      });
+      return { citizen: presentCitizen(citizen, family), campus: await this.snapshot(tx, ctx, weather) };
+    });
+  }
+
+  collect(identity: Identity, key: string) {
+    return this.mutate(identity, key, 'collect:v1', [], async (tx, ctx, weather) => {
+      const { vaultMilli } = await tx.gameCampus.findUniqueOrThrow({
+        where: { userId: ctx.userId }, select: { vaultMilli: true },
+      });
+      const collected = vaultMilli / MILLI_PER_COIN;
+      await tx.gameCampus.update({ where: { userId: ctx.userId }, data: {
+        coins: { increment: collected }, vaultMilli: 0n, vaultRemainder: null,
+      } });
+      return { collected: Number(collected), campus: await this.snapshot(tx, ctx, weather) };
     });
   }
 
   exchange(identity: Identity, key: string, points: number) {
-    return this.mutate(identity, key, 'exchange:v1', [String(points)], async (tx, ctx) => {
+    return this.mutate(identity, key, 'exchange:v1', [String(points)], async (tx, ctx, weather) => {
       if (!await this.points.campusExchangeAvailable(tx)) {
         throw new ServiceUnavailableException({ code: ErrorCode.GAME_EXCHANGE_UNAVAILABLE });
       }
@@ -188,7 +255,7 @@ export class GameService {
       await tx.gameExchange.create({ data: { id, userId: ctx.userId, weekStart, coins, points, createdAt: ctx.now } });
       const remaining = weekRemaining - points;
       return { points, coinsSpent, weekRemaining: remaining,
-        campus: await this.snapshot(tx, ctx, { available: true, weekRemaining: remaining }) };
+        campus: await this.snapshot(tx, ctx, weather, undefined, { available: true, weekRemaining: remaining }) };
     });
   }
 
@@ -198,48 +265,88 @@ export class GameService {
   }
 
   private mutate<T extends Prisma.InputJsonObject>(
-    identity: Identity, key: string, scope: MutationScope, payload: readonly string[],
-    work: (tx: Prisma.TransactionClient, ctx: Context) => Promise<T>,
+    identity: Identity, key: string, scope: MutationScope, payload: readonly (string | null)[],
+    work: (tx: Prisma.TransactionClient, ctx: Context, weather: Weather) => Promise<T>,
   ) {
     const keyHash = digestIdempotencyKey(key);
     const fingerprint = digestIdempotencyKey(JSON.stringify(['game-request:v1', scope, ...payload]));
-    return this.run(identity, async (tx, ctx) => {
-      // 校园锁将相同账号的写入串行化，回执与业务状态一起提交。
-      const receiptKey = { userId: ctx.userId, keyHash };
-      const receipt = await tx.gameRequest.findUnique({ where: { userId_keyHash: receiptKey } });
-      if (receipt) {
-        if (receipt.scope !== scope || receipt.fingerprint !== fingerprint) {
-          throw conflict(ErrorCode.IDEMPOTENCY_CONFLICT, '请求标识与原操作不一致');
-        }
-        if (!receipt.result || !receipt.receiptExpiresAt || receipt.receiptExpiresAt <= ctx.now) {
-          throw conflict(ErrorCode.IDEMPOTENCY_RESULT_UNAVAILABLE, '原请求已完成，请刷新校园确认结果');
-        }
-        return receipt.result as T;
-      }
-      const result = await work(tx, ctx);
-      await tx.gameRequest.create({ data: {
-        ...receiptKey, scope, fingerprint, result, createdAt: ctx.now,
-        receiptExpiresAt: new Date(ctx.now.getTime() + RECEIPT_TTL_MS),
-      } });
-      return result;
-    });
+    return this.run(identity, work, { keyHash, scope, fingerprint });
   }
 
-  private async snapshot(tx: Prisma.TransactionClient, ctx: Context, knownExchange?: ExchangeStatus) {
+  private async streak(tx: Prisma.TransactionClient, { userId, day }: Context): Promise<number> {
+    const days = await tx.activityDay.findMany({
+      where: { userId, businessDay: { lte: dayDate(day) } }, select: { businessDay: true },
+    });
+    return currentStreak(days.map(({ businessDay }) => dayText(businessDay)), day);
+  }
+
+  private async ensureVisitors(tx: Prisma.TransactionClient, { userId, day }: Context, streak: number): Promise<void> {
+    const businessDay = dayDate(day);
+    if (await tx.gameVisitDay.findUnique({ where: { userId_businessDay: { userId, businessDay } } })) return;
+    await tx.gameCitizen.deleteMany({ where: { userId, status: 'visitor', visitDay: { lt: businessDay } } });
+    const residents = await tx.gameCitizen.findMany({ where: { userId, status: 'resident' }, select: { templateKey: true } });
+    const keys = pickVisitors(userId, day, streak, new Set(residents.map(({ templateKey }) => templateKey)));
+    if (keys.length > 0) await tx.gameCitizen.createMany({ data: keys.map((templateKey) => ({
+      id: gameId(), userId, templateKey, status: 'visitor', visitDay: businessDay,
+    })) });
+    await tx.gameVisitDay.create({ data: { userId, businessDay } });
+  }
+
+  private readWeather(identity: Identity): Promise<WeatherSample> {
+    return this.weatherReads.$transaction(async (tx) => {
+      const sampledAt = await this.clock(tx);
+      await this.sessions.authorizeRead(tx, identity);
+      const cycle = currentBudgetCycles(sampledAt).find(({ period }) => period === 'month')!;
+      const budget = await tx.budget.findUnique({
+        where: { userId_period_startOn: budgetPeriodKey(identity.userId, cycle) }, select: { amountMinor: true },
+      });
+      const weather = budget ? weatherForBudget(budget.amountMinor, await readSpentMinor(tx, identity.userId, cycle)) : 'cloudy';
+      return { month: seasonOf(cycle.start), sampledAt, weather };
+    }, { isolationLevel: 'RepeatableRead', maxWait: 1500, timeout: TRANSACTION_TIMEOUT_MS });
+  }
+
+  /** 使用事务内最新的岗位状态和结算进度，再执行本次游戏写入。 */
+  private async settle(tx: Prisma.TransactionClient, campus: GameCampus, now: Date, weather: Weather): Promise<void> {
+    if (now <= campus.settledAt) return;
+    const { userId } = campus;
+
+    let production = 0n;
+    if (campus.vaultMilli < VAULT_CAP_MILLI) {
+      const workers = await tx.gameCitizen.findMany({
+        where: { userId, status: 'resident', building: { is: { userId } } },
+        select: { templateKey: true, assignedAt: true, building: { select: { family: true, level: true } } },
+      });
+      for (const { templateKey, assignedAt, building } of workers) {
+        const start = Math.max(campus.settledAt.getTime(), assignedAt?.getTime() ?? campus.settledAt.getTime());
+        const elapsed = now.getTime() - start;
+        if (building && elapsed > 0) production += BigInt(elapsed) * hourlyMilli(building.level, matchScore(templateKey, building.family), weather);
+      }
+    }
+    const vault = settleVault(campus.vaultMilli, campus.vaultRemainder, production);
+    await tx.gameCampus.update({ where: { userId }, data: { ...vault, settledAt: now } });
+  }
+
+  private async snapshot(tx: Prisma.TransactionClient, ctx: Context, weather: Weather, streak?: number, knownExchange?: ExchangeStatus) {
     const campus = await tx.gameCampus.findUniqueOrThrow({ where: { userId: ctx.userId } });
     const buildings = await tx.gameBuilding.findMany({
       where: { userId: ctx.userId }, orderBy: [{ tileY: 'asc' }, { tileX: 'asc' }],
     });
-    const employees = await tx.gameCitizen.findMany({
-      where: { userId: ctx.userId, status: 'resident', buildingId: { not: null } },
-      orderBy: [{ assignedAt: 'asc' }, { id: 'asc' }], select: { id: true, buildingId: true },
+    const citizens = await tx.gameCitizen.findMany({
+      where: { userId: ctx.userId, OR: [{ status: 'resident' }, { status: 'visitor', visitDay: dayDate(ctx.day) }] },
+      orderBy: [{ assignedAt: 'asc' }, { id: 'asc' }],
     });
-    const staffByBuilding = new Map<string, string[]>();
-    for (const employee of employees) {
-      if (!employee.buildingId) continue;
-      const staff = staffByBuilding.get(employee.buildingId) ?? [];
-      staff.push(employee.id);
-      staffByBuilding.set(employee.buildingId, staff);
+    const buildingsById = new Map(buildings.map((building) => [building.id, building]));
+    const staffByBuilding = new Map<string, { ids: string[]; rate: bigint }>();
+    const profiles = [];
+    for (const citizen of citizens) {
+      const building = citizen.buildingId === null ? undefined : buildingsById.get(citizen.buildingId);
+      const profile = presentCitizen(citizen, building?.family);
+      profiles.push(profile);
+      if (!building || profile.matchScore === null) continue;
+      const staff = staffByBuilding.get(building.id) ?? { ids: [], rate: 0n };
+      staff.ids.push(citizen.id);
+      staff.rate += hourlyMilli(building.level, profile.matchScore, weather);
+      staffByBuilding.set(building.id, staff);
     }
     const quota = await tx.gameDailyQuota.findUnique({
       where: { userId_businessDay: { userId: ctx.userId, businessDay: dayDate(ctx.day) } },
@@ -255,36 +362,77 @@ export class GameService {
       season: seasonOf(ctx.day),
       seasonScore: seasonScore(buildings.map(({ level }) => level)),
       coins: Number(campus.coins),
-      vault: { amount: Number(campus.vaultMilli / 1000n), cap: VAULT_CAP },
+      vault: { amount: Number(campus.vaultMilli / MILLI_PER_COIN), cap: VAULT_CAP },
       land: { columns: LAND.columns, rows: LAND.rows },
-      buildings: buildings.map((building) => presentBuilding(building, staffByBuilding.get(building.id))),
-      // 以下字段由后续子 issue 接入：同学 #131、天气 #131、连续天数 Spec 09、赛季结算 #135。
-      citizens: [],
+      buildings: buildings.map((building) => {
+        const staff = staffByBuilding.get(building.id);
+        return presentBuilding(building, staff?.ids, staff?.rate);
+      }),
+      citizens: profiles,
       quota: { used: quota?.used ?? 0, limit: DAILY_BUILD_LIMIT },
-      weather: null,
-      streakDays: 0,
+      weather,
+      streakDays: streak ?? await this.streak(tx, ctx),
       exchange,
       settledSeason: null,
     };
   }
 
-  private async run<T>(identity: Identity, work: (tx: Prisma.TransactionClient, ctx: Context) => Promise<T>): Promise<T> {
+  private async run<T extends Prisma.InputJsonObject>(identity: Identity,
+    work: (tx: Prisma.TransactionClient, ctx: Context, weather: Weather) => Promise<T>, mutation?: Mutation): Promise<T> {
     if (!this.capability.enabled) {
       throw new ServiceUnavailableException({ code: ErrorCode.GAME_UNAVAILABLE, message: '青禾校园暂未开放' });
     }
     let workCompleted = false;
     try {
-      return await this.prisma.$transaction(async (tx) => {
-        // 先锁账号（与记账写入同一顺序），再锁本人校园；不同用户互不阻塞。
-        await this.sessions.authorizeWrite(tx, identity);
-        const now = await this.clock(tx);
-        const startedAt = await this.ensureControl(tx, now);
-        await this.ensureCampus(tx, identity.userId, now);
-        await tx.$queryRaw`SELECT user_id FROM game_campuses WHERE user_id = ${identity.userId} FOR UPDATE`;
-        const result = await work(tx, { userId: identity.userId, now, day: businessDateAt(now), startedAt });
-        workCompleted = true;
-        return result;
-      }, { maxWait: 1500, timeout: TRANSACTION_TIMEOUT_MS });
+      const { userId } = identity;
+      const receiptKey = mutation && { userId, keyHash: mutation.keyHash };
+      // 只判断持久幂等键是否存在。结果、过期时间和授权仍在加锁事务内复核。
+      const hasReceipt = receiptKey && await this.prisma.gameRequest.findUnique({
+        where: { userId_keyHash: receiptKey }, select: { keyHash: true },
+      });
+      let sample = hasReceipt ? undefined : await this.readWeather(identity);
+      for (let attempt = 0; attempt < WEATHER_ATTEMPTS; attempt += 1) {
+        const result = await this.prisma.$transaction<T | typeof REFRESH_WEATHER>(async (tx) => {
+          // 先锁账号，再锁本人校园。天气聚合期间没有持有这两个锁。
+          await this.sessions.authorizeWrite(tx, identity);
+          const now = await this.clock(tx);
+          const day = businessDateAt(now);
+          if (mutation && receiptKey) {
+            const receipt = await tx.gameRequest.findUnique({ where: { userId_keyHash: receiptKey } });
+            if (receipt) {
+              if (receipt.scope !== mutation.scope || receipt.fingerprint !== mutation.fingerprint) {
+                throw conflict(ErrorCode.IDEMPOTENCY_CONFLICT, '请求标识与原操作不一致');
+              }
+              if (!receipt.result || !receipt.receiptExpiresAt || receipt.receiptExpiresAt <= now) {
+                throw conflict(ErrorCode.IDEMPOTENCY_RESULT_UNAVAILABLE, '原请求已完成，请刷新校园确认结果');
+              }
+              workCompleted = true;
+              return receipt.result as T;
+            }
+          }
+          if (sample?.month !== seasonOf(day)) return REFRESH_WEATHER;
+          const where = { userId };
+          // 只对存在的校园显式加锁。未建档时由账号锁串行化，避免给不存在的主键加间隙锁。
+          const hasCampus = await tx.gameCampus.findUnique({ where, select: { userId: true } });
+          if (hasCampus) await tx.$queryRaw`SELECT user_id FROM game_campuses WHERE user_id = ${userId} FOR UPDATE`;
+          const existing = hasCampus ? await tx.gameCampus.findUniqueOrThrow({ where }) : null;
+          // 已有较新的结算且本次还有产量要结算时，重新取样，避免用旧天气结算后续时段。
+          if (existing && sample.sampledAt < existing.settledAt && now > existing.settledAt) return REFRESH_WEATHER;
+          const startedAt = await this.ensureControl(tx, now);
+          const campus = existing ?? await this.createCampus(tx, userId, now, day);
+          await this.settle(tx, campus, now, sample.weather);
+          const value = await work(tx, { userId, now, day, startedAt }, sample.weather);
+          if (mutation) await tx.gameRequest.create({ data: {
+            userId, ...mutation, result: value, createdAt: now,
+            receiptExpiresAt: new Date(now.getTime() + RECEIPT_TTL_MS),
+          } });
+          workCompleted = true;
+          return value;
+        }, { maxWait: 1500, timeout: TRANSACTION_TIMEOUT_MS });
+        if (result !== REFRESH_WEATHER) return result;
+        if (attempt + 1 < WEATHER_ATTEMPTS) sample = await this.readWeather(identity);
+      }
+      throw new ServiceUnavailableException();
     } catch (error) {
       if (error instanceof HttpException) throw error;
       if (!workCompleted && !(error instanceof Prisma.PrismaClientKnownRequestError ||
@@ -311,10 +459,9 @@ export class GameService {
     return control.startedAt;
   }
 
-  private async ensureCampus(tx: Prisma.TransactionClient, userId: string, now: Date): Promise<void> {
-    if (await tx.gameCampus.findUnique({ where: { userId }, select: { userId: true } })) return;
-    await tx.gameCampus.create({ data: {
-      userId, rulesVersion: GAME_RULES_VERSION, season: seasonOf(businessDateAt(now)), coins: INITIAL_COINS,
+  private createCampus(tx: Prisma.TransactionClient, userId: string, now: Date, day: string): Promise<GameCampus> {
+    return tx.gameCampus.create({ data: {
+      userId, rulesVersion: GAME_RULES_VERSION, season: seasonOf(day), coins: INITIAL_COINS,
       vaultMilli: 0n, settledAt: now, createdAt: now,
     } });
   }

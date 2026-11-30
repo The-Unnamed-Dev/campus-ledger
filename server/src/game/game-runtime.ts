@@ -1,6 +1,8 @@
 import type { Prisma } from '../generated/prisma/client.js';
 
 export const GAME_CLOCK = Symbol('GAME_CLOCK');
+// 独立实例，天气查询与预算页面、核心写入使用各自的连接池。
+export const GAME_WEATHER_READS = Symbol('GAME_WEATHER_READS');
 /** Spec 10 §2.1：“今天”按数据库当前时间判定，不读取进程时钟。 */
 export type GameClock = (tx: Prisma.TransactionClient) => Promise<Date>;
 

@@ -30,7 +30,8 @@ const isImportRowUpdate = (request: LedgerHttpRequest): boolean => request.metho
 const isImportBulkSkip = (request: LedgerHttpRequest): boolean => request.method === 'POST' && /^\/imports\/[^/?]+\/rows\/bulk-skip\/?(?:\?|$)/i.test(request.url ?? '');
 const isImportBulkDecide = (request: LedgerHttpRequest): boolean => request.method === 'POST' && /^\/imports\/[^/?]+\/rows\/bulk-decide\/?(?:\?|$)/i.test(request.url ?? '');
 const isGameJsonWrite = (request: LedgerHttpRequest): boolean =>
-  request.method === 'POST' && /^\/game\/(?:merges|exchanges)\/?(?:\?|$)/i.test(request.url ?? '');
+  (request.method === 'POST' && /^\/game\/(?:merges|exchanges)\/?(?:\?|$)/i.test(request.url ?? '')) ||
+  (request.method === 'PUT' && /^\/game\/citizens\/[^/?]+\/job\/?(?:\?|$)/i.test(request.url ?? ''));
 const IMPORT_ROW_FIELDS = new Set(['version', 'source', 'corrections', 'duplicateOverride', 'decision', 'saveMerchantAlias']);
 const isJson = (request: LedgerHttpRequest): boolean =>
   /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(request.headers['content-type'] ?? '');

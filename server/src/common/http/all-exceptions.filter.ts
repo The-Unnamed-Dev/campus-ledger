@@ -53,6 +53,8 @@ const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.GAME_MERGE_INVALID,
   ErrorCode.GAME_MAX_LEVEL,
   ErrorCode.GAME_BUILDING_INVALID,
+  ErrorCode.GAME_CITIZEN_INVALID,
+  ErrorCode.GAME_JOB_FULL,
   ErrorCode.INVALID_REQUEST,
   ErrorCode.INVALID_SCENE,
   ErrorCode.INVALID_AMOUNT,

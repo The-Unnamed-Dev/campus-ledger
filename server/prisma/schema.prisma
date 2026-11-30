@@ -76,6 +76,7 @@ model User {
   gameBuildSources   GameBuildSource[]
   gameDailyQuotas    GameDailyQuota[]
   gameCitizens       GameCitizen[]
+  gameVisitDays      GameVisitDay[]
   gameRequests       GameRequest[]
   gameExchanges      GameExchange[]
   pointsAccount     PointsAccount?
@@ -1092,6 +1093,7 @@ model GameCampus {
   season       String   @db.Char(7)
   coins        BigInt   @default(0)
   vaultMilli   BigInt   @default(0) @map("vault_milli")
+  vaultRemainder Int?  @map("vault_remainder")
   settledAt    DateTime @map("settled_at") @db.DateTime(3)
   createdAt    DateTime @map("created_at") @db.DateTime(3)
   user         User     @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
@@ -1192,6 +1194,15 @@ model GameCitizen {
   @@index([userId, buildingId])
   @@index([buildingId])
   @@map("game_citizens")
+}
+
+model GameVisitDay {
+  userId      String   @map("user_id") @db.Char(32)
+  businessDay DateTime @map("business_day") @db.Date
+  user        User     @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([userId, businessDay])
+  @@map("game_visit_days")
 }
 
 model GameRequest {

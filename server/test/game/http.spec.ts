@@ -6,7 +6,7 @@ import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
 import { SessionService } from '../../src/auth/session.service.js';
 import { configureApp } from '../../src/bootstrap.js';
-import { GAME_CAPABILITY } from '../../src/game/game-runtime.js';
+import { GAME_CAPABILITY, GAME_WEATHER_READS } from '../../src/game/game-runtime.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 
 describe('青禾校园 HTTP 契约', () => {
@@ -15,12 +15,14 @@ describe('青禾校园 HTTP 契约', () => {
   const token = randomBytes(32).toString('base64url');
   const capability = { enabled: false };
   const transaction = jest.fn(async () => { throw new Error('should not open a transaction'); });
+  const weatherTransaction = jest.fn(async () => ({ weather: 'cloudy' }));
   const sessions = { authenticate: jest.fn(async () => identity), authorizeWrite: jest.fn(async () => {}) };
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SessionService).useValue(sessions)
       .overrideProvider(PrismaService).useValue({ $transaction: transaction })
+      .overrideProvider(GAME_WEATHER_READS).useValue({ $transaction: weatherTransaction })
       .overrideProvider(GAME_CAPABILITY).useValue(capability).compile();
     app = module.createNestApplication();
     app.useLogger(false);
@@ -36,6 +38,7 @@ describe('青禾校园 HTTP 契约', () => {
     await request(app.getHttpServer()).get('/game/campus').expect(401);
     await request(app.getHttpServer()).post('/game/builds/sync').expect(401);
     expect(transaction).not.toHaveBeenCalled();
+    expect(weatherTransaction).not.toHaveBeenCalled();
   });
 
   it('开关关闭时返回 503 GAME_UNAVAILABLE 与 no-store', async () => {
@@ -46,6 +49,7 @@ describe('青禾校园 HTTP 契约', () => {
       expect(response.headers['cache-control']).toBe('no-store');
     }
     expect(transaction).not.toHaveBeenCalled();
+    expect(weatherTransaction).not.toHaveBeenCalled();
   });
 
   it('兑换要求本人会话、原始 JSON 正整数、唯一字段和幂等键', async () => {
@@ -77,6 +81,31 @@ describe('青禾校园 HTTP 契约', () => {
     }
   });
 
+  it('入住、派工、领取验证可信会话、幂等键和原始请求体', async () => {
+    const id = 'a'.repeat(32);
+    const key = 'k'.repeat(48);
+    const residence = () => request(app.getHttpServer()).post(`/game/citizens/${id}/residence`);
+    const job = () => request(app.getHttpServer()).put(`/game/citizens/${id}/job`);
+    const collect = () => request(app.getHttpServer()).post('/game/collect');
+    for (const call of [residence, job, collect]) await call().expect(401);
+    for (const call of [residence, collect]) {
+      const missing = await auth(call()).expect(400);
+      expect(missing.body.error.code).toBe('INVALID_IDEMPOTENCY_KEY');
+      await auth(call()).set('Idempotency-Key', key).send({}).expect(400);
+      await auth(call()).set('Idempotency-Key', key).expect(503);
+    }
+    for (const payload of ['{}', '[]', '{"buildingId":1}', '{"buildingId":"null"}',
+      '{"buildingId":null,"buildingId":null}', '{"buildingId":null,"userId":"other"}']) {
+      const result = await auth(job()).set('Idempotency-Key', key).type('json').send(payload).expect(400);
+      expect(result.body.error.code).toBe('VALIDATION_ERROR');
+      expect(result.headers['cache-control']).toBe('no-store');
+    }
+    await auth(job()).set('Idempotency-Key', key).type('text').send('{"buildingId":null}').expect(400);
+    await auth(job()).set('Idempotency-Key', key).send({ buildingId: null }).expect(503);
+    await auth(job()).set('Idempotency-Key', key).send({ buildingId: id }).expect(503);
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
   it('JSON 解析器不处理的请求体同样拒绝，解析失败的 400 也带 no-store', async () => {
     capability.enabled = true;
     try {
@@ -104,6 +133,7 @@ describe('青禾校园 HTTP 契约', () => {
     try {
       await auth(request(app.getHttpServer()).post('/game/builds/sync')).expect(200);
       await auth(request(app.getHttpServer()).post('/game/builds/sync')).send({}).expect(200);
+      expect(weatherTransaction).toHaveBeenCalledTimes(2);
       expect(transaction).toHaveBeenCalledTimes(2);
     } finally {
       capability.enabled = false;
