@@ -6,7 +6,7 @@ import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
 import { SessionService } from '../../src/auth/session.service.js';
 import { configureApp } from '../../src/bootstrap.js';
-import { GAME_CAPABILITY } from '../../src/game/game-runtime.js';
+import { GAME_CAPABILITY, GAME_WEATHER_READS } from '../../src/game/game-runtime.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 
 describe('青禾校园 HTTP 契约', () => {
@@ -15,12 +15,14 @@ describe('青禾校园 HTTP 契约', () => {
   const token = randomBytes(32).toString('base64url');
   const capability = { enabled: false };
   const transaction = jest.fn(async () => { throw new Error('should not open a transaction'); });
+  const weatherTransaction = jest.fn(async () => ({ weather: 'cloudy' }));
   const sessions = { authenticate: jest.fn(async () => identity), authorizeWrite: jest.fn(async () => {}) };
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SessionService).useValue(sessions)
       .overrideProvider(PrismaService).useValue({ $transaction: transaction })
+      .overrideProvider(GAME_WEATHER_READS).useValue({ $transaction: weatherTransaction })
       .overrideProvider(GAME_CAPABILITY).useValue(capability).compile();
     app = module.createNestApplication();
     app.useLogger(false);
@@ -36,6 +38,7 @@ describe('青禾校园 HTTP 契约', () => {
     await request(app.getHttpServer()).get('/game/campus').expect(401);
     await request(app.getHttpServer()).post('/game/builds/sync').expect(401);
     expect(transaction).not.toHaveBeenCalled();
+    expect(weatherTransaction).not.toHaveBeenCalled();
   });
 
   it('开关关闭时返回 503 GAME_UNAVAILABLE 与 no-store', async () => {
@@ -46,6 +49,7 @@ describe('青禾校园 HTTP 契约', () => {
       expect(response.headers['cache-control']).toBe('no-store');
     }
     expect(transaction).not.toHaveBeenCalled();
+    expect(weatherTransaction).not.toHaveBeenCalled();
   });
 
   it('兑换要求本人会话、原始 JSON 正整数、唯一字段和幂等键', async () => {
@@ -129,6 +133,7 @@ describe('青禾校园 HTTP 契约', () => {
     try {
       await auth(request(app.getHttpServer()).post('/game/builds/sync')).expect(200);
       await auth(request(app.getHttpServer()).post('/game/builds/sync')).send({}).expect(200);
+      expect(weatherTransaction).toHaveBeenCalledTimes(2);
       expect(transaction).toHaveBeenCalledTimes(2);
     } finally {
       capability.enabled = false;

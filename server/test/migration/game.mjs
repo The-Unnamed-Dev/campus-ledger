@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -311,7 +312,7 @@ export async function gameChecks({ root, instance, check }) {
   const { PasswordHasher } = await code('auth/password-hasher.js');
   const { PrismaService } = await code('prisma/prisma.service.js');
   const { LEDGER_CAPABILITY } = await code('ledger/ledger-capability.js');
-  const { GAME_CLOCK, databaseNow } = await code('game/game-runtime.js');
+  const { GAME_CLOCK, GAME_WEATHER_READS, databaseNow } = await code('game/game-runtime.js');
   const db = await instance.createDatabase();
   const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
   const deployed = await migrate({ root, env });
@@ -324,13 +325,14 @@ export async function gameChecks({ root, instance, check }) {
   Object.assign(process.env, runtime);
   // 北京时间 2026-11-20 10:00；null 表示改用数据库真实时间。
   const clock = { now: new Date('2026-11-20T02:00:00.000Z') };
+  const weatherTransactions = new WeakSet();
   const apps = [];
   try {
     const open = async () => {
       const module = await Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(AUTH_CONFIG).useValue({ mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) })
         .overrideProvider(GAME_CLOCK).useValue(async (tx) => {
-          await clock.gate?.(tx);
+          if (!weatherTransactions.has(tx)) await clock.gate?.(tx);
           return clock.now ?? databaseNow(tx);
         })
         .overrideProvider(LEDGER_CAPABILITY).useValue({ mutationsEnabled: true, installmentsEnabled: true })
@@ -340,6 +342,12 @@ export async function gameChecks({ root, instance, check }) {
       app.useLogger(false);
       configureApp(app);
       await app.init();
+      const weatherReads = app.get(GAME_WEATHER_READS);
+      const read = weatherReads.$transaction.bind(weatherReads);
+      weatherReads.$transaction = (work, options) => read((tx) => {
+        weatherTransactions.add(tx);
+        return work(tx);
+      }, options);
       return app;
     };
     const app = await open();
@@ -348,10 +356,11 @@ export async function gameChecks({ root, instance, check }) {
     const password = 'test-only game fixture';
     const passwordHash = await app.get(PasswordHasher).hash(password);
     const users = ['game_owner', 'game_racer', 'game_full', 'game_installment', 'game_first_a', 'game_first_b', 'game_history',
-      'game_exchanger', 'game_exchange_peer', 'game_exchange_ack', 'game_visits', 'game_workers']
+      'game_exchanger', 'game_exchange_peer', 'game_exchange_ack', 'game_visits', 'game_workers', 'game_weather']
       .map((account) => ({ id: ledgerId(), account, passwordHash }));
     await prisma.user.createMany({ data: users });
-    const [owner, racer, full, installer, firstA, firstB, historian, exchanger, exchangePeer, exchangeAck, visitorHost, employer] = users;
+    const [owner, racer, full, installer, firstA, firstB, historian, exchanger, exchangePeer, exchangeAck, visitorHost, employer,
+      weatherOwner] = users;
     const categories = {};
     for (const user of users) {
       categories[user.id] = {};
@@ -671,6 +680,7 @@ export async function gameChecks({ root, instance, check }) {
         assert.equal(join.body.data.campus.coins, 200);
         assert.equal((await campusData(visitorHost)).citizens.length, 3);
         clock.now = at('2026-12-01T16:00:00.000Z');
+        assert.deepEqual((await invite(visitorHost, guest.id, key, otherHttp).expect(200)).body.data, join.body.data);
         assert.equal(codeOf(await invite(visitorHost, stale.id).expect(409)), 'GAME_CITIZEN_INVALID');
         const next = (await sync(visitorHost).expect(200)).body.data.campus;
         assert.equal(next.businessDay, '2026-12-02');
@@ -745,6 +755,63 @@ export async function gameChecks({ root, instance, check }) {
         assert.equal((await campusData(employer)).weather, 'rainy');
       } finally {
         clock.now = saved;
+      }
+    });
+
+    await check('天气聚合暂停时本人仍可记账、读预算及重放，跨月后按结算所在月重新读取天气', async () => {
+      const originalNow = clock.now;
+      clock.now = at('2026-11-30T15:59:59.999Z');
+      const reads = app.get(GAME_WEATHER_READS);
+      const originalRead = reads.$transaction;
+      let startAggregate, resumeAggregate, paused = false, readsWithBudget = 0, pending;
+      const started = new Promise((done) => { startAggregate = done; });
+      const resumed = new Promise((done) => { resumeAggregate = done; });
+      try {
+        await prisma.budget.createMany({ data: [
+          { userId: weatherOwner.id, period: 'month', startOn: at('2026-11-01T00:00:00Z'), amountMinor: 10_000n, version: 1 },
+          { userId: weatherOwner.id, period: 'month', startOn: at('2026-12-01T00:00:00Z'), amountMinor: 0n, version: 1 },
+        ] });
+        const key = ledgerKey();
+        const original = await collect(weatherOwner, key).expect(200);
+        assert.equal(original.body.data.campus.weather, 'sunny');
+        reads.$transaction = (work, options) => originalRead((tx) => {
+          const wrapped = new Proxy(tx, { get(target, property, receiver) {
+            if (property !== '$queryRaw') return Reflect.get(target, property, receiver);
+            return async (sql, ...args) => {
+              if (sql?.sql?.includes('SUM(amount_minor)')) {
+                readsWithBudget += 1;
+                if (!paused) {
+                  paused = true;
+                  startAggregate();
+                  await resumed;
+                }
+              }
+              return target.$queryRaw(sql, ...args);
+            };
+          } });
+          return work(wrapped);
+        }, options);
+        pending = campus(weatherOwner).timeout(10000).then((response) => response);
+        await Promise.race([started, pending.then(({ status }) => { throw new Error(`天气聚合未暂停，HTTP ${status}`); }),
+          delay(3000, null, { ref: false }).then(() => { throw new Error('未到达天气聚合'); })]);
+        await http.post('/ledger/entries').set('Authorization', tokens[weatherOwner.id]).set('Idempotency-Key', ledgerKey())
+          .send({ direction: 'expense', amount: '1.00', occurredOn: '2026-11-20' }).timeout(3500).expect(201);
+        const budget = await http.get('/budgets?period=month&start=2026-11-01')
+          .set('Authorization', tokens[weatherOwner.id]).timeout(3500).expect(200);
+        assert.ok(Number(budget.body.data.progress.spent) >= 1);
+        clock.now = at('2026-11-30T16:00:00.000Z');
+        assert.deepEqual((await collect(weatherOwner, key).timeout(3500).expect(200)).body.data, original.body.data);
+        resumeAggregate();
+        const result = await pending;
+        assert.equal(result.status, 200, JSON.stringify(result.body));
+        assert.equal(result.body.data.businessDay, '2026-12-01');
+        assert.equal(result.body.data.weather, 'overcast');
+        assert.equal(readsWithBudget, 2);
+      } finally {
+        resumeAggregate();
+        reads.$transaction = originalRead;
+        await pending?.catch(() => {});
+        clock.now = originalNow;
       }
     });
 
