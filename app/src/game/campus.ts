@@ -3,6 +3,13 @@ import { FAMILY_ART } from './campusLayout';
 
 // Spec 10 §12 快照与补建结果（#127 docs/api/issue-127-game-campus.md）。
 export type Family = keyof typeof FAMILY_ART;
+export const campusWeather = {
+  sunny: { label: '晴', production: '产量 +10%' },
+  cloudy: { label: '多云', production: '产量不变' },
+  overcast: { label: '阴', production: '产量不变' },
+  rainy: { label: '雨', production: '产量 −10%' },
+} as const;
+export type CampusWeather = keyof typeof campusWeather;
 export interface Building {
   id: string; family: Family; level: number; tile: { x: number; y: number };
   /** 员工（同学）id；#131 之前为空。 */
@@ -19,6 +26,7 @@ export interface CampusSnapshot {
   land: { columns: number; rows: number };
   buildings: Building[];
   quota: { used: number; limit: number };
+  weather: CampusWeather | null;
   streakDays: number;
   exchange: { available: boolean; weekRemaining: number };
 }
@@ -76,6 +84,8 @@ export function parseCampus(value: unknown): CampusSnapshot {
     seasonScore: value.seasonScore, coins: value.coins, streakDays: value.streakDays,
     land: { columns: COLUMNS, rows: ROWS }, buildings,
     quota: { used: value.quota.used, limit: value.quota.limit },
+    weather: typeof value.weather === 'string' && Object.hasOwn(campusWeather, value.weather)
+      ? value.weather as CampusWeather : null,
     exchange: parseExchangeStatus(value.exchange),
   };
 }

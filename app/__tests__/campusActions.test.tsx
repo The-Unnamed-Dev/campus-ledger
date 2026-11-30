@@ -1,5 +1,6 @@
 import React from 'react';
 import { AccessibilityInfo, Vibration } from 'react-native';
+import * as Keychain from 'react-native-keychain';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -77,6 +78,11 @@ beforeAll(() => {
 });
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.mocked(Keychain.getGenericPassword).mockImplementation(async options => {
+    const service = options?.service ?? '';
+    return service === 'campus-ledger.campus-guide.intro.person'
+      ? { service, username: 'guide', password: 'done', storage: Keychain.STORAGE_TYPE.AES_GCM_NO_AUTH } : false;
+  });
   clearAvatarCache();
   pendingAddStore.reset();
   // 移除动画：合成、拆除动画立即结束，便于断言随后的再同步。
@@ -170,6 +176,12 @@ describe('首页地图上的合成与拆除', () => {
     expect(view.getByText('食堂窗口 Lv2')).toBeTruthy();
     expect(view.getByTestId(`building-${id(1)}-lv2`)).toBeTruthy();
     expect(view.getByLabelText(/青禾校园地图，共 2 栋楼/)).toBeTruthy();
+    expect(await view.findByRole('header', { name: '第一次合成升级' })).toBeTruthy();
+    expect(view.getByText(/两栋同类同级的楼合成了食堂窗口 Lv2/)).toBeTruthy();
+    await fireEvent.press(view.getByRole('button', { name: '知道了' }));
+    expect(Keychain.setGenericPassword).toHaveBeenCalledWith('guide', 'done', {
+      service: 'campus-ledger.campus-guide.merge.person',
+    });
     // 动画结束后再同步一次（腾出的地块今天还能补建）。
     await waitFor(() => expect(calls(url => url.endsWith('/game/builds/sync')).length).toBeGreaterThanOrEqual(2));
   });

@@ -45,9 +45,13 @@ import { useEngagement } from '../../engagement/useEngagement';
 import { PointsSheet } from '../../engagement/PointsSheet';
 import { useCampus } from '../../game/useCampus';
 import { CampusMap } from '../../game/CampusMap';
-import { CampusBar, Drawer } from '../../game/CampusParts';
+import { BudgetWeatherDetails, CampusBar, Drawer } from '../../game/CampusParts';
+import { CampusGuide } from '../../game/CampusGuide';
 import { CampusExchangeSheet } from '../../game/CampusExchangeSheet';
 import { useCampusExchange } from '../../game/useCampusExchange';
+import { useCampusGuide } from '../../game/useCampusGuide';
+import { recentCampusEntry } from '../../game/campusRecentEntry';
+import { FAMILY_ART } from '../../game/campusLayout';
 import { xiaoheLine } from '../../game/campus';
 import { budgetAdvice, buildAdvice, todayAdvice, todaySummary, type TodaySummary } from '../../game/campusAdvice';
 import { listSubscriptions } from '../../subscriptions/subscriptionApi';
@@ -55,7 +59,7 @@ import { businessToday, DUE_SOON_DAYS, dueSummary } from '../../subscriptions/du
 import { AnnouncementSheet } from '../../announcements/AnnouncementSheet';
 import { useAnnouncementBadge } from '../../announcements/useAnnouncementBadge';
 
-type SheetKind = 'profile' | 'settings' | 'budget' | 'points' | 'exchange' | 'announcements';
+type SheetKind = 'profile' | 'settings' | 'budget' | 'monthBudget' | 'weather' | 'points' | 'exchange' | 'announcements';
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
 
 export function HomeScreen({ navigation }: Props) {
@@ -72,6 +76,7 @@ export function HomeScreen({ navigation }: Props) {
   const budget = period === 'month' ? monthBudget : weekBudget;
   const engagement = useEngagement();
   const game = useCampus();
+  const guide = useCampusGuide(state.userId, game.effect);
   const exchange = useCampusExchange(async () => {
     await Promise.all([game.refresh('focus'), engagement.reload(true)]);
   });
@@ -157,16 +162,19 @@ export function HomeScreen({ navigation }: Props) {
   }, [loadToday]));
   // 弹层打开期间若重新读取失败，继续使用最近一次成功读取的周期数据，避免弹层消失、输入丢失；
   // 版本若已过期，再次保存会得到冲突提示，不会覆盖他人修改。
-  const lastBudget = useRef<BudgetView | undefined>(undefined);
-  if (budget.state.status === 'ready') {
-    lastBudget.current = budget.state.view;
-  }
-  const sheetBudget = lastBudget.current?.period === period ? lastBudget.current : undefined;
+  const lastBudget = useRef<Partial<Record<Period, BudgetView>>>({});
+  if (monthBudget.state.status === 'ready') lastBudget.current.month = monthBudget.state.view;
+  if (weekBudget.state.status === 'ready') lastBudget.current.week = weekBudget.state.view;
+  const sheetPeriod = sheet === 'monthBudget' ? 'month' : period;
+  const sheetBudget = lastBudget.current[sheetPeriod];
+  const sheetBudgetActions = sheetPeriod === 'month' ? monthBudget : weekBudget;
   const avatarRef = useRef<ComponentRef<typeof Pressable>>(null);
   const pointsRef = useRef<ComponentRef<typeof Pressable>>(null);
   const coinsRef = useRef<ComponentRef<typeof Pressable>>(null);
   const settingsRef = useRef<ComponentRef<typeof Pressable>>(null);
   const budgetRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const weatherRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const recordRef = useRef<ComponentRef<typeof Pressable>>(null);
   const announcementRef = useRef<ComponentRef<typeof Pressable>>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const opener = useRef<RefObject<ComponentRef<typeof Pressable> | null>>(avatarRef);
@@ -189,6 +197,7 @@ export function HomeScreen({ navigation }: Props) {
     toastTimer.current = setTimeout(() => setToast(''), 3000);
   };
   const recorder = useAddEntry(() => {
+    guide.recorded(recentCampusEntry(manager)?.id);
     showToast('已记一笔');
     monthBudget.reload();
     if (period === 'week') weekBudget.reload();
@@ -200,7 +209,9 @@ export function HomeScreen({ navigation }: Props) {
   const announcementBadge = useAnnouncementBadge(focused && sheet === null && !recorder.open);
   useReminderGate('home', focused && sheet === null && !recorder.open);
   const { buildAdvice: newBuilding, dismissBuildAdvice } = game;
-  const showBuildingTip = !!newBuilding && focused && sheet === null && !recorder.open;
+  const canShowCampusTip = focused && sheet === null && !recorder.open;
+  const showBuildingTip = !!newBuilding && canShowCampusTip;
+  const showQuotaTip = game.notice === 'quotaFull' && canShowCampusTip;
   useEffect(() => {
     if (!showBuildingTip) return;
     const timer = setTimeout(dismissBuildAdvice, 6000);
@@ -208,7 +219,8 @@ export function HomeScreen({ navigation }: Props) {
   }, [showBuildingTip, newBuilding, dismissBuildAdvice]);
   const open = (kind: SheetKind) => {
     dismissBuildAdvice();
-    opener.current = kind === 'settings' ? settingsRef : kind === 'budget' ? budgetRef : kind === 'points' ? pointsRef : avatarRef;
+    opener.current = kind === 'settings' ? settingsRef : kind === 'budget' ? budgetRef : kind === 'monthBudget' || kind === 'weather'
+      ? weatherRef : kind === 'points' ? pointsRef : avatarRef;
     setSheet(kind);
   };
   const close = () => setSheet(null);
@@ -218,6 +230,48 @@ export function HomeScreen({ navigation }: Props) {
     close();
     manager.logout();
   };
+
+  const weather = game.status === 'ready' ? game.campus?.weather ?? null : null;
+  const weatherAction = weather === 'cloudy' && monthBudget.state.status !== 'loading' ? {
+    label: monthBudget.state.status === 'ready' ? '设置月预算' : '重试读取月预算',
+    onPress: monthBudget.state.status === 'ready' ? () => open('monthBudget') : monthBudget.reload,
+  } : undefined;
+
+  const guideStep = guide.step;
+  const guideEntry = guideStep?.kind === 'waiting' && guideStep.entryId === game.entryResult?.id ? game.entryResult : undefined;
+  const startGuideRecord = () => {
+    guide.start();
+    recorder.show();
+  };
+  let guideSheet;
+  if (focused && sheet === null && !recorder.open) {
+    if (game.status === 'ready' && (guideStep?.kind === 'welcome' || guideStep?.kind === 'record')) {
+      guideSheet = <CampusGuide title={guideStep.kind === 'welcome' ? '欢迎来到青禾校园' : '记一笔'}
+        message="每记一笔账就能盖一栋楼！记下今天的一笔收支，再回校园看看新楼。"
+        primary="开始记账" onPrimary={startGuideRecord} onClose={guide.finish} canSkip returnFocus={recordRef} />;
+    } else if (guideStep?.kind === 'waiting') {
+      if (guideEntry?.building) {
+        const nameOfBuilding = FAMILY_ART[guideEntry.building.family].name;
+        guideSheet = <CampusGuide title="看看你的新楼" message={`这笔账盖起了${nameOfBuilding}。回到地图就能看到它。`}
+          primary="回到校园" onPrimary={guide.finish} onClose={guide.finish} returnFocus={recordRef} />;
+      } else if (guideEntry || !guideStep.entryId) {
+        const message = guideEntry?.notice && game.campus
+          ? xiaoheLine(game.campus, guideEntry.notice) : '这笔账已经记下。校园里可以查看已建成的楼。';
+        guideSheet = <CampusGuide title="账已记下" message={message}
+          primary="回到校园" onPrimary={guide.finish} onClose={guide.finish} returnFocus={recordRef} />;
+      } else {
+        const failed = game.status === 'error' || game.status === 'off';
+        guideSheet = <CampusGuide title="账已记下" message={failed ? '校园暂未同步，可以重试。' : '正在同步校园。'}
+          primary={failed ? '重试同步' : undefined} onPrimary={() => { game.refresh('entry').catch(() => undefined); }}
+          onClose={guide.finish} canSkip returnFocus={recordRef} />;
+      }
+    } else if (guide.upgrade && !game.effect && game.campus) {
+      const { family, level } = guide.upgrade;
+      guideSheet = <CampusGuide title="第一次合成升级"
+        message={`两栋同类同级的楼合成了${FAMILY_ART[family].name} Lv${level}。地图上会保留升级后的楼，腾出的地块还可以继续建造。`}
+        primary="知道了" onPrimary={guide.dismissUpgrade} onClose={guide.dismissUpgrade} returnFocus={recordRef} />;
+    }
+  }
   const openPhoneSecurity = phoneAuthEnabled() ? () => {
     close();
     navigation.navigate('PhoneSecurity');
@@ -297,12 +351,16 @@ export function HomeScreen({ navigation }: Props) {
             height={mapHeight}
             bubble={campusBubble}
             bubbleDetail={monthBudget.state.status === 'ready' ? budgetAdvice(monthBudget.state.view) : undefined}
-            showBuildTip={game.status === 'ready' && showBuildingTip}
-            onDismissBuildTip={dismissBuildAdvice}
+            showBuildTip={game.status === 'ready' && (showBuildingTip || showQuotaTip)}
+            onDismissBuildTip={() => {
+              dismissBuildAdvice();
+              if (showQuotaTip) game.dismissNotice();
+            }}
             onAsk={() => navigation.navigate('AiChat')}
             onSettings={() => open('settings')}
             settingsRef={settingsRef}
             announcement={{ open: () => setSheet('announcements'), opener: announcementRef, unread: announcementBadge.unread }}
+            weather={weather ? { kind: weather, open: () => open('weather'), opener: weatherRef } : undefined}
             active={focused && !!game.campus}
             ready={!!game.campus}
             actions={game.campus ? {
@@ -365,6 +423,7 @@ export function HomeScreen({ navigation }: Props) {
           <Feedback colorScheme={appearance} text={action.message || state.notice} error={action.failed} />
         </ScrollView>
         <TabBar
+          addRef={recordRef}
           onAi={() => navigation.navigate('AiChat')}
           onImport={() => navigation.navigate('ImportBills')}
           onLedger={() => navigation.navigate('Ledger')}
@@ -432,7 +491,10 @@ export function HomeScreen({ navigation }: Props) {
           returnFocus={opener.current}
         />
       ) : null}
-      {sheet === 'budget' && sheetBudget ? (
+      {sheet === 'weather' ? (
+        <BudgetWeatherDetails weather={weather} action={weatherAction} onClose={close} returnFocus={weatherRef} />
+      ) : null}
+      {(sheet === 'budget' || sheet === 'monthBudget') && sheetBudget ? (
         <BudgetSheet
           visible
           view={sheetBudget}
@@ -440,9 +502,10 @@ export function HomeScreen({ navigation }: Props) {
           onSaved={message => {
             close();
             showToast(message);
-            budget.reload();
+            sheetBudgetActions.reload();
+            if (sheetPeriod === 'month') game.refresh('focus').catch(() => undefined);
           }}
-          onReload={budget.reload}
+          onReload={sheetBudgetActions.reload}
           returnFocus={opener.current}
         />
       ) : null}
@@ -465,6 +528,7 @@ export function HomeScreen({ navigation }: Props) {
         onAbandon={recorder.abandon}
         onInstallmentSaved={recorder.onInstallmentSaved}
       />
+      {guideSheet}
       <Toast text={toast} colorScheme={appearance} />
     </LinearGradient>
   );

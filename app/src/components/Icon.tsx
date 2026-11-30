@@ -27,7 +27,11 @@ export type IconName =
   | 'coin'
   | 'file'
   | 'bell'
-  | 'calendar';
+  | 'calendar'
+  | 'sunny'
+  | 'cloudy'
+  | 'overcast'
+  | 'rainy';
 
 // 路径照搬 Demo v0.3 quest.js 的图标定义。
 function glyph(name: IconName): ReactNode {
@@ -125,6 +129,19 @@ function glyph(name: IconName): ReactNode {
       return <Path d="M18 9a6 6 0 0 0-12 0c0 4-1 5.5-2.5 7.2-.3.4 0 .8.5.8h16c.5 0 .8-.4.5-.8C19 14.5 18 13 18 9ZM10.3 20a2 2 0 0 0 3.4 0" />;
     case 'calendar':
       return <><Rect x="3" y="5" width="18" height="16" rx="2" /><Path d="M7 3v4M17 3v4M3 11h18M7 15h2M13 15h2M7 18h2" /></>;
+    case 'sunny':
+      return <><Circle cx="12" cy="12" r="4" /><Path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /></>;
+    case 'cloudy':
+      return (
+        <>
+          <Path d="M12 7.9a3.8 3.8 0 1 1 5.5 4.6M15.6 2.25v1.35M10.7 4.4l.95.95M20.5 4.4l-.95.95M21.15 9.2h1.35" />
+          <Path d="M6 19.5h9a3.1 3.1 0 0 0 .15-6.2 4.2 4.2 0 0 0-8 .65A2.9 2.9 0 1 0 6 19.5Z" />
+        </>
+      );
+    case 'overcast':
+      return <Path d="M6 18h12a3.5 3.5 0 0 0 .5-7 5 5 0 0 0-9.5-.6A4 4 0 1 0 6 18Z" />;
+    case 'rainy':
+      return <Path d="M7 15.5H18a3.5 3.5 0 0 0 .5-7A5 5 0 0 0 9 8a4 4 0 1 0-2 7.5ZM8 19l-1 2.5m6-2.5-1 2.5m6-2.5-1 2.5" />;
   }
 }
 

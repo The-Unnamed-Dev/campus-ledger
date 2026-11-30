@@ -518,12 +518,13 @@ export function QuestList({ onImport, onAi, tasks, onCheckIn, busy = false, pend
   );
 }
 
-export function TabBar({ active = 'home', onHome, onLedger, onAdd, onAi, onImport, followHomeAppearance = false }: {
+export function TabBar({ active = 'home', onHome, onLedger, onAdd, onAi, onImport, addRef, followHomeAppearance = false }: {
   active?: 'home' | 'ledger' | 'ai' | 'import';
   followHomeAppearance?: boolean;
   onHome?: () => void;
   onLedger?: () => void;
   onAdd?: () => void;
+  addRef?: ComponentProps<typeof Pressable>['ref'];
   onAi?: () => void;
   onImport?: () => void;
 }) {
@@ -553,6 +554,7 @@ export function TabBar({ active = 'home', onHome, onLedger, onAdd, onAi, onImpor
       {tab('首页', 'home', active === 'home', onHome)}
       {tab('账单', 'chart', active === 'ledger', onLedger)}
       <MotionPressable
+        ref={addRef}
         disabled={!onAdd}
         onPress={onAdd}
         accessibilityRole="button"
