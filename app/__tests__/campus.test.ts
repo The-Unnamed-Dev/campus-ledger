@@ -125,6 +125,7 @@ describe('快照与补建结果校验', () => {
     const campus = parseCampus(snapshot());
     expect(campus.buildings).toHaveLength(2);
     const sync = parseSync({ built: [{ building: snapshot().buildings[1], entry: { id: 'e', direction: 'expense', amount: '12.50', categoryName: '餐饮', occurredOn: '2026-11-25' } }], landFull: false, campus: snapshot() });
+    expect(sync.built[0].entry.id).toBe('e');
     expect(entryLabel(sync.built[0].entry)).toBe('餐饮 ¥12.5');
   });
 
@@ -143,11 +144,11 @@ describe('快照与补建结果校验', () => {
 });
 
 describe('小禾气泡', () => {
-  it('今日已满、地块已满、新楼落成与空校园', () => {
+  it('今日已满、地块已满与空校园', () => {
     const full = parseCampus(snapshot(build(5), 5));
-    expect(xiaoheLine(full, 'quotaFull', [])).toContain('今天的 5 栋楼已经盖满啦');
-    expect(xiaoheLine(full, 'landFull', [])).toContain('30 块地都盖满');
-    expect(xiaoheLine(parseCampus(snapshot([], 0)), null, [])).toContain('第一栋楼');
+    expect(xiaoheLine(full, 'quotaFull')).toContain('今天的 5 栋楼已经盖满啦');
+    expect(xiaoheLine(full, 'landFull')).toContain('30 块地都盖满');
+    expect(xiaoheLine(parseCampus(snapshot([], 0)), null)).toContain('第一栋楼');
     expect(entryLabel({ direction: 'income', amount: '100.00', categoryName: null })).toBe('未分类 +¥100');
   });
 });

@@ -24,7 +24,7 @@ export function budgetLoadMessage(error: unknown): string {
 // 读取指定周期（周/月）的预算与进度。不传 start 时读当前周期；传入该周期起始日时
 // 读历史周期（账单页趋势按所选月份读预算）。每个周期只采纳最后一次请求的结果，
 // 会话切换（换号、退出）后迟到的响应一律丢弃。
-export function useBudget(period: BudgetPeriod, start?: string) {
+export function useBudget(period: BudgetPeriod, start?: string, enabled = true) {
   const { manager } = useSession();
   const cycleStart = start ?? periodStart(period, businessToday());
   const key = `${period}:${cycleStart}`;
@@ -77,8 +77,8 @@ export function useBudget(period: BudgetPeriod, start?: string) {
 
   useFocusEffect(
     useCallback(() => {
-      load();
-    }, [load]),
+      if (enabled) load();
+    }, [enabled, load]),
   );
 
   return { state: states[key] ?? ({ status: 'loading' } as BudgetState), reload: load };

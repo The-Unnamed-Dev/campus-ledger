@@ -13,7 +13,7 @@ import { TrendLine } from '../../motion/TrendLine';
 import { ApiError } from '../../api/client';
 import { useSession } from '../../auth/context';
 import { FormOperation } from '../../auth/operations';
-import { formatYuan } from '../../budgets/budget';
+import { dailyBudgetCents, formatYuan } from '../../budgets/budget';
 import { useBudget } from '../../budgets/useBudget';
 import { Button, Feedback, Page, Panel } from '../../components/AccountUI';
 import { Icon } from '../../components/Icon';
@@ -587,8 +587,7 @@ export function LedgerScreen({ navigation, route }: Props) {
     ? monthBudget.state.view.budget?.amount : undefined;
   const budgetCents = monthAmount === undefined ? null : parseCents(monthAmount);
   const pacing = !isYear && trendDirection === 'expense' && budgetCents !== null && budgetCents > 0;
-  const dailyAverageCents = pacing
-    ? Math.round((budgetCents as number) / Math.max(1, dayCount)) : null;
+  const dailyAverageCents = pacing ? dailyBudgetCents(budgetCents, dayCount) : null;
 
   // 两张图各自定标：每日按「单日最大值 vs 日均预算」，累计按实际累计值。
   // 累计图若与月预算同轴，量级差会把曲线压成一条直线。
@@ -1346,7 +1345,7 @@ export function LedgerScreen({ navigation, route }: Props) {
         </ScrollView>
         {!isDaily ? <TabBar
           active="ledger" followHomeAppearance
-          onHome={() => navigation.navigate('Home')}
+          onHome={() => navigation.popTo('Home')}
           onLedger={() => undefined}
           onAi={() => aiBasis ? navigation.goBack() : navigation.navigate('AiChat')}
           onAdd={recorder.show}

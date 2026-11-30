@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSession } from '../../auth/context';
 import { FormOperation } from '../../auth/operations';
+import { rememberCampusEntry } from '../../game/campusRecentEntry';
 import {
   buildCreateBody, classifyFailure, pendingAddStore, type AddPayload, type PendingAdd,
 } from './addEntry';
@@ -92,11 +93,12 @@ export function useAddEntry(onSaved: () => void) {
     setBusy(true);
     setError('');
     try {
-      await createEntry(scope.client, buildCreateBody(payload), key, scope.signal);
+      const entry = await createEntry(scope.client, buildCreateBody(payload), key, scope.signal);
       // 成功即确认原操作已记下，即使期间已换号也要清掉该用户的待确认记录。
       pendingAddStore.clear(owner);
       form.current.clear();
       if (!scope.current()) return;
+      rememberCampusEntry(manager, entry?.id, scope.current);
       setOpen(false);
       savedRef.current();
     } catch (caught) {
