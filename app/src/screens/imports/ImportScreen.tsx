@@ -194,6 +194,7 @@ function PreviewRow({
         ref={trigger}
         accessibilityRole="button"
         accessibilityLabel={`查看第 ${row.source.row} 行详情：${name}，${amount}，${date}${problem ? `，${problem}` : ''}`}
+        accessibilityHint="打开交易详情和处理选项"
         onPress={() => onOpen(trigger)}
         style={({ pressed }) => [styles.rowButton, pressed && ui.disabled]}
       >
@@ -416,7 +417,7 @@ function ImportPage({ navigation }: Props) {
   const selectAllDisabled = editingDisabled || tabTotal === 0;
   const decide = (decision: 'include' | 'skip') => {
     setBulkNotice(undefined);
-    void flow
+    return flow
       .decideMany(
         decision,
         pickAll
