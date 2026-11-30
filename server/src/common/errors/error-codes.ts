@@ -74,6 +74,8 @@ export const ErrorCode = {
   GAME_MERGE_INVALID: 'GAME_MERGE_INVALID',
   GAME_MAX_LEVEL: 'GAME_MAX_LEVEL',
   GAME_BUILDING_INVALID: 'GAME_BUILDING_INVALID',
+  GAME_CITIZEN_INVALID: 'GAME_CITIZEN_INVALID',
+  GAME_JOB_FULL: 'GAME_JOB_FULL',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

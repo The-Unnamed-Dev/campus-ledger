@@ -3,16 +3,21 @@ import {
   ConflictException, HttpException, Inject, Injectable, InternalServerErrorException, Logger, ServiceUnavailableException,
 } from '@nestjs/common';
 import { SessionService, type Identity } from '../auth/session.service.js';
+import { currentBudgetCycles } from '../budgets/budget-input.js';
+import { budgetPeriodKey, readSpentMinor } from '../budgets/budget-progress.js';
 import { ErrorCode } from '../common/errors/error-codes.js';
 import { PointsService } from '../engagement/points.service.js';
+import { currentStreak, dayText } from '../engagement/rules.js';
 import { Prisma, type CategoryIcon, type GameBuilding, type LedgerDirection } from '../generated/prisma/client.js';
 import { businessDateAt } from '../ledger/business-date.js';
 import { digestIdempotencyKey } from '../ledger/ledger-idempotency.js';
 import { formatMinorAmount } from '../ledger/money.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { matchScore, pickVisitors, presentCitizen } from './game-citizens.js';
+import { hourlyMilli, MILLI_PER_COIN, settleVault, VAULT_CAP_MILLI, weatherForBudget, type Weather } from './game-production.js';
 import {
   businessDayBounds, COINS_PER_POINT, DAILY_BUILD_LIMIT, demolitionRefund, exchangeWeekStart, familyOf, freeTiles,
-  GAME_RULES_VERSION, INITIAL_COINS, LAND, MAX_BUILDING_LEVEL, mergeCost, seasonOf, seasonScore, staffForLevel,
+  GAME_RULES_VERSION, INITIAL_COINS, jobsForLevel, LAND, MAX_BUILDING_LEVEL, mergeCost, seasonOf, seasonScore, staffForLevel,
   VAULT_CAP, WEEKLY_EXCHANGE_LIMIT,
 } from './game-rules.js';
 import { GAME_CAPABILITY, GAME_CLOCK, type GameCapability, type GameClock } from './game-runtime.js';
@@ -23,7 +28,7 @@ const gameId = (): string => randomBytes(16).toString('hex');
 const dayDate = (day: string): Date => new Date(`${day}T00:00:00Z`);
 
 interface Context { userId: string; now: Date; day: string; startedAt: Date }
-type MutationScope = 'merge:v1' | 'demolish:v1' | 'exchange:v1';
+type MutationScope = 'merge:v1' | 'demolish:v1' | 'exchange:v1' | 'residence:v1' | 'job:v1' | 'collect:v1';
 type ExchangeStatus = { available: boolean; weekRemaining: number };
 const conflict = (code: ErrorCode, message: string) => new ConflictException({ code, message });
 
@@ -54,10 +59,10 @@ interface Candidate {
   categoryName: string | null;
 }
 
-function presentBuilding(building: GameBuilding, staff: string[] = []) {
+function presentBuilding(building: GameBuilding, staff: string[] = [], rate = 0n) {
   return {
     id: building.id, family: building.family, level: building.level,
-    tile: { x: building.tileX, y: building.tileY }, staff, hourlyRate: 0,
+    tile: { x: building.tileX, y: building.tileY }, staff, hourlyRate: Number(rate) / Number(MILLI_PER_COIN),
   };
 }
 
@@ -75,12 +80,20 @@ export class GameService {
 
   /** Spec 10 §12：读取也可能首次建档，因此与写接口一样在事务内锁定本人。 */
   campus(identity: Identity) {
-    return this.run(identity, (tx, ctx) => this.snapshot(tx, ctx));
+    return this.run(identity, async (tx, ctx) => {
+      const weather = await this.settle(tx, ctx);
+      const streak = await this.streak(tx, ctx);
+      await this.ensureVisitors(tx, ctx, streak);
+      return this.snapshot(tx, ctx, weather, streak);
+    });
   }
 
   /** Spec 10 §4.3：把今天创建、尚未建楼的账目补建成 Lv1 楼。 */
   sync(identity: Identity) {
     return this.run(identity, async (tx, ctx) => {
+      const weather = await this.settle(tx, ctx);
+      const streak = await this.streak(tx, ctx);
+      await this.ensureVisitors(tx, ctx, streak);
       const quotaKey = { userId: ctx.userId, businessDay: dayDate(ctx.day) };
       const used = (await tx.gameDailyQuota.findUnique({ where: { userId_businessDay: quotaKey } }))?.used ?? 0;
       const remaining = DAILY_BUILD_LIMIT - used;
@@ -115,12 +128,12 @@ export class GameService {
           });
         }
       }
-      return { built, landFull, campus: await this.snapshot(tx, ctx) };
+      return { built, landFull, campus: await this.snapshot(tx, ctx, weather, streak) };
     });
   }
 
   merge(identity: Identity, key: string, ids: readonly [string, string]) {
-    return this.mutate(identity, key, 'merge:v1', [...ids].sort(), async (tx, ctx) => {
+    return this.mutate(identity, key, 'merge:v1', [...ids].sort(), async (tx, ctx, weather) => {
       const buildings = await tx.gameBuilding.findMany({
         where: { userId: ctx.userId, id: { in: [...ids] } },
         orderBy: [{ tileY: 'asc' }, { tileX: 'asc' }],
@@ -148,15 +161,16 @@ export class GameService {
       if (released.length) await tx.gameCitizen.updateMany({
         where: { userId: ctx.userId, id: { in: released } }, data: { buildingId: null, assignedAt: null },
       });
-      const upgraded = await tx.gameBuilding.update({ where: { userId: ctx.userId, id: kept.id }, data: { level } });
+      await tx.gameBuilding.update({ where: { userId: ctx.userId, id: kept.id }, data: { level } });
       await tx.gameBuilding.delete({ where: { userId: ctx.userId, id: removed.id } });
       await tx.gameCampus.update({ where: { userId: ctx.userId }, data: { coins: { decrement: fee } } });
-      return { building: presentBuilding(upgraded, staff.kept.map(({ id }) => id)), campus: await this.snapshot(tx, ctx) };
+      const snapshot = await this.snapshot(tx, ctx, weather);
+      return { building: snapshot.buildings.find(({ id }) => id === kept.id)!, campus: snapshot };
     });
   }
 
   demolish(identity: Identity, key: string, id: string) {
-    return this.mutate(identity, key, 'demolish:v1', [id], async (tx, ctx) => {
+    return this.mutate(identity, key, 'demolish:v1', [id], async (tx, ctx, weather) => {
       const building = await tx.gameBuilding.findUnique({ where: { userId: ctx.userId, id } });
       if (!building) throw conflict(ErrorCode.GAME_BUILDING_INVALID, '找不到该建筑');
       const refund = demolitionRefund(building.level);
@@ -165,12 +179,61 @@ export class GameService {
       });
       await tx.gameBuilding.delete({ where: { userId: ctx.userId, id } });
       await tx.gameCampus.update({ where: { userId: ctx.userId }, data: { coins: { increment: refund } } });
-      return { refunded: Number(refund), campus: await this.snapshot(tx, ctx) };
+      return { refunded: Number(refund), campus: await this.snapshot(tx, ctx, weather) };
+    });
+  }
+
+  residence(identity: Identity, key: string, id: string) {
+    return this.mutate(identity, key, 'residence:v1', [id], async (tx, ctx, weather) => {
+      const visitor = await tx.gameCitizen.findFirst({
+        where: { id, userId: ctx.userId, status: 'visitor', visitDay: dayDate(ctx.day) },
+        select: { id: true },
+      });
+      if (!visitor) throw conflict(ErrorCode.GAME_CITIZEN_INVALID, '该同学今天未到访或已入住');
+      const citizen = await tx.gameCitizen.update({
+        where: { id, userId: ctx.userId }, data: { status: 'resident', residentAt: ctx.now },
+      });
+      return { citizen: presentCitizen(citizen), campus: await this.snapshot(tx, ctx, weather) };
+    });
+  }
+
+  job(identity: Identity, key: string, id: string, buildingId: string | null) {
+    return this.mutate(identity, key, 'job:v1', [id, buildingId], async (tx, ctx, weather) => {
+      const resident = await tx.gameCitizen.findFirst({ where: { id, userId: ctx.userId, status: 'resident' } });
+      if (!resident) throw conflict(ErrorCode.GAME_CITIZEN_INVALID, '请选择已入住的本人同学');
+      let family: string | undefined;
+      if (buildingId !== null) {
+        const building = await tx.gameBuilding.findUnique({ where: { id: buildingId, userId: ctx.userId } });
+        if (!building) throw conflict(ErrorCode.GAME_BUILDING_INVALID, '找不到该建筑');
+        family = building.family;
+        if (resident.buildingId !== buildingId) {
+          const staff = await tx.gameCitizen.count({ where: { userId: ctx.userId, buildingId, status: 'resident' } });
+          if (staff >= jobsForLevel(building.level)) throw conflict(ErrorCode.GAME_JOB_FULL, '该建筑的岗位已满');
+        }
+      }
+      // 选择当前岗位不改变派工顺序，合成时仍按原派工时间保留员工。
+      const citizen = resident.buildingId === buildingId ? resident : await tx.gameCitizen.update({
+        where: { id, userId: ctx.userId }, data: { buildingId, assignedAt: buildingId === null ? null : ctx.now },
+      });
+      return { citizen: presentCitizen(citizen, family), campus: await this.snapshot(tx, ctx, weather) };
+    });
+  }
+
+  collect(identity: Identity, key: string) {
+    return this.mutate(identity, key, 'collect:v1', [], async (tx, ctx, weather) => {
+      const { vaultMilli } = await tx.gameCampus.findUniqueOrThrow({
+        where: { userId: ctx.userId }, select: { vaultMilli: true },
+      });
+      const collected = vaultMilli / MILLI_PER_COIN;
+      await tx.gameCampus.update({ where: { userId: ctx.userId }, data: {
+        coins: { increment: collected }, vaultMilli: 0n, vaultRemainder: null,
+      } });
+      return { collected: Number(collected), campus: await this.snapshot(tx, ctx, weather) };
     });
   }
 
   exchange(identity: Identity, key: string, points: number) {
-    return this.mutate(identity, key, 'exchange:v1', [String(points)], async (tx, ctx) => {
+    return this.mutate(identity, key, 'exchange:v1', [String(points)], async (tx, ctx, weather) => {
       if (!await this.points.campusExchangeAvailable(tx)) {
         throw new ServiceUnavailableException({ code: ErrorCode.GAME_EXCHANGE_UNAVAILABLE });
       }
@@ -188,7 +251,7 @@ export class GameService {
       await tx.gameExchange.create({ data: { id, userId: ctx.userId, weekStart, coins, points, createdAt: ctx.now } });
       const remaining = weekRemaining - points;
       return { points, coinsSpent, weekRemaining: remaining,
-        campus: await this.snapshot(tx, ctx, { available: true, weekRemaining: remaining }) };
+        campus: await this.snapshot(tx, ctx, weather, undefined, { available: true, weekRemaining: remaining }) };
     });
   }
 
@@ -198,8 +261,8 @@ export class GameService {
   }
 
   private mutate<T extends Prisma.InputJsonObject>(
-    identity: Identity, key: string, scope: MutationScope, payload: readonly string[],
-    work: (tx: Prisma.TransactionClient, ctx: Context) => Promise<T>,
+    identity: Identity, key: string, scope: MutationScope, payload: readonly (string | null)[],
+    work: (tx: Prisma.TransactionClient, ctx: Context, weather: Weather) => Promise<T>,
   ) {
     const keyHash = digestIdempotencyKey(key);
     const fingerprint = digestIdempotencyKey(JSON.stringify(['game-request:v1', scope, ...payload]));
@@ -216,7 +279,7 @@ export class GameService {
         }
         return receipt.result as T;
       }
-      const result = await work(tx, ctx);
+      const result = await work(tx, ctx, await this.settle(tx, ctx));
       await tx.gameRequest.create({ data: {
         ...receiptKey, scope, fingerprint, result, createdAt: ctx.now,
         receiptExpiresAt: new Date(ctx.now.getTime() + RECEIPT_TTL_MS),
@@ -225,21 +288,73 @@ export class GameService {
     });
   }
 
-  private async snapshot(tx: Prisma.TransactionClient, ctx: Context, knownExchange?: ExchangeStatus) {
+  private async streak(tx: Prisma.TransactionClient, { userId, day }: Context): Promise<number> {
+    const days = await tx.activityDay.findMany({
+      where: { userId, businessDay: { lte: dayDate(day) } }, select: { businessDay: true },
+    });
+    return currentStreak(days.map(({ businessDay }) => dayText(businessDay)), day);
+  }
+
+  private async ensureVisitors(tx: Prisma.TransactionClient, { userId, day }: Context, streak: number): Promise<void> {
+    const businessDay = dayDate(day);
+    if (await tx.gameVisitDay.findUnique({ where: { userId_businessDay: { userId, businessDay } } })) return;
+    await tx.gameCitizen.deleteMany({ where: { userId, status: 'visitor', visitDay: { lt: businessDay } } });
+    const residents = await tx.gameCitizen.findMany({ where: { userId, status: 'resident' }, select: { templateKey: true } });
+    const keys = pickVisitors(userId, day, streak, new Set(residents.map(({ templateKey }) => templateKey)));
+    if (keys.length > 0) await tx.gameCitizen.createMany({ data: keys.map((templateKey) => ({
+      id: gameId(), userId, templateKey, status: 'visitor', visitDay: businessDay,
+    })) });
+    await tx.gameVisitDay.create({ data: { userId, businessDay } });
+  }
+
+  /** 先按旧岗位结算，再执行本次游戏写入。月预算用预算页的实际支出口径。 */
+  private async settle(tx: Prisma.TransactionClient, { userId, now }: Context): Promise<Weather> {
+    const cycle = currentBudgetCycles(now).find(({ period }) => period === 'month')!;
+    const budget = await tx.budget.findUnique({
+      where: { userId_period_startOn: budgetPeriodKey(userId, cycle) }, select: { amountMinor: true },
+    });
+    const weather = budget ? weatherForBudget(budget.amountMinor, await readSpentMinor(tx, userId, cycle)) : 'cloudy';
+    const campus = await tx.gameCampus.findUniqueOrThrow({ where: { userId } });
+    if (now <= campus.settledAt) return weather;
+
+    let production = 0n;
+    if (campus.vaultMilli < VAULT_CAP_MILLI) {
+      const workers = await tx.gameCitizen.findMany({
+        where: { userId, status: 'resident', building: { is: { userId } } },
+        select: { templateKey: true, assignedAt: true, building: { select: { family: true, level: true } } },
+      });
+      for (const { templateKey, assignedAt, building } of workers) {
+        const start = Math.max(campus.settledAt.getTime(), assignedAt?.getTime() ?? campus.settledAt.getTime());
+        const elapsed = now.getTime() - start;
+        if (building && elapsed > 0) production += BigInt(elapsed) * hourlyMilli(building.level, matchScore(templateKey, building.family), weather);
+      }
+    }
+    const vault = settleVault(campus.vaultMilli, campus.vaultRemainder, production);
+    await tx.gameCampus.update({ where: { userId }, data: { ...vault, settledAt: now } });
+    return weather;
+  }
+
+  private async snapshot(tx: Prisma.TransactionClient, ctx: Context, weather: Weather, streak?: number, knownExchange?: ExchangeStatus) {
     const campus = await tx.gameCampus.findUniqueOrThrow({ where: { userId: ctx.userId } });
     const buildings = await tx.gameBuilding.findMany({
       where: { userId: ctx.userId }, orderBy: [{ tileY: 'asc' }, { tileX: 'asc' }],
     });
-    const employees = await tx.gameCitizen.findMany({
-      where: { userId: ctx.userId, status: 'resident', buildingId: { not: null } },
-      orderBy: [{ assignedAt: 'asc' }, { id: 'asc' }], select: { id: true, buildingId: true },
+    const citizens = await tx.gameCitizen.findMany({
+      where: { userId: ctx.userId, OR: [{ status: 'resident' }, { status: 'visitor', visitDay: dayDate(ctx.day) }] },
+      orderBy: [{ assignedAt: 'asc' }, { id: 'asc' }],
     });
-    const staffByBuilding = new Map<string, string[]>();
-    for (const employee of employees) {
-      if (!employee.buildingId) continue;
-      const staff = staffByBuilding.get(employee.buildingId) ?? [];
-      staff.push(employee.id);
-      staffByBuilding.set(employee.buildingId, staff);
+    const buildingsById = new Map(buildings.map((building) => [building.id, building]));
+    const staffByBuilding = new Map<string, { ids: string[]; rate: bigint }>();
+    const profiles = [];
+    for (const citizen of citizens) {
+      const building = citizen.buildingId === null ? undefined : buildingsById.get(citizen.buildingId);
+      const profile = presentCitizen(citizen, building?.family);
+      profiles.push(profile);
+      if (!building || profile.matchScore === null) continue;
+      const staff = staffByBuilding.get(building.id) ?? { ids: [], rate: 0n };
+      staff.ids.push(citizen.id);
+      staff.rate += hourlyMilli(building.level, profile.matchScore, weather);
+      staffByBuilding.set(building.id, staff);
     }
     const quota = await tx.gameDailyQuota.findUnique({
       where: { userId_businessDay: { userId: ctx.userId, businessDay: dayDate(ctx.day) } },
@@ -255,14 +370,16 @@ export class GameService {
       season: seasonOf(ctx.day),
       seasonScore: seasonScore(buildings.map(({ level }) => level)),
       coins: Number(campus.coins),
-      vault: { amount: Number(campus.vaultMilli / 1000n), cap: VAULT_CAP },
+      vault: { amount: Number(campus.vaultMilli / MILLI_PER_COIN), cap: VAULT_CAP },
       land: { columns: LAND.columns, rows: LAND.rows },
-      buildings: buildings.map((building) => presentBuilding(building, staffByBuilding.get(building.id))),
-      // 以下字段由后续子 issue 接入：同学 #131、天气 #131、连续天数 Spec 09、赛季结算 #135。
-      citizens: [],
+      buildings: buildings.map((building) => {
+        const staff = staffByBuilding.get(building.id);
+        return presentBuilding(building, staff?.ids, staff?.rate);
+      }),
+      citizens: profiles,
       quota: { used: quota?.used ?? 0, limit: DAILY_BUILD_LIMIT },
-      weather: null,
-      streakDays: 0,
+      weather,
+      streakDays: streak ?? await this.streak(tx, ctx),
       exchange,
       settledSeason: null,
     };

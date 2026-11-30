@@ -77,6 +77,31 @@ describe('青禾校园 HTTP 契约', () => {
     }
   });
 
+  it('入住、派工、领取验证可信会话、幂等键和原始请求体', async () => {
+    const id = 'a'.repeat(32);
+    const key = 'k'.repeat(48);
+    const residence = () => request(app.getHttpServer()).post(`/game/citizens/${id}/residence`);
+    const job = () => request(app.getHttpServer()).put(`/game/citizens/${id}/job`);
+    const collect = () => request(app.getHttpServer()).post('/game/collect');
+    for (const call of [residence, job, collect]) await call().expect(401);
+    for (const call of [residence, collect]) {
+      const missing = await auth(call()).expect(400);
+      expect(missing.body.error.code).toBe('INVALID_IDEMPOTENCY_KEY');
+      await auth(call()).set('Idempotency-Key', key).send({}).expect(400);
+      await auth(call()).set('Idempotency-Key', key).expect(503);
+    }
+    for (const payload of ['{}', '[]', '{"buildingId":1}', '{"buildingId":"null"}',
+      '{"buildingId":null,"buildingId":null}', '{"buildingId":null,"userId":"other"}']) {
+      const result = await auth(job()).set('Idempotency-Key', key).type('json').send(payload).expect(400);
+      expect(result.body.error.code).toBe('VALIDATION_ERROR');
+      expect(result.headers['cache-control']).toBe('no-store');
+    }
+    await auth(job()).set('Idempotency-Key', key).type('text').send('{"buildingId":null}').expect(400);
+    await auth(job()).set('Idempotency-Key', key).send({ buildingId: null }).expect(503);
+    await auth(job()).set('Idempotency-Key', key).send({ buildingId: id }).expect(503);
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
   it('JSON 解析器不处理的请求体同样拒绝，解析失败的 400 也带 no-store', async () => {
     capability.enabled = true;
     try {

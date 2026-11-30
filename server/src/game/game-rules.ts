@@ -17,6 +17,12 @@ const MERGE_COST = [0n, 0n, 50n, 150n, 400n, 1000n] as const;
 const BUILDING_VALUE = [0n, 10n, 40n, 120n, 320n, 800n] as const;
 const BUILDING_JOBS = [0, 1, 2, 2, 3, 4] as const;
 
+export function jobsForLevel(level: number): number {
+  const jobs = BUILDING_JOBS[level];
+  if (!jobs) throw new RangeError('INVALID_BUILDING_LEVEL');
+  return jobs;
+}
+
 export function mergeCost(targetLevel: number): bigint {
   const cost = MERGE_COST[targetLevel];
   if (!cost) throw new RangeError('INVALID_MERGE_LEVEL');
@@ -31,8 +37,7 @@ export function demolitionRefund(level: number): bigint {
 
 /** 保留派工最早的员工，派工时刻相同用 id 固定顺序。 */
 export function staffForLevel<T extends { id: string; assignedAt: Date | null }>(staff: readonly T[], level: number) {
-  const jobs = BUILDING_JOBS[level];
-  if (!jobs) throw new RangeError('INVALID_BUILDING_LEVEL');
+  const jobs = jobsForLevel(level);
   const ordered = [...staff].sort((a, b) =>
     (a.assignedAt?.getTime() ?? Infinity) - (b.assignedAt?.getTime() ?? Infinity) || a.id.localeCompare(b.id),
   );

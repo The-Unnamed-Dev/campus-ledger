@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Headers, HttpCode, Param, Post, Req } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Headers, HttpCode, Param, Post, Put, Req } from '@nestjs/common';
 import { AuthProblem } from '../auth/auth-error.js';
 import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import { ErrorCode } from '../common/errors/error-codes.js';
@@ -23,10 +23,11 @@ const isJson = (request: GameRequest): boolean =>
   /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(request.headers['content-type'] ?? '');
 const isEmptyObject = (body: unknown): boolean =>
   typeof body === 'object' && body !== null && !Array.isArray(body) && Object.keys(body).length === 0;
-const buildingId = (value: unknown): value is string =>
+const isGameId = (value: unknown): value is string =>
   typeof value === 'string' && value.length === 32 && /^[0-9a-f]+$/.test(value);
 const mergeFields = new Set(['buildingIds']);
 const exchangeFields = new Set(['points']);
+const jobFields = new Set(['buildingId']);
 
 function mergeIds(request: GameRequest, body: unknown): [string, string] {
   if (!isJson(request)) throw invalid();
@@ -36,7 +37,7 @@ function mergeIds(request: GameRequest, body: unknown): [string, string] {
     throw invalid();
   }
   const ids = (body as { buildingIds?: unknown }).buildingIds;
-  if (!Array.isArray(ids) || ids.length !== 2 || !buildingId(ids[0]) || !buildingId(ids[1])) throw invalid();
+  if (!Array.isArray(ids) || ids.length !== 2 || !isGameId(ids[0]) || !isGameId(ids[1])) throw invalid();
   return [ids[0], ids[1]];
 }
 
@@ -97,7 +98,37 @@ export class GameController {
   @Delete('buildings/:id')
   demolish(@Req() request: GameRequest, @Headers('idempotency-key') key: unknown, @Param('id') id: string) {
     const identity = identityOf(request);
-    if (hasBody(request) || !buildingId(id)) throw invalid();
+    if (hasBody(request) || !isGameId(id)) throw invalid();
     return this.game.demolish(identity, ledgerIdempotencyKey(key), id);
+  }
+
+  @Post('citizens/:id/residence')
+  @HttpCode(200)
+  residence(@Req() request: GameRequest, @Headers('idempotency-key') key: unknown, @Param('id') id: string) {
+    const identity = identityOf(request);
+    if (hasBody(request) || !isGameId(id)) throw invalid();
+    return this.game.residence(identity, ledgerIdempotencyKey(key), id);
+  }
+
+  @Put('citizens/:id/job')
+  job(@Req() request: GameRequest, @Headers('idempotency-key') key: unknown, @Param('id') id: string, @Body() body: unknown) {
+    const identity = identityOf(request);
+    if (!isGameId(id) || !isJson(request)) throw invalid();
+    try {
+      validateRawLedgerBody(request.rawBody, jobFields);
+    } catch {
+      throw invalid();
+    }
+    const { buildingId } = body as { buildingId?: unknown };
+    if (buildingId !== null && !isGameId(buildingId)) throw invalid();
+    return this.game.job(identity, ledgerIdempotencyKey(key), id, buildingId);
+  }
+
+  @Post('collect')
+  @HttpCode(200)
+  collect(@Req() request: GameRequest, @Headers('idempotency-key') key: unknown) {
+    const identity = identityOf(request);
+    if (hasBody(request)) throw invalid();
+    return this.game.collect(identity, ledgerIdempotencyKey(key));
   }
 }
