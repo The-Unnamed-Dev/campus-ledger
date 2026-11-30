@@ -9,6 +9,7 @@ import { FAMILY_ART } from './campusLayout';
 
 export type CampusStatus = 'loading' | 'ready' | 'off' | 'error';
 export type CampusNotice = 'quotaFull' | 'landFull';
+type CampusEntryResult = { id: string; building?: Building; notice: CampusNotice | null };
 /** 合成、拆除成功后地图要播的一段动画：被并掉 / 拆掉的楼按旧样子退场，保留的楼升级弹一下。 */
 export type CampusEffect =
   | { kind: 'merge'; kept: Building; removed: Building }
@@ -43,6 +44,7 @@ export function useCampus() {
   const [status, setStatus] = useState<CampusStatus>('loading');
   const [arrivals, setArrivals] = useState<Built[]>([]);
   const [buildAdvice, setBuildAdvice] = useState<Built>();
+  const [entryResult, setEntryResult] = useState<CampusEntryResult>();
   const [notice, setNotice] = useState<CampusNotice | null>(null);
   const running = useRef(false);
   const again = useRef<'focus' | 'entry' | null>(null);
@@ -59,6 +61,7 @@ export function useCampus() {
     if (owner.current === session.userId) return;
     owner.current = session.userId;
     setCampus(undefined); setStatus('loading'); setArrivals([]); setBuildAdvice(undefined); setNotice(null); setEffect(null);
+    setEntryResult(undefined);
     operation.current.clear();
   }, [session.userId]);
 
@@ -87,15 +90,16 @@ export function useCampus() {
       const built = entry && result.built.find(item => item.entry.id === entry.id);
       // 已在途的首页同步可能正好建了这笔账；只有匹配时才消耗较新的记账。
       const checkedEntry = entry && (built || entry === entryAtStart);
+      const quotaFull = checkedEntry && !built && result.campus.quota.used >= result.campus.quota.limit;
+      const nextNotice = result.landFull ? 'landFull' : quotaFull ? 'quotaFull' : null;
       if (checkedEntry) {
         clearCampusEntry(manager, entry);
         setBuildAdvice(built);
+        setEntryResult({ id: entry.id, building: built?.building, notice: nextNotice });
       }
-      const quotaFull = checkedEntry && !built && result.campus.quota.used >= result.campus.quota.limit;
-      setNotice(result.landFull ? 'landFull' : quotaFull ? 'quotaFull' : null);
+      setNotice(nextNotice);
     } catch (failure) {
       if (!scope.current() || !focused.current) return;
-      if (entryAtStart) clearCampusEntry(manager, entryAtStart);
       setBuildAdvice(undefined);
       if (failure instanceof ApiError && failure.code === 'GAME_UNAVAILABLE') {
         setCampus(undefined); setArrivals([]); setStatus('off');
@@ -187,5 +191,5 @@ export function useCampus() {
     if (focused.current) refresh('focus').catch(() => undefined);
   }, [refresh]);
 
-  return { campus, status, arrivals, buildAdvice, notice, refresh, settle, dismissNotice, dismissBuildAdvice, merge, demolish, effect, finishEffect, busy };
+  return { campus, status, arrivals, buildAdvice, entryResult, notice, refresh, settle, dismissNotice, dismissBuildAdvice, merge, demolish, effect, finishEffect, busy };
 }

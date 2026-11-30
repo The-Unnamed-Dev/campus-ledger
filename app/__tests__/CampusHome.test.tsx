@@ -1,5 +1,6 @@
 import React from 'react';
 import { AccessibilityInfo, Vibration } from 'react-native';
+import * as Keychain from 'react-native-keychain';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -41,7 +42,7 @@ async function setup(
   game: () => Reply,
   exchange?: (request: RequestInit | undefined) => Reply,
   announcement?: (url: string) => Reply,
-  advice?: (url: string) => Reply | undefined,
+  advice?: (url: string, init?: RequestInit) => Reply | undefined,
 ) {
   let vault = { active: { token: 'a'.repeat(43), expiresAt: new Date(Date.now() + 86400000).toISOString() }, revocations: [], changes: [] };
   const http = jest.fn(async (url: string, init?: RequestInit) => {
@@ -52,7 +53,7 @@ async function setup(
     if (url.endsWith('/users/me')) return respond(ok({ userId: 'person', account: 'student', nickname: null, school: null, grade: null, version: 1, avatarUrl: null }));
     if (url.endsWith('/ledger/entries') && init?.method === 'POST') return respond(ok({ id: 'f'.repeat(32) }));
     if (url.endsWith('/categories')) return respond(ok([]));
-    const adviceReply = advice?.(url);
+    const adviceReply = advice?.(url, init);
     if (adviceReply) return respond(adviceReply);
     if (url.includes('/ledger/entries?')) return respond(ok({ items: [], nextCursor: null, totalCount: 0, totals: { income: '0.00', expense: '0.00', balance: '0.00' } }));
     return respond(ok({}));
@@ -120,10 +121,120 @@ test('公告只在主动打开后读取，逐条展开清除未读并停止在�
   expect(await view.findByRole('button', { name: '公告栏' })).toBeTruthy();
   expect(view.queryByRole('button', { name: '公告栏，有未读公告' })).toBeNull();
 });
+const introService = 'campus-ledger.campus-guide.intro.person';
+const storedGuide = (service: string) => ({
+  service, username: 'guide', password: 'done', storage: Keychain.STORAGE_TYPE.AES_GCM_NO_AUTH,
+});
+const localGuide = new Map<string, ReturnType<typeof storedGuide>>();
+
 beforeEach(() => {
   jest.clearAllMocks();
+  localGuide.clear();
+  localGuide.set(introService, storedGuide(introService));
+  jest.mocked(Keychain.getGenericPassword).mockImplementation(async options => localGuide.get(options?.service ?? '') ?? false);
+  jest.mocked(Keychain.setGenericPassword).mockImplementation(async (_user, _value, options) => {
+    const service = options?.service ?? '';
+    localGuide.set(service, storedGuide(service));
+    return { service, storage: Keychain.STORAGE_TYPE.AES_GCM_NO_AUTH };
+  });
   clearAvatarCache();
   pendingAddStore.reset();
+});
+
+test('首次引导通过实际记账和对应的新楼完成，重新打开首页时不重复引导', async () => {
+  localGuide.delete(introService);
+  const food = building(1);
+  let reply = sync([]);
+  const { view } = await setup(() => reply);
+  expect(await view.findByRole('header', { name: '欢迎来到青禾校园' })).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '开始记账' }));
+  await fireEvent.press(await view.findByLabelText('6'));
+  reply = sync([food], [food], 1, false, food.id);
+  await fireEvent.press(view.getByLabelText('保存'));
+  expect(await view.findByRole('header', { name: '看看你的新楼' })).toBeTruthy();
+  expect(view.getByText(/食堂窗口.*回到地图/)).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '回到校园' }));
+  await waitFor(() => expect(localGuide.has(introService)).toBe(true));
+  await view.unmount();
+  const reopened = await setup(() => sync([food]));
+  await reopened.view.findByLabelText(/青禾校园地图，共 1 栋楼/);
+  expect(reopened.view.queryByRole('header', { name: '欢迎来到青禾校园' })).toBeNull();
+});
+
+test('跳过引导后重开账号仍直接进入校园', async () => {
+  localGuide.delete(introService);
+  const { view } = await setup(() => sync([]));
+  await fireEvent.press(await view.findByRole('button', { name: '跳过引导' }));
+  await waitFor(() => expect(localGuide.has(introService)).toBe(true));
+  await view.unmount();
+  const reopened = await setup(() => sync([]));
+  await reopened.view.findByRole('button', { name: '预算与统计' });
+  expect(reopened.view.queryByRole('header', { name: '欢迎来到青禾校园' })).toBeNull();
+});
+
+test('引导保存后校园同步失败，重试同步按原记账结果展示新楼且不重复入账', async () => {
+  localGuide.delete(introService);
+  const food = building(1);
+  let reply = sync([]);
+  const { view, http } = await setup(() => reply);
+  await fireEvent.press(await view.findByRole('button', { name: '开始记账' }));
+  await fireEvent.press(await view.findByLabelText('6'));
+  reply = fail(503, 'SERVICE_UNAVAILABLE');
+  await fireEvent.press(view.getByLabelText('保存'));
+  const retry = await view.findByRole('button', { name: '重试同步' });
+  expect(view.queryByRole('header', { name: '看看你的新楼' })).toBeNull();
+  reply = sync([food], [food], 1, false, food.id);
+  await fireEvent.press(retry);
+  expect(await view.findByRole('header', { name: '看看你的新楼' })).toBeTruthy();
+  expect(http.mock.calls.filter(([url, init]) => url.endsWith('/ledger/entries') && init?.method === 'POST')).toHaveLength(1);
+});
+
+test('建造次数用完时引导确认只记账，没有生成新楼', async () => {
+  localGuide.delete(introService);
+  const { view } = await setup(() => sync([building(1)], [], 5));
+  await fireEvent.press(await view.findByRole('button', { name: '开始记账' }));
+  await fireEvent.press(await view.findByLabelText('6'));
+  await fireEvent.press(view.getByLabelText('保存'));
+  expect(await view.findByRole('header', { name: '账已记下' })).toBeTruthy();
+  expect(view.getAllByText(/这笔账照常记下，明天记账接着盖/).length).toBeGreaterThan(0);
+  expect(view.queryByRole('header', { name: '看看你的新楼' })).toBeNull();
+});
+
+test('从多云直接设置月预算，保留预算卡所选的周，并以新快照刷新天气', async () => {
+  let weather = 'cloudy';
+  let saved = false;
+  const { view, http } = await setup(() => ok({ built: [], landFull: false, campus: { ...campus([]), weather } }),
+    undefined, undefined, (url, init) => {
+      if (url.endsWith('/budgets') && init?.method === 'PUT') {
+        saved = true;
+        weather = 'sunny';
+        return ok({ budget: { amount: '100.00' } });
+      }
+      const cycle = url.match(/\/budgets\?period=(month|week)&start=(\d{4}-\d{2}-\d{2})/);
+      if (cycle) return ok({
+        period: cycle[1], start: cycle[2], end: '2099-01-01',
+        budget: saved && cycle[1] === 'month' ? { amount: '100.00', version: 1 } : null,
+        progress: { spent: '0.00', remaining: saved && cycle[1] === 'month' ? '100.00' : null, ratioBps: null, overBudget: false },
+      });
+    });
+  const cloudy = await view.findByRole('button', { name: '校园天气：多云' });
+  expect(view.queryByText('产量不变')).toBeNull();
+  expect(view.queryByText('多云')).toBeNull();
+  await fireEvent.press(view.getByRole('button', { name: '预算与统计' }));
+  await fireEvent.press(view.getByRole('button', { name: '预算周期：周' }));
+  await fireEvent.press(cloudy);
+  expect(await view.findByRole('header', { name: '校园天气' })).toBeTruthy();
+  expect(view.getByText('产量不变')).toBeTruthy();
+  await fireEvent.press(await view.findByRole('button', { name: '设置月预算' }));
+  expect(await view.findByRole('header', { name: '设置本月预算' })).toBeTruthy();
+  await fireEvent.changeText(view.getByLabelText('预算金额（元）'), '100');
+  await fireEvent.press(view.getByRole('button', { name: '保存' }));
+  const sunny = await view.findByRole('button', { name: '校园天气：晴' });
+  expect(view.getByRole('button', { name: '预算周期：周', selected: true })).toBeTruthy();
+  await fireEvent.press(sunny);
+  expect(await view.findByText('产量 +10%')).toBeTruthy();
+  const [, put] = http.mock.calls.find(([url, init]) => url.endsWith('/budgets') && init?.method === 'PUT')!;
+  expect(JSON.parse(String(put?.body))).toMatchObject({ period: 'month', amount: '100' });
 });
 
 test('游戏开启：首页主体是校园地图，预算与统计收进抽屉', async () => {
@@ -218,10 +329,15 @@ test('已有地图后同步失败：保留画面并标“未同步”', async ()
   expect(view.getByText('校园暂未同步，记账不受影响')).toBeTruthy();
 });
 
-test('第 6 笔：不出新楼，小禾提示今日已满', async () => {
+test('第 6 笔不出新楼，小禾在打开的楼详情上方提示今日已满', async () => {
   const five = [1, 2, 3, 4, 5].map(n => building(n));
   const { view, syncCalls } = await setup(() => sync(five, [], 5));
   await waitFor(() => expect(view.getByText('今天还没有记账，记一笔吧。')).toBeTruthy());
+  await fireEvent.press(view.getByRole('button', { name: '小禾头像' }));
+  const map = view.getByTestId('campus-map');
+  await fireEvent(map, 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 420 } } });
+  await fireEvent(map, 'accessibilityAction', { nativeEvent: { actionName: 'nextBuilding' } });
+  expect(view.getByText('食堂窗口 Lv1')).toBeTruthy();
   const before = syncCalls().length;
   await fireEvent.press(view.getByRole('button', { name: '记一笔' }));
   await waitFor(() => expect(view.getByLabelText('6')).toBeTruthy());
@@ -230,6 +346,8 @@ test('第 6 笔：不出新楼，小禾提示今日已满', async () => {
   await waitFor(() => expect(syncCalls().length).toBeGreaterThan(before));
   await waitFor(() => expect(view.getByText('今天的 5 栋楼已经盖满啦！这笔账照常记下，明天记账接着盖。')).toBeTruthy());
   expect(view.queryByTestId(/^arrival-/)).toBeNull();
+  await fireEvent.press(view.getByRole('button', { name: '小禾头像' }));
+  expect(view.queryByRole('button', { name: /今天的 5 栋楼已经盖满/ })).toBeNull();
 });
 
 test('跨日后回到首页：旧的“今日已满”提示不再显示', async () => {

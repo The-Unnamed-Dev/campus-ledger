@@ -1,4 +1,4 @@
-import { entryLabel, parseCampus, parseSync, xiaoheLine } from '../src/game/campus';
+import { campusWeather, entryLabel, parseCampus, parseSync, xiaoheLine } from '../src/game/campus';
 import { FAMILY_ART, SITES, WORLD } from '../src/game/campusLayout';
 import { aspectOf, bubbleOpacity, buildingRect, clampCamera, fitCamera, nextSite, siteOf, widthFor, zoomAt } from '../src/game/camera';
 
@@ -121,6 +121,18 @@ describe('楼位表与镜头', () => {
 });
 
 describe('快照与补建结果校验', () => {
+  it.each([
+    ['sunny', '晴', '产量 +10%'], ['cloudy', '多云', '产量不变'],
+    ['overcast', '阴', '产量不变'], ['rainy', '雨', '产量 −10%'],
+  ] as const)('保留服务端天气 %s 并展示契约中的产量影响', (weather, label, production) => {
+    expect(parseCampus({ ...snapshot(), weather }).weather).toBe(weather);
+    expect(campusWeather[weather]).toEqual({ label, production });
+  });
+
+  it.each([undefined, null, 'snowy', 'constructor', 0])('不支持的天气 %p 不影响读取地图', weather => {
+    expect(parseCampus({ ...snapshot(), weather })).toMatchObject({ weather: null, buildings: expect.any(Array) });
+  });
+
   it('接受 #127 接口示例结构', () => {
     const campus = parseCampus(snapshot());
     expect(campus.buildings).toHaveLength(2);

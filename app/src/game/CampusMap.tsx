@@ -11,7 +11,7 @@ import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 import xiaohe from '../assets/xiaohe.jpg';
 import { FAMILY_ART, WORLD } from './campusLayout';
-import { Built, Building, entryLabel } from './campus';
+import { Built, Building, CampusWeather, campusWeather, entryLabel } from './campus';
 import { Camera, bubbleOpacity, buildingAt, buildingRect, clampCamera, fitCamera, paintOrder, screenToWorld, siteOf, View as Viewport, widthFor, zoomAt } from './camera';
 import { BuildingCard, Confirm, mateLabels } from './BuildingPanel';
 import { MergeCheck, keeperOf, mergeCheck } from './gameRules';
@@ -62,7 +62,7 @@ function summary(buildings: Building[]) {
 export function CampusMap({
   buildings, arrivals, onSettle, height, bubble, bubbleDetail, showBuildTip = false, onDismissBuildTip,
   onAsk, onSettings, settingsRef,
-  active = true, ready = true, actions, announcement,
+  active = true, ready = true, actions, announcement, weather,
 }: {
   buildings: Building[];
   arrivals: Built[];
@@ -76,6 +76,7 @@ export function CampusMap({
   onSettings: () => void;
   settingsRef?: ComponentProps<typeof Pressable>['ref'];
   announcement?: { open: () => void; opener: ComponentProps<typeof Pressable>['ref']; unread: boolean };
+  weather?: { kind: CampusWeather; open: () => void; opener: ComponentProps<typeof Pressable>['ref'] };
   /** 首页在前台时同学才走动、云才飘。 */
   active?: boolean;
   ready?: boolean;
@@ -382,6 +383,13 @@ export function CampusMap({
       </View>
       <Settler arrivals={arrivals} onSettle={onSettle} reduced={reduced} />
       {actions ? <EffectTimer effect={effect} reduced={reduced} onDone={actions.onEffectDone} /> : null}
+      {weather ? (
+        <Pressable ref={weather.opener} accessibilityRole="button" accessibilityLabel={`校园天气：${campusWeather[weather.kind].label}`}
+          accessibilityHint="查看青禾币产量影响" onPress={weather.open}
+          style={[styles.chrome, styles.weatherBadge, light && styles.lightChrome]}>
+          <Icon name={weather.kind} size={20} color={chromeIconColor} />
+        </Pressable>
+      ) : null}
       <Pressable ref={settingsRef} accessibilityRole="button" accessibilityLabel="设置" accessibilityHint="打开设置"
         onPress={onSettings} style={[styles.chrome, styles.gear, light && styles.lightChrome]}>
         <Icon name="gear" size={22} color={chromeIconColor} />
@@ -741,6 +749,7 @@ const styles = StyleSheet.create({
     position: 'absolute', width: 42, height: 42, borderRadius: radius.md, backgroundColor: colors.scrim,
     borderWidth: 1, borderColor: colors.borderHigh, alignItems: 'center', justifyContent: 'center',
   },
+  weatherBadge: { left: spacing.md, top: spacing.md, width: 44, height: 44 },
   lightChrome: { backgroundColor: lightHomeColors.sceneControl, borderColor: lightHomeColors.border },
   gear: { right: spacing.md, top: spacing.md },
   reset: { right: spacing.md, top: spacing.md + 50 },

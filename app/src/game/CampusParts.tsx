@@ -1,10 +1,12 @@
-import { ComponentProps, PropsWithChildren, useState } from 'react';
+import { ComponentProps, ComponentRef, PropsWithChildren, RefObject, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Icon } from '../components/Icon';
+import { Button } from '../components/AccountUI';
+import { Sheet } from '../components/Sheet';
 import { useHomeAppearance } from '../theme/homeAppearance';
 import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { colors, radius, spacing, typography } from '../theme/tokens';
-import { CampusSnapshot, seasonLabel } from './campus';
+import { CampusSnapshot, CampusWeather, campusWeather, seasonLabel } from './campus';
 
 /** 地图上方的校园状态：青禾币、今日建造 n/5、本月赛季分。连续记账天数沿用 Hud。 */
 export function CampusBar({ campus, stale, onCoinsPress, coinsRef }: {
@@ -55,6 +57,27 @@ function Stat({ icon, label, value, spoken, compact, onPress, buttonRef }: {
   ) : <View style={style} accessible accessibilityLabel={accessibilityLabel} accessibilityHint="青禾校园状态">{content}</View>;
 }
 
+export function BudgetWeatherDetails({ weather, action, onClose, returnFocus }: {
+  weather: CampusWeather | null;
+  action?: { label: string; onPress: () => void };
+  onClose: () => void;
+  returnFocus: RefObject<ComponentRef<typeof Pressable> | null>;
+}) {
+  const styles = useCampusStyles();
+  const { appearance } = useHomeAppearance();
+  const report = weather ? campusWeather[weather] : null;
+  return (
+    <Sheet visible title="校园天气" appearance="homeSettings" onClose={onClose} returnFocus={returnFocus}>
+      <Text style={styles.weatherSummary} accessibilityLiveRegion="polite">
+        {report?.production ?? '天气暂未同步'}
+      </Text>
+      {weather === 'cloudy' ? <Text style={styles.weatherSummary}>还没设置月预算。</Text> : null}
+      {action ? <Button title={action.label} colorScheme={appearance} onPress={action.onPress} /> : null}
+      <Button title="关闭" colorScheme={appearance} onPress={onClose} secondary />
+    </Sheet>
+  );
+}
+
 /** 预算与统计收进可展开的抽屉，首页主体让给校园。 */
 export function Drawer({ title, children }: PropsWithChildren<{ title: string }>) {
   const [open, setOpen] = useState(false);
@@ -88,6 +111,9 @@ const createStyles = (light: boolean) => StyleSheet.create({
   statLabel: { color: light ? lightHomeColors.textSecondary : colors.textSecondary, fontSize: typography.small, fontWeight: '600' },
   statValue: { color: light ? lightHomeColors.text : colors.text, fontSize: typography.caption, fontWeight: '700' },
   stale: { color: light ? lightHomeColors.gold : colors.warning, fontSize: typography.small, fontWeight: '600' },
+  weatherSummary: {
+    color: light ? lightHomeColors.text : colors.text, fontSize: typography.body,
+  },
   drawer: {
     borderRadius: radius.lg, overflow: 'hidden',
     backgroundColor: light ? lightHomeColors.surface : darkHomeColors.surface,
