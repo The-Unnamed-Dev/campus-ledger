@@ -78,7 +78,7 @@ export class AiClassificationStore {
       const targets = await tx.ledgerEntry.findMany({ where: { userId, categoryId: null, occurredOn: { gte: day(input.startOn), lte: day(input.endOn) } },
         orderBy: [{ occurredOn: 'asc' }, { id: 'asc' }], select: { id: true, version: true, direction: true } });
       const directions = [...new Set(targets.map(target => target.direction))];
-      if (targets.length && (!this.credentials.enabled() || !this.credentials.candidates().length || !projectDailyBudget() || !projectCostRates())) {
+      if (targets.length && (!this.credentials.enabled() || !(await this.credentials.candidates(tx)).length || !projectDailyBudget() || !projectCostRates())) {
         throw new ServiceUnavailableException('自动分类模型暂不可用');
       }
       for (const direction of directions) {

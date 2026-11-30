@@ -10,7 +10,10 @@ import { AiConversationController } from './ai-conversation.controller.js';
 import { AiConversationService } from './ai-conversation.service.js';
 import { AiConversationStore } from './ai-conversation.store.js';
 import { AI_FETCH, AiModelClient } from './ai-model-client.js';
-import { AiModelCredentials, EnvironmentAiModelCredentials } from './ai-model-credentials.js';
+import { AiModelCredentials, ManagedAiModelCredentials } from './ai-model-credentials.js';
+import { AiCredentialCrypto } from './ai-credential-crypto.js';
+import { AiCredentialService } from './ai-credential.service.js';
+import { AiCredentialController } from './ai-credential.controller.js';
 import { AiModelUsageStore } from './ai-model-usage.store.js';
 import { AiTokenPricing } from './ai-token-pricing.js';
 import { databaseNow } from '../engagement/activity.js';
@@ -22,13 +25,13 @@ import { AiClassificationService } from './ai-classification.service.js';
 
 @Module({
   imports: [AuthModule, EngagementModule],
-  controllers: [AiController, AiConversationController, AiClassificationController],
+  controllers: [AiController, AiConversationController, AiClassificationController, AiCredentialController],
   providers: [AiAuthorizationService, AiReadPrismaService, AiLedgerInputService,
     AiConversationStore, AiConversationService, AiModelClient, AiModelUsageStore, AiTokenPricing,
-    AiClassificationStore, AiClassificationWorker, AiClassificationService,
+    AiClassificationStore, AiClassificationWorker, AiClassificationService, AiCredentialCrypto, AiCredentialService,
     { provide: AI_CLASSIFICATION_CLOCK, useValue: databaseNow },
     { provide: AI_CLASSIFICATION_EXECUTOR_READY, useValue: true },
-    { provide: AiModelCredentials, useClass: EnvironmentAiModelCredentials },
+    { provide: AiModelCredentials, useClass: ManagedAiModelCredentials },
     { provide: AI_FETCH, useValue: globalThis.fetch },
     { provide: AI_CLOCK, useValue: (): Date => new Date() }],
   exports: [AiLedgerInputService, AiModelUsageStore],

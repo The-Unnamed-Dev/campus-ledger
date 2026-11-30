@@ -32,14 +32,15 @@ export async function classificationExecutionChecks({ root, instance, check }) {
   const { AiTokenPricing } = await load('ai/ai-token-pricing.js');
   const { EngagementWorker } = await load('engagement/engagement.module.js');
   const { AI_FETCH } = await load('ai/ai-model-client.js');
+  const { AiCredentialCrypto, credentialFingerprint } = await load('ai/ai-credential-crypto.js');
   const db = await instance.createDatabase();
   assert.equal((await migrate({ root, env: { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) } })).code, 0);
   await instance.query(db, "UPDATE engagement_control SET started_at='2026-11-01' WHERE id=1");
   const clock = { now: new Date('2026-11-29T05:00:00Z') };
   const env = { NODE_ENV: 'test', DATABASE_URL: await instance.runtimeUrl(db), AI_CLASSIFICATION_ENABLED: 'true', AI_CLASSIFICATION_ACCEPTING: 'true',
     LEDGER_MUTATIONS_ENABLED: '1', ENGAGEMENT_ENABLED: 'true', ENGAGEMENT_RESERVATIONS_ENABLED: 'true',
-    AI_MODEL_ENABLED: 'true', AI_MODEL_ACTIVE_SLOT: '1', AI_MODEL_CONFIG_VERSION: 'classification-fixture',
-    AI_MODEL_DAILY_BUDGET_YUAN: '100000', AI_MODEL_DEFAULT_KEY_1: 'fixture-classification-key-one',
+    AI_MODEL_ENABLED: 'true', AI_CREDENTIAL_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
+    AI_MODEL_DAILY_BUDGET_YUAN: '100000',
     AI_MODEL_PROJECT_COST_NANOS: '40,2000,8000',
     DB_AUTH_RSA_PUBLIC_KEY: (await instance.query(db, "SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'"))[0].Value };
   const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
@@ -67,6 +68,10 @@ export async function classificationExecutionChecks({ root, instance, check }) {
   };
   try {
     const app = await open(), peer = await open(), prisma = app.get(PrismaService);
+    const crypto = app.get(AiCredentialCrypto), fixtureKey = 'fixture-classification-key-one';
+    await prisma.aiCredentialPool.create({ data: { environment: 'test', revision: 1 } });
+    await prisma.aiManagedCredential.create({ data: { environment: 'test', slot: 1, ciphertext: crypto.seal(fixtureKey, 'test'),
+      fingerprint: credentialFingerprint(fixtureKey), enabled: true, version: 'classification-fixture:1', verifiedAt: clock.now } });
     const execute = app.get(AiClassificationService), peerExecute = peer.get(AiClassificationService), store = app.get(AiClassificationStore);
     const client = request(app.getHttpServer());
     async function actor(points = 70n, count = 1) {

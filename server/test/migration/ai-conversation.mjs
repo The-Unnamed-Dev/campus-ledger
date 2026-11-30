@@ -66,6 +66,7 @@ export async function aiConversationChecks({ root, instance, check }) {
   const { AI_FETCH } = await load('ai/ai-model-client.js');
   const { AiConversationStore } = await load('ai/ai-conversation.store.js');
   const { AiModelUsageStore } = await load('ai/ai-model-usage.store.js');
+  const { AiModelCredentials } = await load('ai/ai-model-credentials.js');
   const { AiTokenPricing } = await load('ai/ai-token-pricing.js');
   const { AUTH_CONFIG } = await load('auth/auth-config.js');
   const { ENGAGEMENT_CLOCK } = await load('engagement/activity.js');
@@ -102,7 +103,25 @@ export async function aiConversationChecks({ root, instance, check }) {
   };
 
   const open = async (fetcher = stub) => {
+    // Historical question/settlement regressions deliberately inject their original three-slot
+    // test fixture. Production uses only ManagedAiModelCredentials; ai-credentials.mjs exercises
+    // that real provider, administrator mutations, five seats, and real-model rotation.
+    const fixtures = {
+      enabled: () => process.env.AI_MODEL_ENABLED === 'true',
+      candidates: () => {
+        const active = process.env.AI_MODEL_ACTIVE_SLOT;
+        const seen = new Set();
+        return keyNames.flatMap((name, index) => {
+          const key = process.env[name], slot = index + 1;
+          if (!key || seen.has(key) || (active !== undefined && active !== String(slot))) return [];
+          seen.add(key);
+          return [{ provider: 'tongji-agi', model, slot, key, version: `${process.env.AI_MODEL_CONFIG_VERSION}:${slot}` }];
+        });
+      },
+      rejected: () => {},
+    };
     const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(AiModelCredentials).useValue(fixtures)
       .overrideProvider(AI_CLOCK).useValue(() => clock.now)
       .overrideProvider(ENGAGEMENT_CLOCK).useValue(async () => clock.now)
       .overrideProvider(EngagementWorker).useValue({})

@@ -52,13 +52,18 @@ export class AiClassificationService {
 
   /** Bounded scan independent of clients. Network waits run outside the scanner and database transactions. */
   async sweep() {
-    if (this.stopped || this.running.size >= 3) return;
+    if (this.stopped) return;
+    // Scanner width follows the live pool. Admission still re-reads under the environment lock.
+    // Keep local decision recovery moving even if the pool cannot currently be read/decrypted.
+    let concurrency = 1;
+    try { concurrency = Math.max(1, (await this.credentials.candidates()).length); } catch { /* New sends fail closed in prepare. */ }
+    if (this.running.size >= concurrency) return;
     if (!this.cutoff) this.cutoff = await this.clock(this.prisma);
     const jobs = await this.prisma.aiClassificationJob.findMany({ where: { state: activeClassification,
       createdAt: { lte: this.cutoff }, ...(this.cursor ? { id: { gt: this.cursor } } : {}) }, orderBy: { id: 'asc' }, take: 50 });
     if (!jobs.length) { this.cursor = undefined; this.cutoff = undefined; return; }
     for (const job of jobs) {
-      if (this.stopped || this.running.size >= 3) break;
+      if (this.stopped || this.running.size >= concurrency) break;
       this.cursor = job.id;
       if (this.running.has(job.id)) continue;
       const task = this.runJob(job.id).catch(() => { this.logger.warn('AI_CLASSIFICATION_BATCH_UNCONFIRMED'); })
@@ -131,7 +136,7 @@ export class AiClassificationService {
     const owned = await tx.aiClassificationBatch.update({ where: { id: batch.id }, data: {
       ownerToken, generation: { increment: 1 }, leaseUntil: new Date(now.getTime() + 15000), expiresAt } });
     const admission = await this.usage.claimClassification(tx, { id: batch.id, expiresAt }, job.userId,
-      this.credentials.candidates(), Buffer.byteLength(prepared.body));
+      await this.credentials.candidates(tx), Buffer.byteLength(prepared.body));
     if ('reason' in admission) {
       const reason = admission.reason === 'points_insufficient' ? 'points_exhausted' : admission.reason === 'unavailable' ? 'service_paused' : admission.reason;
       await this.store.stop(tx, job, reason === 'deadline' ? 'failed' : 'stopped', reason, now); return;
