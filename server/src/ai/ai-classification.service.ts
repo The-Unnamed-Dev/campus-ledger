@@ -164,10 +164,13 @@ export class AiClassificationService {
     });
     const skips = [...dispatch.skips, ...dispatch.prepared.entries.filter(original => !entries.some(row => row.id === original.id)).map(row => row.id)];
     if (!entries.length) {
+      // Free the old slot and budget before the next batch can become visible to another worker.
+      const released = await this.usage.markNotSent(tx, batch.id);
+      if (released.count !== 1) throw new ServiceUnavailableException();
       await tx.aiClassificationTarget.updateMany({ where: { jobId: job.id, batchId: batch.id, state: 'claimed' }, data: { state: 'skipped' } });
       await this.points.releaseQuestion(tx, job.userId, batch.id);
       await this.complete(tx, job, batch, 0, skips.length, '0', { quoted: '0', charged: '0', covered: '0', audits: [] }, await this.clock(tx));
-      return false;
+      return 'skipped';
     }
     const directions = [...new Set(entries.map(row => row.direction))];
     const candidates = await tx.category.findMany({ where: { userId: job.userId, direction: { in: directions } }, orderBy: { id: 'asc' } });
@@ -175,14 +178,14 @@ export class AiClassificationService {
     if (candidates.length !== frozen.length || candidates.some(row => !frozen.some(previous =>
       previous.id === row.id && previous.direction === row.direction && previous.stamp === stamp(row)))) {
       await this.store.stop(tx, job, 'stopped', 'category_unavailable', await this.clock(tx));
-      return false;
+      return 'stopped';
     }
     const prepared = prepareClassification(entries, candidates, dispatch.redactionIds);
     if (prepared.entries.length !== entries.length) throw new ServiceUnavailableException();
     dispatch.prepared = prepared;
     dispatch.skips = skips;
     dispatch.categories = frozen;
-    return true;
+    return 'ready';
   }
 
   private async send(dispatch: Dispatch) {
@@ -202,7 +205,7 @@ export class AiClassificationService {
     watch.unref();
     try {
       try {
-        await this.transaction(dispatch.job.userId, async tx => {
+        const readiness = await this.transaction(dispatch.job.userId, async tx => {
           const batch = await tx.aiClassificationBatch.findUniqueOrThrow({ where: { id: dispatch.batch.id } });
           if (batch.ownerToken !== dispatch.batch.ownerToken || batch.generation !== dispatch.batch.generation) return;
           // Even a cancelled/expired job can prove this exact original holder never handed off.
@@ -210,7 +213,8 @@ export class AiClassificationService {
           const current = await this.current(tx, dispatch);
           if (!current) return;
           if (!this.credentials.enabled() || this.stopped) return;
-          if (!await this.refreshForSend(tx, dispatch, current.job, current.batch)) return;
+          const refreshed = await this.refreshForSend(tx, dispatch, current.job, current.batch);
+          if (refreshed !== 'ready') return refreshed;
           const now = await this.clock(tx);
           if (!await this.eligible(tx, current.job, current.batch, now)) return;
           const remaining = current.batch.expiresAt.getTime() - now.getTime();
@@ -218,6 +222,7 @@ export class AiClassificationService {
           response = this.client.start(dispatch.credential, dispatch.prepared.body, remaining, cancellation.signal).response;
           void response.catch(() => {});
         });
+        if (readiness === 'skipped') return;
       } catch {
         // No resend after an ambiguous handoff transaction, even if transport had not visibly started.
         if (response) {

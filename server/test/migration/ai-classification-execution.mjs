@@ -51,9 +51,9 @@ export async function classificationExecutionChecks({ root, instance, check }) {
       text: text ?? JSON.stringify(data.entries.map(entry => ({ entryIndex: entry.entryIndex, categoryIndex: null }))) }] }], ...(usage && { usage }) });
   }
   const auth = { mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) };
-  const open = async () => {
+  const open = async (modelNow = () => clock.now) => {
     const module = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AUTH_CONFIG).useValue(auth)
-      .overrideProvider(AI_CLOCK).useValue(() => clock.now).overrideProvider(ENGAGEMENT_CLOCK).useValue(async () => clock.now)
+      .overrideProvider(AI_CLOCK).useValue(modelNow).overrideProvider(ENGAGEMENT_CLOCK).useValue(async () => clock.now)
       .overrideProvider(AI_CLASSIFICATION_CLOCK).useValue(async () => clock.now)
       .overrideProvider(AiClassificationWorker).useValue({}).overrideProvider(EngagementWorker).useValue({})
       .overrideProvider(AiTokenPricing).useValue({ resolve: () => ({ version: 'classification-test-v1', rates: { cached: 0, uncached: 1000000, output: 0 } }) })
@@ -143,6 +143,47 @@ export async function classificationExecutionChecks({ root, instance, check }) {
         assert.equal(await prisma.ledgerAudit.count({ where: { userId: user.userId, source: 'ai_classification' } }), 0);
       }
     });
+    await check('首批领取后全部变更：提交跳过时释放原席位和预算，另一实例立即续接', async () => {
+      const laggingPeer = await open(() => new Date(clock.now.getTime() - 250));
+      const user = await actor(70n, 11), job = await start(user), first = await batchOf(user);
+      const calls = upstream.calls.length;
+      const original = prisma.$transaction.bind(prisma);
+      let previousCall, skippedEntries = [];
+      prisma.$transaction = async (fn, options) => {
+        const result = await original(fn, options);
+        if (!previousCall && (await jobOf(user)).processedCount === 10) {
+          previousCall = await prisma.aiModelCall.findUniqueOrThrow({ where: { operationId: first.id } });
+          // Run the peer before the first instance can perform any work after its skip transaction.
+          // Its clock still precedes the release timestamp, so exclusion must respect not_sent.
+          const peerDb = laggingPeer.get(PrismaService);
+          assert.equal(await peerDb.$transaction(tx => laggingPeer.get(AiModelUsageStore).hasLiveCall(tx, user.userId)), false);
+          await laggingPeer.get(AiClassificationService).runJob(job.id);
+        }
+        return result;
+      };
+      try {
+        await afterClaim(job, async dispatch => {
+          skippedEntries = dispatch.prepared.entries.map(entry => entry.id);
+          assert.equal(skippedEntries.length, 10);
+          for (const entryId of skippedEntries) {
+            await api(user, 'patch', `/ledger/entries/${entryId}`).send({ version: 1, note: '领取后手工修改' }).expect(200);
+          }
+        });
+      } finally { prisma.$transaction = original; }
+      assert.ok(previousCall, 'peer must observe the just-committed first batch');
+      assert.equal(previousCall.dispatch, 'not_sent');
+      assert.equal(previousCall.budgetCharge, 0n);
+      assert.ok(previousCall.leaseUntil <= clock.now);
+      assert.equal(upstream.calls.length - calls, 1);
+      assert.equal(upstream.calls.at(-1).data.entries.length, 1);
+      const result = await view(user);
+      assert.equal(result.status, 'completed'); assert.equal(result.reason, 'finished');
+      assert.equal(result.processedCount, 11); assert.equal(result.skippedCount, 10); assert.equal(result.succeededCount, 1);
+      assert.equal(result.chargedPoints, '10'); assert.equal((await balance(user)).balance, 60n); assert.equal((await balance(user)).reserved, 0n);
+      const audits = await prisma.ledgerAudit.findMany({ where: { userId: user.userId, source: 'ai_classification' } });
+      assert.equal(audits.length, 1); assert.ok(!skippedEntries.includes(audits[0].entryId));
+    });
+
     await check('返修：资格提交后删除部分目标，重建连续序号且只发送剩余方向及候选', async () => {
       const user = await actor(70n, 2), job = await start(user), calls = upstream.calls.length;
       await afterClaim(job, () => api(user, 'delete', `/ledger/entries/${user.entries[0].id}`).set('X-Ledger-Version', '1').expect(200));

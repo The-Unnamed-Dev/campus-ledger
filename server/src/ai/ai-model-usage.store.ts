@@ -68,7 +68,7 @@ export class AiModelUsageStore {
     if (operation.expiresAt <= now) return { reason: 'deadline' };
 
     const busy = await tx.aiModelCall.findMany({
-      where: { environment, leaseUntil: { gt: now } },
+      where: { environment, dispatch: { not: 'not_sent' }, leaseUntil: { gt: now } },
       select: { slot: true, credentialLeaseKey: true },
     });
     const available = candidates.map(credential => ({
@@ -126,7 +126,7 @@ export class AiModelUsageStore {
       LEFT JOIN ai_conversations conv ON conv.id = op.conversation_id
       LEFT JOIN ai_classification_batches batch ON batch.id = mc.operation_id
       LEFT JOIN ai_classification_jobs job ON job.id = batch.job_id
-      WHERE (conv.user_id = ${userId} OR job.user_id = ${userId}) AND mc.lease_until > ${now} LIMIT 1`;
+      WHERE (conv.user_id = ${userId} OR job.user_id = ${userId}) AND mc.dispatch <> 'not_sent' AND mc.lease_until > ${now} LIMIT 1`;
     return rows.length > 0;
   }
 
@@ -139,18 +139,25 @@ export class AiModelUsageStore {
     }
   }
 
+  /** Caller has established that the original holder did not hand this call to the transport. */
+  markNotSent(tx: Tx, operationId: string) {
+    const now = this.now();
+    return tx.aiModelCall.updateMany({
+      where: { operationId, observedAt: null },
+      data: { dispatch: 'not_sent', budgetCharge: 0n, leaseUntil: now, observedAt: now },
+    });
+  }
+
   private async writeObservation(operationId: string, observation: Observation): Promise<void> {
     const recorded = await this.prisma.aiModelCall.findUniqueOrThrow({ where: { operationId } });
     if (recorded.observedAt) return;
-    const now = this.now();
-    const where = { operationId, observedAt: null };
     if (observation.dispatch === 'not_sent') {
-      await this.prisma.aiModelCall.updateMany({
-        where, data: { dispatch: 'not_sent', budgetCharge: 0n, leaseUntil: now, observedAt: now },
-      });
+      await this.markNotSent(this.prisma, operationId);
       return;
     }
 
+    const now = this.now();
+    const where = { operationId, observedAt: null };
     const { inputTokens, outputTokens, cachedInputTokens, invalid } = observation.usage ?? {};
     const cached = cachedInputTokens ?? (inputTokens === 0 ? 0 : undefined);
     const complete = !invalid && inputTokens !== undefined && outputTokens !== undefined && cached !== undefined;
