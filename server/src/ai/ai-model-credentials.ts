@@ -1,5 +1,8 @@
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import type { Prisma } from '../generated/prisma/client.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { AiCredentialCrypto, credentialEnvironment, credentialFingerprint } from './ai-credential-crypto.js';
 
 export const AI_PROVIDER = 'tongji-agi';
 export const AI_MODEL = 'DeepSeek-V4.1-Flash';
@@ -14,38 +17,42 @@ export interface AiModelCredential {
 
 export abstract class AiModelCredentials {
   abstract enabled(): boolean;
-  abstract candidates(): readonly AiModelCredential[];
+  abstract candidates(tx?: Prisma.TransactionClient): readonly AiModelCredential[] | Promise<readonly AiModelCredential[]>;
   abstract rejected(credential: AiModelCredential): void;
 }
 
 @Injectable()
-export class EnvironmentAiModelCredentials extends AiModelCredentials {
-  private readonly logger = new Logger(EnvironmentAiModelCredentials.name);
+export class ManagedAiModelCredentials extends AiModelCredentials {
+  private readonly logger = new Logger(ManagedAiModelCredentials.name);
+
+  constructor(private readonly prisma: PrismaService, private readonly crypto: AiCredentialCrypto) { super(); }
 
   enabled(): boolean {
     const environment = process.env.NODE_ENV;
-    return (environment === 'development' || environment === 'test') && process.env.AI_MODEL_ENABLED === 'true';
+    return (environment === 'development' || environment === 'test' || environment === 'production') && process.env.AI_MODEL_ENABLED === 'true';
   }
 
-  candidates(): readonly AiModelCredential[] {
+  async candidates(tx?: Prisma.TransactionClient): Promise<readonly AiModelCredential[]> {
     if (!this.enabled()) return [];
-    const active = process.env.AI_MODEL_ACTIVE_SLOT;
-    const version = process.env.AI_MODEL_CONFIG_VERSION;
-    if ((active !== undefined && !/^[123]$/.test(active)) || !version || !/^[A-Za-z0-9_.-]{1,32}$/.test(version)) return [];
-
-    const seen = new Set<string>();
-    const credentials: AiModelCredential[] = [];
-    for (const slot of [1, 2, 3]) {
-      if (active !== undefined && active !== String(slot)) continue;
-      const key = process.env[`AI_MODEL_DEFAULT_KEY_${slot}`];
-      if (!key || !/^[A-Za-z0-9_-]{16,256}$/.test(key) || seen.has(key)) continue;
-      seen.add(key);
-      credentials.push({ provider: AI_PROVIDER, model: AI_MODEL, slot, key, version: `${version}:${slot}` });
-    }
-    return credentials;
+    if (!tx) return this.prisma.$transaction(inner => this.candidates(inner), { isolationLevel: 'ReadCommitted', maxWait: 1500, timeout: 5000 });
+    const environment = credentialEnvironment();
+    // This is the same lock used by allocation and every administrator mutation. Selection and
+    // send admission cannot straddle a committed disable/replace on another backend instance.
+    await lockCredentialEnvironment(tx, environment);
+    const rows = await tx.aiManagedCredential.findMany({ where: { environment, enabled: true }, orderBy: { slot: 'asc' } });
+    return rows.map(row => {
+      const key = this.crypto.open(row.ciphertext, environment);
+      if (credentialFingerprint(key) !== row.fingerprint) throw new ServiceUnavailableException();
+      return { provider: AI_PROVIDER, model: AI_MODEL, slot: row.slot, key, version: row.version };
+    });
   }
 
   rejected(): void {
     this.logger.warn('同济 AGI 拒绝小禾模型凭据');
   }
+}
+
+export async function lockCredentialEnvironment(tx: Prisma.TransactionClient, environment: string): Promise<void> {
+  await tx.$executeRaw`INSERT INTO ai_model_budgets (environment) VALUES (${environment})
+    ON DUPLICATE KEY UPDATE environment = environment`;
 }

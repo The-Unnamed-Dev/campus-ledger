@@ -2,7 +2,10 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import { conversationCursorOf, operationCursorOf, parseConversationOpen, parseQuestion } from '../../src/ai/ai-conversation-input.js';
 import { AI_ENDPOINT, AiModelClient, serializeModelRequest } from '../../src/ai/ai-model-client.js';
-import { AI_MODEL, AI_PROVIDER, EnvironmentAiModelCredentials } from '../../src/ai/ai-model-credentials.js';
+import { AI_MODEL, AI_PROVIDER, ManagedAiModelCredentials } from '../../src/ai/ai-model-credentials.js';
+import { AiCredentialCrypto, credentialFingerprint } from '../../src/ai/ai-credential-crypto.js';
+import type { Prisma } from '../../src/generated/prisma/client.js';
+import type { PrismaService } from '../../src/prisma/prisma.service.js';
 
 const credential = { provider: AI_PROVIDER, model: AI_MODEL, slot: 1, key: 'fixture-key-for-ai-test', version: 'v1:1' } as const;
 const ledger = {
@@ -274,7 +277,7 @@ describe('同济 AGI Responses', () => {
   });
 });
 
-describe('服务端默认凭据配置', () => {
+describe('服务端唯一托管凭据配置', () => {
   const env = {
     NODE_ENV: 'test', AI_MODEL_ENABLED: 'true', AI_MODEL_ACTIVE_SLOT: '1', AI_MODEL_CONFIG_VERSION: 'fixture',
     AI_MODEL_DEFAULT_KEY_1: 'fixture-valid-slot-one',
@@ -282,30 +285,38 @@ describe('服务端默认凭据配置', () => {
     AI_MODEL_DEFAULT_KEY_3: 'fixture-valid-slot-three',
   };
 
-  it('每次按当前槽位选取，原快照不变，关闭和生产环境失败关闭', () => {
-    const original = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  it('每次读取托管配置，原快照不变，旧环境槽位不再影响选择，空池不兜底', async () => {
+    const sourceEnv = { ...env, AI_CREDENTIAL_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64url') };
+    const original = Object.fromEntries(Object.keys(sourceEnv).map(key => [key, process.env[key]]));
     try {
-      Object.assign(process.env, env);
-      const source = new EnvironmentAiModelCredentials();
-      const [first] = source.candidates();
-      expect(first?.version).toBe('fixture:1');
+      Object.assign(process.env, sourceEnv);
+      const crypto = new AiCredentialCrypto();
+      let rows = [1, 2, 3, 4, 5].map(slot => ({ slot, version: `pool-1:${slot}`,
+        ciphertext: crypto.seal(`fixture-managed-key-${slot}`, 'test'), fingerprint: credentialFingerprint(`fixture-managed-key-${slot}`) }));
+      const read = jest.fn<() => Promise<typeof rows>>().mockImplementation(async () => rows);
+      const execute = jest.fn<() => Promise<number>>().mockResolvedValue(1);
+      const tx = { $executeRaw: execute, aiManagedCredential: { findMany: read } } as unknown as Prisma.TransactionClient;
+      const source = new ManagedAiModelCredentials({} as PrismaService, crypto);
+      const [first] = await source.candidates(tx);
+      expect(first?.version).toBe('pool-1:1');
+      expect((await source.candidates(tx)).map(key => key.slot)).toEqual([1, 2, 3, 4, 5]);
       process.env.AI_MODEL_ACTIVE_SLOT = '2';
-      expect(source.candidates()).toMatchObject([{ key: env.AI_MODEL_DEFAULT_KEY_2, version: 'fixture:2' }]);
+      rows = rows.slice(1);
+      expect(await source.candidates(tx)).toMatchObject([{ key: 'fixture-managed-key-2' }, {}, {}, {}]);
       process.env.AI_MODEL_ACTIVE_SLOT = '3';
-      expect(source.candidates()).toMatchObject([{ key: env.AI_MODEL_DEFAULT_KEY_3, version: 'fixture:3' }]);
-      expect(first?.key).toBe(env.AI_MODEL_DEFAULT_KEY_1);
+      expect(first?.key).toBe('fixture-managed-key-1');
       process.env.AI_MODEL_ACTIVE_SLOT = '4';
-      expect(source.candidates()).toEqual([]);
+      expect((await source.candidates(tx)).map(key => key.slot)).toEqual([2, 3, 4, 5]);
       delete process.env.AI_MODEL_ACTIVE_SLOT;
-      expect(source.candidates().map(key => key.slot)).toEqual([1, 2, 3]);
       process.env.AI_MODEL_DEFAULT_KEY_3 = env.AI_MODEL_DEFAULT_KEY_1;
-      expect(source.candidates().map(key => key.slot)).toEqual([1, 2]);
-      process.env.AI_MODEL_ACTIVE_SLOT = '3';
-      expect(source.candidates().map(key => key.slot)).toEqual([3]);
+      expect((await source.candidates(tx)).map(key => key.slot)).toEqual([2, 3, 4, 5]);
+      rows = [];
+      expect(await source.candidates(tx)).toEqual([]);
       Object.assign(process.env, env, { AI_MODEL_ENABLED: 'false' });
-      expect(source.candidates()).toEqual([]);
-      Object.assign(process.env, env, { NODE_ENV: 'production' });
-      expect(source.candidates()).toEqual([]);
+      expect(await source.candidates(tx)).toEqual([]);
+      expect(execute).toHaveBeenCalled();
+      Object.assign(process.env, env, { NODE_ENV: 'invalid' });
+      expect(await source.candidates(tx)).toEqual([]);
     } finally {
       for (const [key, value] of Object.entries(original)) {
         if (value === undefined) delete process.env[key];

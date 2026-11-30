@@ -9,6 +9,7 @@
  */
 import { type ApiClient } from './client';
 import type { AuditEntry, UserChange, UsersPage } from './users';
+import type { CredentialAudit, CredentialChange, CredentialPool, CredentialReceipt } from './credentials';
 
 export interface LoginResult {
   token: string;
@@ -58,6 +59,10 @@ export interface Endpoints {
   users(query: string): Promise<UsersPage>;
   userAudit(id: string): Promise<AuditEntry[]>;
   changeUser(change: UserChange, idempotencyKey: string): Promise<unknown>;
+  credentials(): Promise<CredentialPool>;
+  credentialAudit(before?: string): Promise<CredentialAudit>;
+  credentialOperation(key: string): Promise<CredentialReceipt | null>;
+  changeCredential(change: CredentialChange, key: string): Promise<CredentialReceipt>;
 }
 
 /**
@@ -72,6 +77,12 @@ export function publishBody(draft: AnnouncementDraft): { audience: 'all'; title:
 
 export function createEndpoints(client: ApiClient): Endpoints {
   return {
+    credentials: () => client.request<CredentialPool>('/admin/ai-credentials'),
+    credentialAudit: (before) => client.request<CredentialAudit>('/admin/ai-credentials/audit' + (before ? '?before=' + encodeURIComponent(before) : '')),
+    credentialOperation: (key) => client.request<CredentialReceipt | null>('/admin/ai-credentials/operations/' + encodeURIComponent(key)),
+    changeCredential: (change, key) => client.request<CredentialReceipt>('/admin/ai-credentials/operations', {
+      method: 'POST', body: change, idempotencyKey: key, timeoutMs: 65_000,
+    }),
     login: (account, password, idempotencyKey) =>
       client.request<LoginResult>('/auth/login', {
         method: 'POST',

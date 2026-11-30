@@ -203,7 +203,7 @@ export class AiConversationStore {
     return this.authorization.write(identity, async tx => {
       const current = await tx.aiQuestionOperation.findUnique({ where: { id: operation.id }, select: { state: true } });
       if (current?.state !== 'preparing') return null;
-      const candidates = this.credentials.candidates();
+      const candidates = await this.credentials.candidates(tx);
       const admission = candidates.length === 0 ? { reason: 'unavailable' as const } :
         await this.modelUsage.claim(tx, operation, snapshot, candidates, requestBytes);
       if ('reason' in admission) {

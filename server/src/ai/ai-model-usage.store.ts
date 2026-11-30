@@ -12,7 +12,7 @@ import { AiTokenPricing, defaultTokenPrice, pointsForCost, projectCostRates, pro
 
 type Tx = Prisma.TransactionClient;
 type BudgetEnvironment = 'development' | 'test' | 'production';
-export type AiUsageScope = 'current_year' | 'additional_years' | 'classification_range';
+export type AiUsageScope = 'current_year' | 'additional_years' | 'classification_range' | 'credential_validation';
 export type AiAdmissionFailure = 'budget_limit' | 'capacity_limit' | 'unavailable' | 'deadline' | 'points_insufficient';
 type Admission = { credential: AiModelCredential; claimedAt: Date } | { reason: AiAdmissionFailure };
 type Observation =
@@ -52,6 +52,7 @@ export class AiModelUsageStore {
 
   private async claimShared(tx: Tx, operation: { id: string; expiresAt: Date }, userId: string, scope: AiUsageScope,
     candidates: readonly AiModelCredential[], requestBytes: number): Promise<Admission> {
+    if (candidates.length === 0) return { reason: 'unavailable' };
     const environment = process.env.NODE_ENV;
     const cap = projectDailyBudget();
     const rates = projectCostRates();

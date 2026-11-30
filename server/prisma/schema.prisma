@@ -514,6 +514,47 @@ model AiModelBudget {
   @@map("ai_model_budgets")
 }
 
+model AiCredentialPool {
+  environment String @id @db.VarChar(16)
+  revision Int @default(0) @db.UnsignedInt
+
+  @@map("ai_credential_pools")
+}
+
+model AiManagedCredential {
+  environment String @db.VarChar(16)
+  slot Int @db.UnsignedTinyInt
+  ciphertext String @db.VarChar(512)
+  fingerprint String @db.Char(64)
+  enabled Boolean
+  version String @db.VarChar(64)
+  verifiedAt DateTime @map("verified_at") @db.DateTime(3)
+
+  @@id([environment, slot])
+  @@unique([environment, fingerprint], map: "ai_managed_credentials_identity")
+  @@map("ai_managed_credentials")
+}
+
+model AiCredentialOperation {
+  id String @id @db.Char(32)
+  environment String @db.VarChar(16)
+  actorId String @map("actor_id") @db.Char(32)
+  operationKey String @map("operation_key") @db.VarChar(128)
+  requestDigest String @map("request_digest") @db.Char(64)
+  action String @db.VarChar(16)
+  slot Int? @db.UnsignedTinyInt
+  state String @db.VarChar(16)
+  reason String? @db.VarChar(32)
+  revision Int @db.UnsignedInt
+  createdAt DateTime @map("created_at") @db.DateTime(3)
+  expiresAt DateTime @map("expires_at") @db.DateTime(3)
+  finishedAt DateTime? @map("finished_at") @db.DateTime(3)
+
+  @@unique([environment, actorId, operationKey], map: "ai_credential_operations_key")
+  @@index([environment, createdAt, id], map: "ai_credential_operations_audit")
+  @@map("ai_credential_operations")
+}
+
 model AiModelCall {
   operationId       String          @id @map("operation_id") @db.Char(32)
   environment       String          @db.VarChar(16)
