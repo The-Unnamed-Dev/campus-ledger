@@ -49,6 +49,7 @@ import { CampusBar, Drawer } from '../../game/CampusParts';
 import { CampusExchangeSheet } from '../../game/CampusExchangeSheet';
 import { useCampusExchange } from '../../game/useCampusExchange';
 import { xiaoheLine } from '../../game/campus';
+import { budgetAdvice, buildAdvice, todayAdvice, todaySummary, type TodaySummary } from '../../game/campusAdvice';
 import { listSubscriptions } from '../../subscriptions/subscriptionApi';
 import { businessToday, DUE_SOON_DAYS, dueSummary } from '../../subscriptions/due';
 import { AnnouncementSheet } from '../../announcements/AnnouncementSheet';
@@ -66,7 +67,9 @@ export function HomeScreen({ navigation }: Props) {
   const [period, setPeriod] = useState<Period>('month');
   const [sheet, setSheet] = useState<SheetKind | null>(null);
   const [toast, setToast] = useState('');
-  const budget = useBudget(period);
+  const monthBudget = useBudget('month');
+  const weekBudget = useBudget('week', undefined, period === 'week');
+  const budget = period === 'month' ? monthBudget : weekBudget;
   const engagement = useEngagement();
   const game = useCampus();
   const exchange = useCampusExchange(async () => {
@@ -74,7 +77,10 @@ export function HomeScreen({ navigation }: Props) {
   });
   const screen = useWindowDimensions();
   const [totals, setTotals] = useState<{ income: string; expense: string; balance: string }>();
-  const [todayItems, setTodayItems] = useState<{ id: string; amount: string; direction: 'income' | 'expense' }[]>([]);
+  const [daily, setDaily] = useState<{ day: string; summary?: TodaySummary }>();
+  const dailySequence = useRef(0);
+  const today = localDate();
+  const todayLedger = daily?.day === today ? daily.summary : undefined;
   // 浮层当天关掉后不会再弹；这条计数保证「不点进订阅页也能看到有东西要到期」。
   const [dueSubscriptions, setDueSubscriptions] = useState(0);
   const [overdueSubscriptions, setOverdueSubscriptions] = useState(0);
@@ -90,25 +96,36 @@ export function HomeScreen({ navigation }: Props) {
     } catch {
       return;
     }
-    const today = localDate();
     const window = period === 'month'
       ? { from: monthStart(today), to: monthEndExclusive(today) }
       : { from: weekStart(today), to: addDays(weekStart(today), 7) };
     try {
-      const [periodPage, todayPage] = await Promise.all([
-        listEntries(scope.client, { from: window.from, to: window.to, limit: 1 }, scope.signal),
-        listEntries(scope.client, { from: today, to: addDays(today, 1), limit: 100 }, scope.signal),
-      ]);
+      const periodPage = await listEntries(scope.client, { from: window.from, to: window.to, limit: 1 }, scope.signal);
       if (!scope.current()) return;
       setTotals(periodPage.totals);
-      setTodayItems(todayPage.items);
     } catch {
       if (scope.current()) {
         setTotals(undefined);
-        setTodayItems([]);
       }
     }
-  }, [manager, period]);
+  }, [manager, period, today]);
+
+  const loadToday = useCallback(async () => {
+    let scope: ReturnType<typeof manager.scope>;
+    try {
+      scope = manager.scope();
+    } catch {
+      return;
+    }
+    const sequence = ++dailySequence.current;
+    try {
+      const page = await listEntries(scope.client, { from: today, to: addDays(today, 1), limit: 1 }, scope.signal);
+      if (!scope.current() || sequence !== dailySequence.current) return;
+      setDaily({ day: today, summary: todaySummary(page) });
+    } catch {
+      if (scope.current() && sequence === dailySequence.current) setDaily({ day: today });
+    }
+  }, [manager, today]);
 
   const loadDueSubscriptions = useCallback(async () => {
     let scope: ReturnType<typeof manager.scope>;
@@ -135,6 +152,9 @@ export function HomeScreen({ navigation }: Props) {
     loadSummary().catch(() => undefined);
     loadDueSubscriptions().catch(() => undefined);
   }, [loadSummary, loadDueSubscriptions]));
+  useFocusEffect(useCallback(() => {
+    loadToday().catch(() => undefined);
+  }, [loadToday]));
   // 弹层打开期间若重新读取失败，继续使用最近一次成功读取的周期数据，避免弹层消失、输入丢失；
   // 版本若已过期，再次保存会得到冲突提示，不会覆盖他人修改。
   const lastBudget = useRef<BudgetView | undefined>(undefined);
@@ -170,14 +190,24 @@ export function HomeScreen({ navigation }: Props) {
   };
   const recorder = useAddEntry(() => {
     showToast('已记一笔');
-    budget.reload();
+    monthBudget.reload();
+    if (period === 'week') weekBudget.reload();
     loadSummary().catch(() => undefined);
+    loadToday().catch(() => undefined);
     engagement.reload();
     game.refresh('entry').catch(() => undefined);
   });
   const announcementBadge = useAnnouncementBadge(focused && sheet === null && !recorder.open);
   useReminderGate('home', focused && sheet === null && !recorder.open);
+  const { buildAdvice: newBuilding, dismissBuildAdvice } = game;
+  const showBuildingTip = !!newBuilding && focused && sheet === null && !recorder.open;
+  useEffect(() => {
+    if (!showBuildingTip) return;
+    const timer = setTimeout(dismissBuildAdvice, 6000);
+    return () => clearTimeout(timer);
+  }, [showBuildingTip, newBuilding, dismissBuildAdvice]);
   const open = (kind: SheetKind) => {
+    dismissBuildAdvice();
     opener.current = kind === 'settings' ? settingsRef : kind === 'budget' ? budgetRef : kind === 'points' ? pointsRef : avatarRef;
     setSheet(kind);
   };
@@ -196,10 +226,19 @@ export function HomeScreen({ navigation }: Props) {
   // 校园首页是唯一的首页（旧版插画首页已退役，#130）。游戏应急关闭或首次读取失败时，地图显示空校园并由小禾说明，
   // 预算与统计直接展开，记账照常。
   const campusDown = !game.campus && (game.status === 'off' || game.status === 'error');
-  const campusBubble = game.campus ? xiaoheLine(game.campus, game.notice, game.arrivals)
-    : game.status === 'off' ? '青禾校园暂未开放，记账、预算和统计照常使用。'
-      : game.status === 'error' ? '校园暂时没连上，记账不受影响，可以点下面的“重试校园”。'
-        : '正在进入青禾校园…';
+  let campusBubble = '正在进入青禾校园…';
+  if (game.campus) {
+    const notice = game.status === 'ready' ? game.notice : null;
+    if (game.status === 'ready' && showBuildingTip && newBuilding) {
+      campusBubble = buildAdvice(newBuilding);
+    } else {
+      campusBubble = (notice ? undefined : todayAdvice(todayLedger)) ?? xiaoheLine(game.campus, notice);
+    }
+  } else if (game.status === 'off') {
+    campusBubble = '青禾校园暂未开放，记账、预算和统计照常使用。';
+  } else if (game.status === 'error') {
+    campusBubble = '校园暂时没连上，记账不受影响，可以点下面的“重试校园”。';
+  }
   const budgetParts = (
     <>
       <Segmented
@@ -257,6 +296,10 @@ export function HomeScreen({ navigation }: Props) {
             onSettle={game.settle}
             height={mapHeight}
             bubble={campusBubble}
+            bubbleDetail={monthBudget.state.status === 'ready' ? budgetAdvice(monthBudget.state.view) : undefined}
+            showBuildTip={game.status === 'ready' && showBuildingTip}
+            onDismissBuildTip={dismissBuildAdvice}
+            onAsk={() => navigation.navigate('AiChat')}
             onSettings={() => open('settings')}
             settingsRef={settingsRef}
             announcement={{ open: () => setSheet('announcements'), opener: announcementRef, unread: announcementBadge.unread }}
@@ -271,13 +314,13 @@ export function HomeScreen({ navigation }: Props) {
           {campusDown ? (
             <>
               {budgetParts}
-              <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
+              <DayStrip summary={todayLedger} loading={daily?.day !== today} onPress={() => navigation.navigate('Ledger')} />
               <StatsRow period={period} totals={totals} />
             </>
           ) : (
             <Drawer title="预算与统计">
               {budgetParts}
-              <DayStrip items={todayItems} onPress={() => navigation.navigate('Ledger')} />
+              <DayStrip summary={todayLedger} loading={daily?.day !== today} onPress={() => navigation.navigate('Ledger')} />
               <StatsRow period={period} totals={totals} />
             </Drawer>
           )}
@@ -325,7 +368,7 @@ export function HomeScreen({ navigation }: Props) {
           onAi={() => navigation.navigate('AiChat')}
           onImport={() => navigation.navigate('ImportBills')}
           onLedger={() => navigation.navigate('Ledger')}
-          onAdd={recorder.show}
+          onAdd={() => { dismissBuildAdvice(); recorder.show(); }}
         />
       </SafeAreaView>
 

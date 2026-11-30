@@ -22,7 +22,7 @@ export interface CampusSnapshot {
   streakDays: number;
   exchange: { available: boolean; weekRemaining: number };
 }
-export interface BuiltEntry { direction: 'income' | 'expense'; amount: string; categoryName: string | null }
+export interface BuiltEntry { id?: string; direction: 'income' | 'expense'; amount: string; categoryName: string | null }
 export interface Built { building: Building; entry: BuiltEntry }
 export interface SyncResult { built: Built[]; landFull: boolean; campus: CampusSnapshot }
 
@@ -91,6 +91,7 @@ export function parseSync(value: unknown): SyncResult {
     // 本次新建的楼必须已在返回的快照里，否则动画会落在空地上。
     if (!campus.buildings.some(existing => existing.id === placed.id)) throw invalid();
     return { building: placed, entry: {
+      ...(typeof item.entry.id === 'string' && item.entry.id ? { id: item.entry.id } : {}),
       direction: item.entry.direction as BuiltEntry['direction'], amount: item.entry.amount,
       categoryName: item.entry.categoryName as string | null,
     } };
@@ -144,14 +145,10 @@ export function seasonLabel(season: string) {
   return `${Number(season.slice(5, 7))}月赛季`;
 }
 
-/** 地图上小禾的气泡：提示今日配额、地块已满或新楼落成。 */
-export function xiaoheLine(campus: CampusSnapshot, notice: 'quotaFull' | 'landFull' | null, arrivals: Built[]) {
-  if (notice === 'landFull') return '校园 30 块地都盖满啦，这笔账先记下了，腾出空地后今天还能补盖。';
+/** 预算和今日账单读不到时，仍可以用校园快照给出建造信息。 */
+export function xiaoheLine(campus: CampusSnapshot, notice: 'quotaFull' | 'landFull' | null) {
+  if (notice === 'landFull') return '校园 30 块地都盖满啦，腾出空地后今天还能补盖。';
   if (notice === 'quotaFull') return `今天的 ${campus.quota.limit} 栋楼已经盖满啦！这笔账照常记下，明天记账接着盖。`;
-  if (arrivals.length) {
-    const names = [...new Set(arrivals.map(item => FAMILY_ART[item.building.family].name))].join('、');
-    return `新楼落成：${names}！`;
-  }
   if (campus.buildings.length === 0) return '记一笔账，校园里就会盖起第一栋楼。';
   const left = campus.quota.limit - campus.quota.used;
   return left > 0 ? `今天还能盖 ${left} 栋楼，记一笔就开工。` : '今天的楼盖满啦，明天记账继续盖。';

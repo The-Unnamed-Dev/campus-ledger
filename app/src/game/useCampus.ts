@@ -4,6 +4,7 @@ import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
 import { FormOperation } from '../auth/operations';
 import { Building, Built, CampusSnapshot, demolishBuilding, mergeBuildings, syncCampus } from './campus';
+import { clearCampusEntry, recentCampusEntry } from './campusRecentEntry';
 import { FAMILY_ART } from './campusLayout';
 
 export type CampusStatus = 'loading' | 'ready' | 'off' | 'error';
@@ -41,6 +42,7 @@ export function useCampus() {
   const [campus, setCampus] = useState<CampusSnapshot>();
   const [status, setStatus] = useState<CampusStatus>('loading');
   const [arrivals, setArrivals] = useState<Built[]>([]);
+  const [buildAdvice, setBuildAdvice] = useState<Built>();
   const [notice, setNotice] = useState<CampusNotice | null>(null);
   const running = useRef(false);
   const again = useRef<'focus' | 'entry' | null>(null);
@@ -56,7 +58,7 @@ export function useCampus() {
   useEffect(() => {
     if (owner.current === session.userId) return;
     owner.current = session.userId;
-    setCampus(undefined); setStatus('loading'); setArrivals([]); setNotice(null); setEffect(null);
+    setCampus(undefined); setStatus('loading'); setArrivals([]); setBuildAdvice(undefined); setNotice(null); setEffect(null);
     operation.current.clear();
   }, [session.userId]);
 
@@ -68,6 +70,7 @@ export function useCampus() {
     }
     let scope: ReturnType<typeof manager.scope>;
     try { scope = manager.scope(); } catch { return; }
+    const entryAtStart = recentCampusEntry(manager);
     running.current = true;
     const started = epoch.current;
     try {
@@ -80,14 +83,20 @@ export function useCampus() {
       setCampus(result.campus);
       setStatus('ready');
       if (result.built.length) setArrivals(queue => [...queue, ...result.built.filter(item => !queue.some(q => q.building.id === item.building.id))]);
-      if (reason === 'entry' && result.built.length === 0) {
-        setNotice(result.landFull ? 'landFull' : result.campus.quota.used >= result.campus.quota.limit ? 'quotaFull' : null);
-      } else {
-        // 跨日或腾出空地后，旧提示不再成立；地块仍满时保留。
-        setNotice(result.landFull ? 'landFull' : null);
+      const entry = recentCampusEntry(manager);
+      const built = entry && result.built.find(item => item.entry.id === entry.id);
+      // 已在途的首页同步可能正好建了这笔账；只有匹配时才消耗较新的记账。
+      const checkedEntry = entry && (built || entry === entryAtStart);
+      if (checkedEntry) {
+        clearCampusEntry(manager, entry);
+        setBuildAdvice(built);
       }
+      const quotaFull = checkedEntry && !built && result.campus.quota.used >= result.campus.quota.limit;
+      setNotice(result.landFull ? 'landFull' : quotaFull ? 'quotaFull' : null);
     } catch (failure) {
       if (!scope.current() || !focused.current) return;
+      if (entryAtStart) clearCampusEntry(manager, entryAtStart);
+      setBuildAdvice(undefined);
       if (failure instanceof ApiError && failure.code === 'GAME_UNAVAILABLE') {
         setCampus(undefined); setArrivals([]); setStatus('off');
       } else setStatus('error');
@@ -103,13 +112,20 @@ export function useCampus() {
     if (!session.userId) return;
     focused.current = true;
     refresh('focus').catch(() => undefined);
-    return () => { focused.current = false; again.current = null; };
-  }, [refresh, session.userId]));
+    return () => {
+      focused.current = false;
+      again.current = null;
+      const entry = recentCampusEntry(manager);
+      if (entry) clearCampusEntry(manager, entry);
+      setBuildAdvice(undefined);
+    };
+  }, [manager, refresh, session.userId]));
 
   const settle = useCallback((ids: string[]) => {
     setArrivals(queue => queue.filter(item => !ids.includes(item.building.id)));
   }, []);
   const dismissNotice = useCallback(() => setNotice(null), []);
+  const dismissBuildAdvice = useCallback(() => setBuildAdvice(undefined), []);
 
   /** 合成或拆除：同一操作（同楼、同动作）未确认前一直用同一个幂等键。 */
   const mutate = useCallback(async (
@@ -171,5 +187,5 @@ export function useCampus() {
     if (focused.current) refresh('focus').catch(() => undefined);
   }, [refresh]);
 
-  return { campus, status, arrivals, notice, refresh, settle, dismissNotice, merge, demolish, effect, finishEffect, busy };
+  return { campus, status, arrivals, buildAdvice, notice, refresh, settle, dismissNotice, dismissBuildAdvice, merge, demolish, effect, finishEffect, busy };
 }

@@ -1,7 +1,7 @@
 import { ComponentProps, ComponentRef, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, LayoutChangeEvent, PanResponder, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
 import Animated, {
-  cancelAnimation, Easing, SharedValue, useAnimatedStyle, useFrameCallback, useSharedValue, withDelay, withRepeat, withSequence, withSpring, withTiming,
+  cancelAnimation, Easing, runOnJS, SharedValue, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useFrameCallback, useSharedValue, withDelay, withRepeat, withSequence, withSpring, withTiming,
 } from 'react-native-reanimated';
 import Svg, { Ellipse } from 'react-native-svg';
 import { useMotionReduced } from '../motion/MotionProvider';
@@ -60,7 +60,8 @@ function summary(buildings: Building[]) {
 }
 
 export function CampusMap({
-  buildings, arrivals, onSettle, height, bubble, onSettings, settingsRef,
+  buildings, arrivals, onSettle, height, bubble, bubbleDetail, showBuildTip = false, onDismissBuildTip,
+  onAsk, onSettings, settingsRef,
   active = true, ready = true, actions, announcement,
 }: {
   buildings: Building[];
@@ -68,6 +69,10 @@ export function CampusMap({
   onSettle: (ids: string[]) => void;
   height: number;
   bubble: string;
+  bubbleDetail?: string;
+  showBuildTip?: boolean;
+  onDismissBuildTip?: () => void;
+  onAsk?: () => void;
   onSettings: () => void;
   settingsRef?: ComponentProps<typeof Pressable>['ref'];
   announcement?: { open: () => void; opener: ComponentProps<typeof Pressable>['ref']; unread: boolean };
@@ -83,11 +88,13 @@ export function CampusMap({
   const mode: Mode = light ? 'day' : 'night';
   const [view, setView] = useState<Viewport>();
   const viewRef = useRef<Viewport | undefined>(undefined);
+  const speechInset = useRef(BUBBLE_INSET);
   const origin = useRef({ x: 0, y: 0 });
   const frame = useRef<ComponentRef<typeof View>>(null);
   const camX = useSharedValue(0), camY = useSharedValue(0), zoom = useSharedValue(0.2);
   const touched = useRef(false);
   const [album, setAlbum] = useState(false);
+  const [speechExpanded, setSpeechExpanded] = useState<boolean | null>(null);
   const albumRef = useRef<ComponentRef<typeof Pressable>>(null);
   // 选楼与确认共用一张地图信息卡。
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -204,11 +211,20 @@ export function CampusMap({
   const onLayout = (event: LayoutChangeEvent) => {
     const { width, height: h } = event.nativeEvent.layout;
     if (!viewRef.current || viewRef.current.width !== width || viewRef.current.height !== h) {
-      viewRef.current = { width, height: h, bottom: BUBBLE_INSET };
+      viewRef.current = { width, height: h, bottom: speechInset.current };
       fitted.current = '';
-      setView({ width, height: h, bottom: BUBBLE_INSET });
+      setView(viewRef.current);
     }
     frame.current?.measureInWindow?.((x: number, y: number) => { origin.current = { x, y }; });
+  };
+  const onSpeechLayout = ({ nativeEvent: { layout } }: LayoutChangeEvent) => {
+    const bottom = Math.max(BUBBLE_INSET, Math.ceil(layout.height) + spacing.md * 2);
+    if (speechInset.current === bottom) return;
+    speechInset.current = bottom;
+    if (viewRef.current) {
+      viewRef.current = { ...viewRef.current, bottom };
+      setView(viewRef.current);
+    }
   };
 
   const gesture = useRef<{
@@ -268,9 +284,25 @@ export function CampusMap({
     ],
   }));
 
+  const speechOpacity = useDerivedValue(() =>
+    view && speechExpanded === null && !showBuildTip
+      ? bubbleOpacity({ x: camX.value, y: camY.value, zoom: zoom.value }, view) : 1,
+  );
   const speech = useAnimatedStyle(() => ({
-    opacity: view ? bubbleOpacity({ x: camX.value, y: camY.value, zoom: zoom.value }, view) : 1,
+    opacity: speechOpacity.value,
+    pointerEvents: speechOpacity.value < 0.35 ? 'none' : 'box-none',
   }));
+  const [speechHidden, setSpeechHidden] = useState(false);
+  useAnimatedReaction(() => speechOpacity.value < 0.35, (hidden, previous) => {
+    if (hidden !== previous) runOnJS(setSpeechHidden)(hidden);
+  });
+  const showSpeech = speechExpanded !== false || showBuildTip;
+  const visibleSpeech = showSpeech && (showBuildTip || speechExpanded !== null || !speechHidden);
+  const detail = speechExpanded === false && showBuildTip ? undefined : bubbleDetail;
+  const toggleSpeech = () => {
+    if (showBuildTip) onDismissBuildTip?.();
+    setSpeechExpanded(!visibleSpeech);
+  };
 
   const arriving = new Map(arrivals.map((item, index) => [item.building.id, { item, index }]));
   // 读屏可按地块顺序选楼，也可直接在同一张地图上按画面方位选合成对象。
@@ -386,15 +418,31 @@ export function CampusMap({
           } : undefined}
           onHeight={h => setCardHeight(Math.round(h))} />
       ) : null}
-      {/* 楼信息卡占用底部时小禾让开。 */}
-      {selected || confirm ? null : (
-        <Animated.View style={[styles.speech, speech]} pointerEvents="none" testID="xiaohe-speech">
-          <Image accessibilityIgnoresInvertColors source={xiaohe} style={[styles.mascot, light && styles.lightMascot]} accessibilityLabel="小禾" accessibilityHint="校园向导" />
-          <View style={[styles.bubble, light && styles.lightBubble]}>
-            <Text style={[styles.bubbleText, light && styles.lightBubbleText]} accessibilityLiveRegion="polite">{bubble}</Text>
-          </View>
-        </Animated.View>
-      )}
+      {/* 普通建议给楼信息卡让位；刚盖楼的一次性提示显示在卡片上方。 */}
+      {(!cardBuilding || showBuildTip) ? (
+        <View style={[styles.speech, cardBuilding && { bottom: cardHeight + spacing.md * 2 }]}
+          onLayout={onSpeechLayout} pointerEvents="box-none" testID="xiaohe-speech">
+          <Pressable accessibilityRole="button" accessibilityLabel="小禾头像" accessibilityState={{ expanded: visibleSpeech }}
+            accessibilityHint={visibleSpeech ? '收起小禾的话' : '展开小禾的话'} onPress={toggleSpeech}>
+            <Image accessibilityIgnoresInvertColors source={xiaohe} style={[styles.mascot, light && styles.lightMascot]}
+              importantForAccessibility="no" />
+          </Pressable>
+          {showSpeech ? (
+            <Animated.View style={[styles.bubbleShell, speech]}
+              importantForAccessibility={visibleSpeech ? 'auto' : 'no-hide-descendants'}>
+              <Pressable disabled={!onAsk} onPress={onAsk}
+                accessibilityRole={onAsk ? 'button' : undefined}
+                accessibilityLabel={detail ? `小禾：${bubble} ${detail}` : `小禾：${bubble}`}
+                accessibilityHint={onAsk ? '打开问问小禾' : undefined}
+                accessibilityLiveRegion="polite"
+                style={[styles.bubble, light && styles.lightBubble]}>
+                <Text style={[styles.bubbleText, light && styles.lightBubbleText]}>{bubble}</Text>
+                {detail ? <Text style={[styles.bubbleText, styles.bubbleDetail, light && styles.lightBubbleText]}>{detail}</Text> : null}
+              </Pressable>
+            </Animated.View>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -704,11 +752,14 @@ const styles = StyleSheet.create({
   },
   speech: { position: 'absolute', left: spacing.md, right: spacing.md, bottom: spacing.md, flexDirection: 'row', alignItems: 'flex-end', gap: spacing.sm },
   mascot: { width: 54, height: 54, borderRadius: radius.round, borderWidth: 3, borderColor: colors.bubble },
+  bubbleShell: { flexShrink: 1 },
   bubble: {
-    flexShrink: 1, backgroundColor: colors.bubble, borderWidth: 2, borderColor: colors.bubbleEdge,
-    borderRadius: radius.md + 2, padding: spacing.sm,
+    backgroundColor: colors.bubble, borderWidth: 2, borderColor: colors.bubbleEdge,
+    borderRadius: radius.md + 2, padding: spacing.sm, minHeight: 44,
+    justifyContent: 'center', gap: spacing.xs,
   },
   bubbleText: { color: colors.bubbleInk, fontSize: typography.caption, fontWeight: '600' },
+  bubbleDetail: { fontSize: typography.label, fontWeight: '500' },
   lightMascot: { borderColor: lightHomeColors.goldBorder },
   lightBubble: { backgroundColor: lightHomeColors.sceneBubble, borderColor: lightHomeColors.border },
   lightBubbleText: { color: lightHomeColors.text },

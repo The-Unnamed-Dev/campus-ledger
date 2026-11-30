@@ -30,8 +30,10 @@ const campus = (buildings: ReturnType<typeof building>[], used = buildings.lengt
   buildings, citizens: [], quota: { used, limit: 5 }, weather: null, streakDays: 0,
   exchange: { available: false, weekRemaining: 0 }, settledSeason: null,
 });
-const sync = (buildings: ReturnType<typeof building>[], built: ReturnType<typeof building>[] = [], used?: number, landFull = false) => ok({
-  built: built.map(b => ({ building: b, entry: { id: `e-${b.id}`, direction: 'expense', amount: '12.50', categoryName: '餐饮', occurredOn: '2026-11-25' } })),
+const sync = (buildings: ReturnType<typeof building>[], built: ReturnType<typeof building>[] = [], used?: number,
+  landFull = false, recordedBuilding?: string) => ok({
+  built: built.map(b => ({ building: b, entry: { id: b.id === recordedBuilding ? 'f'.repeat(32) : `e-${b.id}`,
+    direction: 'expense', amount: '12.50', categoryName: '餐饮', occurredOn: '2026-11-25' } })),
   landFull, campus: campus(buildings, used),
 });
 
@@ -39,6 +41,7 @@ async function setup(
   game: () => Reply,
   exchange?: (request: RequestInit | undefined) => Reply,
   announcement?: (url: string) => Reply,
+  advice?: (url: string) => Reply | undefined,
 ) {
   let vault = { active: { token: 'a'.repeat(43), expiresAt: new Date(Date.now() + 86400000).toISOString() }, revocations: [], changes: [] };
   const http = jest.fn(async (url: string, init?: RequestInit) => {
@@ -49,6 +52,8 @@ async function setup(
     if (url.endsWith('/users/me')) return respond(ok({ userId: 'person', account: 'student', nickname: null, school: null, grade: null, version: 1, avatarUrl: null }));
     if (url.endsWith('/ledger/entries') && init?.method === 'POST') return respond(ok({ id: 'f'.repeat(32) }));
     if (url.endsWith('/categories')) return respond(ok([]));
+    const adviceReply = advice?.(url);
+    if (adviceReply) return respond(adviceReply);
     if (url.includes('/ledger/entries?')) return respond(ok({ items: [], nextCursor: null, totalCount: 0, totals: { income: '0.00', expense: '0.00', balance: '0.00' } }));
     return respond(ok({}));
   });
@@ -137,7 +142,7 @@ test('游戏开启：首页主体是校园地图，预算与统计收进抽屉',
   await fireEvent.press(drawer);
   await waitFor(() => expect(view.getByRole('button', { name: '预算周期：月' })).toBeTruthy());
   expect(view.getByRole('button', { name: '预算与统计' }).props.accessibilityState.expanded).toBe(true);
-  expect(view.getByText('今天还能盖 3 栋楼，记一笔就开工。')).toBeTruthy();
+  expect(view.getByText('今天还没有记账，记一笔吧。')).toBeTruthy();
 });
 
 test('游戏应急关闭（503 GAME_UNAVAILABLE）：仍是校园首页，小禾说明暂未开放，预算与统计直接展开', async () => {
@@ -216,7 +221,7 @@ test('已有地图后同步失败：保留画面并标“未同步”', async ()
 test('第 6 笔：不出新楼，小禾提示今日已满', async () => {
   const five = [1, 2, 3, 4, 5].map(n => building(n));
   const { view, syncCalls } = await setup(() => sync(five, [], 5));
-  await waitFor(() => expect(view.getByText('今天的楼盖满啦，明天记账继续盖。')).toBeTruthy());
+  await waitFor(() => expect(view.getByText('今天还没有记账，记一笔吧。')).toBeTruthy());
   const before = syncCalls().length;
   await fireEvent.press(view.getByRole('button', { name: '记一笔' }));
   await waitFor(() => expect(view.getByLabelText('6')).toBeTruthy());
@@ -231,7 +236,7 @@ test('跨日后回到首页：旧的“今日已满”提示不再显示', async
   const five = [1, 2, 3, 4, 5].map(n => building(n));
   let used = 5;
   const { view } = await setup(() => sync(five, [], used));
-  await waitFor(() => expect(view.getByText('今天的楼盖满啦，明天记账继续盖。')).toBeTruthy());
+  await waitFor(() => expect(view.getByText('今天还没有记账，记一笔吧。')).toBeTruthy());
   await fireEvent.press(view.getByRole('button', { name: '记一笔' }));
   await waitFor(() => expect(view.getByLabelText('6')).toBeTruthy());
   await fireEvent.press(view.getByLabelText('6'));
@@ -241,13 +246,14 @@ test('跨日后回到首页：旧的“今日已满”提示不再显示', async
   await fireEvent.press(view.getByRole('button', { name: '账单' }));
   await waitFor(() => expect(view.getByRole('button', { name: '首页' })).toBeTruthy());
   await fireEvent.press(view.getByRole('button', { name: '首页' }));
-  await waitFor(() => expect(view.getByText('今天还能盖 5 栋楼，记一笔就开工。')).toBeTruthy());
+  await waitFor(() => expect(view.getByText('今天还没有记账，记一笔吧。')).toBeTruthy());
   expect(view.queryByText(/今天的 5 栋楼已经盖满啦/)).toBeNull();
 });
 
 test('补建出新楼：先播放落地并显示标签，结束后移出队列', async () => {
   const { view } = await setup(() => sync([building(1), building(2, 'library')], [building(2, 'library')]));
-  await waitFor(() => expect(view.getByText('新楼落成：书店！')).toBeTruthy());
+  await waitFor(() => expect(view.getByText('今天还没有记账，记一笔吧。')).toBeTruthy());
+  expect(view.queryByText(/这笔.*盖起了/)).toBeNull();
   await fireEvent(view.getByLabelText(/青禾校园地图/), 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 450 } } });
   expect(view.getByTestId('arrival-b2')).toBeTruthy();
   // 已有的楼直接画出，新楼播落地。默认亮色首页配白天的校园，8 个同学在走。
@@ -259,6 +265,91 @@ test('补建出新楼：先播放落地并显示标签，结束后移出队列',
   await waitFor(() => expect(view.queryByTestId('arrival-b2')).toBeNull(), { timeout: 5000 });
   expect(view.queryByText('餐饮 ¥12.5')).toBeNull();
 }, 10000);
+
+test('首页和账单页记账都用账目 ID 匹配新楼，首次回首页提示，离开后恢复今日概览', async () => {
+  const food = building(1);
+  const unrelated = building(2, 'library');
+  const second = building(3, 'canteen');
+  let made = [food, unrelated];
+  let reply = sync(made, [], 4);
+  const { view } = await setup(() => reply, undefined, undefined, url => url.includes('/ledger/entries?')
+    ? ok({ items: [], nextCursor: 'next', totalCount: 124, totals: { income: '0.00', expense: '42.50', balance: '-42.50' } })
+    : undefined);
+  const save = async () => {
+    await fireEvent.press(view.getByRole('button', { name: '记一笔' }));
+    await fireEvent.press(await view.findByLabelText('1'));
+    await fireEvent.press(view.getByLabelText('保存'));
+    await waitFor(() => expect(view.queryByLabelText('保存')).toBeNull());
+  };
+  const daily = '今天记了 124 笔，支出 ¥42.50';
+  const newBuilding = '这笔餐饮支出盖起了食堂窗口。';
+  expect(await view.findByText(daily)).toBeTruthy();
+  made = [food, unrelated, second];
+  reply = sync(made, [unrelated, second], 5, true, second.id);
+  await save();
+  expect(await view.findByRole('button', { name: `小禾：${newBuilding}` })).toBeTruthy();
+  reply = sync(made);
+  await fireEvent.press(view.getByRole('button', { name: '账单' }));
+  await fireEvent.press(await view.findByRole('button', { name: '首页' }));
+  expect(await view.findByText(daily)).toBeTruthy();
+  expect(view.queryByText(newBuilding)).toBeNull();
+  await fireEvent.press(view.getByRole('button', { name: '账单' }));
+  await save();
+  reply = sync(made, [second], 5, false, second.id);
+  await fireEvent.press(await view.findByRole('button', { name: '首页' }));
+  expect(await view.findByText(newBuilding)).toBeTruthy();
+});
+
+test('气泡使用月预算与今日汇总，点按打开小禾问答', async () => {
+  const { view, http } = await setup(() => sync([building(1)]), undefined, undefined, url => {
+    const start = url.match(/\/budgets\?period=month&start=(\d{4}-\d{2})-01/)?.[1];
+    if (!start) return;
+    return ok({
+      period: 'month', start: `${start}-01`, end: '2099-01-01', budget: { amount: '100.00', version: 1 },
+      progress: { spent: '30.00', remaining: '70.00', ratioBps: 3000, overBudget: false,
+        allocation: { planned: '10.00', remaining: '60.00', ratioBps: 4000, overBudget: false } },
+    });
+  });
+  const bubble = await view.findByRole('button', { name: /小禾：今天还没有记账.*月预算剩余 ¥60\.00/ });
+  await fireEvent.press(bubble);
+  await waitFor(() => expect(http.mock.calls.some(([url]) => url.endsWith('/ai/consent'))).toBe(true));
+  expect(http.mock.calls.some(([url]) => url.includes('/operations'))).toBe(false);
+});
+
+test('点头像收起建议，从账单页记账回首页仍弹出建楼提示，结束后恢复收起', async () => {
+  const food = building(1);
+  let reply = sync([]);
+  const { view } = await setup(() => reply);
+  const mascot = () => view.getByRole('button', { name: '小禾头像' });
+  expect(mascot().props.accessibilityState.expanded).toBe(true);
+  await fireEvent.press(mascot());
+  expect(mascot().props.accessibilityState.expanded).toBe(false);
+  expect(view.queryByRole('button', { name: /^小禾：/ })).toBeNull();
+  await fireEvent.press(view.getByRole('button', { name: '账单' }));
+  await fireEvent.press(await view.findByRole('button', { name: '记一笔' }));
+  await fireEvent.press(await view.findByLabelText('1'));
+  await fireEvent.press(view.getByLabelText('保存'));
+  await waitFor(() => expect(view.queryByLabelText('保存')).toBeNull());
+  reply = sync([food], [food], 1, false, food.id);
+  await fireEvent.press(view.getByRole('button', { name: '首页' }));
+  expect(await view.findByRole('button', { name: '小禾：这笔餐饮支出盖起了食堂窗口。' })).toBeTruthy();
+  expect(mascot().props.accessibilityState.expanded).toBe(true);
+  await waitFor(() => expect(mascot().props.accessibilityState.expanded).toBe(false), { timeout: 7200 });
+  expect(view.queryByRole('button', { name: /^小禾：/ })).toBeNull();
+  await fireEvent.press(mascot());
+  expect(await view.findByRole('button', { name: /小禾：今天还没有记账/ })).toBeTruthy();
+}, 12000);
+
+test('读取预算和今日账单失败时保留可点击的校园提示，并明确显示账单暂不可用', async () => {
+  const { view } = await setup(() => sync([building(1)]), undefined, undefined, url =>
+    url.includes('/ledger/entries?') || url.includes('/budgets?')
+      ? fail(503, 'SERVICE_UNAVAILABLE') : undefined);
+  expect(await view.findByRole('button', { name: /小禾：今天还能盖 4 栋楼/ })).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '预算与统计' }));
+  expect(await view.findByText('今日账单暂不可用')).toBeTruthy();
+  expect(view.queryByText('今天还没有记账，记一笔吧。')).toBeNull();
+  expect(view.queryByText(/还没设月预算/)).toBeNull();
+});
 
 describe('移除动画', () => {
   const mapProps = (arrivals: boolean) => {

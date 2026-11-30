@@ -95,7 +95,7 @@ export function CalendarScreen({ navigation }: Props) {
           </> : <Feedback text="所选日期在筛选范围外，不计入当前概览" />}
         </Panel> : null}
       </ScrollView>
-      <TabBar active="ledger" onHome={() => navigation.navigate('Home')} onLedger={() => navigation.popTo('Ledger')}
+      <TabBar active="ledger" onHome={() => navigation.popTo('Home')} onLedger={() => navigation.popTo('Ledger')}
         onAdd={() => navigation.popTo('Ledger', { openAdd: true })} onImport={() => navigation.navigate('ImportBills')} />
     </SafeAreaView>
     {picker === 'start' || picker === 'end' ? <DatePickerSheet key={picker} title={picker === 'start' ? '选择起始日期' : '选择结束日期'}

@@ -127,6 +127,16 @@ export function isZeroAmount(amount: string): boolean {
   return integer === '0' && fraction === '00';
 }
 
+export function budgetRemaining(progress?: BudgetProgress): string | null {
+  return (progress?.allocation ?? progress)?.remaining ?? null;
+}
+
+export function dailyBudgetCents(monthBudgetCents: number | null, daysInMonth: number): number | null {
+  return monthBudgetCents !== null && monthBudgetCents > 0 && daysInMonth > 0
+    ? Math.round(monthBudgetCents / daysInMonth)
+    : null;
+}
+
 // 状态映射：Spec 07 §5 的取值 → PRD §8 的四种已设置状态。
 /**
  * #104：月视图下计划占用是否可用。

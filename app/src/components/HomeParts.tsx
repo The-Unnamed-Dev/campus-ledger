@@ -14,6 +14,7 @@ import {
   isZeroAmount,
   LEVEL_TEXT,
   periodRangeText,
+  budgetRemaining,
   remainingPercent,
   splitUsedWidth,
   usedPercentText,
@@ -300,7 +301,7 @@ export function BudgetCard({
   const occupied = allocation ?? null;
   const effectiveRatio = occupied ? occupied.ratioBps : progress?.ratioBps ?? null;
   const percent = progress ? usedPercentText(effectiveRatio) : null;
-  const remaining = occupied ? occupied.remaining : progress?.remaining ?? null;
+  const remaining = budgetRemaining(progress);
   const left = remainingPercent(effectiveRatio);
   // 已用部分拆成「已支出 + 计划占用」两段，颜色区分；剩余留作轨道底色。
   const width = progress ? splitUsedWidth(progress) : { actual: 0, planned: 0 };
@@ -368,23 +369,23 @@ export function BudgetCard({
   );
 }
 
-export function DayStrip({ items = [], onPress }: {
-  items?: { id: string; amount: string; direction: 'income' | 'expense' }[];
+export function DayStrip({ summary, loading, onPress }: {
+  summary?: { count: number; expense: string };
+  loading: boolean;
   onPress?: () => void;
 }) {
   const styles = useHomePartStyles();
   const today = businessToday();
   const date = `${Number(today.slice(5, 7))}/${Number(today.slice(8))}`;
-  const expense = items.filter(item => item.direction === 'expense')
-    .reduce((sum, item) => sum + BigInt(item.amount.replace('.', '')), 0n);
-  const expenseText = `${expense / 100n}.${String(expense % 100n).padStart(2, '0')}`;
   return (
     <View style={styles.dayStrip}>
       <Text style={styles.dayDate}>{date}</Text>
       <View style={styles.dot} />
       <Text style={styles.dayEmpty}>
-        {items.length === 0 ? '今天还没有记录'
-          : `今天 ${items.length} 笔 · 支出 ${formatYuan(expenseText)}`}
+        {loading ? '正在读取今日账单…'
+          : !summary ? '今日账单暂不可用'
+          : summary.count === 0 ? '今天还没有记录'
+            : `今天 ${summary.count} 笔 · 支出 ${formatYuan(summary.expense)}`}
       </Text>
       {onPress ? (
         <Pressable
