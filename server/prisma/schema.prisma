@@ -87,6 +87,7 @@ model User {
   pointReservations PointReservation[]
   aiConsent         AiConsent?
   aiConversations   AiConversation[]
+  backupPermission  AdminBackupPermission?
 
   @@map("users")
 }
@@ -1293,4 +1294,86 @@ model PlannedExpenseReminderEvent {
   @@unique([userId, plannedExpenseId, periodOn], map: "planned_expense_reminder_events_period_key")
   @@index([userId, confirmedAt, createdAt, id], map: "planned_expense_reminder_events_pending_idx")
   @@map("planned_expense_reminder_events")
+}
+
+// #107 / Spec 15：受控备份与账户数据导出。只新增表，不改动既有用户与账务表。
+model AdminBackupPermission {
+  userId        String   @id @map("user_id") @db.Char(32)
+  backupRead    Boolean  @default(false) @map("backup_read")
+  backupTrigger Boolean  @default(false) @map("backup_trigger")
+  accountExport Boolean  @default(false) @map("account_export")
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+
+  @@map("admin_backup_permissions")
+}
+
+model BackupJob {
+  id             String    @id @db.Char(32)
+  actorId        String    @map("actor_id") @db.Char(32)
+  keyHash        String    @map("key_hash") @db.Char(64)
+  requestDigest  String    @map("request_digest") @db.Char(64)
+  purpose        String    @db.VarChar(120)
+  state          String    @db.VarChar(16)
+  environment    String?   @db.VarChar(16)
+  recoveryPoint  String?   @map("recovery_point") @db.VarChar(64)
+  artifactId     String?   @unique @map("artifact_id") @db.Char(32)
+  manifestDigest String?   @map("manifest_digest") @db.Char(64)
+  artifactDigest String?   @map("artifact_digest") @db.Char(64)
+  artifactBytes  BigInt?   @map("artifact_bytes") @db.UnsignedBigInt
+  reason         String?   @db.VarChar(48)
+  createdAt      DateTime  @map("created_at") @db.DateTime(3)
+  startedAt      DateTime? @map("started_at") @db.DateTime(3)
+  finishedAt     DateTime? @map("finished_at") @db.DateTime(3)
+
+  @@unique([actorId, keyHash], map: "backup_jobs_actor_key")
+  @@index([createdAt, id], map: "backup_jobs_created_idx")
+  @@index([state, createdAt], map: "backup_jobs_state_idx")
+  @@map("backup_jobs")
+}
+
+model AccountExportJob {
+  id             String    @id @db.Char(32)
+  actorId        String    @map("actor_id") @db.Char(32)
+  targetUserId   String    @map("target_user_id") @db.Char(32)
+  keyHash        String    @map("key_hash") @db.Char(64)
+  requestDigest  String    @map("request_digest") @db.Char(64)
+  purpose        String    @db.VarChar(120)
+  startOn        DateTime  @map("start_on") @db.Date
+  endOn          DateTime  @map("end_on") @db.Date
+  state          String    @db.VarChar(16)
+  recordCount    Int?      @map("record_count") @db.UnsignedInt
+  artifactDigest String?   @map("artifact_digest") @db.Char(64)
+  artifactBytes  BigInt?   @map("artifact_bytes") @db.UnsignedBigInt
+  reason         String?   @db.VarChar(48)
+  createdAt      DateTime  @map("created_at") @db.DateTime(3)
+  finishedAt     DateTime? @map("finished_at") @db.DateTime(3)
+  expiresAt      DateTime? @map("expires_at") @db.DateTime(3)
+  cleanedAt      DateTime? @map("cleaned_at") @db.DateTime(3)
+
+  @@unique([actorId, keyHash], map: "account_export_jobs_actor_key")
+  @@index([actorId, createdAt, id], map: "account_export_jobs_actor_created_idx")
+  @@index([actorId, state], map: "account_export_jobs_actor_state_idx")
+  @@index([state, expiresAt, cleanedAt], map: "account_export_jobs_expiry_idx")
+  @@map("account_export_jobs")
+}
+
+model BackupExportAudit {
+  id             String   @id @db.Char(32)
+  actorId        String?  @map("actor_id") @db.Char(32)
+  operator       String   @db.VarChar(64)
+  targetUserId   String?  @map("target_user_id") @db.Char(32)
+  jobId          String?  @map("job_id") @db.Char(32)
+  scope          String   @db.VarChar(24)
+  action         String   @db.VarChar(32)
+  purpose        String?  @db.VarChar(120)
+  outcome        String   @db.VarChar(24)
+  reason         String?  @db.VarChar(48)
+  artifactDigest String?  @map("artifact_digest") @db.Char(64)
+  createdAt      DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  @@index([createdAt, id], map: "backup_export_audits_created_idx")
+  @@index([actorId, createdAt, id], map: "backup_export_audits_actor_idx")
+  @@index([scope, createdAt, id], map: "backup_export_audits_scope_idx")
+  @@map("backup_export_audits")
 }

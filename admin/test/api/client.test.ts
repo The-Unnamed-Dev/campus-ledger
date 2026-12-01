@@ -252,4 +252,35 @@ describe('createEndpoints', () => {
     const endpoints = createEndpoints(new ApiClient({ baseUrl: BASE, fetchImpl: impl }));
     await expect(endpoints.logout('t'.repeat(43))).resolves.toBeUndefined();
   });
+
+  it('requestBlob 携带 Bearer 令牌、禁缓存并解析文件名', async () => {
+    const { calls, impl } = recordingFetch(
+      () =>
+        new Response(new Uint8Array([9, 8, 7]), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Content-Disposition': 'attachment; filename="export123.enc"',
+          },
+        }),
+    );
+    const client = new ApiClient({ baseUrl: BASE, fetchImpl: impl });
+    client.setToken('t'.repeat(43));
+    const result = await client.requestBlob('/admin/account-exports/export123/download');
+    expect(result.filename).toBe('export123.enc');
+    expect(result.blob.size).toBe(3);
+    expect(new Headers(calls[0]!.init.headers).get('authorization')).toBe(`Bearer ${'t'.repeat(43)}`);
+    expect(calls[0]!.init.cache).toBe('no-store');
+  });
+
+  it('requestBlob 遇到错误 JSON 映射为 ApiError', async () => {
+    const { impl } = recordingFetch(() =>
+      jsonResponse({ error: { code: 'NOT_FOUND', message: '请求的资源不存在' } }, 404),
+    );
+    const client = new ApiClient({ baseUrl: BASE, fetchImpl: impl });
+    await expect(client.requestBlob('/admin/backups/missing/artifact')).rejects.toMatchObject({
+      status: 404,
+      code: 'NOT_FOUND',
+    });
+  });
 });

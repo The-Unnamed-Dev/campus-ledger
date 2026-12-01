@@ -12,28 +12,42 @@ import { LoginScreen } from './LoginScreen';
 import { PublishForm } from './PublishForm';
 import { CredentialsPanel } from './CredentialsPanel';
 import type { PendingCredentialChange } from '../api/credentials';
+import { BackupExportPanel } from './BackupExportPanel';
+import type { PendingBackupExportOp } from '../api/backupExport';
 
 export function AdminApp(options: SessionOptions): React.ReactElement {
   const { session, pending, signIn, notice } = useSession(options);
   const userChanges = useRef(new Map<string, PendingUserChange>());
   const credentialChanges = useRef(new Map<string, PendingCredentialChange>());
+  const backupExportOps = useRef(new Map<string, PendingBackupExportOp>());
   if (session === null) {
     return <LoginScreen onSignIn={signIn} notice={notice} />;
   }
 
-  return <AnnouncementConsole key={session.id} session={session} pending={pending} userChanges={userChanges.current} credentialChanges={credentialChanges.current} />;
+  return (
+    <AnnouncementConsole
+      key={session.id}
+      session={session}
+      pending={pending}
+      userChanges={userChanges.current}
+      credentialChanges={credentialChanges.current}
+      backupExportOps={backupExportOps.current}
+    />
+  );
 }
 
-function AnnouncementConsole({ session, pending, userChanges, credentialChanges }: {
+function AnnouncementConsole({ session, pending, userChanges, credentialChanges, backupExportOps }: {
   session: AdminSession;
   pending: PendingPublishes;
   userChanges: Map<string, PendingUserChange>;
   credentialChanges: Map<string, PendingCredentialChange>;
+  backupExportOps: Map<string, PendingBackupExportOp>;
 }): React.ReactElement {
   const [view, setView] = useState('announcements');
   const [composing, setComposing] = useState(true);
   const [usersVisited, setUsersVisited] = useState(false);
   const [credentialsVisited, setCredentialsVisited] = useState(false);
+  const [backupVisited, setBackupVisited] = useState(false);
   const handleSessionInvalid = () => session.signOut('登录状态已失效，请重新登录');
   const history = useAnnouncementHistory(session.endpoints, {
     initialPage: session.initialHistory,
@@ -58,10 +72,16 @@ function AnnouncementConsole({ session, pending, userChanges, credentialChanges 
             青禾記帳 · 校園記帳管理台
           </Typography.Title>
           <Menu className="admin-nav" aria-label="管理台導覽" mode="horizontal" theme="dark"
-            selectedKeys={[view]} onClick={({ key }) => { if (key === 'users') setUsersVisited(true); if (key === 'credentials') setCredentialsVisited(true); setView(key); }} items={[
+            selectedKeys={[view]} onClick={({ key }) => {
+              if (key === 'users') setUsersVisited(true);
+              if (key === 'credentials') setCredentialsVisited(true);
+              if (key === 'backup-export') setBackupVisited(true);
+              setView(key);
+            }} items={[
               { key: 'announcements', label: '公告管理' },
               { key: 'users', label: '使用者管理' },
               { key: 'credentials', label: '小禾密钥管理' },
+              { key: 'backup-export', label: '备份与导出' },
             ]} />
           <Space>
             <Typography.Text className="admin-identity">管理员 {session.userId}</Typography.Text>
@@ -90,6 +110,7 @@ function AnnouncementConsole({ session, pending, userChanges, credentialChanges 
         </div>
         {usersVisited && <div className="announcement-records" hidden={view !== 'users'}><UsersPanel session={session} pending={userChanges} /></div>}
         {credentialsVisited && <div className="announcement-records" hidden={view !== 'credentials'}><CredentialsPanel session={session} pending={credentialChanges} /></div>}
+        {backupVisited && <div className="announcement-records" hidden={view !== 'backup-export'}><BackupExportPanel session={session} pending={backupExportOps} /></div>}
       </Layout.Content>
     </Layout>
   );

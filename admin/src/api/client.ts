@@ -15,6 +15,7 @@ export const ErrorCodes = {
   ADMIN_REQUIRED: 'ADMIN_REQUIRED',
   ANNOUNCEMENT_INVALID: 'ANNOUNCEMENT_INVALID',
   AUTHENTICATION_FAILED: 'AUTHENTICATION_FAILED',
+  EXPORT_LIMIT_EXCEEDED: 'EXPORT_LIMIT_EXCEEDED',
   IDEMPOTENCY_CONFLICT: 'IDEMPOTENCY_CONFLICT',
   RATE_LIMITED: 'RATE_LIMITED',
   REQUEST_IN_PROGRESS: 'REQUEST_IN_PROGRESS',
@@ -173,6 +174,52 @@ export class ApiClient {
       const reason = options.signal?.aborted === true
         ? '请求已取消，操作结果未确认'
         : controller.signal.aborted ? '请求超时，操作结果未确认' : '网络中断，操作结果未确认';
+      throw new ApiError(0, ErrorCodes.SERVICE_UNAVAILABLE, reason, error);
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  async requestBlob(path: string, options: Omit<RequestOptions, 'body'> = {}): Promise<{ blob: Blob; filename: string }> {
+    const headers = new Headers();
+    const token = options.token === undefined ? this.token : options.token;
+    if (token !== null) headers.set('Authorization', `Bearer ${token}`);
+
+    const controller = new AbortController();
+    const timeoutMs = options.timeoutMs ?? this.timeoutMs;
+    const timer = setTimeout(() => controller.abort(new Error('请求超时')), timeoutMs);
+    const onAbort = (): void => controller.abort(options.signal?.reason);
+    if (options.signal?.aborted === true) onAbort();
+    else options.signal?.addEventListener('abort', onAbort, { once: true });
+
+    try {
+      controller.signal.throwIfAborted();
+      const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method: 'GET',
+        headers,
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      if (!response.ok) {
+        let payload: unknown;
+        try {
+          payload = await response.json();
+        } catch {
+          throw new ApiError(response.status, ErrorCodes.SERVICE_UNAVAILABLE, '下载失败，请稍后核对任务状态');
+        }
+        throw toApiError(response.status, payload);
+      }
+      const disposition = response.headers.get('Content-Disposition') ?? '';
+      const matched = /filename="?([a-zA-Z0-9._-]+)"?/i.exec(disposition);
+      const filename = matched?.[1] ?? 'artifact.bin';
+      const blob = await response.blob();
+      return { blob, filename };
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      const reason = options.signal?.aborted === true
+        ? '下载已取消'
+        : controller.signal.aborted ? '下载超时，请重试' : '网络中断，下载失败';
       throw new ApiError(0, ErrorCodes.SERVICE_UNAVAILABLE, reason, error);
     } finally {
       clearTimeout(timer);

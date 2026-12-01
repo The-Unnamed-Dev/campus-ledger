@@ -76,6 +76,7 @@ const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set([
   ErrorCode.IMPORT_SOURCE_CONFLICT,
   ErrorCode.MERCHANT_ALIAS_UNAVAILABLE,
   ErrorCode.REPORT_LIMIT_EXCEEDED,
+  ErrorCode.EXPORT_LIMIT_EXCEEDED,
   // #104：计划支出的版本与状态冲突要原样透传，客户端据此重读列表。
   ErrorCode.PLANNED_EXPENSE_VERSION_CONFLICT,
   ErrorCode.PLANNED_EXPENSE_STATE_CONFLICT,

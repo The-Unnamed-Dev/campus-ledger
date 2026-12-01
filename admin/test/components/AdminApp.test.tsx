@@ -24,6 +24,7 @@ interface BackendOptions {
   /** 登录是否成功；false 时返回 401。 */
   loginOk?: boolean;
   users?: (call: Call) => Response;
+  backupExport?: (call: Call) => Response;
   /**
    * 普通账号：`/auth/me` 仍返回 200（真实后端就是这样），
    * 但管理接口返回 403 / ADMIN_REQUIRED。
@@ -84,6 +85,14 @@ function backend(options: BackendOptions = {}) {
       );
     }
     if (url.includes('/admin/users') && options.users) return options.users(call);
+    if (
+      (url.includes('/admin/backup-export/') ||
+        url.includes('/admin/backups') ||
+        url.includes('/admin/account-exports')) &&
+      options.backupExport
+    ) {
+      return options.backupExport(call);
+    }
     throw new Error(`未预期的请求：${method} ${url}`);
   };
   return { calls, fetchImpl };
@@ -505,5 +514,33 @@ describe('用户治理整合', () => {
     expect(writes[1]?.body).toEqual(writes[0]?.body);
     expect(writes[0]?.headers.get('Idempotency-Key')).toBeTruthy();
     expect(writes[1]?.headers.get('Idempotency-Key')).toBe(writes[0]?.headers.get('Idempotency-Key'));
+  });
+});
+
+describe('备份与导出整合', () => {
+  it('可在管理台切换至备份与导出页并展示受控能力与记录', async () => {
+    const { fetchImpl, calls } = backend({
+      backupExport: (call) => {
+        if (call.url.endsWith('/admin/backup-export/capabilities')) {
+          return jsonResponse({
+            data: {
+              permissions: { backupRead: true, backupTrigger: false, accountExport: true },
+              backupWorkerAvailable: true,
+              accountExportAvailable: true,
+            },
+          });
+        }
+        return jsonResponse({ data: { items: [], nextBefore: null } });
+      },
+    });
+    const user = userEvent.setup();
+    render(<AdminApp fetchImpl={fetchImpl} />);
+    await signIn(user);
+    await user.click(await screen.findByRole('menuitem', { name: '备份与导出' }));
+    await screen.findByRole('heading', { name: '备份与受控数据导出' });
+    expect(screen.getByText('受控运维备份记录')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '发起账户导出' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '发起受控备份' })).not.toBeInTheDocument();
+    expect(calls.some((call) => call.url === '/admin/backup-export/capabilities')).toBe(true);
   });
 });

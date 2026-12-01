@@ -200,3 +200,4 @@ body {
 .history-row { width: 100%; align-items: start; }
 .history-row .ant-tag { white-space: normal; }
 .publish-actions { display: flex; justify-content: flex-end; }
+.backup-export-sections { width: 100%; }
