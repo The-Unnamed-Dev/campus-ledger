@@ -12,6 +12,7 @@ import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSession } from '../../auth/context';
 import { Button, Feedback, Panel, ui } from '../../components/AccountUI';
+import { CheckboxMark } from '../../components/CheckboxMark';
 import { Chip, Segmented, TabBar } from '../../components/HomeParts';
 import { Sheet } from '../../components/Sheet';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
@@ -22,6 +23,8 @@ import {
   useSettingsAppearance,
 } from '../../theme/settingsAppearance';
 import { radius, spacing, typography } from '../../theme/tokens';
+import { AddEntryModal } from '../ledger/AddEntryModal';
+import { useAddEntry } from '../ledger/useAddEntry';
 import type { ImportRow, PreviewFilter, RowChoice } from './importApi';
 import {
   confirmAction,
@@ -185,9 +188,7 @@ function PreviewRow({
           disabled={!onToggle}
           style={styles.checkboxTarget}
         >
-          <View style={[styles.checkbox, selected && styles.checkboxOn]}>
-            {selected ? <Text style={styles.checkMark}>✓</Text> : null}
-          </View>
+          <CheckboxMark checked={selected === true} />
         </Pressable>
       ) : null}
       <Pressable
@@ -341,6 +342,7 @@ function ImportPage({ navigation }: Props) {
   const dark = appearance === 'dark';
   const styles = useMemo(() => createStyles(palette, dark), [palette, dark]);
   const { manager, state: session } = useSession();
+  const recorder = useAddEntry();
   const flow = useImportPreview(manager, session.userId);
   const confirmation = useImportConfirmation(manager, session.userId ?? '');
   const showingConfirmation = confirmation.state.stage !== 'idle';
@@ -488,7 +490,10 @@ function ImportPage({ navigation }: Props) {
                   if (refresh) flow.refresh(request);
                   else flow.reset();
                 }}
-                onLedger={() => navigation.navigate('Ledger')}
+                onLedger={dateRange => {
+                  if (dateRange) navigation.push('Ledger', { importedRange: dateRange });
+                  else navigation.navigate('Ledger');
+                }}
                 onHome={() => navigation.popTo('Home')}
               />
             </ScrollView>
@@ -514,11 +519,11 @@ function ImportPage({ navigation }: Props) {
                       }}
                       disabled={selectAllDisabled}
                       style={({ pressed }) => [
-                        styles.selectAll,
+                        ui.textAction,
                         (pressed || selectAllDisabled) && ui.disabled,
                       ]}
                     >
-                      <Text style={styles.selectAllText}>
+                      <Text style={[ui.textActionLabel, { color: palette.primary }]}>
                         {pickAll ? '不全选' : `全选 (${tabTotal})`}
                       </Text>
                     </Pressable>
@@ -776,7 +781,7 @@ function ImportPage({ navigation }: Props) {
           onAi={() => navigation.navigate('AiChat')}
           onHome={navigation.goBack}
           onLedger={() => navigation.navigate('Ledger')}
-          onAdd={() => navigation.navigate('Ledger')}
+          onAdd={recorder.show}
         />
         {rowSheet && activeRow && !showingConfirmation ? (
           <Sheet
@@ -815,6 +820,7 @@ function ImportPage({ navigation }: Props) {
           </Sheet>
         ) : null}
       </SafeAreaView>
+      <AddEntryModal recorder={recorder} />
     </LinearGradient>
   );
 }
@@ -875,20 +881,7 @@ const createStyles = (palette: SettingsPalette, dark: boolean) => StyleSheet.cre
   bulkFooter: { paddingHorizontal: spacing.md, paddingTop: spacing.xs, paddingBottom: spacing.sm, gap: spacing.xs },
   bulkHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   selectionStatus: { flex: 1, color: palette.textSecondary, fontSize: typography.label },
-  selectAll: { minHeight: 36, justifyContent: 'center', paddingHorizontal: spacing.xs },
-  selectAllText: { color: palette.primary, fontSize: typography.label, fontWeight: '600' },
   checkboxTarget: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  checkbox: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
-    borderWidth: 1.5,
-    borderColor: dark ? palette.borderHigh : palette.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  checkboxOn: { borderColor: palette.primary, backgroundColor: dark ? palette.primary : palette.primaryLow },
-  checkMark: { color: palette.onPrimary, fontSize: 16, lineHeight: 20 },
   previewActions: { flexDirection: 'row', gap: spacing.sm },
   summary: {
     backgroundColor: dark ? darkHomeColors.budgetPanel : palette.primaryTint,

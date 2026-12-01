@@ -141,6 +141,7 @@ export function Button({
   danger = false,
   grow = false,
   compact = false,
+  thinShadow = false,
   colorScheme,
   appearance,
   ref,
@@ -154,6 +155,7 @@ export function Button({
   danger?: boolean;
   grow?: boolean;
   compact?: boolean;
+  thinShadow?: boolean;
   colorScheme?: HomeAppearance;
   appearance?: 'settings';
   ref?: ComponentProps<typeof Pressable>['ref'];
@@ -180,7 +182,7 @@ export function Button({
       style={[
         ui.buttonOuter,
         { backgroundColor: shadow, borderBottomColor: shadow },
-        (settings || compact) && ui.thinButtonShadow,
+        (settings || compact || thinShadow) && ui.thinButtonShadow,
         compact && ui.compactButtonRadius,
         grow && ui.grow,
         (busy || (disabled && dimWhenDisabled)) && ui.disabled,
@@ -419,6 +421,8 @@ export const ui = StyleSheet.create({
   settingsRowButtonFill: { flexGrow: 1, minHeight: 43, paddingVertical: spacing.xs },
   pressed: { transform: [{ translateY: 2 }] },
   disabled: { opacity: 0.5 },
+  textAction: { minHeight: 36, justifyContent: 'center', paddingHorizontal: spacing.xs },
+  textActionLabel: { fontSize: typography.label, fontWeight: '600' },
   field: { gap: spacing.sm },
   labelRow: {
     flexDirection: 'row',

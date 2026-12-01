@@ -21,12 +21,13 @@ const SESSION_LOST_CATEGORY = '登录状态已失效，请重新登录后再操�
  * 记一笔面板的打开、分类读取与提交（首页、账单页共用）。
  * 只有收到成功响应才关闭面板并回调 onSaved；结果未确认时保留原键与原表单值并锁定表单。
  */
-export function useAddEntry(onSaved: () => void) {
+export function useAddEntry(onSaved?: () => void) {
   const { manager, state } = useSession();
   const userId = state.status === 'authenticated' ? state.userId : undefined;
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [lastSavedAt, setLastSavedAt] = useState<number>();
   const [categories, setCategories] = useState<Category[]>([]);
   const [categoryStatus, setCategoryStatus] = useState<CategoryStatus>('loading');
   const [pending, setPending] = useState<PendingAdd | undefined>(
@@ -39,6 +40,17 @@ export function useAddEntry(onSaved: () => void) {
   const deleteForm = useRef(new FormOperation());
   const savedRef = useRef(onSaved);
   savedRef.current = onSaved;
+
+  useEffect(() => {
+    if (lastSavedAt === undefined) return;
+    const timer = setTimeout(() => setLastSavedAt(undefined), 3000);
+    return () => clearTimeout(timer);
+  }, [lastSavedAt]);
+
+  const notifySaved = () => {
+    setLastSavedAt(Date.now());
+    savedRef.current?.();
+  };
 
   useEffect(() => {
     const sync = () => setPending(userId ? pendingAddStore.get(userId) : undefined);
@@ -100,7 +112,7 @@ export function useAddEntry(onSaved: () => void) {
       if (!scope.current()) return;
       rememberCampusEntry(manager, entry?.id, scope.current);
       setOpen(false);
-      savedRef.current();
+      notifySaved();
     } catch (caught) {
       const failure = classifyFailure(caught, retry);
       if (failure.kind === 'pending' || failure.kind === 'conflict') {
@@ -222,6 +234,7 @@ export function useAddEntry(onSaved: () => void) {
   return {
     open, show, close, busy, error, categories, categoryStatus,
     reloadCategories: loadCategories, pending, save, retry, abandon, categoryActions,
-    onInstallmentSaved: onSaved,
+    savedNotice: lastSavedAt === undefined ? '' : '已记一笔',
+    onInstallmentSaved: notifySaved,
   };
 }

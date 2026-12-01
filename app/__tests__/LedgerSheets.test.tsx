@@ -30,7 +30,7 @@ describe('记一笔面板', () => {
         onSave={onSave}
       />,
     );
-    await screen.findByText('本月账本');
+    await screen.findByLabelText('金额 ¥0.00');
     await screen.findByText('¥0.00');
     for (const key of ['1', '8', '.', '0', '0']) {
       await fireEvent.press(await screen.findByLabelText(key));
@@ -55,14 +55,21 @@ describe('记一笔面板', () => {
     await screen.findByText('请输入金额');
   });
 
-  it('切换到收入后只显示收入分类', async () => {
+  it('切换收支时更新分类并保留已填写的金额、商户和备注', async () => {
     const screen = await wrap(
       <AddEntrySheet visible categories={categories} onClose={jest.fn()} onSave={jest.fn()} />,
     );
-    await screen.findByLabelText('餐饮');
+    await fireEvent.press(await screen.findByLabelText('餐饮'));
+    await fireEvent.press(screen.getByLabelText('1'));
+    await fireEvent.changeText(screen.getByLabelText('商户'), '校园书店');
+    await fireEvent.changeText(screen.getByLabelText('备注'), '样例');
     await fireEvent.press(await screen.findByLabelText('收入'));
     await screen.findByLabelText('生活费');
     expect(screen.queryByLabelText('餐饮')).toBeNull();
+    expect(screen.getByLabelText('金额 ¥1.00')).toBeTruthy();
+    expect(screen.getByLabelText('商户').props.value).toBe('校园书店');
+    expect(screen.getByLabelText('备注').props.value).toBe('样例');
+    expect(screen.getByLabelText('保存')).toBeTruthy();
   });
 });
 

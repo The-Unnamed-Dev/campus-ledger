@@ -34,11 +34,14 @@ async function setup() {
   }, http as unknown as typeof fetch);
   const navigator = createNavigationContainerRef<RootStackParamList>();
   const view = await render(<SafeAreaProvider><SessionProvider manager={manager}><NavigationContainer ref={navigator}><RootNavigator /></NavigationContainer></SessionProvider></SafeAreaProvider>);
-  await waitFor(() => expect(view.getByRole('button', { name: '账单' })).toBeTruthy());
-  await fireEvent.press(view.getByRole('button', { name: '账单' }));
-  await fireEvent.press(view.getByRole('button', { name: '日历筛选' }));
-  await waitFor(() => expect(view.getByRole('header', { name: /收支概览/ })).toBeTruthy());
-  return { view, http, navigator };
+  const openCalendar = async () => {
+    await fireEvent.press(await view.findByRole('button', { name: /^筛选，/ }));
+    await fireEvent.press(await view.findByRole('button', { name: '查看日历' }));
+    await view.findByRole('header', { name: /收支概览/ });
+  };
+  await fireEvent.press(await view.findByRole('button', { name: '账单' }));
+  await openCalendar();
+  return { view, http, navigator, openCalendar };
 }
 it('从真实导航入口打开月历，选择零日查看全部收支，返回保留筛选，改条件清除选择', async () => {
   const { view, http } = await setup();
@@ -49,7 +52,7 @@ it('从真实导航入口打开月历，选择零日查看全部收支，返回�
   await fireEvent.press(first);
   await waitFor(() => expect(view.getByRole('header', { name: /当日明细/ })).toBeTruthy());
   expect(http.mock.calls.some(([url]) => url.endsWith(`/ledger/entries?from=${month}-01&to=${month}-02&limit=20`))).toBe(true);
-  expect(view.getByRole('button', { name: '收支类型：全部' }).props.accessibilityState.selected).toBe(true);
+  await view.findByText(`仅查看 ${month}-01 · 全部收支 · 全部分类`);
   await fireEvent.press(view.getByRole('button', { name: '返回月历' }));
   await waitFor(() => expect(view.getByRole('header', { name: /收支概览/ })).toBeTruthy());
   expect(view.getByRole('button', { name: '收支类型：支出' }).props.accessibilityState.selected).toBe(true);
@@ -79,17 +82,18 @@ it('原生日期筛选允许同日起止，并将包含的结束日转换为 API
   await waitFor(() => expect(view.getByRole('button', { name: new RegExp(`${prefix}6日.*筛选范围外`) })).toBeTruthy());
 }, 20000);
 it('日历底栏保留既有账单和记账入口，返回日历时可重新读取', async () => {
-  const { view, http, navigator } = await setup();
+  const { view, http, navigator, openCalendar } = await setup();
   const before = http.mock.calls.filter(([url]) => url.includes('/ledger/calendar')).length;
   await fireEvent.press(view.getByRole('button', { name: '记一笔' }));
   await waitFor(() => expect(view.getByRole('button', { name: '保存' })).toBeTruthy());
   expect(navigator.getRootState()?.routes.filter(route => route.name === 'Ledger')).toHaveLength(1);
   await fireEvent.press(view.getByRole('button', { name: '取消' }));
-  await fireEvent.press(view.getByRole('button', { name: '日历筛选' }));
-  await waitFor(() => expect(http.mock.calls.filter(([url]) => url.includes('/ledger/calendar')).length).toBeGreaterThan(before));
+  expect(navigator.getCurrentRoute()?.name).toBe('Calendar');
   await fireEvent.press(view.getByRole('button', { name: '账单' }));
   expect(navigator.getRootState()?.routes.filter(route => route.name === 'Ledger')).toHaveLength(1);
-  expect(view.getByRole('button', { name: '账单视图：明细' })).toBeTruthy();
+  await view.findByRole('button', { name: '账单视图：明细' });
+  await openCalendar();
+  await waitFor(() => expect(http.mock.calls.filter(([url]) => url.includes('/ledger/calendar')).length).toBeGreaterThan(before));
 }, 20000);
 it('跨月筛选随浏览月份取交集，空日与范围外日期保持区别', async () => {
   const { view, http } = await setup();

@@ -25,9 +25,9 @@ export function budgetLoadMessage(error: unknown): string {
 // 读历史周期（账单页趋势按所选月份读预算）。每个周期只采纳最后一次请求的结果，
 // 会话切换（换号、退出）后迟到的响应一律丢弃。
 export function useBudget(period: BudgetPeriod, start?: string, enabled = true) {
-  const { manager } = useSession();
+  const { manager, state: session } = useSession();
   const cycleStart = start ?? periodStart(period, businessToday());
-  const key = `${period}:${cycleStart}`;
+  const key = JSON.stringify([session.userId, period, cycleStart]);
   const [states, setStates] = useState<Record<string, BudgetState>>({});
   const sequence = useRef<Record<string, number>>({});
   const mounted = useRef(true);

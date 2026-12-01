@@ -1,6 +1,7 @@
 import { ComponentRef, PropsWithChildren, ReactNode, RefObject, useEffect } from 'react';
 import {
   AccessibilityInfo,
+  type DimensionValue,
   findNodeHandle,
   KeyboardAvoidingView,
   Modal,
@@ -31,6 +32,7 @@ export function Sheet({
   returnFocus,
   contentKey,
   footer,
+  height,
   blocksReminders = true,
   appearance,
   children,
@@ -42,6 +44,7 @@ export function Sheet({
   returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
   contentKey?: string;
   footer?: ReactNode;
+  height?: DimensionValue;
   blocksReminders?: boolean;
   appearance?: 'homeSettings';
 }>) {
@@ -86,13 +89,13 @@ export function Sheet({
           disabled={!closable}
           onPress={closable ? onClose : undefined}
         />
-        <Animated.View style={[styles.sheet, light && styles.lightSheet, panelStyle]}>
+        <Animated.View style={[styles.sheet, height !== undefined && { height }, light && styles.lightSheet, panelStyle]}>
           <LinearGradient
             colors={settings ? settingsGradient : [colors.surfaceHigh, colors.background]}
             style={StyleSheet.absoluteFill}
             pointerEvents="none"
           />
-          <View accessibilityViewIsModal style={styles.content}>
+          <View accessibilityViewIsModal style={[styles.content, height !== undefined && styles.fill]}>
             <View style={[styles.grab, light && styles.lightGrab]} />
             <Text accessibilityRole="header" style={[styles.title, light && styles.lightTitle]}>
               {title}
@@ -101,7 +104,7 @@ export function Sheet({
               key={contentKey}
               keyboardShouldPersistTaps="handled"
               contentContainerStyle={styles.body}
-              style={styles.flex}
+              style={height === undefined ? styles.flex : styles.fill}
             >
               {children}
             </ScrollView>
@@ -127,6 +130,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   content: { maxHeight: '100%' },
+  fill: { flex: 1 },
   lightSheet: { borderColor: lightHomeColors.goldBorder },
   lightGrab: { backgroundColor: lightHomeColors.border },
   lightTitle: { color: lightHomeColors.text },

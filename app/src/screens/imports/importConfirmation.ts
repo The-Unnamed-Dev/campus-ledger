@@ -1,6 +1,8 @@
 import * as Keychain from 'react-native-keychain';
 import { ApiClient, ApiError } from '../../api/client';
-import { dayTotals } from '../ledger/ledgerFormat';
+import { validDate } from '../calendar/calendar';
+import { getEntry } from '../ledger/ledgerApi';
+import { dayTotals, type LedgerDateRange } from '../ledger/ledgerFormat';
 import {
   ConfirmationReceipt,
   ConfirmationRequest,
@@ -19,7 +21,22 @@ export type ConfirmationReview = {
   otherSkips: number;
   income: string;
   expense: string;
+  dateRange?: LedgerDateRange;
 };
+
+function includeDate(range: LedgerDateRange | undefined, date: string | null | undefined): LedgerDateRange | undefined {
+  if (typeof date !== 'string' || !validDate(date)) return range;
+  if (!range) return { from: date, to: date };
+  return { from: date < range.from ? date : range.from, to: date > range.to ? date : range.to };
+}
+
+export async function readReceiptDateRange(client: ApiClient, receipt: ConfirmationReceipt, signal: AbortSignal) {
+  // Earlier saved confirmations contain entry IDs but no date range. Read the boundary rows.
+  const ids = new Set([receipt.entries[0].entryId, receipt.entries[receipt.entries.length - 1].entryId]);
+  const entries = await Promise.allSettled([...ids].map(id => getEntry(client, id, signal)));
+  return entries.reduce<LedgerDateRange | undefined>((range, entry) =>
+    entry.status === 'fulfilled' ? includeDate(range, entry.value?.occurredOn) : range, undefined);
+}
 
 export async function reviewConfirmation(
   client: ApiClient,
@@ -34,6 +51,7 @@ export async function reviewConfirmation(
   let duplicateSkips = 0;
   let specialSkips = 0;
   let otherSkips = 0;
+  let dateRange: LedgerDateRange | undefined;
   for (let offset = 0; offset < total; offset += 100) {
     const page = await readConfirmationPage(client, preview, offset, signal);
     if (
@@ -72,7 +90,7 @@ export async function reviewConfirmation(
           `${row.source.sheet} 第 ${row.source.row} 行需要重新核对`,
         );
       }
-      const { amount, direction } = review.effective;
+      const { amount, direction, occurredOn } = review.effective;
       if (
         !amount ||
         !/^(?:0|[1-9]\d{0,9})\.\d{2}$/.test(amount) ||
@@ -82,6 +100,7 @@ export async function reviewConfirmation(
         throw invalid();
       entries.push(row.ordinal);
       amounts.push({ amount, direction });
+      dateRange = includeDate(dateRange, occurredOn);
     }
   }
   if (!entries.length)
@@ -91,6 +110,7 @@ export async function reviewConfirmation(
     duplicateSkips,
     specialSkips,
     otherSkips,
+    dateRange,
     ...dayTotals(amounts),
   };
 }
@@ -238,7 +258,10 @@ export function confirmationStore(baseUrl: string, userId: string) {
       [review.income, review.expense].every(
         amount =>
           typeof amount === 'string' && /^\d{1,14}\.\d{2}$/.test(amount),
-      )
+      ) &&
+      (review.dateRange === undefined ||
+        (review.dateRange && typeof review.dateRange.from === 'string' && typeof review.dateRange.to === 'string' &&
+          validDate(review.dateRange.from) && validDate(review.dateRange.to) && review.dateRange.from <= review.dateRange.to))
     );
   });
 }

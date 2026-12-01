@@ -51,7 +51,7 @@ const second = {
   ordinal: 1,
   review: {
     ...row.review!,
-    effective: { ...row.review!.effective, amount: '0.20' },
+    effective: { ...row.review!.effective, amount: '0.20', occurredOn: '2026-11-13' },
   },
 };
 const sample = { ...preview, rows: [row, second], nextOffset: null };
@@ -182,6 +182,11 @@ it('reviews all choices before sending and replays the exact request only for th
     expect(new Headers(options?.headers).get('Idempotency-Key')).toBe(key);
   }
   expect(requestId).toHaveBeenCalledTimes(1);
+  const viewLedger = jest.fn();
+  await act(() => resumed.result.current.finish(viewLedger, 'ledger'));
+  expect(viewLedger).toHaveBeenCalledWith(
+    expect.objectContaining({ batchId }), false, { from: '2026-11-13', to: '2026-11-15' },
+  );
 });
 
 it('requires a fresh review on version conflict and leaves unavailable receipts for manual accounting checks', async () => {

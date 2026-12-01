@@ -4,6 +4,7 @@ import { useSession } from '../../auth/context';
 import type { SessionManager } from '../../auth/session';
 import { Button, Feedback, ui } from '../../components/AccountUI';
 import { type ImportReward, loadImportReward } from '../../engagement/engagement';
+import { TaskRewardSheet } from '../../engagement/TaskRewardSheet';
 import { useSettingsAppearance } from '../../theme/settingsAppearance';
 
 export function ImportRewardFeedback({ batchId }: { batchId: string }) {
@@ -15,6 +16,7 @@ export function ImportRewardFeedback({ batchId }: { batchId: string }) {
 function BatchReward({ batchId, manager, userId }: { batchId: string; manager: SessionManager; userId: string }) {
   const { palette } = useSettingsAppearance();
   const [result, setResult] = useState<ImportReward>();
+  const [dismissedReward, setDismissedReward] = useState<string>();
   const [busy, setBusy] = useState(false), [error, setError] = useState(false), [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true, running = false;
@@ -50,16 +52,18 @@ function BatchReward({ batchId, manager, userId }: { batchId: string; manager: S
     return () => { live = false; clearTimeout(timer); controller.abort(); listener.remove(); };
   }, [batchId, manager, userId, attempt]);
 
-  const message = error ? '暂时无法核对本批次任务奖励，请重试。入账结果不受影响'
-    : !result ? '正在核对本批次任务奖励'
-      : result.state === 'pending' ? '本批次导入任务奖励处理中，请稍候'
-        : result.state === 'granted' ? `任务完成 · +${result.reward} 积分`
-          : result.state === 'not_granted' ? '当日导入任务奖励归属其他批次，本批次没有新增任务奖励'
-            : '本批次缺少可核对的奖励记录，请稍后重试或查看积分流水';
+  if (!error && (!result || result.state === 'pending' || result.state === 'not_granted')) return null;
+  if (!error && result?.state === 'granted' && result.reward && result.rewardEntryId) {
+    const { reward, rewardEntryId } = result;
+    if (dismissedReward === rewardEntryId) return null;
+    return <TaskRewardSheet points={reward} onClose={() => setDismissedReward(rewardEntryId)} />;
+  }
+
+  const message = error ? '暂时无法确认导入奖励，请重试。'
+    : '暂时查不到这次的积分记录。请重试或查看积分明细。';
   return <View>
-    <Text accessibilityRole="header" style={[ui.heading, { color: palette.text }]}>本批次任务奖励</Text>
-    {result?.businessDay ? <Text style={[ui.caption, { color: palette.textSecondary }]}>所属业务日 {result.businessDay}</Text> : null}
+    <Text accessibilityRole="header" style={[ui.heading, { color: palette.text }]}>导入奖励</Text>
     <Feedback text={message} error={error || result?.state === 'unavailable'} />
-    {error || result?.state === 'unavailable' ? <Button title="重试核对任务奖励" secondary disabled={busy} onPress={() => setAttempt(value => value + 1)} /> : null}
+    {error || result?.state === 'unavailable' ? <Button title="重试查询积分" secondary disabled={busy} onPress={() => setAttempt(value => value + 1)} /> : null}
   </View>;
 }

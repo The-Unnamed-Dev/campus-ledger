@@ -14,7 +14,7 @@ beforeAll(() => { (globalThis as typeof globalThis & { RN$Bridgeless?: boolean }
 afterAll(() => { delete (globalThis as typeof globalThis & { RN$Bridgeless?: boolean }).RN$Bridgeless; });
 
 const month = businessToday().slice(0, 7), next = shiftMonth(month, 1)!;
-const firstEntryLabel = 'day-row-1，支出 ¥1.00，未分类，手工记账';
+const firstEntryLabel = 'day-row-1，支出 ¥1.00，未分类';
 const makeEntry = (n: number, day = '05'): LedgerEntry => ({ id: n.toString(16).padStart(32, '0'), amount: n === 45 ? '100.00' : '1.00',
   direction: n === 45 ? 'income' : 'expense', categoryId: null, merchant: `day-row-${n}`, note: null, occurredOn: `${month}-${day}`,
   scene: null, source: 'manual', version: 1, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
@@ -72,11 +72,13 @@ async function setup(count = 45, day = '05') {
   const view = await render(<SafeAreaProvider><SessionProvider manager={manager}><NavigationContainer ref={navigator}><RootNavigator /></NavigationContainer></SessionProvider></SafeAreaProvider>);
   await waitFor(() => expect(view.getByRole('button', { name: '账单' })).toBeTruthy());
   await fireEvent.press(view.getByRole('button', { name: '账单' }));
-  await fireEvent.press(view.getByRole('button', { name: '日历筛选' }));
+  await fireEvent.press(await view.findByRole('button', { name: /^筛选，/ }));
+  await fireEvent.press(await view.findByRole('button', { name: '查看日历' }));
   await waitFor(() => expect(view.getByRole('header', { name: /收支概览/ })).toBeTruthy());
   const choose = async () => {
     await fireEvent.press(view.getByRole('button', { name: new RegExp(`^${dateTitle(`${month}-${day}`)}`) }));
     await waitFor(() => expect(view.getByRole('header', { name: /当日明细/ })).toBeTruthy());
+    await view.findByText(`共 ${count} 笔`);
   };
   return { view, http, navigator, choose, remove: () => { entries = []; }, failNextSave: () => { failSave = true; },
     holdNextSave: () => { let release!: () => void; saveGate = new Promise(resolve => { release = resolve; }); return release; } };
@@ -98,7 +100,7 @@ it('月历筛选不污染当日全部明细，多页可达，跨月编辑后返�
   await waitFor(() => expect(view.getByRole('header', { name: '账目详情' })).toBeTruthy());
   expect(http.mock.calls.some(([url]) => url.endsWith(`/ledger/entries/${makeEntry(1).id}`))).toBe(true);
   await fireEvent.changeText(view.getByLabelText('金额（元）'), '12.34');
-  await fireEvent.press(view.getByRole('button', { name: `日期 ${editDateTitle(`${month}-05`)}` }));
+  await fireEvent.press(view.getByRole('button', { name: `日期 ${editDateTitle(`${month}-05`, null)}` }));
   await fireEvent.press(view.getByRole('button', { name: '下个月' }));
   await fireEvent.press(view.getByRole('button', { name: editDateTitle(`${next}-01`) }));
   await fireEvent.press(view.getByRole('button', { name: '保存' }));
@@ -120,10 +122,12 @@ it('删除当天最后一笔后变为空态，恢复全部仍锁定当天，返�
   await fireEvent.press(view.getByRole('button', { name: '删除账目' }));
   await fireEvent.press(view.getByRole('button', { name: '确认删除' }));
   await waitFor(() => expect(view.getByText('当天暂无符合条件的账单')).toBeTruthy());
-  await fireEvent.press(view.getByRole('button', { name: '收支类型：收入' }));
+  await fireEvent.press(view.getByRole('button', { name: '筛选' }));
+  await fireEvent.press(await view.findByRole('button', { name: '收支类型：收入' }));
+  await fireEvent.press(view.getByRole('button', { name: '应用筛选' }));
   await waitFor(() => expect(view.getByText('当天暂无符合条件的账单')).toBeTruthy());
   await fireEvent.press(view.getByRole('button', { name: '恢复当天全部收支' }));
-  await waitFor(() => expect(view.getByRole('button', { name: '收支类型：全部' }).props.accessibilityState.selected).toBe(true));
+  await view.findByText(`仅查看 ${month}-06 · 全部收支 · 全部分类`);
   expect(http.mock.calls.filter(([url]) => url.includes('/ledger/entries?')).slice(-1)[0][0]).toContain(`from=${month}-06&to=${month}-07`);
   const before = http.mock.calls.filter(([url]) => url.includes('/ledger/calendar')).length;
   await fireEvent.press(view.getByRole('button', { name: '返回月历' }));
@@ -161,7 +165,9 @@ it('保存返回前关闭详情并切换筛选，写入完成后刷新当前条�
   const release = holdNextSave(); await fireEvent.press(view.getByRole('button', { name: '保存' }));
   await waitFor(() => expect(http.mock.calls.some(([, options]) => options?.method === 'PATCH')).toBe(true));
   await fireEvent.press(view.getByRole('button', { name: '关闭弹层' }));
-  await fireEvent.press(view.getByRole('button', { name: '收支类型：收入' }));
+  await fireEvent.press(await view.findByRole('button', { name: '筛选' }));
+  await fireEvent.press(await view.findByRole('button', { name: '收支类型：收入' }));
+  await fireEvent.press(view.getByRole('button', { name: '应用筛选' }));
   await waitFor(() => expect(view.getByText('当天暂无符合条件的账单')).toBeTruthy());
   const reads = () => http.mock.calls.filter(([url]) => url.includes('/ledger/entries?'));
   const before = reads().length; await act(async () => release());

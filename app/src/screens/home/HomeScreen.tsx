@@ -35,7 +35,7 @@ import type { BudgetView } from '../../budgets/budget';
 import { useBudget } from '../../budgets/useBudget';
 import { listEntries } from '../ledger/ledgerApi';
 import { addDays, localDate, monthEndExclusive, monthStart, weekStart } from '../ledger/ledgerFormat';
-import { AddEntrySheet } from '../ledger/LedgerSheets';
+import { AddEntryModal } from '../ledger/AddEntryModal';
 import { useAddEntry } from '../ledger/useAddEntry';
 import { BudgetSheet } from './BudgetSheet';
 import { ProfileSheet } from './ProfileSheet';
@@ -43,6 +43,7 @@ import { SettingsSheet } from './SettingsSheet';
 import { useReminderGate } from '../../reminders/presentationGate';
 import { useEngagement } from '../../engagement/useEngagement';
 import { PointsSheet } from '../../engagement/PointsSheet';
+import { TaskRewardSheet } from '../../engagement/TaskRewardSheet';
 import { useCampus } from '../../game/useCampus';
 import { CampusMap } from '../../game/CampusMap';
 import { BudgetWeatherDetails, CampusBar, Drawer } from '../../game/CampusParts';
@@ -198,7 +199,6 @@ export function HomeScreen({ navigation }: Props) {
   };
   const recorder = useAddEntry(() => {
     guide.recorded(recentCampusEntry(manager)?.id);
-    showToast('已记一笔');
     monthBudget.reload();
     if (period === 'week') weekBudget.reload();
     loadSummary().catch(() => undefined);
@@ -431,6 +431,9 @@ export function HomeScreen({ navigation }: Props) {
         />
       </SafeAreaView>
 
+      {focused && engagement.checkInReward ? (
+        <TaskRewardSheet points={engagement.checkInReward} onClose={engagement.dismissCheckInReward} />
+      ) : null}
       {sheet === 'announcements' ? (
         <AnnouncementSheet onClose={close} read={announcementBadge.read} onRead={announcementBadge.markRead} returnFocus={announcementRef} />
       ) : null}
@@ -509,25 +512,7 @@ export function HomeScreen({ navigation }: Props) {
           returnFocus={opener.current}
         />
       ) : null}
-      <AddEntrySheet
-        visible={recorder.open}
-        categories={recorder.categories}
-        categoryStatus={recorder.categoryStatus}
-        onRetryCategories={recorder.reloadCategories}
-        categoryActions={recorder.categoryActions}
-        busy={recorder.busy}
-        error={recorder.error}
-        pending={recorder.pending}
-        onClose={recorder.close}
-        onAsk={() => {
-          recorder.close();
-          navigation.navigate('AiChat');
-        }}
-        onSave={recorder.save}
-        onRetry={recorder.retry}
-        onAbandon={recorder.abandon}
-        onInstallmentSaved={recorder.onInstallmentSaved}
-      />
+      <AddEntryModal recorder={recorder} />
       {guideSheet}
       <Toast text={toast} colorScheme={appearance} />
     </LinearGradient>

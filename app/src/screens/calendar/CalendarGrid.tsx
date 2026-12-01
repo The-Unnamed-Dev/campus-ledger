@@ -1,12 +1,15 @@
-import { ComponentRef, RefObject, useState } from 'react';
+import { ComponentRef, RefObject, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { colors, radius, spacing, typography } from '../../theme/tokens';
+import { useSettingsAppearance, type SettingsPalette } from '../../theme/settingsAppearance';
+import { radius, spacing, typography } from '../../theme/tokens';
 import { dateTitle, Day, leadingDays, monthDays, monthTitle, shiftMonth, weekdays } from './calendar';
 
 export function MonthNavigation({ month, onChange, min = '1000-01', max = '9999-12', onTitle, titleRef }: {
   month: string; onChange: (month: string) => void; min?: string; max?: string; onTitle?: () => void;
   titleRef?: RefObject<ComponentRef<typeof Pressable> | null>;
 }) {
+  const { palette } = useSettingsAppearance();
+  const styles = useMemo(() => createStyles(palette), [palette]);
   const step = (offset: number, label: string, symbol: string) => {
     const next = shiftMonth(month, offset), disabled = !next || next < min || next > max;
     return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityHint="切换显示月份"
@@ -26,6 +29,8 @@ export function MonthNavigation({ month, onChange, min = '1000-01', max = '9999-
 export function CalendarGrid({ month, days, selected, today, onSelect, min, max }: {
   month: string; days?: Day[]; selected?: string; today: string; onSelect: (date: string) => void; min?: string; max?: string;
 }) {
+  const { palette } = useSettingsAppearance();
+  const styles = useMemo(() => createStyles(palette), [palette]);
   const [focused, setFocused] = useState<string>();
   const cells = monthDays(month), lead = leadingDays(month);
   return <View>
@@ -56,7 +61,7 @@ export function CalendarGrid({ month, days, selected, today, onSelect, min, max 
   </View>;
 }
 
-const styles = StyleSheet.create({
+const createStyles = (colors: SettingsPalette) => StyleSheet.create({
   navigation: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },
   arrow: { minWidth: 40, minHeight: 48, justifyContent: 'center', alignItems: 'center' },
   arrowText: { color: colors.primary, fontSize: typography.title },
@@ -77,5 +82,5 @@ const styles = StyleSheet.create({
   zero: { color: colors.textSecondary, fontSize: typography.small },
   outside: { backgroundColor: colors.backgroundDeep, borderColor: colors.borderHigh, borderStyle: 'dashed' },
   selected: { borderColor: colors.primary, backgroundColor: colors.surfaceHigh, borderStyle: 'solid' },
-  focused: { borderColor: colors.focus, borderWidth: 2 },
+  focused: { borderColor: colors.primary, borderWidth: 2 },
 });

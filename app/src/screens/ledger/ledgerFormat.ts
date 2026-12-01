@@ -2,6 +2,11 @@
 // 权威合计一律使用接口返回的 totals，不用当前页数据重新求和。
 
 export type RangeKey = 'month' | 'week' | 'today' | 'custom';
+export const LEDGER_RANGE_OPTIONS: { value: RangeKey; label: string }[] = [
+  { value: 'month', label: '本月' }, { value: 'week', label: '近 7 天' },
+  { value: 'today', label: '今天' }, { value: 'custom', label: '自定义' },
+];
+export type LedgerDateRange = { from: string; to: string };
 export type Direction = 'income' | 'expense';
 export type Scene = 'dine_in' | 'takeout' | 'other';
 
@@ -45,7 +50,7 @@ export function weekStart(value = localDate()): string {
 export function rangeOf(
   key: RangeKey,
   custom: { from?: string; to?: string } = {},
-): { from: string; toExclusive: string } {
+): { from: string; toExclusive?: string } {
   const today = localDate();
   switch (key) {
     case 'today':
@@ -57,9 +62,8 @@ export function rangeOf(
       // 单边缺失时用对端补齐，保证界面显示与查询范围一致；两端都有但倒置时交换。
       const from = custom.from ?? custom.to ?? monthStart(today);
       const to = custom.to ?? custom.from ?? today;
-      return from <= to
-        ? { from, toExclusive: addDays(to, 1) }
-        : { from: to, toExclusive: addDays(from, 1) };
+      const [start, end] = from <= to ? [from, to] : [to, from];
+      return { from: start, toExclusive: end === '9999-12-31' ? undefined : addDays(end, 1) };
     }
     case 'month':
     default:
@@ -72,7 +76,7 @@ export function weekdayName(value: string): string {
   return WEEKDAYS[date.getUTCDay()];
 }
 
-export function dateTitle(value: string, today = localDate()): string {
+export function dateTitle(value: string, today: string | null = localDate()): string {
   const [year, month, day] = value.split('-').map(Number);
   const base = `${year}年${month}月${day}日 ${weekdayName(value)}`;
   return value === today ? `${base} · 今天` : base;

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiClient, ApiError } from '../../api/client';
 import { requestId } from '../../auth/operations';
 import type { SessionManager } from '../../auth/session';
+import type { LedgerDateRange } from '../ledger/ledgerFormat';
 import {
   ConfirmationReceipt,
   ConfirmationRequest,
@@ -11,6 +12,7 @@ import {
 import {
   confirmationStore,
   ConfirmationReview,
+  readReceiptDateRange,
   reviewConfirmation,
   validateReceipt,
 } from './importConfirmation';
@@ -255,7 +257,8 @@ export function useImportConfirmation(manager: SessionManager, userId: string) {
       }
     },
     finish: (
-      after?: (request: ConfirmationRequest, refresh: boolean) => void,
+      after?: (request: ConfirmationRequest, refresh: boolean, dateRange?: LedgerDateRange) => void,
+      destination?: 'ledger',
     ) => {
       if (operation.current) return;
       if (state.stage === 'ready') setState({ stage: 'idle' });
@@ -265,11 +268,17 @@ export function useImportConfirmation(manager: SessionManager, userId: string) {
         state.stage === 'result'
       ) {
         return run(
-          async (_client, _signal, current) => {
+          async (client, signal, current) => {
+            const dateRange = destination === 'ledger' && state.stage === 'result'
+              ? state.review?.dateRange ?? await readReceiptDateRange(client, state.receipt, signal)
+              : undefined;
+            if (!current()) return;
             await store.clear(state.request);
             if (!current()) return;
             setState({ stage: 'idle' });
-            after?.(state.request, state.stage === 'recheck' && state.refresh);
+            const refresh = state.stage === 'recheck' && state.refresh;
+            if (destination === 'ledger') after?.(state.request, refresh, dateRange);
+            else after?.(state.request, refresh);
           },
           () => setState({ ...state, message: '无法更新本机确认记录，请重试' }),
         );

@@ -5,7 +5,7 @@ import type { Direction } from './ledgerFormat';
 /** PRD §10：自定义分类名称 1～4 个字。服务端（#38）上限为 32，App 按 PRD 收紧。 */
 export const CATEGORY_NAME_MAX = 4;
 
-/** 与 PRD Demo 的 CUSTOM_IC 顺序和名称一致；键为 #38 的 CategoryIcon。 */
+/** 自定义分类的图标选项，键为 #38 的 CategoryIcon。 */
 export const CUSTOM_ICONS: { icon: CategoryIcon; label: string }[] = [
   { icon: 'food', label: '餐饮' },
   { icon: 'transport', label: '交通' },
@@ -17,7 +17,7 @@ export const CUSTOM_ICONS: { icon: CategoryIcon; label: string }[] = [
   { icon: 'salary', label: '工资' },
   { icon: 'scholarship', label: '奖学金' },
   { icon: 'gift', label: '礼物' },
-  { icon: 'other', label: '其他' },
+  { icon: 'other', label: '默认' },
 ];
 
 const RESERVED = new Set(['全部', '全部分类']);
