@@ -53,7 +53,7 @@ export function HistoryList({ history }: HistoryListProps): React.ReactElement {
         <Empty description={loaded ? '暂无发布记录' : '尚未加载发布记录'} />
       ) : (
         <div>
-          <div className="history-columns" aria-hidden="true"><span>發布日期</span><span>標題</span><span>發布對象</span></div>
+          <div className="history-columns" aria-hidden="true"><span>发布日期</span><span>标题</span><span>发布对象</span></div>
           <List
             dataSource={items}
             // 用公告 ID 作为 key：分页追加时不会因索引变化重挂载。

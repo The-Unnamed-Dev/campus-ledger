@@ -69,9 +69,9 @@ function AnnouncementConsole({ session, pending, userChanges, credentialChanges,
       <Layout.Header className="admin-header">
         <div className="admin-header-inner">
           <Typography.Title level={1} className="admin-title">
-            青禾記帳 · 校園記帳管理台
+            青禾记账 · 校园记账管理台
           </Typography.Title>
-          <Menu className="admin-nav" aria-label="管理台導覽" mode="horizontal" theme="dark"
+          <Menu className="admin-nav" aria-label="管理台导航" mode="horizontal" theme="dark"
             selectedKeys={[view]} onClick={({ key }) => {
               if (key === 'users') setUsersVisited(true);
               if (key === 'credentials') setCredentialsVisited(true);
@@ -79,7 +79,7 @@ function AnnouncementConsole({ session, pending, userChanges, credentialChanges,
               setView(key);
             }} items={[
               { key: 'announcements', label: '公告管理' },
-              { key: 'users', label: '使用者管理' },
+              { key: 'users', label: '用户管理' },
               { key: 'credentials', label: '小禾密钥管理' },
               { key: 'backup-export', label: '备份与导出' },
             ]} />
@@ -97,13 +97,13 @@ function AnnouncementConsole({ session, pending, userChanges, credentialChanges,
             <div className="announcement-records">
               <Typography.Title level={2}>公告管理</Typography.Title>
               <Space className="announcement-actions">
-                <Button type="primary" aria-controls="announcement-composer" aria-expanded={composing} onClick={() => setComposing(true)}>撰寫公告</Button>
-                <Button onClick={() => setComposing(false)}>查看發布紀錄</Button>
+                <Button type="primary" aria-controls="announcement-composer" aria-expanded={composing} onClick={() => setComposing(true)}>撰写公告</Button>
+                <Button onClick={() => setComposing(false)}>查看发布记录</Button>
               </Space>
               <HistoryList history={history} />
             </div>
-            <aside id="announcement-composer" className="announcement-composer" aria-label="發布公告" hidden={!composing}>
-              <div className="composer-header"><Typography.Title level={3}>發布公告</Typography.Title><Button aria-label="關閉發布表單" onClick={() => setComposing(false)}>×</Button></div>
+            <aside id="announcement-composer" className="announcement-composer" aria-label="发布公告" hidden={!composing}>
+              <div className="composer-header"><Typography.Title level={3}>发布公告</Typography.Title><Button aria-label="关闭发布表单" onClick={() => setComposing(false)}>×</Button></div>
               <PublishForm publish={publish} onCancel={() => setComposing(false)} />
             </aside>
           </div>

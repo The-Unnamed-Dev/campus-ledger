@@ -6,7 +6,7 @@ import type { AuditEntry, ManagedUser, PendingUserChange, UserChange, UsersPage 
 import type { AdminSession } from '../session/useSession';
 
 const EMPTY: UsersPage = { items: [], nextBefore: null };
-const filters = [['account', '帳號前綴'], ['id', '使用者 ID'], ['nickname', '暱稱'], ['from', '註冊起日'], ['to', '註冊截止日（不含）']] as const;
+const filters = [['account', '账号前缀'], ['id', '用户 ID'], ['nickname', '昵称'], ['from', '注册起日'], ['to', '注册截止日（不含）']] as const;
 
 export function UsersPanel({ session, pending }: {
   session: AdminSession;
@@ -30,7 +30,7 @@ export function UsersPanel({ session, pending }: {
   const handleError = useCallback((error: unknown, report: (value: string) => void) => {
     if (!isCurrent()) return;
     if (isSessionInvalid(error)) signOut('登录状态已失效，请重新登录');
-    else report(error instanceof Error ? error.message : '操作失敗');
+    else report(error instanceof Error ? error.message : '操作失败');
   }, [isCurrent, signOut]);
 
   const load = useCallback(async (search: string, before?: string) => {
@@ -78,7 +78,7 @@ export function UsersPanel({ session, pending }: {
     if (writing.current || !isCurrent()) return;
     const previous = pending.get(userId);
     if (previous !== undefined && JSON.stringify(previous.change) !== JSON.stringify(change)) {
-      setDialogError('尚有結果未確認的操作，請先以原內容重試。');
+      setDialogError('尚有结果未确认的操作，请先以原内容重试。');
       return;
     }
     if (previous?.inFlight) return;
@@ -94,15 +94,15 @@ export function UsersPanel({ session, pending }: {
       pending.delete(userId);
       if (!isCurrent()) return;
       setEditor(null);
-      setNotice('已儲存變更。');
+      setNotice('已保存变更。');
       setFocusNotice(true);
       await load(query);
     } catch (error) {
       const decision = classifyFailure({ status: error instanceof ApiError ? error.status : 0 });
       if (decision === 'discard') pending.delete(userId);
       if (decision === 'retain' && isCurrent()) {
-        setDialogError('操作結果未確認。請以原內容重試。');
-        setMessage('操作結果未確認。請以原內容重試。');
+        setDialogError('操作结果未确认。请以原内容重试。');
+        setMessage('操作结果未确认。请以原内容重试。');
       } else handleError(error, editor === null ? setMessage : setDialogError);
     } finally {
       attempt.inFlight = false;
@@ -115,7 +115,7 @@ export function UsersPanel({ session, pending }: {
   const pendingChange = pending.get(userId);
   return (
     <section aria-labelledby="users-heading">
-      <Typography.Title id="users-heading" level={2}>使用者管理</Typography.Title>
+      <Typography.Title id="users-heading" level={2}>用户管理</Typography.Title>
       <Form layout="inline" className="user-filters" onFinish={(values: Record<string, string | undefined>) => {
         const params = new URLSearchParams();
         for (const [name] of filters) {
@@ -132,66 +132,66 @@ export function UsersPanel({ session, pending }: {
             <Input id={'user-filter-' + name} type={name === 'from' || name === 'to' ? 'date' : 'text'} />
           </Form.Item>
         ))}
-        <Button type="primary" htmlType="submit" loading={loading}>搜尋</Button>
+        <Button type="primary" htmlType="submit" loading={loading}>搜索</Button>
       </Form>
       <p ref={status} tabIndex={-1} role="status">{notice}</p>
       {message && <Alert role="alert" type="error" message={message} />}
-      {pendingChange && <Alert type="warning" message="有一筆使用者操作待確認" action={
-        <Button onClick={() => void save(pendingChange.change)} loading={saving}>以原內容重試</Button>
+      {pendingChange && <Alert type="warning" message="有一笔用户操作待确认" action={
+        <Button onClick={() => void save(pendingChange.change)} loading={saving}>以原内容重试</Button>
       } />}
-      <List rowKey="id" loading={loading} dataSource={page.items} locale={{ emptyText: '查無使用者' }} renderItem={(user) => (
+      <List rowKey="id" loading={loading} dataSource={page.items} locale={{ emptyText: '查无用户' }} renderItem={(user) => (
         <List.Item>
           <Space direction="vertical">
-            <Typography.Text strong>{user.account} · {user.profile?.nickname ?? '未設定暱稱'}</Typography.Text>
-            <Typography.Text type="secondary">{user.id} · {user.role === 'admin' ? '管理員' : '一般使用者'} · {user.enabled ? '已啟用' : '已停用'} · {user.online ? '在線' : '離線'}</Typography.Text>
-            <Typography.Text type="secondary">註冊於 {new Date(user.createdAt).toLocaleString()}</Typography.Text>
+            <Typography.Text strong>{user.account} · {user.profile?.nickname ?? '未设置昵称'}</Typography.Text>
+            <Typography.Text type="secondary">{user.id} · {user.role === 'admin' ? '管理员' : '普通用户'} · {user.enabled ? '已启用' : '已停用'} · {user.online ? '在线' : '离线'}</Typography.Text>
+            <Typography.Text type="secondary">注册于 {new Date(user.createdAt).toLocaleString()}</Typography.Text>
             <Space wrap>
-              <Button onClick={() => void open(user, 'audit')}>操作紀錄</Button>
+              <Button onClick={() => void open(user, 'audit')}>操作记录</Button>
               {user.role === 'user' && <>
-                <Button disabled={saving || pendingChange !== undefined} onClick={() => void open(user, 'profile')}>編輯資料</Button>
-                <Button danger={user.enabled} disabled={saving || pendingChange !== undefined} onClick={() => void open(user, 'status')}>{user.enabled ? '停用帳號' : '啟用帳號'}</Button>
+                <Button disabled={saving || pendingChange !== undefined} onClick={() => void open(user, 'profile')}>编辑资料</Button>
+                <Button danger={user.enabled} disabled={saving || pendingChange !== undefined} onClick={() => void open(user, 'status')}>{user.enabled ? '停用账号' : '启用账号'}</Button>
               </>}
             </Space>
           </Space>
         </List.Item>
       )} />
-      {page.nextBefore !== null && <Button loading={loading} onClick={() => void load(query, page.nextBefore ?? undefined)}>載入更多</Button>}
+      {page.nextBefore !== null && <Button loading={loading} onClick={() => void load(query, page.nextBefore ?? undefined)}>加载更多</Button>}
       <Modal open={editor !== null} title={editor?.user.account} destroyOnHidden footer={null} closable={!saving} keyboard={!saving}
         onCancel={() => { if (!saving) { sequences.current.details++; setEditor(null); } }}>
         {dialogError && <Alert role="alert" type="error" message={dialogError} />}
-        {editor?.kind === 'audit' && (audit === null && !dialogError ? <p role="status">載入中…</p> :
-          <List dataSource={audit ?? []} rowKey="id" locale={{ emptyText: '沒有操作紀錄' }} renderItem={(entry) =>
+        {editor?.kind === 'audit' && (audit === null && !dialogError ? <p role="status">加载中…</p> :
+          <List dataSource={audit ?? []} rowKey="id" locale={{ emptyText: '没有操作记录' }} renderItem={(entry) =>
             <List.Item><Descriptions column={1} items={[
               { key: 'action', label: '操作', children: entry.operation },
               { key: 'actor', label: '操作者', children: entry.actorId },
-              { key: 'date', label: '時間', children: new Date(entry.createdAt).toLocaleString() },
-              { key: 'change', label: '結果', children: entry.enabled === null ? (entry.changedFields ?? '—') : entry.enabled ? '已啟用' : '已停用' },
-              { key: 'announcement', label: '關聯公告', children: entry.announcementId ?? '—' },
+              { key: 'date', label: '时间', children: new Date(entry.createdAt).toLocaleString() },
+              { key: 'change', label: '结果', children: entry.enabled === null ? (entry.changedFields ?? '—') : entry.enabled ? '已启用' : '已停用' },
+              { key: 'announcement', label: '关联公告', children: entry.announcementId ?? '—' },
             ]} /></List.Item>} />
         )}
         {editor?.kind === 'status' && <>
-          <p>確認{editor.user.enabled ? '停用' : '啟用'}此帳號？</p>
+          <p>确认{editor.user.enabled ? '停用' : '启用'}此账号？</p>
           <Button type="primary" danger={editor.user.enabled} loading={saving} onClick={() => void save({
             kind: 'status', id: editor.user.id, body: { enabled: !editor.user.enabled, version: editor.user.securityVersion },
-          })}>確認</Button>
+          })}>确认</Button>
         </>}
         {editor?.kind === 'profile' && <Form layout="vertical" disabled={saving} initialValues={{
           nickname: profile?.nickname ?? '', school: profile?.school ?? '', grade: profile?.grade ?? '',
         }} onFinish={(values: { nickname: string; school: string; grade: string }) => {
           const body: Extract<UserChange, { kind: 'profile' }>['body'] = { version: profile?.version ?? 0 };
           if (values.nickname.trim() !== (profile?.nickname ?? '')) {
-            if (!values.nickname.trim()) { setDialogError('暱稱不能為空。'); return; }
+            if (!values.nickname.trim()) { setDialogError('昵称不能为空。'); return; }
             body.nickname = values.nickname.trim();
           }
           if (values.school.trim() !== (profile?.school ?? '')) body.school = values.school.trim() || null;
           if (values.grade.trim() !== (profile?.grade ?? '')) body.grade = values.grade.trim() || null;
-          if (Object.keys(body).length === 1) { setDialogError('資料沒有變更。'); return; }
+          if (Object.keys(body).length === 1) { setDialogError('资料没有变更。'); return; }
           void save({ kind: 'profile', id: editor.user.id, body });
         }}>
-          <Form.Item name="nickname" label="暱稱" htmlFor="edit-nickname"><Input id="edit-nickname" maxLength={20} /></Form.Item>
-          <Form.Item name="school" label="學校" htmlFor="edit-school"><Input id="edit-school" /></Form.Item>
-          <Form.Item name="grade" label="年級" htmlFor="edit-grade"><Input id="edit-grade" /></Form.Item>
-          <Button type="primary" htmlType="submit" loading={saving}>儲存</Button>
+          <Form.Item name="nickname" label="昵称" htmlFor="edit-nickname"><Input id="edit-nickname" maxLength={20} /></Form.Item>
+          <Form.Item name="school" label="学校" htmlFor="edit-school"><Input id="edit-school" /></Form.Item>
+          <Form.Item name="grade" label="年级" htmlFor="edit-grade"><Input id="edit-grade" /></Form.Item>
+          <Button type="primary" htmlType="submit" loading={saving}>保存</Button>
         </Form>}
       </Modal>
     </section>
