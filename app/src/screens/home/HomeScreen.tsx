@@ -294,7 +294,8 @@ export function HomeScreen({ navigation }: Props) {
         primary="知道了" onPrimary={guide.dismissUpgrade} onClose={guide.dismissUpgrade} returnFocus={recordRef} />;
     } else if (guide.canShowFirstResident && game.firstResident && game.campus) {
       guideSheet = <CampusGuide title="第一位同学入住啦"
-        message={`${game.firstResident.name}已经住进校园。可以在同学档案里安排工作，楼里产出的青禾币会存进金库。`}
+        message={`${game.firstResident.name}已经住进校园。`}
+        xiaoheDetail="可以在同学档案里安排工作。楼里产出的青禾币会存进金库。"
         primary="知道了" onPrimary={guide.dismissFirstResident} onClose={guide.dismissFirstResident} returnFocus={citizensRef} />;
     }
   }

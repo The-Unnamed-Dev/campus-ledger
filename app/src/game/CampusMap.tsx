@@ -390,6 +390,7 @@ export function CampusMap({
       <Settler arrivals={arrivals} onSettle={onSettle} reduced={reduced} />
       {actions ? <EffectTimer effect={effect} reduced={reduced} onDone={actions.onEffectDone} /> : null}
       {people ? <CampusPeopleControls people={people} buildings={buildings} light={light} reduced={reduced}
+        bottom={(view?.bottom ?? BUBBLE_INSET) + (cardBuilding ? cardHeight + spacing.md : 0)}
         projection={view && { camX, camY, zoom, width: view.width, height: view.height }} /> : null}
       {weather ? (
         <Pressable ref={weather.opener} accessibilityRole="button" accessibilityLabel={`校园天气：${campusWeather[weather.kind].label}`}
