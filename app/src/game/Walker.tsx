@@ -24,6 +24,16 @@ function palette(kid: Kid, night: boolean): Palette {
   return Object.fromEntries(Object.entries(base).map(([k, v]) => [k, nightColor(v)])) as Palette;
 }
 
+export function CitizenPortrait({ kid }: { kid: Kid }) {
+  const c = palette(kid, false);
+  return (
+    <Svg width="100%" height="100%" viewBox="-25 -89 50 50" accessible={false}>
+      <Rect x={-15} y={-48} width={30} height={24} rx={9} fill={c.shirt} stroke={c.out} strokeWidth={2} />
+      <FrontFace c={c} />
+    </Svg>
+  );
+}
+
 export interface WalkerProps {
   kid: Kid;
   start: number;
@@ -232,15 +242,23 @@ function Front({ c, back, ...m }: Motion & { c: Palette; back: boolean }) {
         ) : (
           <>
             <Path d="M-8 -47V-31M8 -47V-31" stroke={c.bag} strokeWidth={3} strokeLinecap="round" />
-            <Circle cx={0} cy={-64} r={18} fill={c.skin} stroke={c.out} strokeWidth={2.5} />
-            <Path d="M-18 -63Q-19 -84 0 -84Q19 -84 18 -63Q12 -73 3 -71Q-2 -76 -8 -70Q-13 -69 -18 -63Z" fill={c.hair} />
-            <Ellipse cx={-6.5} cy={-61} rx={2.1} ry={2.7} fill={c.face} />
-            <Ellipse cx={6.5} cy={-61} rx={2.1} ry={2.7} fill={c.face} />
-            <Ellipse cx={-10} cy={-55} rx={3.2} ry={1.9} fill={c.blush} opacity={0.6} />
-            <Ellipse cx={10} cy={-55} rx={3.2} ry={1.9} fill={c.blush} opacity={0.6} />
+            <FrontFace c={c} />
           </>
         )}
       </Layer>
+    </>
+  );
+}
+
+function FrontFace({ c }: { c: Palette }) {
+  return (
+    <>
+      <Circle cx={0} cy={-64} r={18} fill={c.skin} stroke={c.out} strokeWidth={2.5} />
+      <Path d="M-18 -63Q-19 -84 0 -84Q19 -84 18 -63Q12 -73 3 -71Q-2 -76 -8 -70Q-13 -69 -18 -63Z" fill={c.hair} />
+      <Ellipse cx={-6.5} cy={-61} rx={2.1} ry={2.7} fill={c.face} />
+      <Ellipse cx={6.5} cy={-61} rx={2.1} ry={2.7} fill={c.face} />
+      <Ellipse cx={-10} cy={-55} rx={3.2} ry={1.9} fill={c.blush} opacity={0.6} />
+      <Ellipse cx={10} cy={-55} rx={3.2} ry={1.9} fill={c.blush} opacity={0.6} />
     </>
   );
 }

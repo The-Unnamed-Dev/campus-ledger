@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
-import { FormOperation } from '../auth/operations';
-import { Building, Built, CampusSnapshot, demolishBuilding, mergeBuildings, syncCampus } from './campus';
+import { FormOperation, requestId } from '../auth/operations';
+import {
+  Building, Built, CampusSnapshot, CitizenAction, demolishBuilding, mergeBuildings, parseCampus, submitCitizenAction, syncCampus,
+} from './campus';
 import { clearCampusEntry, recentCampusEntry } from './campusRecentEntry';
 import { FAMILY_ART } from './campusLayout';
 
@@ -16,6 +18,8 @@ export type CampusEffect =
   | { kind: 'demolish'; removed: Building };
 /** done：成功；retry：结果未确认，保留原键，可按原操作重试；其他失败需重新选择。 */
 export type ActionOutcome = { status: 'done' | 'retry' | 'failed'; message: string };
+type RefreshReason = 'focus' | 'entry' | 'vault';
+type CitizenOutcome = ActionOutcome & { collected?: number };
 
 /** 结果未知（网络断开、超时、服务端无法确认）时必须用原键重试，不能换新键。 */
 const UNKNOWN = new Set(['NETWORK_ERROR', 'TIMEOUT', 'SERVICE_UNAVAILABLE', 'INVALID_RESPONSE']);
@@ -27,6 +31,9 @@ function failureText(failure: unknown) {
     case 'GAME_MAX_LEVEL': return '这栋楼已经是最高级了';
     case 'GAME_MERGE_INVALID': return '这两栋楼已经不能合成了，校园已刷新';
     case 'GAME_BUILDING_INVALID': return '这栋楼已经不在了，校园已刷新';
+    case 'GAME_CITIZEN_INVALID': return '这位同学的状态已变化，请刷新后再选择';
+    case 'GAME_JOB_FULL': return '这个岗位已经满了，请选择其他楼';
+    case 'IDEMPOTENCY_CONFLICT': return '无法用原请求确认结果，请核对当前校园状态';
     case 'IDEMPOTENCY_RESULT_UNAVAILABLE': return '这次操作早已完成，校园已刷新';
     case 'GAME_UNAVAILABLE': return '青禾校园暂未开放';
     default: return UNKNOWN.has(code) ? '网络不稳，结果还没确认，请再点一次确认' : '操作没有成功，请稍后再试';
@@ -47,7 +54,7 @@ export function useCampus() {
   const [entryResult, setEntryResult] = useState<CampusEntryResult>();
   const [notice, setNotice] = useState<CampusNotice | null>(null);
   const running = useRef(false);
-  const again = useRef<'focus' | 'entry' | null>(null);
+  const again = useRef<RefreshReason | null>(null);
   const focused = useRef(false);
   const owner = useRef(session.userId);
   // 每次合成、拆除生效都加一；补建结果若早于它开始，就是旧快照，丢弃后重读。
@@ -56,6 +63,9 @@ export function useCampus() {
   const [busy, setBusy] = useState(false);
   const operation = useRef(new FormOperation());
   const writing = useRef(false);
+  const pendingCitizen = useRef<{ action: CitizenAction; key: string } | null>(null);
+  const [citizenPending, setCitizenPending] = useState<CitizenAction | null>(null);
+  const [firstResident, setFirstResident] = useState<{ name: string }>();
 
   useEffect(() => {
     if (owner.current === session.userId) return;
@@ -63,10 +73,14 @@ export function useCampus() {
     setCampus(undefined); setStatus('loading'); setArrivals([]); setBuildAdvice(undefined); setNotice(null); setEffect(null);
     setEntryResult(undefined);
     operation.current.clear();
+    pendingCitizen.current = null;
+    setCitizenPending(null);
+    setFirstResident(undefined);
   }, [session.userId]);
 
-  const refresh = useCallback(async (reason: 'focus' | 'entry' = 'focus') => {
-    if (running.current) {
+  const refresh = useCallback(async (reason: RefreshReason = 'focus', fromWrite = false) => {
+    if (running.current || (writing.current && !fromWrite)) {
+      if (reason === 'vault') return;
       // 进行中的补建可能早于刚保存的账目开始，结束后再补建一次。
       again.current = again.current === 'entry' ? 'entry' : reason;
       return;
@@ -77,6 +91,11 @@ export function useCampus() {
     running.current = true;
     const started = epoch.current;
     try {
+      if (reason === 'vault') {
+        const snapshot = parseCampus(await scope.client.get('/game/campus', { signal: scope.signal }));
+        if (scope.current() && focused.current && started === epoch.current) setCampus(snapshot);
+        return;
+      }
       const result = await syncCampus(scope.client, scope.signal);
       if (!scope.current() || !focused.current) return;
       if (started !== epoch.current) {
@@ -99,18 +118,28 @@ export function useCampus() {
       }
       setNotice(nextNotice);
     } catch (failure) {
-      if (!scope.current() || !focused.current) return;
+      if (reason === 'vault' || !scope.current() || !focused.current || started !== epoch.current) return;
       setBuildAdvice(undefined);
       if (failure instanceof ApiError && failure.code === 'GAME_UNAVAILABLE') {
         setCampus(undefined); setArrivals([]); setStatus('off');
       } else setStatus('error');
     } finally {
       running.current = false;
-      const next = again.current;
-      again.current = null;
-      if (next && focused.current) refresh(next).catch(() => undefined);
+      if (!writing.current) {
+        const next = again.current;
+        again.current = null;
+        if (next && focused.current) refresh(next).catch(() => undefined);
+      }
     }
   }, [manager]);
+
+  const earning = status === 'ready' && !!campus?.vault && campus.vault.amount < campus.vault.cap &&
+    campus.buildings.some(item => item.hourlyRate > 0);
+  useFocusEffect(useCallback(() => {
+    if (!earning) return;
+    const timer = setInterval(() => { if (!writing.current) refresh('vault'); }, 30_000);
+    return () => clearInterval(timer);
+  }, [earning, refresh]));
 
   useFocusEffect(useCallback(() => {
     if (!session.userId) return;
@@ -130,6 +159,15 @@ export function useCampus() {
   }, []);
   const dismissNotice = useCallback(() => setNotice(null), []);
   const dismissBuildAdvice = useCallback(() => setBuildAdvice(undefined), []);
+  const finishWrite = useCallback(() => {
+    writing.current = false;
+    setBusy(false);
+    const queued = again.current;
+    if (queued && focused.current) {
+      again.current = null;
+      refresh(queued);
+    }
+  }, [refresh]);
 
   /** 合成或拆除：同一操作（同楼、同动作）未确认前一直用同一个幂等键。 */
   const mutate = useCallback(async (
@@ -154,13 +192,12 @@ export function useCampus() {
       const code = failure instanceof ApiError ? failure.code : '';
       if (UNKNOWN.has(code)) return { status: 'retry', message: failureText(failure) };
       operation.current.clear();
-      if (scope.current() && focused.current) refresh('focus').catch(() => undefined);
+      if (scope.current() && focused.current) refresh('focus', true);
       return { status: 'failed', message: failureText(failure) };
     } finally {
-      writing.current = false;
-      setBusy(false);
+      finishWrite();
     }
-  }, [manager, refresh]);
+  }, [manager, refresh, finishWrite]);
 
   const merge = useCallback((a: Building, b: Building) => mutate(
     { kind: 'merge', ids: [a.id, b.id] },
@@ -185,11 +222,66 @@ export function useCampus() {
       };
     }), [mutate]);
 
+  const citizenWrite = useCallback(async (action?: CitizenAction): Promise<CitizenOutcome> => {
+    if (writing.current) return { status: 'failed', message: '上一个操作还在进行' };
+    const previous = pendingCitizen.current;
+    if (action && previous) return { status: 'retry', message: '上次操作尚未确认，请先重试原操作' };
+    const target = previous?.action ?? action;
+    if (!target) return { status: 'failed', message: '' };
+
+    let scope: ReturnType<typeof manager.scope>;
+    try { scope = manager.scope(); } catch { return { status: 'failed', message: '登录状态已变化，请重试' }; }
+    writing.current = true;
+    setBusy(true);
+    let key: string | undefined;
+    try {
+      key = previous?.key ?? requestId();
+      const result = await submitCitizenAction(scope.client, target, key, scope.signal);
+      if (!scope.current()) return { status: 'failed', message: '' };
+      pendingCitizen.current = null;
+      setCitizenPending(null);
+      epoch.current += 1;
+      // 原键重放拿到的是历史回执。用新快照更新余额和档案。
+      if (previous) await refresh('focus', true);
+      else {
+        setCampus(result.campus);
+        setStatus('ready');
+      }
+      if (!scope.current()) return { status: 'failed', message: '' };
+      if (result.kind === 'collect') {
+        return { status: 'done', collected: result.collected,
+          message: result.collected ? `领取了 ${result.collected} 青禾币` : '现在没有可领取的整币' };
+      }
+      if (result.kind === 'invite' && result.campus.citizens.filter(item => item.status === 'resident').length === 1) {
+        setFirstResident({ name: result.citizen.name });
+      }
+      return { status: 'done', message: result.kind === 'invite' ? `${result.citizen.name}已入住` :
+        result.citizen.buildingId ? `${result.citizen.name}已到岗` : `${result.citizen.name}已离岗` };
+    } catch (failure) {
+      if (!scope.current()) return { status: 'failed', message: '' };
+      const api = failure instanceof ApiError ? failure : undefined;
+      if (key && api && (UNKNOWN.has(api.code) || api.code === 'REQUEST_IN_PROGRESS' ||
+        (previous && api.code === 'GAME_UNAVAILABLE') ||
+        ((api.status ?? 0) >= 500 && api.code !== 'GAME_UNAVAILABLE'))) {
+        pendingCitizen.current = { action: target, key };
+        setCitizenPending(target);
+        return { status: 'retry', message: '结果还没确认，可以重试原操作' };
+      }
+      pendingCitizen.current = null;
+      setCitizenPending(null);
+      if (focused.current) await refresh('focus', true);
+      return { status: 'failed', message: failureText(failure) };
+    } finally {
+      finishWrite();
+    }
+  }, [manager, refresh, finishWrite]);
+
   /** 动画播完：腾出的地块今天还能补建，再同步一次。 */
   const finishEffect = useCallback(() => {
     setEffect(null);
     if (focused.current) refresh('focus').catch(() => undefined);
   }, [refresh]);
 
-  return { campus, status, arrivals, buildAdvice, entryResult, notice, refresh, settle, dismissNotice, dismissBuildAdvice, merge, demolish, effect, finishEffect, busy };
+  return { campus, status, arrivals, buildAdvice, entryResult, notice, refresh, settle, dismissNotice, dismissBuildAdvice,
+    merge, demolish, effect, finishEffect, busy, citizenWrite, citizenPending, firstResident };
 }

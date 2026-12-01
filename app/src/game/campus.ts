@@ -17,6 +17,29 @@ export interface Building {
   /** 每小时产币；#131 之前为 0。 */
   hourlyRate: number;
 }
+export const citizenAbilities = {
+  cooking: '厨艺', knowledge: '学识', sports: '运动', social: '社交', handiwork: '动手',
+} as const;
+export type Ability = keyof typeof citizenAbilities;
+export interface Citizen {
+  id: string;
+  templateKey: string;
+  name: string;
+  personality: string;
+  abilities: Record<Ability, number>;
+  favoriteFamily: Family;
+  lines: string[];
+  status: 'visitor' | 'resident';
+  buildingId: string | null;
+  matchScore: number | null;
+  mood: 'happy' | 'neutral' | 'unhappy' | null;
+}
+
+export type CitizenAction =
+  | { kind: 'invite'; id: string }
+  | { kind: 'job'; id: string; buildingId: string | null }
+  | { kind: 'collect' };
+
 export interface CampusSnapshot {
   rulesVersion: string;
   businessDay: string;
@@ -25,6 +48,8 @@ export interface CampusSnapshot {
   coins: number;
   land: { columns: number; rows: number };
   buildings: Building[];
+  citizens: Citizen[];
+  vault: { amount: number; cap: number } | null;
   quota: { used: number; limit: number };
   weather: CampusWeather | null;
   streakDays: number;
@@ -45,6 +70,43 @@ const count = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const date = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
 const invalid = () => new ApiError('INVALID_RESPONSE', '校园数据暂时无法核对，请重试');
+const nonempty = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+const score = (value: unknown): value is number => count(value) && value >= 1 && value <= 5;
+
+function citizen(value: unknown): Citizen {
+  if (!object(value) || !nonempty(value.id) || !nonempty(value.templateKey) || !nonempty(value.name) ||
+    !nonempty(value.personality) || !object(value.abilities) ||
+    typeof value.favoriteFamily !== 'string' || !Object.hasOwn(FAMILY_ART, value.favoriteFamily) ||
+    !Array.isArray(value.lines) || !value.lines.every(nonempty) ||
+    (value.status !== 'visitor' && value.status !== 'resident')) throw invalid();
+  const { cooking, knowledge, sports, social, handiwork } = value.abilities;
+  if (!score(cooking) || !score(knowledge) || !score(sports) || !score(social) || !score(handiwork)) throw invalid();
+  const { buildingId, matchScore, mood } = value;
+  let job: Pick<Citizen, 'buildingId' | 'matchScore' | 'mood'>;
+  if (buildingId === null && matchScore === null && mood === null) job = { buildingId, matchScore, mood };
+  else if (nonempty(buildingId) && value.status === 'resident' && score(matchScore) &&
+    (mood === 'happy' || mood === 'neutral' || mood === 'unhappy')) job = { buildingId, matchScore, mood };
+  else throw invalid();
+  return {
+    id: value.id, templateKey: value.templateKey, name: value.name, personality: value.personality,
+    abilities: { cooking, knowledge, sports, social, handiwork }, favoriteFamily: value.favoriteFamily as Family,
+    lines: value.lines, status: value.status, ...job,
+  };
+}
+
+function parseCitizens(value: unknown): Citizen[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw invalid();
+  const citizens = value.map(citizen);
+  if (new Set(citizens.map(item => item.id)).size !== citizens.length) throw invalid();
+  return citizens;
+}
+
+function parseVault(value: unknown): CampusSnapshot['vault'] {
+  if (value === undefined) return null;
+  if (!object(value) || !count(value.amount) || !count(value.cap) || value.cap === 0 || value.amount > value.cap) throw invalid();
+  return { amount: value.amount, cap: value.cap };
+}
 
 function parseExchangeStatus(value: unknown): CampusSnapshot['exchange'] {
   if (value === undefined) return { available: false, weekRemaining: 0 };
@@ -83,6 +145,7 @@ export function parseCampus(value: unknown): CampusSnapshot {
     rulesVersion: value.rulesVersion, businessDay: value.businessDay as string, season: value.season,
     seasonScore: value.seasonScore, coins: value.coins, streakDays: value.streakDays,
     land: { columns: COLUMNS, rows: ROWS }, buildings,
+    citizens: parseCitizens(value.citizens), vault: parseVault(value.vault),
     quota: { used: value.quota.used, limit: value.quota.limit },
     weather: typeof value.weather === 'string' && Object.hasOwn(campusWeather, value.weather)
       ? value.weather as CampusWeather : null,
@@ -112,6 +175,29 @@ export function parseSync(value: unknown): SyncResult {
 /** 补建并取回完整快照；接口天然幂等，重复、并发调用安全。 */
 export async function syncCampus(client: ApiClient, signal: AbortSignal) {
   return parseSync(await client.post<unknown>('/game/builds/sync', undefined, { signal }));
+}
+
+export async function submitCitizenAction(client: ApiClient, action: CitizenAction, key: string, signal: AbortSignal) {
+  const options = { headers: { 'Idempotency-Key': key }, signal };
+  if (action.kind === 'collect') {
+    const result = await client.post<unknown>('/game/collect', undefined, options);
+    if (!object(result) || !count(result.collected)) throw invalid();
+    const campus = parseCampus(result.campus);
+    if (campus.vault?.amount !== 0 || result.collected > campus.vault.cap) throw invalid();
+    return { kind: action.kind, campus, collected: result.collected } as const;
+  }
+
+  const path = `/game/citizens/${encodeURIComponent(action.id)}`;
+  const result = action.kind === 'invite'
+    ? await client.post<unknown>(`${path}/residence`, undefined, options)
+    : await client.put<unknown>(`${path}/job`, { buildingId: action.buildingId }, options);
+  if (!object(result)) throw invalid();
+  const campus = parseCampus(result.campus);
+  const updated = citizen(result.citizen);
+  const saved = campus.citizens.find(item => item.id === action.id);
+  if (updated.id !== action.id || saved?.status !== 'resident' || updated.status !== saved.status ||
+    updated.buildingId !== saved.buildingId || (action.kind === 'job' && saved.buildingId !== action.buildingId)) throw invalid();
+  return { kind: action.kind, campus, citizen: saved } as const;
 }
 
 export async function exchangeCampusCoins(client: ApiClient, points: number, key: string, signal: AbortSignal) {
