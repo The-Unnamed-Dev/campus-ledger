@@ -67,8 +67,6 @@ function glyph(name: IconName): ReactNode {
       return (
         <Path
           d="M12 22c4 0 7-2.7 7-6.6 0-3.1-2-5.3-3.5-7-.4 1.6-1.3 2.6-2.4 3C13.5 8 12 4.5 9 2c.3 3-1.5 5.3-3 7.1C4.8 10.6 5 12.2 5 15.4 5 19.3 8 22 12 22z"
-          fill={colors.flameFill}
-          stroke={colors.flameEdge}
         />
       );
     case 'up':
@@ -149,17 +147,19 @@ export function Icon({
   name,
   size = 24,
   color = colors.text,
+  fill,
 }: {
   name: IconName;
   size?: number;
   color?: string;
+  fill?: string;
 }) {
   return (
     <Svg
       width={size}
       height={size}
       viewBox="0 0 24 24"
-      fill={name === 'plusSolid' ? color : 'none'}
+      fill={fill ?? (name === 'plusSolid' ? color : 'none')}
       stroke={color}
       strokeWidth={1.9}
       strokeLinecap="round"

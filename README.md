@@ -190,7 +190,7 @@ bash ci/install-android-toolchain.sh && . .android-toolchain-env.sh
 
 锁文件指定 Linux x86-64 的 JDK 和七个 SDK 包的原始归档、固定修订版与 SHA-256。安装脚本先校验归档，再解包到新的工作区目录，自动替换残缺安装。Android SDK 许可沿用此前 CI 接受的版本。Gradle 发行包取自 wrapper 配置，按其中的 SHA-256 校验并放入 wrapper 正常查找的目录。任何必需归档校验或解包失败都会以非零退出。
 
-debug 构建用于验证日常开发变体；React Native 默认不为 debug 打 JS bundle，所以另构建 release 来验证「产物不依赖 Metro」。本工程 release 使用 debug keystore 签名，仅作为 CI 验证产物，不是生产签名发布。两项构建都必须成功，CI 同时保留两个 APK。
+debug 构建用于验证日常开发变体；React Native 默认不为 debug 打 JS bundle，所以另构建 release 来验证「产物不依赖 Metro」。本工程 release 使用 debug keystore 签名，仅作为 CI 验证产物，不是生产签名发布。两项构建都必须成功。CI 归档带 JS bundle 的 release APK，不归档 debug APK，以控制归档大小。
 
 正式签名的分发包不能走上面的入口：版本号在 `app/version.json`，签名从环境变量读取，缺少密钥或 HTTPS 地址时 Gradle 直接失败。构建、验签与交付物生成统一用 `npm run release:android`，步骤与交付清单见 [Android 正式签名与 APK 交付](docs/runbooks/Android正式签名与APK交付.md)。CI 不持有生产密钥，仍需保持现有 debug 签名的 release 构建。
 

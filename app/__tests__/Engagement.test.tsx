@@ -55,7 +55,7 @@ test('零余额签到显示真实 20 分、任务完成；签到不增加记账�
   await act(async () => { fireEvent.press(view.getByRole('button', { name: '签到：签到' })); });
   await waitFor(() => expect(view.getByRole('button', { name: '积分余额 20' })).toBeTruthy());
   expect(view.getByRole('button', { name: '签到：已完成' }).props.accessibilityState.disabled).toBe(true);
-  expect(view.getByLabelText('连续记账 0 天')).toBeTruthy();
+  expect(view.getByRole('text', { name: '连续记账 0 天，火焰已熄灭' })).toBeTruthy();
   expect(vault().checkInReceipts).toEqual([]);
   await act(async () => { fireEvent.press(view.getByRole('button', { name: '积分余额 20' })); });
   await waitFor(() => expect(view.getByText('本次快照余额 20 积分')).toBeTruthy());
@@ -96,6 +96,7 @@ test('读取失败显示不可用并提供重试，不伪报零余额或签到�
   const { view } = await setup(false, true);
   await waitFor(() => expect(view.getByRole('button', { name: '重试积分和任务' })).toBeTruthy());
   expect(view.queryByRole('button', { name: '积分余额 0' })).toBeNull();
+  expect(view.getByRole('text', { name: '连续记账天数暂时不可用' })).toBeTruthy();
   expect(view.getByRole('button', { name: '签到：签到' }).props.accessibilityState.disabled).toBe(true);
   expect(view.getAllByText('奖励待确认')).toHaveLength(3);
 });

@@ -813,9 +813,10 @@ export function DeleteCategorySheet({ category, actions, onClose, onDeleted }: {
 
 export function AddEntrySheet({
   visible, categories, categoryStatus = 'ready', onRetryCategories, busy = false, error = '',
-  pending, onClose, onSave, onRetry, onAbandon, categoryActions, onInstallmentSaved,
+  pending, onClose, onSave, onRetry, onAbandon, categoryActions, onInstallmentSaved, onPresenceChange,
 }: {
   visible: boolean;
+  onPresenceChange?: (present: boolean) => void;
   categories: Category[];
   categoryStatus?: 'loading' | 'ready' | 'error';
   onRetryCategories?: () => void;
@@ -833,6 +834,7 @@ export function AddEntrySheet({
 }) {
   const { styles, palette: colors, appearance } = useLedgerSheetTheme();
   const { present, panelStyle, onShow } = useModalMotion(visible);
+  useEffect(() => { onPresenceChange?.(present); }, [onPresenceChange, present]);
   const reduced = useMotionReduced();
   const [direction, setDirection] = useState<Direction>('expense');
   const [amount, setAmount] = useState('');

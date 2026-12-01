@@ -4,14 +4,16 @@ import { SettingsAppearanceProvider } from '../../theme/settingsAppearance';
 import { AddEntrySheet } from './LedgerSheets';
 import type { useAddEntry } from './useAddEntry';
 
-export function AddEntryModal({ recorder }: {
+export function AddEntryModal({ recorder, onPresenceChange }: {
   recorder: ReturnType<typeof useAddEntry>;
+  onPresenceChange?: (present: boolean) => void;
 }) {
   const { appearance } = useHomeAppearance();
   return (
     <SettingsAppearanceProvider>
       <AddEntrySheet
         visible={recorder.open}
+        onPresenceChange={onPresenceChange}
         categories={recorder.categories}
         categoryStatus={recorder.categoryStatus}
         onRetryCategories={recorder.reloadCategories}

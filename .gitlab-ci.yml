@@ -140,13 +140,11 @@ app:verify:
     - npm run preflight:app
     - echo "[metric] preflight_app_end=$(date +%s)"
   artifacts:
-    # 产物留档：审查者可以直接下载 APK 核对是否自带 JS bundle，
-    # 不必只依赖日志里那一行「产物包含 assets/index.android.bundle」。
+    # 归档带 JS bundle 的 release APK 供评审下载。debug 仍参与构建检查，避免双 APK 归档触发 413。
     when: always
     expire_in: 1 week
     paths:
       - app/android/app/build/reports/
-      - app/android/app/build/outputs/apk/debug/app-debug.apk
       - app/android/app/build/outputs/apk/release/app-release.apk
       # 各阶段的空间诊断（容量/inode/占用），失败时也保留，便于复核 ENOSPC 归因。
       - .disk-report.txt
