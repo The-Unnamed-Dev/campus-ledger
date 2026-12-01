@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { Animated, Easing, PixelRatio, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Animated, Easing, Image, PixelRatio, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type LayoutRectangle } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useFocusEffect } from '@react-navigation/native';
-import LinearGradient from 'react-native-linear-gradient';
 import Svg, {
   Circle, Defs, G, Line, LinearGradient as SvgGradient, Path, Rect, Stop,
   Text as SvgText,
 } from 'react-native-svg';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import xiaoheLoading from '../../assets/xiaohe-loading.png';
 import { useMotionReduced } from '../../motion/MotionProvider';
 import { TrendLine } from '../../motion/TrendLine';
 import { ApiError } from '../../api/client';
@@ -15,16 +15,16 @@ import { useSession } from '../../auth/context';
 import { FormOperation } from '../../auth/operations';
 import { dailyBudgetCents, formatYuan } from '../../budgets/budget';
 import { useBudget } from '../../budgets/useBudget';
-import { Button, Feedback, Page, Panel } from '../../components/AccountUI';
-import { Icon } from '../../components/Icon';
-import { Chip, Segmented, TabBar, Toast } from '../../components/HomeParts';
+import { Button, Feedback, Page, Panel, ui } from '../../components/AccountUI';
+import { CheckboxMark } from '../../components/CheckboxMark';
+import { Segmented, TabBar, Toast } from '../../components/HomeParts';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { useSettingsAppearance, type SettingsPalette } from '../../theme/settingsAppearance';
-import { font, radius, spacing, typography } from '../../theme/tokens';
+import { colors as themeColors, font, radius, spacing, typography } from '../../theme/tokens';
 import {
-  SCENE_LABELS, compactYuan, dateTitle, dayTotals, groupByDate, localDate, monthStart,
+  LEDGER_RANGE_OPTIONS, SCENE_LABELS, addDays, compactYuan, dateTitle, dayTotals, groupByDate, localDate, monthStart,
   monthTitle, rangeOf, shiftMonth, shortDateTitle, signedAmount,
-  type Direction, type RangeKey,
+  type Direction,
 } from './ledgerFormat';
 import {
   axisTicks, chartMetrics, cumulativeCents, dailyCents, dayLabelIndices, isEmptyPeriod,
@@ -32,33 +32,43 @@ import {
   topLabelIndices,
 } from './trendSeries';
 import {
-  deleteEntry, getCalendar, getCategoryShare, getEntry, getOverview,
+  deleteEntry, getCalendar, getFilteredCategoryShare, getEntry, getOverview,
   listCategories, updateEntry,
-  type CalendarResult, type Category, type CategoryShare, type LedgerEntry, type Overview,
+  type CalendarResult, type Category, type FilteredCategoryShare, type LedgerEntry, type Overview,
 } from './ledgerApi';
 import {
-  AddEntrySheet, CategoryBadge, CategoryPickerSheet, DatePickerSheet,
+  CategoryBadge,
   DeleteConfirmSheet, EntryDetailSheet, categoryColor,
   type DetailPayload,
 } from './LedgerSheets';
+import { AddEntryModal } from './AddEntryModal';
+import { LedgerFilterSheet } from './LedgerFilterSheet';
+import { DEFAULT_LEDGER_FILTERS, useLedgerFilters, type LedgerFilters } from './useLedgerFilters';
 import { useAddEntry } from './useAddEntry';
 import { categoryEvents } from './customCategory';
 import { dailyBounds } from './dailyLedger';
 import { useLedgerPage } from './useLedgerPage';
 import { ReportExport } from './ReportExport';
 import { AutoClassificationSheet } from './AutoClassificationSheet';
+import { ClassificationShortcut } from './ClassificationShortcut';
 import { useClassification } from './useClassification';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Ledger' | 'DailyLedger'>;
 type Tab = 'detail' | 'category' | 'trend';
-type DirectionFilter = 'all' | Direction;
-type ShareState = { userId: string } & (
-  { status: 'ready'; data: CategoryShare } |
+type ShareState = { userId: string; key: string } & (
+  { status: 'ready'; data: FilteredCategoryShare } |
   { status: 'error'; message: string } |
   { status: 'unavailable' }
 );
-
-const PICKER_ORDER = ['餐饮', '生活', '出行', '学习', '娱乐', '其他', '生活费', '兼职', '退款'];
+type CategoriesResult = { userId: string; items: Category[]; status: 'ready' | 'error' };
+type TrendResult = {
+  key: string;
+  overview: Overview | null;
+  calendar: CalendarResult | null;
+  trendError: string;
+  calendarError: string;
+};
+const noCategories: Category[] = [];
 
 function errorText(error: unknown): string {
   if (error instanceof ApiError) {
@@ -81,10 +91,11 @@ function errorText(error: unknown): string {
 }
 
 // PRD .cbar：柱条按分类着色，740ms cubic-bezier(.2,.8,.2,1) 从 0 生长。
-function ShareRow({ item, category, onPress, styles }: {
+function ShareRow({ item, category, direction, onPress, styles }: {
   styles: ReturnType<typeof createStyles>;
-  item: CategoryShare['categories'][number];
+  item: FilteredCategoryShare['categories'][number];
   category?: Category;
+  direction?: Direction;
   onPress: () => void;
 }) {
   const percent = Math.round(item.shareBps / 100);
@@ -114,7 +125,7 @@ function ShareRow({ item, category, onPress, styles }: {
       onPress={onPress}
       style={styles.shareRow}
     >
-      <CategoryBadge category={category} />
+      <CategoryBadge category={category} fallbackDirection={direction} />
       <View style={styles.entryMain}>
         <View style={styles.shareHead}>
           <Text style={[styles.entryTitle, styles.shareText]}>{item.name ?? '未分类'}</Text>
@@ -133,9 +144,8 @@ function ShareRow({ item, category, onPress, styles }: {
   );
 }
 
-function EntryRow({ item, category, last, onPress, selectable, selected, styles, appearance }: {
+function EntryRow({ item, category, last, onPress, selectable, selected, styles }: {
   styles: ReturnType<typeof createStyles>;
-  appearance: ReturnType<typeof useSettingsAppearance>['appearance'];
   item: LedgerEntry;
   category?: Category;
   last: boolean;
@@ -147,7 +157,6 @@ function EntryRow({ item, category, last, onPress, selectable, selected, styles,
   const title = item.merchant?.trim() || categoryName;
   const classification = [categoryName === title ? null : categoryName, item.scene && SCENE_LABELS[item.scene]]
     .filter(Boolean).join(' · ');
-  const source = item.source === 'wechat' ? '导入' : '手工记账';
   const period = item.installment ? `第 ${item.installment.periodIndex}/${item.installment.periodCount} 期` : null;
   const note = item.note?.trim();
   const remark = note === title ? null : note;
@@ -156,26 +165,23 @@ function EntryRow({ item, category, last, onPress, selectable, selected, styles,
     <Pressable
       accessibilityRole={selectable ? 'checkbox' : 'button'}
       accessibilityState={selectable ? { checked: selected === true } : undefined}
-      accessibilityLabel={[title, amountLabel, classification, source, period, remark].filter(Boolean).join('，')}
+      accessibilityLabel={[title, amountLabel, classification, period, remark].filter(Boolean).join('，')}
       accessibilityHint={selectable ? '选择或取消选择此账目，用于批量删除' : '打开账目详情'}
       onPress={onPress}
       style={[styles.rec, !last && styles.recDivider]}
     >
       {selectable ? (
-        <View style={[styles.pick, selected && styles.pickOn]}>
-          {selected ? <Text style={styles.pickMark}>✓</Text> : null}
-        </View>
-      ) : null}
-      <CategoryBadge category={category} size={38} />
+        <CheckboxMark checked={selected === true} />
+      ) : <CategoryBadge category={category} fallbackDirection={item.direction} size={38} />}
       <View style={styles.recMain}>
         <Text style={styles.recTitle} numberOfLines={1}>{title}</Text>
-        <View style={styles.recSub}>
-          {classification ? <Text style={styles.recSubText}>{classification}</Text> : null}
-          <Chip text={source} colorScheme={appearance}
-            tone={item.source === 'wechat' ? 'gold' : 'green'} />
-          {period ? <Text style={styles.recSubText}>{period}</Text> : null}
-          {remark ? <Text style={styles.recSubText}>{remark}</Text> : null}
-        </View>
+        {classification || period || remark ? (
+          <View style={styles.recSub}>
+            {classification ? <Text style={styles.recSubText}>{classification}</Text> : null}
+            {period ? <Text style={styles.recSubText}>{period}</Text> : null}
+            {remark ? <Text style={styles.recSubText}>{remark}</Text> : null}
+          </View>
+        ) : null}
       </View>
       <Text style={[styles.recAmount, item.direction === 'income' && styles.incomeText]}>
         {signedAmount(item.direction, item.amount)}
@@ -194,22 +200,31 @@ export function LedgerScreen({ navigation, route }: Props) {
   const isDaily = route.name === 'DailyLedger';
   const selectedDate = route.params && 'date' in route.params ? route.params.date : '';
   const aiBasis = route.params && 'aiBasis' in route.params ? route.params.aiBasis : undefined;
+  const importedRange = route.params && 'importedRange' in route.params ? route.params.importedRange : undefined;
   const [tab, setTab] = useState<Tab>('detail');
-  const [range, setRange] = useState<RangeKey>(aiBasis ? 'custom' : 'month');
-  const [custom, setCustom] = useState<{ from?: string; to?: string }>(
-    aiBasis ? { from: aiBasis.startOn, to: aiBasis.endOn } : {},
-  );
-  const [direction, setDirection] = useState<DirectionFilter>('all');
-  const [categoryId, setCategoryId] = useState<string | null | undefined>(undefined);
-  const [dateTarget, setDateTarget] = useState<'from' | 'to' | null>(null);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [categories, setCategories] = useState<Category[]>([]);
+  const contextualRange = importedRange ?? (aiBasis ? { from: aiBasis.startOn, to: aiBasis.endOn } : undefined);
+  const { filters, ready: filtersReady, setFilters, saveFilters, clearCategory } =
+    useLedgerFilters(manager.baseUrl, state.userId, !isDaily && !aiBasis, contextualRange);
+  const { range, custom, direction, categoryId } = filters;
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterTrigger = useRef<ComponentRef<typeof Pressable>>(null);
+  const [categoryResult, setCategoryResult] = useState<CategoriesResult>();
+  const currentCategories = categoryResult?.userId === state.userId ? categoryResult : undefined;
+  const categories = currentCategories?.items ?? noCategories;
+  const invalidCategory = categoryId != null && currentCategories?.status === 'ready' &&
+    !categories.some(category => category.id === categoryId) ? categoryId : undefined;
   const bounds = isDaily ? dailyBounds(selectedDate) : undefined;
   const window = rangeOf(range, custom);
+  const from = window.from;
+  const to = window.toExclusive;
+  const queryDirection = direction === 'all' ? undefined : direction;
+  const [drilldownCategoryId, setDrilldownCategoryId] = useState<string | null>();
+  const categoryDrilldown = drilldownCategoryId !== undefined;
+  const detailCategoryId = categoryDrilldown ? drilldownCategoryId : categoryId;
   const { items, nextCursor, totalCount, totals, loading, moreLoading, error, load, reload, status: listStatus } = useLedgerPage({
-    ...(isDaily ? bounds ?? { from: '' } : { from: window.from, to: window.toExclusive }),
-    direction: direction === 'all' ? undefined : direction, categoryId, limit: 20,
-  }, !isDaily || bounds !== undefined);
+    ...(isDaily ? bounds ?? { from: '' } : { from, to }),
+    direction: queryDirection, categoryId: detailCategoryId, limit: 20,
+  }, filtersReady && (!isDaily || bounds !== undefined));
   const [selected, setSelected] = useState<LedgerEntry | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -220,27 +235,30 @@ export function LedgerScreen({ navigation, route }: Props) {
   const [detailError, setDetailError] = useState('');
   const [toast, setToast] = useState('');
   const [shareState, setShareState] = useState<ShareState | null>(null);
-  const currentShare = shareState?.userId === state.userId ? shareState : null;
+  const shareKey = JSON.stringify([state.userId, from, to, direction, categoryId === undefined ? 'all' : categoryId]);
+  const currentShare = filtersReady && shareState?.key === shareKey ? shareState : null;
   const share = currentShare?.status === 'ready' ? currentShare.data : null;
-  const shareUnavailable = currentShare?.status === 'unavailable';
-  const [categoryDrilldown, setCategoryDrilldown] = useState(false);
+  const shareUnavailable = shareState?.userId === state.userId && shareState?.status === 'unavailable';
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const scrollOffset = useRef(0);
   const categoryOffset = useRef(0);
   const restoreCategoryOffset = useRef(false);
-  const [overview, setOverview] = useState<Overview | null>(null);
-  const [calendar, setCalendar] = useState<CalendarResult | null>(null);
+  const [trendResult, setTrendResult] = useState<TrendResult | null>(null);
   const [calendarMonth, setCalendarMonth] = useState(monthStart().slice(0, 7));
   const [trendPeriod, setTrendPeriod] = useState<'month' | 'year'>('month');
-  const [trendError, setTrendError] = useState('');
-  const [calendarError, setCalendarError] = useState('');
-  const [trendLoading, setTrendLoading] = useState(false);
+  const trendKey = JSON.stringify([state.userId, calendarMonth, trendPeriod]);
+  const currentTrend = trendResult?.key === trendKey ? trendResult : null;
+  const overview = currentTrend?.overview ?? null;
+  const calendar = currentTrend?.calendar ?? null;
+  const trendError = currentTrend?.trendError ?? '';
+  const calendarError = currentTrend?.calendarError ?? '';
   const [trendDirection, setTrendDirection] = useState<Direction>('expense');
   const [trendView, setTrendView] = useState<'daily' | 'cumulative'>('daily');
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState('');
   const detailSeq = useRef(0);
-  const shareSeq = useRef(0);
+  const categorySeq = useRef(0);
+  const shareRequest = useRef<AbortController | null>(null);
   const trendSeq = useRef(0);
   const detailForm = useRef(new FormOperation());
   const deleteForm = useRef(new FormOperation());
@@ -252,105 +270,113 @@ export function LedgerScreen({ navigation, route }: Props) {
   };
 
   const loadCategories = useCallback(async () => {
+    const userId = state.userId;
+    if (!userId) return;
+    const sequence = ++categorySeq.current;
     let scope: ReturnType<typeof manager.scope>;
     try { scope = manager.scope(); } catch { return; }
     try {
       const next = await listCategories(scope.client, scope.signal);
-      if (scope.current()) setCategories(next);
+      if (sequence === categorySeq.current && scope.current()) {
+        setCategoryResult({ userId, items: next, status: 'ready' });
+      }
     } catch {
-      if (scope.current()) setCategories([]);
+      if (sequence === categorySeq.current && scope.current()) {
+        setCategoryResult(current => ({
+          userId, items: current?.userId === userId ? current.items : noCategories, status: 'error',
+        }));
+      }
     }
-  }, [manager]);
+  }, [manager, state.userId]);
+
+  const rememberCategory = (category: Category) => {
+    if (!currentCategories) return;
+    categorySeq.current += 1;
+    setCategoryResult(current => current && current.userId === state.userId &&
+      !current.items.some(item => item.id === category.id)
+      ? { ...current, items: [...current.items, category] }
+      : current);
+  };
 
   const loadShare = useCallback(async () => {
-    if (!state.userId) return;
+    if (!state.userId || !filtersReady) return;
     const userId = state.userId;
     let scope: ReturnType<typeof manager.scope>;
     try { scope = manager.scope(); } catch { return; }
-    const id = ++shareSeq.current;
+    shareRequest.current?.abort();
+    const controller = new AbortController();
+    shareRequest.current = controller;
+    const abort = () => controller.abort();
+    scope.signal.addEventListener('abort', abort);
+    if (scope.signal.aborted) controller.abort();
+    const accept = () => !controller.signal.aborted && scope.current();
     setShareState(null);
     try {
-      const next = await getCategoryShare(scope.client, {
-        period: 'month', start: monthStart(), direction: 'expense',
-      }, scope.signal);
-      if (id !== shareSeq.current || !scope.current()) return;
-      setShareState({ userId, status: 'ready', data: next });
+      const next = await getFilteredCategoryShare(
+        scope.client, { from, to, direction: queryDirection, categoryId }, controller.signal,
+      );
+      if (accept()) setShareState({ userId, key: shareKey, status: 'ready', data: next });
     } catch (caught) {
-      if (id !== shareSeq.current || !scope.current()) return;
+      if (!accept()) return;
       if (caught instanceof ApiError && caught.status === 404) {
         restoreCategoryOffset.current = false;
-        setCategoryDrilldown(false);
-        setShareState({ userId, status: 'unavailable' });
+        setDrilldownCategoryId(undefined);
+        setShareState({ userId, key: shareKey, status: 'unavailable' });
         setTab(previous => previous === 'category' ? 'detail' : previous);
         return;
       }
-      setShareState({ userId, status: 'error', message: errorText(caught) });
+      setShareState({ userId, key: shareKey, status: 'error', message: errorText(caught) });
+    } finally {
+      scope.signal.removeEventListener('abort', abort);
+      if (shareRequest.current === controller) shareRequest.current = null;
     }
-  }, [manager, state.userId]);
+  }, [manager, state.userId, filtersReady, shareKey, from, to, queryDirection, categoryId]);
 
   const loadTrend = useCallback(async () => {
     let scope: ReturnType<typeof manager.scope>;
     try { scope = manager.scope(); } catch { return; }
     const id = ++trendSeq.current;
-    setTrendError('');
-    setCalendarError('');
-    setTrendLoading(true);
-    // 换周期后旧数据不属于当前条件，先清空；迟到响应由序号和会话校验丢弃。
-    setOverview(null);
-    setCalendar(null);
-    try {
-      // 年视图按整年聚合，节点是月份，没有日历可看。
-      const start = trendPeriod === 'month'
-        ? `${calendarMonth}-01` : `${calendarMonth.slice(0, 4)}-01-01`;
-      const [overviewResult, calendarResult] = await Promise.allSettled([
-        getOverview(scope.client, { period: trendPeriod, start }, scope.signal),
-        trendPeriod === 'month'
-          ? getCalendar(scope.client, { month: calendarMonth }, scope.signal)
-          : Promise.resolve(null),
-      ]);
-      if (id !== trendSeq.current || !scope.current()) return;
-      // 概览与日历互不牵连：日历读取失败不应让趋势图跟着变成错误。
-      if (overviewResult.status === 'fulfilled') {
-        setOverview(overviewResult.value);
-      } else {
-        setTrendError(errorText(overviewResult.reason));
-      }
-      if (calendarResult.status === 'fulfilled') {
-        setCalendar(calendarResult.value);
-      } else {
-        setCalendarError(errorText(calendarResult.reason));
-      }
-    } finally {
-      if (id === trendSeq.current) setTrendLoading(false);
-    }
-  }, [manager, calendarMonth, trendPeriod]);
+    setTrendResult(null);
+    const start = trendPeriod === 'month'
+      ? `${calendarMonth}-01` : `${calendarMonth.slice(0, 4)}-01-01`;
+    const [overviewResult, calendarResult] = await Promise.allSettled([
+      getOverview(scope.client, { period: trendPeriod, start }, scope.signal),
+      trendPeriod === 'month'
+        ? getCalendar(scope.client, { month: calendarMonth }, scope.signal)
+        : Promise.resolve(null),
+    ]);
+    if (id !== trendSeq.current || !scope.current()) return;
+    setTrendResult({
+      key: trendKey,
+      overview: overviewResult.status === 'fulfilled' ? overviewResult.value : null,
+      calendar: calendarResult.status === 'fulfilled' ? calendarResult.value : null,
+      trendError: overviewResult.status === 'rejected' ? errorText(overviewResult.reason) : '',
+      calendarError: calendarResult.status === 'rejected' ? errorText(calendarResult.reason) : '',
+    });
+  }, [manager, calendarMonth, trendPeriod, trendKey]);
 
   const [classificationOpen, setClassificationOpen] = useState(false);
+  const [ledgerViewport, setLedgerViewport] = useState<LayoutRectangle>();
   const classificationTrigger = useRef<ComponentRef<typeof Pressable>>(null);
   const classification = useClassification(classificationOpen, () => {
     reload().catch(() => undefined);
-    loadShare().catch(() => undefined);
-    // 分类视图每次切入会重查；正在展示的趋势也需要更新当前统计。
+    if (tab === 'category') loadShare().catch(() => undefined);
     if (tab === 'trend') loadTrend().catch(() => undefined);
   });
   useEffect(() => { setClassificationOpen(false); }, [state.userId]);
 
   useEffect(() => {
+    setFilterOpen(false);
     setSelected(null);
     setDetailOpen(false);
-    setCategories([]);
-    shareSeq.current += 1;
+    setCategoryResult(undefined);
     setShareState(null);
-    setCategoryDrilldown(false);
+    setDrilldownCategoryId(undefined);
     categoryOffset.current = 0;
     restoreCategoryOffset.current = false;
     // 换号后旧会话的趋势与日历一律丢弃；递增序号让在途请求的收尾不再改动新会话状态。
     trendSeq.current += 1;
-    setOverview(null);
-    setCalendar(null);
-    setTrendError('');
-    setCalendarError('');
-    setTrendLoading(false);
+    setTrendResult(null);
     if (state.userId) loadCategories().catch(() => undefined);
   }, [state.userId, loadCategories]);
 
@@ -362,21 +388,30 @@ export function LedgerScreen({ navigation, route }: Props) {
     if (change.userId !== state.userId) return;
     loadCategories().catch(() => undefined);
     if (change.deletedId !== undefined) {
-      setCategoryId(current => (current === change.deletedId ? undefined : current));
+      clearCategory(change.deletedId);
+      setDrilldownCategoryId(current => current === change.deletedId ? undefined : current);
     }
-  }), [state.userId, loadCategories]);
+  }), [state.userId, loadCategories, clearCategory]);
+
+  useEffect(() => {
+    if (invalidCategory !== undefined) clearCategory(invalidCategory);
+  }, [invalidCategory, clearCategory]);
 
   useFocusEffect(useCallback(() => {
-    if (tab !== 'category' || !state.userId) return;
+    if (tab !== 'category') return;
     loadShare().catch(() => undefined);
-    return () => { shareSeq.current += 1; };
-  }, [tab, state.userId, loadShare]));
+    return () => { shareRequest.current?.abort(); };
+  }, [tab, loadShare]));
 
   const changeTab = (next: Tab) => {
     if (next === tab) return;
     restoreCategoryOffset.current = next === 'category' && categoryDrilldown;
     if (next === 'category') setShareState(null);
-    if (next !== 'detail') setCategoryDrilldown(false);
+    if (next === 'trend') {
+      trendSeq.current += 1;
+      setTrendResult(null);
+    }
+    if (next !== 'detail') setDrilldownCategoryId(undefined);
     // 切换视图后列表内容会变，保留跨视图的勾选容易误删，直接退出多选。
     setSelectMode(false);
     setPicked(new Set<string>());
@@ -396,11 +431,7 @@ export function LedgerScreen({ navigation, route }: Props) {
   const openCategoryDetail = (id: string | null) => {
     categoryOffset.current = scrollOffset.current;
     scroll.current?.scrollTo({ y: 0, animated: false });
-    setCategoryDrilldown(true);
-    setCategoryId(id);
-    setDirection('expense');
-    setRange('month');
-    setCustom({});
+    setDrilldownCategoryId(id);
     setTab('detail');
   };
 
@@ -409,12 +440,16 @@ export function LedgerScreen({ navigation, route }: Props) {
   }, [tab, state.userId, loadTrend]);
 
   const resetFilters = () => {
-    if (!isDaily) { setRange('month'); setCustom({}); }
-    setDirection('all');
-    setCategoryId(undefined);
-    setSelectMode(false);
-    setPicked(new Set<string>());
-    setAskBulkDelete(false);
+    setDrilldownCategoryId(undefined);
+    saveFilters(DEFAULT_LEDGER_FILTERS);
+    exitSelect();
+  };
+
+  const applyFilters = (next: LedgerFilters) => {
+    setDrilldownCategoryId(undefined);
+    saveFilters(next);
+    exitSelect();
+    setFilterOpen(false);
   };
 
   const openDetail = async (item: LedgerEntry) => {
@@ -541,18 +576,11 @@ export function LedgerScreen({ navigation, route }: Props) {
   };
 
   const recorder = useAddEntry(() => {
-    showToast('已记一笔');
     monthBudget.reload();
     reload().catch(() => undefined);
     loadCategories().catch(() => undefined);
+    if (tab === 'category') loadShare().catch(() => undefined);
   });
-  const openAdd = recorder.show;
-  useEffect(() => {
-    if (route?.params && 'openAdd' in route.params && route.params.openAdd) {
-      navigation.setParams({ openAdd: undefined });
-      openAdd();
-    }
-  }, [navigation, route?.params, openAdd]);
 
   const categoryOf = (id: string | null) => id === null ? undefined
     : categories.find(category => category.id === id);
@@ -658,7 +686,8 @@ export function LedgerScreen({ navigation, route }: Props) {
     ? `${calendarYear} 年共 ${dayCount} 个月节点，预算节奏仅按月视图计算`
     : (pacing
       ? `${budgetPrefix} ${formatYuan(monthAmount as string)}${usagePercent === null ? '' : ` · 已用 ${usagePercent.toFixed(1)}%`}`
-      : (trendDirection === 'expense' ? `${budgetPrefix}未设置` : '收入不计入预算'));
+      : trendDirection === 'income' ? '收入不计入预算'
+      : monthBudget.state.status === 'error' ? monthBudget.state.message : `${budgetPrefix}未设置`);
   const periodTitle = isYear ? `${calendarYear} 年` : monthTitle(`${calendarMonth}-01`);
   // 验收要求注明时间范围与「每节点金额」的含义。
   const rangeNote = overview
@@ -690,35 +719,36 @@ export function LedgerScreen({ navigation, route }: Props) {
       Number(calendarMonth.slice(0, 4)), Number(calendarMonth.slice(5, 7)) - 1, 1)).getUTCDay();
     return (first + 6) % 7;
   })();
-  const selectedCategory = categoryId == null ? undefined : categoryOf(categoryId);
-  const activeCategory = categoryId === null ? '未分类' : selectedCategory?.name ?? '全部分类';
-  const pickerList = (() => {
-    const seen = new Set<string>();
-    return categories
-      .filter(category => direction === 'all' || category.direction === direction)
-      .filter(category => {
-        if (selectedCategory?.name === category.name && selectedCategory.id !== category.id) return false;
-        if (seen.has(category.name)) return false;
-        seen.add(category.name);
-        return true;
-      })
-      .sort((a, b) => {
-        const ai = PICKER_ORDER.indexOf(a.name);
-        const bi = PICKER_ORDER.indexOf(b.name);
-        return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
-      });
-  })();
+  const selectedCategory = detailCategoryId == null ? undefined : categoryOf(detailCategoryId);
+  const activeCategory = detailCategoryId === null ? '未分类'
+    : selectedCategory?.name ?? (detailCategoryId === undefined ? '全部分类' : '已选分类');
+  const directionText = direction === 'all' ? '全部收支' : direction === 'income' ? '收入' : '支出';
+  const inclusiveEnd = window.toExclusive ? addDays(window.toExclusive, -1) : '9999-12-31';
+  const dateRangeText = window.from === inclusiveEnd ? window.from : `${window.from} 至 ${inclusiveEnd}`;
+  const rangeText = range === 'custom' ? dateRangeText : LEDGER_RANGE_OPTIONS.find(option => option.value === range)?.label;
+  const bulkActionLabel = selectMode ? '取消批量删除' : '批量删除';
+  const authenticated = state.status === 'authenticated';
+  const waitingForView = tab === 'trend'
+    ? !currentTrend || (!isYear && trendDirection === 'expense' && monthBudget.state.status === 'loading')
+    : !filtersReady || !currentCategories || invalidCategory !== undefined ||
+      (tab === 'detail' ? loading : !currentShare);
+  const showLoading = state.status === 'restoring' || (authenticated && waitingForView);
+  const showContent = authenticated && !showLoading;
+  const filterDisabled = !showContent || (busy && selectMode);
+  const loadingLabel = tab === 'trend' ? '正在读取统计…'
+    : tab === 'category' ? '正在读取分类统计…' : '正在读取账单…';
 
   if (isDaily && !bounds) {
     return <Page title="当日账单"><Panel><Feedback text="日期无效，请返回月历重新选择" error />
       <Button title="返回月历" onPress={() => navigation.goBack()} /></Panel></Page>;
   }
   return (
-    <LinearGradient colors={[colors.background, colors.backgroundDeep]} style={styles.flex}>
+    <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
         <ScrollView
           ref={scroll}
           contentContainerStyle={styles.content}
+          onLayout={({ nativeEvent }) => setLedgerViewport(nativeEvent.layout)}
           scrollEventThrottle={16}
           onScroll={({ nativeEvent }) => { scrollOffset.current = nativeEvent.contentOffset.y; }}
         >
@@ -738,113 +768,60 @@ export function LedgerScreen({ navigation, route }: Props) {
             </>
           ) : null}
           {isDaily ? <>
-            <Button title="返回月历" secondary onPress={() => navigation.goBack()} />
-            <Text style={styles.hint}>仅查看 {selectedDate} · {direction === 'all' ? '全部收支' : direction === 'income' ? '仅收入' : '仅支出'} · {activeCategory}</Text>
-          </> : <>
             <View style={[styles.toolbar, stackActions && styles.toolbarStack]}>
-              <Button title="日历筛选" grow={!stackActions} secondary onPress={() => navigation.navigate('Calendar')} />
-              <Button title={classification.active ? '自动分类 · 进行中' : '自动分类'}
-                grow={!stackActions} ref={classificationTrigger} onPress={() => setClassificationOpen(true)} />
+              <Button title="返回月历" grow={!stackActions} secondary onPress={() => navigation.goBack()} />
+              <Button title="筛选" secondary compact grow={!stackActions}
+                ref={filterTrigger} disabled={filterDisabled} onPress={() => setFilterOpen(true)} />
             </View>
+            {showContent ? (
+              <Text style={styles.hint}>仅查看 {selectedDate} · {direction === 'all' ? '全部收支' : direction === 'income' ? '仅收入' : '仅支出'} · {activeCategory}</Text>
+            ) : null}
+          </> : <>
             <Segmented colorScheme={appearance}
-            label="账单视图"
-            options={[
-              { value: 'detail', label: '明细' },
-              ...(!shareUnavailable ? [{ value: 'category' as const, label: '分类' }] : []),
-              { value: 'trend', label: '趋势' },
-            ]}
-            value={tab}
-            onChange={changeTab}
+              label="账单视图"
+              options={[
+                { value: 'detail', label: '明细' },
+                ...(!shareUnavailable ? [{ value: 'category' as const, label: '分类' }] : []),
+                { value: 'trend', label: '趋势' },
+              ]}
+              value={tab}
+              onChange={changeTab}
             />
-            {shareUnavailable ? <Feedback text="当前服务暂不支持分类统计" /> : null}
+            {showContent && tab !== 'trend' ? (
+              <Pressable
+                ref={filterTrigger}
+                accessibilityRole="button"
+                accessibilityLabel={`筛选，时间段 ${rangeText}，收支类型 ${directionText}，分类 ${activeCategory}`}
+                accessibilityHint="打开账单筛选面板"
+                accessibilityState={{ disabled: filterDisabled, expanded: filterOpen }}
+                disabled={filterDisabled}
+                onPress={() => setFilterOpen(true)}
+                style={({ pressed }) => [
+                  ui.panel, styles.filterCard,
+                  pressed && styles.filterCardPressed,
+                ]}
+              >
+                <Text style={styles.filterSummary} accessibilityLiveRegion="polite">
+                  {`${rangeText} · ${directionText} · ${activeCategory}`}
+                </Text>
+              </Pressable>
+            ) : null}
+            {showContent && shareUnavailable ? <Feedback text="当前服务暂不支持分类统计" /> : null}
           </>}
 
-          {tab === 'detail' ? (
+          {showLoading ? (
+            <View style={styles.loadingState}>
+              <Image source={xiaoheLoading} resizeMode="contain" accessible={false}
+                accessibilityIgnoresInvertColors importantForAccessibility="no" style={styles.loadingMascot} />
+              <Text accessibilityLiveRegion="polite" style={styles.loadingText}>{loadingLabel}</Text>
+            </View>
+          ) : null}
+
+          {showContent && tab === 'detail' ? (
             <>
               {categoryDrilldown ? (
                 <Button title="返回分类" secondary onPress={() => changeTab('category')} />
               ) : null}
-              <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.panel}>
-                <View style={styles.filters}>
-                  {!isDaily ? <Segmented colorScheme={appearance}
-                    small
-                    label="时间段"
-                    options={[
-                      { value: 'month', label: '本月' },
-                      { value: 'week', label: '近 7 天' },
-                      { value: 'today', label: '今天' },
-                      { value: 'custom', label: '自定义' },
-                    ]}
-                    value={range}
-                    onChange={setRange}
-                  /> : null}
-                  {!isDaily && range === 'custom' ? (
-                    <View style={styles.dateRow}>
-                      <View style={styles.dfield}>
-                        <Text style={styles.dfieldLabel}>起始日期</Text>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={`起始日期 ${custom.from ?? '未选择'}`}
-                          accessibilityHint="打开起始日期选择器"
-                          onPress={() => setDateTarget('from')}
-                          style={styles.dateField}
-                        >
-                          <Text style={[styles.dateFieldText, !custom.from && styles.dateFieldPh]}>
-                            {custom.from ?? '选择日期'}
-                          </Text>
-                          <Text style={styles.dateFieldIcon}>▦</Text>
-                        </Pressable>
-                      </View>
-                      <View style={styles.dfield}>
-                        <Text style={styles.dfieldLabel}>结束日期</Text>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={`结束日期 ${custom.to ?? '未选择'}`}
-                          accessibilityHint="打开结束日期选择器"
-                          onPress={() => setDateTarget('to')}
-                          style={styles.dateField}
-                        >
-                          <Text style={[styles.dateFieldText, !custom.to && styles.dateFieldPh]}>
-                            {custom.to ?? '选择日期'}
-                          </Text>
-                          <Text style={styles.dateFieldIcon}>▦</Text>
-                        </Pressable>
-                      </View>
-                    </View>
-                  ) : null}
-                  <Segmented colorScheme={appearance}
-                    small
-                    label="收支类型"
-                    options={[
-                      { value: 'all', label: '全部' },
-                      { value: 'expense', label: '支出' },
-                      { value: 'income', label: '收入' },
-                    ]}
-                    value={direction}
-                    onChange={value => {
-                      if (value === direction) return;
-                      setDirection(value);
-                      if (categoryId != null && (!selectedCategory ||
-                        (value !== 'all' && selectedCategory.direction !== value))) {
-                        setCategoryId(undefined);
-                      }
-                    }}
-                  />
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`分类 ${activeCategory}`}
-                    accessibilityHint="打开分类选择器"
-                    onPress={() => setPickerOpen(true)}
-                    style={styles.sel}
-                  >
-                    <Text style={styles.selText}>{activeCategory}</Text>
-                    <View style={styles.selArrow}>
-                      <Icon name="right" size={18} color={colors.textSecondary} />
-                    </View>
-                  </Pressable>
-                </View>
-              </LinearGradient>
-
               {listStatus === 'ready' ? <View style={styles.sum}>
                 <Text style={styles.sumText}>
                   共 <Text style={styles.sumB}>{totalCount}</Text> 笔
@@ -858,14 +835,13 @@ export function LedgerScreen({ navigation, route }: Props) {
               </View> : null}
               {isDaily && listStatus === 'ready' ? <Text style={styles.hint}>已加载 {items.length} / {totalCount} 笔 · 合计包含当天全部筛选结果</Text> : null}
 
-              {loading ? <Feedback text="正在读取账单…" /> : null}
               {error ? (
                 <>
                   <Feedback text={error} error />
                   <Button title="重试" secondary onPress={() => load('reset')} />
                 </>
               ) : null}
-              {!loading && !error && items.length === 0 ? (
+              {!error && items.length === 0 ? (
                 <View style={styles.empty}>
                   <Text style={styles.emptyTitle}>{isDaily ? '当天暂无符合条件的账单' : '没有符合条件的账单'}</Text>
                   <Button title={isDaily ? '恢复当天全部收支' : '清除筛选'} secondary onPress={resetFilters} />
@@ -873,20 +849,29 @@ export function LedgerScreen({ navigation, route }: Props) {
               ) : null}
               {!loading && !error && items.length > 0 ? (
                 <View style={styles.bulkBar}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={bulkActionLabel}
+                    accessibilityHint={selectMode ? '退出多选并清除勾选' : '进入账目多选模式'}
+                    accessibilityState={{ disabled: busy }}
+                    disabled={busy}
+                    onPress={selectMode ? exitSelect : enterSelect}
+                    style={({ pressed }) => [ui.textAction, (pressed || busy) && ui.disabled]}
+                  >
+                    <Text style={[ui.textActionLabel, { color: colors.primary }]}>{bulkActionLabel}</Text>
+                  </Pressable>
                   {selectMode ? (
                     <>
-                      <Text style={styles.bulkText}>已选 {picked.size} 条</Text>
-                      <Button title="全选本页" secondary disabled={busy} onPress={pickAll} />
-                      <Button title="退出" secondary disabled={busy} onPress={exitSelect} />
+                      <Text style={styles.bulkText} accessibilityLiveRegion="polite">已选 {picked.size} 条</Text>
+                      <Button title="全选本页" compact secondary disabled={busy} onPress={pickAll} />
                       <Button
                         title={busy ? '正在删除…' : `删除 ${picked.size} 条`}
+                        compact
                         disabled={busy || picked.size === 0}
                         onPress={() => setAskBulkDelete(true)}
                       />
                     </>
-                  ) : (
-                    <Button title="批量删除" secondary onPress={enterSelect} />
-                  )}
+                  ) : null}
                 </View>
               ) : null}
               {askBulkDelete ? (
@@ -910,13 +895,10 @@ export function LedgerScreen({ navigation, route }: Props) {
                         {day.expense !== '0.00' ? `支出 ${formatYuan(day.expense)}` : ''}
                       </Text>
                     </View>
-                    <LinearGradient
-                      colors={[colors.surfaceHigh, colors.surface]}
-                      style={[styles.panel, styles.listPanel]}
-                    >
+                    <Panel solid style={styles.listPanel}>
                       {group.items.map((item, index) => (
                         <EntryRow
-                          styles={styles} appearance={appearance}
+                          styles={styles}
                           key={item.id}
                           item={item}
                           category={categoryOf(item.categoryId)}
@@ -929,18 +911,18 @@ export function LedgerScreen({ navigation, route }: Props) {
                           }}
                         />
                       ))}
-                    </LinearGradient>
+                    </Panel>
                   </View>
                 );
               })}
-              {!loading && nextCursor ? (
+              {nextCursor ? (
                 <Button title={moreLoading ? '正在加载…' : '加载更多'} secondary
                   onPress={() => load('more', nextCursor)} busy={moreLoading} />
               ) : null}
             </>
           ) : null}
 
-          {tab === 'category' ? (
+          {showContent && tab === 'category' ? (
             <>
               {currentShare?.status === 'error' ? (
                 <>
@@ -948,38 +930,45 @@ export function LedgerScreen({ navigation, route }: Props) {
                   <Button title="重试" secondary onPress={loadShare} />
                 </>
               ) : null}
-              {!currentShare ? <Feedback text="正在读取分类统计…" /> : null}
               {share ? (
-                <LinearGradient
-                  colors={[colors.surfaceHigh, colors.surface]}
-                  style={styles.catsPanel}
-                  onLayout={restoreCategoryScroll}
-                >
-                  <View style={styles.catsHead}>
-                    <Text style={styles.catsHeadText}>本月支出</Text>
-                    <Text style={styles.catsHeadText}>共 {share.categories.length} 类</Text>
-                  </View>
-                  <Text style={styles.catsBig}>{formatYuan(share.total)}</Text>
-                  {share.categories.length === 0 ? (
-                    <Feedback text="本月还没有支出记录" />
-                  ) : share.categories.map(item => {
-                    const category = item.categoryId ? categoryOf(item.categoryId) : undefined;
-                    return (
-                      <ShareRow
-                        styles={styles}
-                        key={item.categoryId ?? 'none'}
-                        item={item}
-                        category={category}
-                        onPress={() => openCategoryDetail(item.categoryId)}
-                      />
-                    );
-                  })}
-                </LinearGradient>
+                <View style={styles.catsPanel} onLayout={restoreCategoryScroll}>
+                  <Panel solid>
+                    <View style={styles.catsSummary}>
+                      <View style={styles.catsHead}>
+                        <Text accessibilityRole="header" style={[ui.heading, styles.catsTitle]}>
+                          {direction === 'all' ? '收支合计' : `${directionText}合计`}
+                        </Text>
+                        <Text style={styles.catsCount}>共 {share.categories.length} 类</Text>
+                      </View>
+                      <Text style={styles.catsTotal}>{formatYuan(share.total)}</Text>
+                    </View>
+                    {share.categories.length === 0 ? (
+                      <Feedback text="没有符合筛选条件的账单" />
+                    ) : (
+                      <View style={styles.shareList}>
+                        {share.categories.map(item => {
+                          const category = categoryOf(item.categoryId);
+                          const name = item.categoryId === null ? null : category?.name ?? item.name ?? '未知分类';
+                          return (
+                            <ShareRow
+                              styles={styles}
+                              key={item.categoryId ?? 'none'}
+                              item={{ ...item, name }}
+                              category={category}
+                              direction={queryDirection}
+                              onPress={() => openCategoryDetail(item.categoryId)}
+                            />
+                          );
+                        })}
+                      </View>
+                    )}
+                  </Panel>
+                </View>
               ) : null}
             </>
           ) : null}
 
-          {tab === 'trend' ? (
+          {showContent && tab === 'trend' ? (
             <>
               {trendError ? (
                 <>
@@ -987,7 +976,7 @@ export function LedgerScreen({ navigation, route }: Props) {
                   <Button title="重试" secondary onPress={loadTrend} />
                 </>
               ) : null}
-              <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.trendPanel}>
+              <Panel solid style={styles.trendPanel}>
                 <View style={styles.trendTabs}>
                   {(['expense', 'income'] as Direction[]).map(value => {
                     const active = trendDirection === value;
@@ -1019,7 +1008,7 @@ export function LedgerScreen({ navigation, route }: Props) {
                     >
                       <Text style={styles.trendArrowText}>‹</Text>
                     </Pressable>
-                    <Text style={styles.trendMonthText}>{periodTitle}</Text>
+                    <Text accessibilityRole="header" style={[ui.heading, styles.trendHeading]}>{periodTitle}</Text>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={isYear ? '趋势下一年' : '趋势下个月'}
@@ -1098,9 +1087,8 @@ export function LedgerScreen({ navigation, route }: Props) {
                       );
                     })}
                   </View>
-                  {trendLoading && !overview ? <Feedback text="正在读取统计…" /> : null}
                   {seriesBroken ? <Feedback text="统计数据格式异常，暂时无法绘制趋势" error /> : null}
-                  {!trendLoading && !seriesBroken && emptyPeriod ? (
+                  {emptyPeriod ? (
                     <Feedback text={`${periodTitle}还没有记账`} />
                   ) : null}
                   {overview && !seriesBroken && series.length > 0 ? (
@@ -1272,10 +1260,10 @@ export function LedgerScreen({ navigation, route }: Props) {
                     </>
                   ) : null}
                 </View>
-              </LinearGradient>
+              </Panel>
               {!isYear && calendarError ? <Feedback text={calendarError} error /> : null}
               {!isYear && calendar ? (
-                <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.calPanel}>
+                <Panel solid style={styles.trendPanel}>
                   <View style={styles.calHead}>
                     <Pressable
                       accessibilityRole="button"
@@ -1286,7 +1274,7 @@ export function LedgerScreen({ navigation, route }: Props) {
                     >
                       <Text style={styles.calArrowText}>‹</Text>
                     </Pressable>
-                    <Text style={styles.calHeadText}>{monthTitle(`${calendarMonth}-01`)}</Text>
+                    <Text accessibilityRole="header" style={[ui.heading, styles.trendHeading]}>{monthTitle(`${calendarMonth}-01`)}</Text>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel="下个月"
@@ -1321,8 +1309,7 @@ export function LedgerScreen({ navigation, route }: Props) {
                           accessibilityLabel={`${dateTitle(day.date)}，${day.inRange ? `${day.expense ?? '0.00'} 元支出，${day.income ?? '0.00'} 元收入` : '筛选外'}`}
                           accessibilityHint="在明细中查看这一天"
                           onPress={() => {
-                            setCustom({ from: day.date, to: day.date });
-                            setRange('custom');
+                            setFilters(current => ({ ...current, range: 'custom', custom: { from: day.date, to: day.date } }));
                             setTab('detail');
                           }}
                           style={[styles.calendarCell, day.date === localDate() && styles.calendarCellToday]}
@@ -1338,11 +1325,15 @@ export function LedgerScreen({ navigation, route }: Props) {
                       );
                     })}
                   </View>
-                </LinearGradient>
+                </Panel>
               ) : null}
             </>
           ) : null}
         </ScrollView>
+        {!isDaily && ledgerViewport ? (
+          <ClassificationShortcut viewport={ledgerViewport} active={classification.active} hidden={!showContent}
+            triggerRef={classificationTrigger} onPress={() => setClassificationOpen(true)} />
+        ) : null}
         {!isDaily ? <TabBar
           active="ledger" followHomeAppearance
           onHome={() => navigation.popTo('Home')}
@@ -1357,36 +1348,21 @@ export function LedgerScreen({ navigation, route }: Props) {
         classification={classification} returnFocus={classificationTrigger}
         onClose={() => setClassificationOpen(false)}
       /> : null}
-      <CategoryPickerSheet
-        visible={pickerOpen}
-        categories={pickerList}
-        value={categoryId}
-        onPick={setCategoryId}
-        onClose={() => setPickerOpen(false)}
-      />
-      <DatePickerSheet
-        visible={dateTarget !== null}
-        title={dateTarget === 'from' ? '选择起始日期' : '选择结束日期'}
-        value={dateTarget === 'from' ? custom.from : custom.to}
-        min={dateTarget === 'to' ? custom.from : undefined}
-        max={dateTarget === 'from' ? custom.to : undefined}
-        allowClear
-        allowToday={false}
-        onPick={date => setCustom(current => {
-          if (dateTarget === 'from') {
-            return date && current.to && date > current.to
-              ? { from: date, to: date } : { ...current, from: date ?? undefined };
-          }
-          return date && current.from && date < current.from
-            ? { from: date, to: date } : { ...current, to: date ?? undefined };
-        })}
-        onClose={() => setDateTarget(null)}
-      />
+      {filterOpen ? <LedgerFilterSheet
+        filters={categoryDrilldown ? { ...filters, categoryId: detailCategoryId } : filters}
+        categories={categories} date={isDaily ? selectedDate : undefined}
+        categoryActions={recorder.categoryActions} onCategoryCreated={rememberCategory} onCategoryReload={loadCategories}
+        returnFocus={filterTrigger} onApply={applyFilters} onClose={() => setFilterOpen(false)}
+        onCalendar={isDaily ? undefined : () => { setFilterOpen(false); navigation.navigate('Calendar'); }}
+      /> : null}
       {selected ? (
         <EntryDetailSheet
           visible={detailOpen}
           entry={selected}
           categories={categories}
+          categoryActions={recorder.categoryActions}
+          onCategoryCreated={rememberCategory}
+          onCategoryReload={loadCategories}
           busy={busy}
           error={detailError}
           onClose={() => { setDetailOpen(false); setDetailError(''); }}
@@ -1404,46 +1380,41 @@ export function LedgerScreen({ navigation, route }: Props) {
           onConfirm={confirmDelete}
         />
       ) : null}
-      <AddEntrySheet
-        visible={recorder.open}
-        categories={recorder.categories}
-        categoryStatus={recorder.categoryStatus}
-        onRetryCategories={recorder.reloadCategories}
-        categoryActions={recorder.categoryActions}
-        busy={recorder.busy}
-        error={recorder.error}
-        pending={recorder.pending}
-        onClose={recorder.close}
-        onAsk={() => {
-          recorder.close();
-          if (aiBasis) navigation.goBack();
-          else navigation.navigate('AiChat');
-        }}
-        onSave={recorder.save}
-        onRetry={recorder.retry}
-        onAbandon={recorder.abandon}
-        onInstallmentSaved={recorder.onInstallmentSaved}
-      />
+      <AddEntryModal recorder={recorder} />
       <Toast text={toast} colorScheme={appearance} />
-    </LinearGradient>
+    </View>
   );
 }
 
 const createStyles = (colors: SettingsPalette) => StyleSheet.create({
   flex: { flex: 1 },
   content: { padding: spacing.md, gap: 8, flexGrow: 1 },
+  loadingState: {
+    flexGrow: 1, alignItems: 'center', justifyContent: 'center',
+    gap: spacing.sm, paddingVertical: spacing.md,
+  },
+  loadingMascot: { width: 112, height: 112 },
+  loadingText: { color: colors.textSecondary, fontSize: typography.caption, fontFamily: font },
   title: { color: colors.text, fontSize: 24, fontWeight: '700', fontFamily: font, marginTop: 2, marginBottom: 4 },
   toolbar: { flexDirection: 'row', gap: spacing.sm },
   toolbarStack: { flexDirection: 'column' },
+  filterCard: {
+    width: '100%', minHeight: 44, justifyContent: 'center',
+    backgroundColor: themeColors.primaryHigh, borderColor: themeColors.primaryLow, borderRadius: radius.md,
+    shadowColor: colors.shadow, paddingHorizontal: spacing.md, paddingVertical: spacing.sm + spacing.xs,
+  },
+  filterCardPressed: { backgroundColor: themeColors.primary },
+  filterSummary: { color: colors.onPrimary, fontSize: typography.body, fontWeight: '700', fontFamily: font, textAlign: 'center' },
   titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  panel: { borderRadius: 16, borderWidth: 1, borderColor: colors.border, marginTop: 4 },
-  trendPanel: { borderRadius: 16, borderWidth: 1, borderColor: colors.border, marginTop: 4, overflow: 'hidden' },
+  trendPanel: { marginTop: spacing.xs },
   trendTabs: {
     flexDirection: 'row',
     backgroundColor: colors.surface,
-    borderBottomWidth: 1,
+    borderWidth: 1,
     borderColor: colors.border,
+    borderRadius: radius.md,
+    overflow: 'hidden',
   },
   trendTab: {
     flex: 1,
@@ -1456,11 +1427,11 @@ const createStyles = (colors: SettingsPalette) => StyleSheet.create({
   trendTabActive: { backgroundColor: colors.surfaceHigh, borderColor: colors.primary },
   trendTabText: { color: colors.textSecondary, fontSize: 14.5, fontWeight: '600' },
   trendTabTextActive: { color: colors.text, fontWeight: '700' },
-  trendBody: { padding: 14, gap: 4 },
+  trendBody: { gap: spacing.xs },
   trendMonthNav: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 2,
   },
-  trendMonthText: { color: colors.text, fontSize: 15, fontWeight: '700' },
+  trendHeading: { color: colors.text, flexShrink: 1, textAlign: 'center' },
   trendArrow: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   trendArrowText: { color: colors.muted, fontSize: 18, fontWeight: '700' },
   trendArrowDisabled: { opacity: 0.3 },
@@ -1506,47 +1477,11 @@ const createStyles = (colors: SettingsPalette) => StyleSheet.create({
   legend: { flexDirection: 'row', gap: 16, marginTop: 6 },
   legendItem: { color: colors.muted, fontSize: 12 },
   legendItemMuted: { color: colors.muted, fontSize: 12 },
-  calPanel: { borderRadius: 16, borderWidth: 1, borderColor: colors.border, marginTop: 4, padding: 12 },
   calendarCellBlank: { width: '14.2857%' },
-  calHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 8 },
+  calHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   calArrow: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   calArrowText: { color: colors.muted, fontSize: 18, fontWeight: '700' },
   calArrowDisabled: { opacity: 0.3 },
-  calHeadText: { color: colors.text, fontSize: 15, fontWeight: '700' },
-  filters: { padding: 10, gap: 8 },
-  dateRow: { flexDirection: 'row', gap: 8 },
-  dfield: { flex: 1, gap: 3 },
-  dfieldLabel: { color: colors.muted, fontSize: 12, fontFamily: font },
-  dateField: {
-    minHeight: 40,
-    borderRadius: 10,
-    backgroundColor: colors.backgroundDeep,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 6,
-  },
-  dateFieldText: { color: colors.text, fontSize: 14, fontFamily: font },
-  dateFieldPh: { color: colors.muted, fontFamily: font },
-  dateFieldIcon: { color: colors.textSecondary, fontSize: 16, fontFamily: font },
-  sel: {
-    minHeight: 40,
-    borderRadius: 10,
-    backgroundColor: colors.backgroundDeep,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingLeft: 12,
-    paddingRight: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  selText: { color: colors.text, fontSize: 15, fontFamily: font },
-  selArrow: { transform: [{ rotate: '90deg' }] },
   sum: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -1565,7 +1500,7 @@ const createStyles = (colors: SettingsPalette) => StyleSheet.create({
     marginBottom: 0,
   },
   dayHeadText: { color: colors.muted, fontSize: 12.5, fontFamily: font },
-  listPanel: { paddingHorizontal: 12 },
+  listPanel: { marginTop: spacing.xs, paddingVertical: 0, gap: 0 },
   rec: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 11 },
   recDivider: { borderBottomWidth: 1, borderBottomColor: colors.chartGrid },
   recMain: { flex: 1, minWidth: 0 },
@@ -1573,18 +1508,6 @@ const createStyles = (colors: SettingsPalette) => StyleSheet.create({
   recSub: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginTop: 3 },
   recSubText: { color: colors.muted, fontSize: 12, fontFamily: font },
   recAmount: { color: colors.text, fontSize: 17, fontWeight: '600', fontFamily: font },
-  pick: {
-    width: 22,
-    height: 22,
-    borderRadius: 7,
-    borderWidth: 2,
-    borderColor: colors.borderHigh,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.backgroundDeep,
-  },
-  pickOn: { borderColor: colors.primary, backgroundColor: colors.primary },
-  pickMark: { color: colors.onPrimary, fontSize: 13, fontWeight: '700', lineHeight: 16 },
   bulkBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm },
   bulkText: { color: colors.textSecondary, fontSize: 13, fontFamily: font },
   bulkConfirm: {
@@ -1608,15 +1531,18 @@ const createStyles = (colors: SettingsPalette) => StyleSheet.create({
   groupTotal: { color: colors.muted, fontSize: typography.chip },
   entryRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.border },
   entryMain: { flex: 1, minWidth: 0 },
-  catsPanel: { borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 14, marginTop: 4 },
-  catsHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
-  catsHeadText: { color: colors.muted, fontSize: typography.small, fontFamily: font },
-  catsBig: { color: colors.text, fontSize: 30, fontWeight: '700', fontFamily: font, marginTop: 2 },
+  catsPanel: { marginTop: spacing.xs },
+  catsSummary: { gap: spacing.sm },
+  catsHead: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'baseline', columnGap: spacing.sm },
+  catsTitle: { color: colors.text, flexShrink: 1 },
+  catsCount: { color: colors.muted, fontSize: typography.small, fontFamily: font },
+  catsTotal: { color: colors.text, fontSize: typography.headline, fontWeight: '800', fontFamily: font },
   entryTitle: { color: colors.text, fontSize: typography.caption, fontWeight: '600', fontFamily: font },
   entryTags: { color: colors.textSecondary, fontSize: typography.caption, marginTop: 2, fontFamily: font },
   entryAmount: { color: colors.text, fontSize: typography.caption + 0.5, fontWeight: '700' },
   incomeText: { color: colors.success },
-  shareRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 14 },
+  shareList: { gap: spacing.md },
+  shareRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   shareHead: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'baseline', columnGap: spacing.sm },
   shareText: { flexShrink: 1 },
   shareTrack: { height: 10, borderRadius: 6, backgroundColor: colors.barTrack, marginTop: 6, overflow: 'hidden' },

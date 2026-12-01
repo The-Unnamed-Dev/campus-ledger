@@ -1,13 +1,24 @@
 import { ComponentRef, RefObject, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Image, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ImageSourcePropType } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { MotionPressable, useModalMotion } from '../../motion/primitives';
 import { useMotionReduced } from '../../motion/MotionProvider';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
+import foodMascot from '../../assets/category-mascots/food-mascot-original.png';
+import shoppingMascot from '../../assets/category-mascots/shopping-mascot.png';
+import transportMascot from '../../assets/category-mascots/transport-mascot.png';
+import studyMascot from '../../assets/category-mascots/study-mascot-original.png';
+import entertainmentMascot from '../../assets/category-mascots/entertainment-mascot.png';
+import otherExpenseMascot from '../../assets/category-mascots/other-expense-mascot.png';
+import livingAllowanceMascot from '../../assets/category-mascots/living-allowance-mascot.png';
+import partTimeMascot from '../../assets/category-mascots/part-time-mascot-v2.png';
+import refundMascot from '../../assets/category-mascots/refund-mascot.png';
+import otherIncomeMascot from '../../assets/category-mascots/other-income-mascot.png';
+import customDefaultMascot from '../../assets/category-mascots/custom-default-mascot.png';
 import { Button, Feedback, Field, Panel } from '../../components/AccountUI';
-import { Toast } from '../../components/HomeParts';
+import { Segmented, Toast } from '../../components/HomeParts';
 import { Icon } from '../../components/Icon';
 import { PickerOption } from '../../components/PickerOption';
 import { Sheet } from '../../components/Sheet';
@@ -26,7 +37,12 @@ import {
   CATEGORY_NAME_MAX, CUSTOM_ICONS, categoryName, categoryNameError, type CategoryEditorActions,
 } from './customCategory';
 
-// 照搬 PRD Demo quest.js 的 CAT：颜色与 SVG path 一一对应。
+const HOUSING_ART = {
+  color: '#d99a3a',
+  paths: ['M4 11l8-6.5 8 6.5v8.5a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z'],
+};
+
+// 预置分类的底色和线稿来自 PRD Demo。
 const CATEGORY_ART: Record<string, { color: string; paths: string[] }> = {
   餐饮: {
     color: '#e8804a',
@@ -49,6 +65,7 @@ const CATEGORY_ART: Record<string, { color: string; paths: string[] }> = {
     paths: ['M8 8h8a5 5 0 0 1 0 10H8A5 5 0 0 1 8 8z', 'M8 11v4M6 13h4',
       'M15.5 12h.01M17.5 14h.01'],
   },
+  住房: HOUSING_ART,
   其他: { color: '#7f7cb6', paths: ['M6 12h.01M12 12h.01M18 12h.01'] },
   生活费: {
     color: '#2f9d5c',
@@ -59,7 +76,7 @@ const CATEGORY_ART: Record<string, { color: string; paths: string[] }> = {
 };
 const ICON_TO_NAME: Record<string, string> = {
   food: '餐饮', transport: '出行', shopping: '生活', study: '学习',
-  entertainment: '娱乐', housing: '其他', health: '其他', salary: '生活费',
+  entertainment: '娱乐', housing: '住房', health: '其他', salary: '生活费',
   scholarship: '学习', gift: '其他', other: '其他',
 };
 // 照搬 PRD Demo quest.js 的 CUSTOM_IC：自定义分类按所选图标（#38 CategoryIcon）显示（PRD §10）。
@@ -69,7 +86,7 @@ const CUSTOM_ART: Record<string, { color: string; paths: string[] }> = {
   shopping: { color: '#c46ad6', paths: CATEGORY_ART['生活'].paths },
   study: { color: '#6f7ff0', paths: CATEGORY_ART['学习'].paths },
   entertainment: { color: '#e0566b', paths: CATEGORY_ART['娱乐'].paths },
-  housing: { color: '#d99a3a', paths: ['M4 11l8-6.5 8 6.5v8.5a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z'] },
+  housing: HOUSING_ART,
   health: {
     color: '#45b36b',
     paths: ['M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z', 'M12 9.5v5M9.5 12h5'],
@@ -85,6 +102,20 @@ const CUSTOM_ART: Record<string, { color: string; paths: string[] }> = {
       'M3 9h18M12 9v11M12 9c-1.5-3-5-4-5-1.5S10 9 12 9zM12 9c1.5-3 5-4 5-1.5S14 9 12 9z'],
   },
   other: { color: '#7f7cb6', paths: CATEGORY_ART['其他'].paths },
+};
+
+const PRESET_MASCOTS: Record<Direction, Partial<Record<string, ImageSourcePropType>>> = {
+  expense: { 餐饮: foodMascot, 生活: shoppingMascot, 出行: transportMascot, 学习: studyMascot,
+    娱乐: entertainmentMascot, 其他: otherExpenseMascot },
+  income: { 生活费: livingAllowanceMascot, 兼职: partTimeMascot, 退款: refundMascot, 其他: otherIncomeMascot },
+};
+const LEGACY_MASCOT_NAMES: Record<Direction, Partial<Record<string, string>>> = {
+  expense: { 购物: '生活', 交通: '出行' },
+  income: { 其他收入: '其他' },
+};
+const CUSTOM_MASCOTS: Partial<Record<string, ImageSourcePropType>> = {
+  food: foodMascot, transport: transportMascot, shopping: shoppingMascot, study: studyMascot,
+  entertainment: entertainmentMascot, salary: livingAllowanceMascot, gift: otherIncomeMascot,
 };
 
 type ArtCategory = Pick<Category, 'name' | 'icon'> & { isPreset?: boolean };
@@ -104,40 +135,57 @@ export function categoryColor(category?: ArtCategory | null): string {
   return categoryArt(category).color;
 }
 
-export function CategoryBadge({ category, size = 38 }: {
-  category?: ArtCategory | null;
+export function CategoryBadge({ category, fallbackDirection = 'expense', size = 38 }: {
+  category?: (ArtCategory & Pick<Category, 'direction'>) | null;
+  fallbackDirection?: Direction;
   size?: number;
 }) {
-  return <ArtBadge art={categoryArt(category)} size={size} />;
+  const mascot = category?.isPreset === false ? CUSTOM_MASCOTS[category.icon] ?? customDefaultMascot
+    : category ? PRESET_MASCOTS[category.direction][LEGACY_MASCOT_NAMES[category.direction][category.name] ?? category.name]
+      : PRESET_MASCOTS[fallbackDirection]['其他'];
+  return <ArtBadge art={categoryArt(category)} size={size} mascot={mascot} />;
 }
 
 /** 新建分类时的图标选项（与自定义分类显示一致）。 */
 export function IconBadge({ icon, size = 34 }: { icon: string; size?: number }) {
-  return <ArtBadge art={CUSTOM_ART[icon] ?? CUSTOM_ART.other} size={size} />;
+  return <ArtBadge art={CUSTOM_ART[icon] ?? CUSTOM_ART.other} size={size} mascot={CUSTOM_MASCOTS[icon] ?? customDefaultMascot} />;
 }
 
-const badgeStyle = StyleSheet.create({ badge: { alignItems: 'center', justifyContent: 'center', borderRadius: 11 } }).badge;
+const badgeStyles = StyleSheet.create({
+  badge: { alignItems: 'center', justifyContent: 'center', borderRadius: 11 },
+  mascotClip: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+});
 
-function ArtBadge({ art, size }: { art: { color: string; paths: string[] }; size: number }) {
+function ArtBadge({ art, size, mascot }: { art: { color: string; paths: string[] }; size: number; mascot?: ImageSourcePropType }) {
   return (
     <View
-      style={[badgeStyle, { width: size, height: size, backgroundColor: art.color }]}
+      style={[badgeStyles.badge, { width: size, height: size, backgroundColor: art.color }]}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
-      <Svg width={size * 0.55} height={size * 0.55} viewBox="0 0 24 24">
-        {art.paths.map((d, index) => (
-          <Path
-            key={index}
-            d={d}
-            fill="none"
-            stroke="#fff"
-            strokeWidth={1.9}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        ))}
-      </Svg>
+      {mascot === customDefaultMascot ? (
+        <View style={[badgeStyles.mascotClip, { width: size * 0.8, height: size * 0.8, borderRadius: size * 0.4 }]}>
+          <Image source={mascot} resizeMode="contain" resizeMethod="resize"
+            accessibilityIgnoresInvertColors style={{ width: size, height: size }} />
+        </View>
+      ) : mascot ? (
+        <Image source={mascot} resizeMode="contain" resizeMethod="resize"
+          accessibilityIgnoresInvertColors style={{ width: size, height: size }} />
+      ) : (
+        <Svg width={size * 0.55} height={size * 0.55} viewBox="0 0 24 24">
+          {art.paths.map((d, index) => (
+            <Path
+              key={index}
+              d={d}
+              fill="none"
+              stroke="#fff"
+              strokeWidth={1.9}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          ))}
+        </Svg>
+      )}
     </View>
   );
 }
@@ -295,13 +343,14 @@ export function DatePickerSheet({
 }
 
 export function CategoryPickerSheet({
-  visible, categories, value, onPick, onClose, forEntry = false, returnFocus,
+  visible, categories, value, onPick, onClose, onCreate, forEntry = false, returnFocus,
 }: {
   visible: boolean;
   categories: Category[];
   value: string | null | undefined;
   onPick: (id: string | null | undefined) => void;
   onClose: () => void;
+  onCreate?: () => void;
   forEntry?: boolean;
   returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
 }) {
@@ -322,6 +371,10 @@ export function CategoryPickerSheet({
             selected={value === category.id} onPress={() => { onPick(category.id); onClose(); }}
             leading={<CategoryBadge category={category} size={32} />} />
         ))}
+        {onCreate ? <PickerOption label="新建自定义分类" hint="打开新建分类面板" selected={false}
+          onPress={onCreate} leading={<View style={styles.optAllIcon}>
+            <Icon name="plus" size={18} color={colors.primary} />
+          </View>} /> : null}
       </View>
       <View style={styles.rowButtons}>
         <Button title="取消" secondary grow onPress={onClose} />
@@ -341,7 +394,8 @@ export interface DetailPayload {
 }
 
 export function EntryDetailSheet({
-  visible, entry, categories, busy = false, error = '', onClose, onSave, onDelete,
+  visible, entry, categories, categoryActions, onCategoryCreated, onCategoryReload,
+  busy = false, error = '', onClose, onSave, onDelete,
 }: {
   visible: boolean;
   entry: {
@@ -351,6 +405,9 @@ export function EntryDetailSheet({
     installment?: InstallmentPeriod | null;
   };
   categories: Category[];
+  categoryActions: CategoryEditorActions;
+  onCategoryCreated: (category: Category) => void;
+  onCategoryReload: () => void;
   busy?: boolean;
   error?: string;
   onClose: () => void;
@@ -365,6 +422,8 @@ export function EntryDetailSheet({
   const [merchant, setMerchant] = useState(entry.merchant ?? '');
   const [note, setNote] = useState(entry.note ?? '');
   const [dateOpen, setDateOpen] = useState(false);
+  const [creatingCategory, setCreatingCategory] = useState(false);
+  const createCategoryTrigger = useRef<ComponentRef<typeof Pressable>>(null);
   const [message, setMessage] = useState('');
 
   useEffect(() => {
@@ -374,6 +433,7 @@ export function EntryDetailSheet({
     setScene(entry.scene);
     setMerchant(entry.merchant ?? '');
     setNote(entry.note ?? '');
+    setCreatingCategory(false);
     setMessage('');
   }, [entry]);
 
@@ -400,9 +460,13 @@ export function EntryDetailSheet({
   return (
     <Sheet visible={visible} title="账目详情" onClose={onClose}>
       <Text style={styles.detailSub}>
-        {entry.direction === 'expense' ? '支出' : '收入'} · {sourceDetailText(entry.source)}
+        {entry.direction === 'expense' ? '支出' : '收入'}
         {entry.installment ? ` · 第 ${entry.installment.periodIndex}/${entry.installment.periodCount} 期` : ''}
       </Text>
+      <View style={styles.detailButton}>
+        <Text style={styles.fieldLabel}>来源</Text>
+        <Text style={styles.detailButtonText}>{sourceDetailText(entry.source)}</Text>
+      </View>
       <Text style={styles.fieldLabel}>金额（元）</Text>
       <View style={styles.amtEdit}>
         <Text style={styles.amountSign}>{entry.direction === 'expense' ? '−¥' : '+¥'}</Text>
@@ -422,12 +486,12 @@ export function EntryDetailSheet({
         <Text style={styles.fieldLabel}>日期</Text>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`日期 ${dateTitle(occurredOn)}`}
+          accessibilityLabel={`日期 ${dateTitle(occurredOn, null)}`}
           accessibilityHint="打开日期选择器"
           onPress={() => setDateOpen(true)}
           style={styles.detailButton}
         >
-          <Text style={styles.detailButtonText}>{dateTitle(occurredOn)}</Text>
+          <Text style={styles.detailButtonText}>{dateTitle(occurredOn, null)}</Text>
           <Text style={styles.detailButtonHint}>修改日期</Text>
         </Pressable>
       </View>
@@ -459,6 +523,12 @@ export function EntryDetailSheet({
             </Pressable>
           );
         })}
+        <Pressable ref={createCategoryTrigger} accessibilityRole="button" disabled={busy}
+          accessibilityLabel="新建自定义分类" accessibilityHint="打开分类编辑表单"
+          onPress={() => setCreatingCategory(true)} style={styles.chip}>
+          <Icon name="plus" size={16} color={colors.primary} />
+          <Text style={styles.chipText}>自定义</Text>
+        </Pressable>
       </View>
       {entry.direction === 'expense' ? (
         <>
@@ -508,6 +578,16 @@ export function EntryDetailSheet({
         onPick={date => { if (date) setOccurredOn(date); }}
         onClose={() => setDateOpen(false)}
       />
+      {visible && creatingCategory ? <NewCategorySheet
+        visible direction={entry.direction} categories={categories} actions={categoryActions}
+        returnFocus={createCategoryTrigger}
+        onClose={unconfirmed => { setCreatingCategory(false); if (unconfirmed) onCategoryReload(); }}
+        onCreated={category => {
+          onCategoryCreated(category);
+          setCategoryId(category.id);
+          setCreatingCategory(false);
+        }}
+      /> : null}
     </Sheet>
   );
 }
@@ -543,16 +623,20 @@ import type { AddPayload } from './addEntry';
 export type { AddPayload };
 
 /** PRD §10 新建自定义分类：名称 1～4 个字 + 内置图标，方向跟随记一笔。 */
-export function NewCategorySheet({ visible, direction, categories, actions, onClose, onCreated }: {
+export function NewCategorySheet({ visible, direction, chooseDirection = false, categories, actions, onClose, onCreated, returnFocus }: {
   visible: boolean;
   direction: Direction;
+  chooseDirection?: boolean;
   categories: Category[];
   actions: CategoryEditorActions;
   /** unconfirmed：期间有过结果未确认的提交，调用方应重新读取分类。 */
   onClose: (unconfirmed: boolean) => void;
   onCreated: (category: Category) => void;
+  returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
 }) {
   const { styles } = useLedgerSheetTheme();
+  const [chosenDirection, setChosenDirection] = useState(direction);
+  const activeDirection = chooseDirection ? chosenDirection : direction;
   const [name, setName] = useState('');
   const [icon, setIcon] = useState<CategoryIcon>('other');
   const [error, setError] = useState('');
@@ -561,23 +645,24 @@ export function NewCategorySheet({ visible, direction, categories, actions, onCl
 
   useEffect(() => {
     if (!visible) return;
+    setChosenDirection(direction);
     setName('');
     setIcon('other');
     setError('');
     setBusy(false);
     setUnconfirmed(false);
-  }, [visible]);
+  }, [visible, direction]);
 
   const add = async () => {
     if (busy) return;
-    const invalid = categoryNameError(name, direction, categories);
+    const invalid = categoryNameError(name, activeDirection, categories);
     if (invalid) {
       setError(invalid);
       return;
     }
     setBusy(true);
     setError('');
-    const outcome = await actions.create({ name: categoryName(name), icon, direction });
+    const outcome = await actions.create({ name: categoryName(name), icon, direction: activeDirection });
     setBusy(false);
     if (outcome.ok) {
       onCreated(outcome.category);
@@ -590,10 +675,14 @@ export function NewCategorySheet({ visible, direction, categories, actions, onCl
   return (
     <Sheet
       visible={visible}
-      title={`新建${direction === 'expense' ? '支出' : '收入'}分类`}
+      title={chooseDirection ? '新建自定义分类' : `新建${direction === 'expense' ? '支出' : '收入'}分类`}
       onClose={() => onClose(unconfirmed)}
       closable={!busy}
+      returnFocus={returnFocus}
     >
+      {chooseDirection ? <Segmented<Direction> label="收支类型" disabled={busy} value={activeDirection}
+        options={[{ value: 'expense', label: '支出' }, { value: 'income', label: '收入' }]}
+        onChange={value => { setChosenDirection(value); setError(''); }} /> : null}
       <Field
         label="名称"
         value={name}
@@ -724,7 +813,7 @@ export function DeleteCategorySheet({ category, actions, onClose, onDeleted }: {
 
 export function AddEntrySheet({
   visible, categories, categoryStatus = 'ready', onRetryCategories, busy = false, error = '',
-  pending, onClose, onSave, onRetry, onAbandon, categoryActions, onInstallmentSaved, onAsk,
+  pending, onClose, onSave, onRetry, onAbandon, categoryActions, onInstallmentSaved,
 }: {
   visible: boolean;
   categories: Category[];
@@ -735,7 +824,6 @@ export function AddEntrySheet({
   /** 结果未确认或冲突的原操作：表单锁定为原值，只能重试原操作或放弃。 */
   pending?: { kind: 'pending' | 'conflict'; message: string; payload: AddPayload };
   onClose: () => void;
-  onAsk?: () => void;
   onSave: (payload: AddPayload) => void;
   onRetry?: () => void;
   onAbandon?: () => void;
@@ -818,6 +906,7 @@ export function AddEntrySheet({
     });
   };
   const feedback = message || error || pending?.message || '';
+  const displayedAmount = formatYuan(amount || '0.00');
   // PRD §10：超过两行时分类区固定为两行半高，在区域内部滚动；“自定义”始终排在最后。
   const rows = Math.ceil((options.length + 1) / CAT_COLUMNS);
   const gridMaxHeight = rows > 2 && rowHeight > 0
@@ -858,30 +947,8 @@ export function AddEntrySheet({
     <Modal onShow={onShow} visible={present} transparent animationType="none" onRequestClose={onClose}>
       <Animated.View style={[styles.flex, panelStyle]} pointerEvents={visible ? 'auto' : 'none'} accessibilityElementsHidden={!visible} importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}>
       <LinearGradient colors={[colors.surface, colors.background, colors.backgroundDeep]} style={styles.recorder}>
-        <SafeAreaView style={styles.flex} edges={['top', 'left', 'right']}>
-          <ScrollView contentContainerStyle={styles.recorderContent} keyboardShouldPersistTaps="handled">
-            <View style={styles.recTopTabs}>
-              <MotionPressable
-                accessibilityRole="button"
-                accessibilityLabel="记一笔"
-                accessibilityHint="当前为记一笔"
-                onPress={() => undefined}
-                style={[styles.recTopTab, styles.recTopTabActive]}
-              >
-                <Text style={[styles.recTopTabText, styles.recTopTabTextActive]}>＋ 记一笔</Text>
-              </MotionPressable>
-              <MotionPressable
-                disabled={!onAsk || busy}
-                accessibilityRole="button"
-                accessibilityLabel="问小禾"
-                accessibilityHint="打开小禾对话"
-                accessibilityState={{ disabled: !onAsk || busy }}
-                onPress={onAsk}
-                style={styles.recTopTab}
-              >
-                <Text style={styles.recTopTabText}>问小禾</Text>
-              </MotionPressable>
-            </View>
+        <SafeAreaView style={styles.flex} edges={['top', 'left', 'right', 'bottom']}>
+          <ScrollView style={styles.flex} contentContainerStyle={styles.recorderContent} keyboardShouldPersistTaps="handled">
             <View style={styles.recTypeTabs}>
               {(['expense', 'income'] as Direction[]).map(value => {
                 const selected = direction === value;
@@ -907,11 +974,13 @@ export function AddEntrySheet({
               <Button title="分期记账" ref={installmentOpener} secondary
                 onPress={() => setInstallmentOpen(true)} disabled={busy} />
             ) : null}
+            <Panel solid>
+              <Text accessibilityLabel={`金额 ${displayedAmount}`} accessibilityHint="使用数字键盘修改金额"
+                accessibilityLiveRegion="polite" style={styles.recorderAmount}>
+                {displayedAmount}
+              </Text>
+            </Panel>
             <View>
-              <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.wallet}>
-                <Text style={styles.walletLabel}>本月账本</Text>
-                <Text style={styles.walletAmount}>{formatYuan(amount || '0.00')}</Text>
-              </LinearGradient>
               {/* 锁定（待确认原操作）时不提示分类状态，避免与“不要重新记一笔”冲突。 */}
               {!locked && categoryStatus === 'loading' && options.length === 0 ? (
                 <Text style={styles.hint}>分类加载中…</Text>
@@ -1011,6 +1080,9 @@ export function AddEntrySheet({
                 })}
               </View>
             ) : null}
+          </ScrollView>
+          <ScrollView style={styles.recorderFooter} contentContainerStyle={styles.recorderFooterContent}
+            keyboardShouldPersistTaps="handled">
             <View style={styles.twoCols}>
               <View style={styles.flexField}>
                 <Field label="商户" value={merchant} onChangeText={setMerchant} editable={!locked} maxLength={200} placeholder="商户（可选）" />
@@ -1229,11 +1301,11 @@ function InstallmentSheet({
 
 function useLedgerSheetTheme() {
   const { palette, appearance } = useSettingsAppearance();
-  const styles = useMemo(() => createStyles(palette), [palette]);
+  const styles = useMemo(() => createStyles(palette, appearance === 'light'), [palette, appearance]);
   return { palette, appearance, styles };
 }
 
-const createStyles = (colors: SettingsPalette) => StyleSheet.create({
+const createStyles = (colors: SettingsPalette, light: boolean) => StyleSheet.create({
   installmentTotal: { color: colors.text, fontSize: typography.heading, fontFamily: font, fontWeight: '700' },
   installmentStrong: { color: colors.text, fontSize: typography.body, fontWeight: '700' },
   installmentRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
@@ -1241,23 +1313,10 @@ const createStyles = (colors: SettingsPalette) => StyleSheet.create({
   flex: { flex: 1 },
   recorder: { flex: 1 },
   catStatus: { gap: 6 },
-  // Toast 在容器内距底 96：容器高 350 时提示落在“本月账本”卡片上，不遮挡分类与按钮。
   recToast: { position: 'absolute', top: 0, left: 0, right: 0, height: 350 },
-  recorderContent: { paddingHorizontal: 16, paddingBottom: 32, gap: 12 },
-  recTopTabs: { flexDirection: 'row', gap: spacing.sm, justifyContent: 'center', marginTop: spacing.sm },
-  recTopTab: {
-    flex: 1,
-    minHeight: 46,
-    borderRadius: 12,
-    borderWidth: 2,
-    borderColor: colors.borderHigh,
-    backgroundColor: colors.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  recTopTabActive: { borderColor: colors.primary },
-  recTopTabText: { color: colors.textSecondary, fontSize: 15, fontWeight: '600' },
-  recTopTabTextActive: { color: colors.text },
+  recorderContent: { paddingHorizontal: spacing.md, paddingTop: spacing.sm, paddingBottom: spacing.md, gap: 12 },
+  recorderFooter: { flexGrow: 0, maxHeight: '70%' },
+  recorderFooterContent: { paddingHorizontal: spacing.md, paddingTop: spacing.sm, paddingBottom: spacing.md, gap: 12 },
   recTypeTabs: {
     flexDirection: 'row',
     gap: 4,
@@ -1280,18 +1339,7 @@ const createStyles = (colors: SettingsPalette) => StyleSheet.create({
   recTypeIncome: { backgroundColor: colors.successFill, borderColor: colors.successHigh },
   recTypeText: { color: colors.textSecondary, fontSize: 14.5, fontWeight: '600' },
   recTypeTextSelected: { color: colors.bubble },
-  wallet: {
-    borderTopLeftRadius: 14,
-    borderTopRightRadius: 14,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.md,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  walletLabel: { color: colors.textSecondary, fontSize: typography.caption, fontWeight: '600' },
-  walletAmount: { color: colors.text, fontSize: typography.big, fontWeight: '700' },
+  recorderAmount: { color: colors.text, fontSize: typography.big, fontWeight: '700', textAlign: 'center' },
   catGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1311,8 +1359,7 @@ const createStyles = (colors: SettingsPalette) => StyleSheet.create({
   catName: { color: colors.paperInk, fontSize: typography.chip },
   catScroll: {
     backgroundColor: colors.paper,
-    borderBottomLeftRadius: 14,
-    borderBottomRightRadius: 14,
+    borderRadius: radius.lg,
   },
   iconGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   iconCell: {
@@ -1380,7 +1427,7 @@ const createStyles = (colors: SettingsPalette) => StyleSheet.create({
   chip: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.round, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
   chipSelected: { backgroundColor: colors.primary, borderColor: colors.primaryLow },
   chipText: { color: colors.textSecondary, fontSize: typography.chip, fontFamily: font },
-  chipTextSelected: { color: colors.onPrimary, fontWeight: '700', fontFamily: font },
+  chipTextSelected: { color: light ? colors.surface : colors.onPrimary, fontWeight: '700', fontFamily: font },
   categoryCell: { width: '19%', alignItems: 'center', gap: 3, paddingVertical: spacing.xs, borderRadius: radius.md, borderWidth: 1, borderColor: colors.transparent },
   categoryCellSelected: { backgroundColor: colors.surface, borderColor: colors.primary },
   categoryName: { color: colors.textSecondary, fontSize: typography.chip, fontFamily: font },

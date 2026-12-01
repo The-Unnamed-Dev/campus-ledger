@@ -105,7 +105,7 @@ type Screen = Awaited<ReturnType<typeof setup>>['screen'];
 
 async function open(screen: Screen, label = '首页记一笔') {
   await fireEvent.press(screen.getByLabelText(label));
-  await screen.findByText('本月账本');
+  await screen.findByLabelText(/^金额 ¥/);
 }
 
 async function type(screen: Screen, keys: string) {
@@ -265,7 +265,7 @@ describe('记一笔提交', () => {
       { amount: '12.00', direction: 'expense' },
       expect.objectContaining({ headers: { 'Idempotency-Key': expect.stringMatching(/^[0-9a-f]{48}$/) } }),
     );
-    await waitFor(() => expect(screen.queryByText('本月账本')).toBeNull());
+    await waitFor(() => expect(screen.queryByLabelText(/^金额 ¥/)).toBeNull());
   });
 
   it('提交中连点只发一次请求', async () => {
@@ -328,7 +328,7 @@ describe('记一笔提交', () => {
     await fireEvent.press(screen.getByLabelText('保存'));
     await screen.findByText(/记账暂时不可用/);
     await fireEvent.press(screen.getByLabelText('首页记一笔-关闭'));
-    await waitFor(() => expect(screen.queryByText('本月账本')).toBeNull());
+    await waitFor(() => expect(screen.queryByLabelText(/^金额 ¥/)).toBeNull());
     await open(screen, '账单记一笔');
     expect(screen.getByText('¥7.00')).toBeTruthy();
     expect(screen.getByLabelText('重试原操作')).toBeTruthy();
@@ -342,7 +342,7 @@ describe('记一笔提交', () => {
     await type(screen, '4');
     await fireEvent.press(screen.getByLabelText('保存'));
     await fireEvent.press(await screen.findByLabelText('放弃，到账单核对'));
-    await waitFor(() => expect(screen.queryByText('本月账本')).toBeNull());
+    await waitFor(() => expect(screen.queryByLabelText(/^金额 ¥/)).toBeNull());
     expect(pendingAddStore.get('alice')).toBeUndefined();
     client.post.mockResolvedValueOnce({ id: 'x' });
     await open(screen);
@@ -362,7 +362,7 @@ describe('记一笔提交', () => {
     expect(screen.queryByLabelText('重试原操作')).toBeNull();
     expect(screen.queryByLabelText('保存')).toBeNull();
     await fireEvent.press(screen.getByLabelText('知道了，到账单核对'));
-    await waitFor(() => expect(screen.queryByText('本月账本')).toBeNull());
+    await waitFor(() => expect(screen.queryByLabelText(/^金额 ¥/)).toBeNull());
     expect(client.post).toHaveBeenCalledTimes(1);
   });
 
@@ -403,7 +403,7 @@ describe('记一笔提交', () => {
     await fireEvent.press(screen.getByLabelText('保存'));
     await screen.findByLabelText('重试原操作');
     await fireEvent.press(screen.getByLabelText('首页记一笔-关闭'));
-    await waitFor(() => expect(screen.queryByText('本月账本')).toBeNull());
+    await waitFor(() => expect(screen.queryByLabelText(/^金额 ¥/)).toBeNull());
 
     await act(async () => { switchTo('bob'); });
     await open(screen);

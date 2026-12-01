@@ -20,6 +20,8 @@ import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { radius, spacing, typography } from '../theme/tokens';
 import { useBudget } from '../budgets/useBudget';
 import { formatYuan } from '../budgets/budget';
+import { AddEntryModal } from '../screens/ledger/AddEntryModal';
+import { useAddEntry } from '../screens/ledger/useAddEntry';
 import { validBillDate, type AiQuestion, type BillBasis, type BillRange } from './aiApi';
 import { ChatHistory } from './ChatHistory';
 import { Answer, Bubble, ChatAction, plainAnswerText, Question, ReplyPending, useChatColors, XiaoheAvatar } from './ChatParts';
@@ -37,6 +39,7 @@ export function AiScreen({ navigation }: Props) {
   const light = useHomeAppearance().appearance === 'light';
   const background = light ? lightHomeColors : darkHomeColors;
   const theme = useChatColors();
+  const recorder = useAddEntry();
   const [draft, setDraft] = useState('');
   const [showHistory, setShowHistory] = useState(false);
   const [basisYears, setBasisYears] = useState<number[]>([]);
@@ -161,7 +164,7 @@ export function AiScreen({ navigation }: Props) {
   const dim = { color: theme.muted };
   const navigationBar = <TabBar active="ai" onHome={() => navigation.popTo('Home')}
     onLedger={() => navigation.navigate('Ledger')} onImport={() => navigation.navigate('ImportBills')}
-    onAdd={() => navigation.navigate('Ledger', { openAdd: true })} />;
+    onAdd={recorder.show} />;
   return (
     <LinearGradient colors={[background.background, background.backgroundEnd]} locations={[0.25, 1]} style={styles.flex}>
       <SafeAreaView edges={['top', 'bottom']} style={styles.flex}>
@@ -287,6 +290,7 @@ export function AiScreen({ navigation }: Props) {
             onPress={() => openYear(year)} />)}
         </Sheet>
       ) : null}
+      <AddEntryModal recorder={recorder} />
     </LinearGradient>
   );
 }

@@ -1,6 +1,6 @@
 import type { ApiClient } from '../../api/client';
 import type { CreateEntryBody } from './addEntry';
-import type { Direction, Scene } from './ledgerFormat';
+import { monthEndExclusive, monthStart, type Direction, type Scene } from './ledgerFormat';
 
 export type LedgerSource = 'manual' | 'wechat';
 export interface InstallmentPeriod {
@@ -225,6 +225,67 @@ export function getCategoryShare(
     month,
     direction: input.direction,
   })}`, { signal });
+}
+
+export type FilteredCategoryShare = Pick<CategoryShare, 'total' | 'categories'>;
+
+export async function getFilteredCategoryShare(
+  client: ApiClient,
+  filters: Omit<ListQuery, 'limit' | 'cursor'>,
+  signal?: AbortSignal,
+): Promise<FilteredCategoryShare> {
+  const { from, to, direction, categoryId } = filters;
+  const groups = new Map<string | null, { name: string | null; cents: bigint }>();
+  let total = 0n;
+  const add = (id: string | null, name: string | null, amount: string) => {
+    const cents = BigInt(amount.replace('.', ''));
+    const previous = groups.get(id);
+    groups.set(id, { name, cents: (previous?.cents ?? 0n) + cents });
+    total += cents;
+  };
+
+  if (from === monthStart(from) && to === monthEndExclusive(from)) {
+    const directions: Direction[] = direction ? [direction] : ['expense', 'income'];
+    const shares = await Promise.all(directions.map(value =>
+      getCategoryShare(client, { period: 'month', start: from, direction: value }, signal),
+    ));
+    for (const share of shares) {
+      for (const item of share.categories) {
+        if (categoryId === undefined || item.categoryId === categoryId) {
+          add(item.categoryId, item.name, item.amount);
+        }
+      }
+    }
+  } else if (categoryId !== undefined) {
+    const { totalCount, totals } = await listEntries(client, { ...filters, limit: 1 }, signal);
+    if (totalCount > 0) {
+      add(categoryId, null, totals.expense);
+      add(categoryId, null, totals.income);
+    }
+  } else {
+    // 分类统计接口按整月汇总，其他日期区间沿用明细查询的筛选条件和分页。
+    let cursor: string | undefined;
+    do {
+      if (signal?.aborted) throw new Error('Category share request aborted');
+      const page = await listEntries(client, { ...filters, cursor, limit: 100 }, signal);
+      for (const item of page.items) add(item.categoryId, null, item.amount);
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+  }
+
+  const yuan = (cents: bigint) => `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
+  const categories = [...groups].sort(([id, a], [otherId, b]) => {
+    if (a.cents !== b.cents) return a.cents > b.cents ? -1 : 1;
+    if (id === null) return 1;
+    if (otherId === null) return -1;
+    return id.localeCompare(otherId);
+  }).map(([id, group]) => ({
+    categoryId: id,
+    name: group.name,
+    amount: yuan(group.cents),
+    shareBps: Number((group.cents * 10_000n) / total),
+  }));
+  return { total: yuan(total), categories };
 }
 
 export function getCalendar(

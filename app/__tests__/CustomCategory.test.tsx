@@ -104,7 +104,7 @@ async function setup(session = fakeSession()) {
     </SafeAreaProvider>,
   );
   await fireEvent.press(screen.getByLabelText('打开记一笔'));
-  await screen.findByText('本月账本');
+  await screen.findByLabelText(/^金额 ¥/);
   await screen.findByLabelText('生活');
   return { screen, ...session };
 }
@@ -440,9 +440,11 @@ describe('账单页同步', () => {
         </SessionProvider>
       </SafeAreaProvider>,
     );
+    await fireEvent.press(await screen.findByRole('button', { name: /^筛选，.*分类 全部分类$/ }));
     await fireEvent.press(await screen.findByLabelText('分类 全部分类'));
     await fireEvent.press(await screen.findByLabelText('健身'));
-    await screen.findByLabelText('分类 健身');
+    await fireEvent.press(screen.getByRole('button', { name: '应用筛选' }));
+    await screen.findByRole('button', { name: /^筛选，.*分类 健身$/ });
     const entryCalls = () => session.client.get.mock.calls.map(([path]) => path).filter(path => path.startsWith('/ledger/entries?'));
     await waitFor(() => expect(entryCalls().some(path => path.includes(`categoryId=${GYM.id}`))).toBe(true));
     const categoryCalls = () => session.client.get.mock.calls.filter(([path]) => path.startsWith('/categories')).length;
@@ -451,7 +453,7 @@ describe('账单页同步', () => {
 
     session.setCategories([DINING]);
     await act(async () => { categoryEvents.emit({ userId: 'alice', deletedId: GYM.id }); });
-    await screen.findByLabelText('分类 全部分类');
+    await screen.findByRole('button', { name: /^筛选，.*分类 全部分类$/ });
     await waitFor(() => expect(categoryCalls()).toBe(before + 1));
     await waitFor(() => expect(entryCalls().length).toBeGreaterThan(listed));
     expect(entryCalls().at(-1)).not.toContain('categoryId=');

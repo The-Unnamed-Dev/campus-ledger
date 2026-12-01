@@ -33,6 +33,7 @@ import { SubscriptionScreen } from '../subscriptions/SubscriptionScreen';
 import { AiScreen } from '../ai/AiScreen';
 import { ChatProvider } from '../ai/ChatProvider';
 import type { BillRange } from '../ai/aiApi';
+import type { LedgerDateRange } from '../screens/ledger/ledgerFormat';
 
 export type RootStackParamList = {
   Login: { account?: string; notice?: string } | undefined;
@@ -43,7 +44,7 @@ export type RootStackParamList = {
   Subscriptions: undefined;
   PlannedExpenses: undefined;
   ImportBills: undefined;
-  Ledger: { openAdd?: boolean; aiBasis?: BillRange } | undefined;
+  Ledger: { aiBasis?: BillRange; importedRange?: LedgerDateRange } | undefined;
   AiChat: undefined;
   DailyLedger: { date: string };
   Calendar: { selection?: CalendarSelection } | undefined;
@@ -186,6 +187,7 @@ export function RootNavigator() {
           }}>
             <Stack.Screen name="Ledger" component={LedgerScreen} options={{ title: '账单' }} />
             <Stack.Screen name="DailyLedger" component={LedgerScreen} options={{ title: '当日账单' }} />
+            <Stack.Screen name="Calendar" component={CalendarScreen} options={{ title: '账单日历' }} />
           </Stack.Group>
           <Stack.Screen
             name="AiChat"
@@ -198,7 +200,6 @@ export function RootNavigator() {
               },
             }}
           />
-          <Stack.Screen name="Calendar" component={CalendarScreen} options={{ title: '账单日历' }} />
           <Stack.Screen
             name="Account"
             component={AccountScreen}

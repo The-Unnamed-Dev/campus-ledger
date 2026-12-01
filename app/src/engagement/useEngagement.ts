@@ -11,6 +11,7 @@ export function useEngagement() {
   const [summary, setSummary] = useState<EngagementSummary>();
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [checkInReward, setCheckInReward] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [unavailableKey, setUnavailableKey] = useState('');
   const inFlight = useRef<object | undefined>(undefined);
@@ -34,7 +35,7 @@ export function useEngagement() {
   useFocusEffect(useCallback(() => {
     if (!session.userId) return;
     focused.current = true;
-    setSummary(undefined); setError(''); setMessage(''); setBusy(false); setUnavailableKey('');
+    setSummary(undefined); setError(''); setMessage(''); setCheckInReward(undefined); setBusy(false); setUnavailableKey('');
     reload();
     const timer = setInterval(() => { if (AppState.currentState === 'active') reload(); }, 10000);
     const listener = AppState.addEventListener('change', next => { if (next === 'active') reload(); });
@@ -60,7 +61,7 @@ export function useEngagement() {
         result.rulesVersion !== receipt.rulesVersion || typeof result.checkInId !== 'string' || !/^[a-f0-9]{32}$/.test(result.checkInId) ||
         result.rewardEntryId !== result.checkInId) throw new Error();
       await manager.clearCheckIn(userId, receipt.key);
-      if (scope.current() && focused.current) setMessage(result.granted ? `已确认 ${result.businessDay} 签到，奖励 ${result.reward} 积分` : '当日已签到，未重复发放积分');
+      if (scope.current() && focused.current && result.granted) setCheckInReward(result.reward);
     } catch (failure) {
       if (scope?.current() && focused.current) {
         if (failure instanceof ApiError && ['BUSINESS_DAY_CHANGED', 'POINTS_RULES_CHANGED'].includes(failure.code)) {
@@ -92,5 +93,6 @@ export function useEngagement() {
     }
   };
   return { summary, error, message, busy, reload, checkIn, canEndOldCheckIn, endOldCheckIn,
+    checkInReward, dismissCheckInReward: () => setCheckInReward(undefined),
     pending: !!(session.userId && manager.checkInReceipt(session.userId)) };
 }
