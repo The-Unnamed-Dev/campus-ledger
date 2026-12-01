@@ -1,5 +1,5 @@
 import { ComponentRef, RefObject, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Button, Feedback } from '../components/AccountUI';
 import { Icon } from '../components/Icon';
 import { Sheet } from '../components/Sheet';
@@ -7,6 +7,7 @@ import { useHomeAppearance } from '../theme/homeAppearance';
 import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 import { Ability, Building, CampusSnapshot, Citizen, CitizenAction, citizenAbilities } from './campus';
+import { BUILDING_ART } from './campusArt';
 import { FAMILY_ART } from './campusLayout';
 import { primaryAbility, slotsOf } from './gameRules';
 import { CitizenPortrait } from './Walker';
@@ -105,8 +106,67 @@ function Profile({ citizen, building }: { citizen: Citizen; building?: Building 
   );
 }
 
+function BackLink({ title, disabled, onPress }: { title: string; disabled: boolean; onPress: () => void }) {
+  const { text } = useAppearance();
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint="返回上一层"
+      disabled={disabled} accessibilityState={{ disabled }} onPress={onPress}
+      style={({ pressed }) => [styles.backLink, (pressed || disabled) && styles.pressed]}>
+      <Icon name="left" size={18} color={text} />
+      <Text style={[styles.backLabel, { color: text }]}>{title}</Text>
+    </Pressable>
+  );
+}
+
+function JobList({ campus, jobs, citizen, blocked, onChoose }: {
+  campus: CampusSnapshot; jobs: Building[]; citizen: Citizen; blocked: boolean; onChoose: (id: string) => void;
+}) {
+  const { appearance, text, detail, border, surface, tint, accent } = useAppearance();
+  const mode = appearance === 'light' ? 'day' : 'night';
+  return (
+    <View style={[styles.jobList, { backgroundColor: surface, borderColor: border }]}>
+      {jobs.map((item, index) => {
+        const ability = primaryAbility[item.family];
+        const match = citizen.abilities[ability];
+        const name = FAMILY_ART[item.family].names[item.level - 1];
+        const label = buildingName(item);
+        const vacancies = slotsOf(item.level) - item.staff.length;
+        const sharesName = campus.buildings.some(other => other.id !== item.id && buildingName(other) === label);
+        const location = `第 ${item.tile.y + 1} 排第 ${item.tile.x + 1} 格`;
+        return (
+          <Pressable key={item.id} accessibilityRole="button" accessibilityState={{ disabled: blocked }}
+            accessibilityLabel={`派到${label}，${sharesName ? `${location}，` : ''}空岗 ${vacancies} 个，${citizenAbilities[ability]}匹配 ${match}/5`}
+            accessibilityHint="把同学安排到这个空岗位" disabled={blocked} onPress={() => onChoose(item.id)}
+            style={({ pressed }) => [styles.jobRow, pressed && { backgroundColor: tint }, blocked && styles.pressed]}>
+            {index > 0 ? <View style={[styles.jobDivider, { backgroundColor: border }]} pointerEvents="none" /> : null}
+            <View style={[styles.jobThumb, { backgroundColor: tint }]} importantForAccessibility="no-hide-descendants">
+              <Image source={BUILDING_ART[item.family][item.level - 1][mode]} resizeMode="contain" fadeDuration={0}
+                accessibilityIgnoresInvertColors style={styles.jobArt} />
+            </View>
+            <View style={styles.grow}>
+              <Text style={[styles.jobName, { color: text }]}>
+                {name}{'  '}<Text style={[styles.jobLevel, { color: detail }]}>Lv{item.level}</Text>
+              </Text>
+              <Text style={[styles.jobMeta, { color: detail }]}>
+                {sharesName ? `${location} · ` : ''}空岗 {vacancies} 个
+              </Text>
+            </View>
+            <View style={styles.jobMatch}>
+              <Text style={[styles.jobMeta, { color: detail }]}>{citizenAbilities[ability]}</Text>
+              <Text style={[styles.jobScore, { color: match >= 4 ? accent : text }]}>
+                {match}<Text style={[styles.jobLevel, { color: detail }]}>/5</Text>
+              </Text>
+            </View>
+            <Icon name="right" size={14} color={detail} />
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 export function CampusCitizensSheet({ campus, stale, busy, pending, feedback, onAction, onRefresh, onClose, returnFocus }: Props) {
-  const { appearance, text, detail, border, surface } = useAppearance();
+  const { appearance, text, detail } = useAppearance();
   const [selectedId, setSelectedId] = useState<string>();
   const [choosingJob, setChoosingJob] = useState(false);
   const selected = campus.citizens.find(item => item.id === selectedId);
@@ -126,42 +186,29 @@ export function CampusCitizensSheet({ campus, stale, busy, pending, feedback, on
   const submit = async (action?: CitizenAction) => {
     if (await onAction(action)) setChoosingJob(false);
   };
+  const shownFeedback = choosing && !feedback?.error ? undefined : feedback;
 
   return (
-    <Sheet visible title={choosing ? `为${selected.name}选岗位` : selected?.name ?? '校园同学'} appearance="homeSettings"
+    <Sheet visible title={choosing ? `为${selected.name}${occupied ? '换岗' : '选岗位'}` : selected?.name ?? '校园同学'} appearance="homeSettings"
       onClose={onClose} closable={!busy} returnFocus={returnFocus}
       contentKey={choosing ? 'jobs' : selected?.id ?? 'list'}>
-      {selectedId ? <Button title={choosing ? '返回档案' : '返回同学列表'} colorScheme={appearance} secondary disabled={busy} onPress={goBack} /> : null}
-      <Feedback text={feedback?.message ?? (stale ? '校园尚未同步，请刷新后继续' : '')}
-        error={feedback?.error ?? stale} colorScheme={appearance} />
+      {choosing ? <BackLink title="返回档案" disabled={busy} onPress={goBack} /> : selectedId ? (
+        <Button title="返回同学列表" colorScheme={appearance} secondary disabled={busy} onPress={goBack} />
+      ) : null}
+      <Feedback text={shownFeedback?.message ?? (stale ? '校园尚未同步，请刷新后继续' : '')}
+        error={shownFeedback?.error ?? stale} colorScheme={appearance} />
       {pending ? <Button title="重试原操作" colorScheme={appearance} busy={busy} onPress={() => { submit(); }} /> : null}
       {stale ? <Button title="刷新校园" colorScheme={appearance} secondary disabled={busy} onPress={onRefresh} /> : null}
       {choosing ? (
         <>
-          {!availableJobs?.length ? <Text style={[styles.detail, { color: detail }]}>
-            {campus.buildings.length ? '其他楼暂时没有空岗位。' : '先记一笔盖楼，就能给同学安排工作。'}
-          </Text> : null}
-          {availableJobs?.map(item => {
-            const ability = primaryAbility[item.family];
-            const match = selected.abilities[ability];
-            const label = buildingName(item);
-            const slot = `${item.tile.y + 1} 行 ${item.tile.x + 1} 列`;
-            return (
-              <Pressable key={item.id} accessibilityRole="button" accessibilityState={{ disabled: blocked }}
-                accessibilityLabel={`派到${label}，${slot}，${citizenAbilities[ability]}匹配 ${match}/5`}
-                accessibilityHint="把同学安排到这个空岗位"
-                disabled={blocked} onPress={() => { submit({ kind: 'job', id: selected.id, buildingId: item.id }); }}
-                style={({ pressed }) => [styles.row, { backgroundColor: surface, borderColor: border }, pressed && styles.pressed]}>
-                <Icon name="home" size={24} color={detail} />
-                <View style={styles.grow}>
-                  <Text style={[styles.name, { color: text }]}>{label}</Text>
-                  <Text style={[styles.detail, { color: detail }]}>{slot} · 空岗 {slotsOf(item.level) - item.staff.length}</Text>
-                </View>
-                <Text style={[styles.detail, { color: text }]}>{citizenAbilities[ability]} {match}/5</Text>
-                <Icon name="right" size={18} color={detail} />
-              </Pressable>
-            );
-          })}
+          {availableJobs?.length ? (
+            <JobList campus={campus} jobs={availableJobs} citizen={selected} blocked={blocked}
+              onChoose={id => { submit({ kind: 'job', id: selected.id, buildingId: id }); }} />
+          ) : (
+            <Text style={[styles.detail, { color: detail }]}>
+              {campus.buildings.length ? '其他楼暂时没有空岗位。' : '先记一笔盖楼，就能给同学安排工作。'}
+            </Text>
+          )}
           {occupied ? <Button title="离开当前岗位" colorScheme={appearance} secondary disabled={blocked}
             onPress={() => { submit({ kind: 'job', id: selected.id, buildingId: null }); }} /> : null}
         </>
@@ -207,5 +254,18 @@ const styles = StyleSheet.create({
   skill: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center' },
   track: { flex: 1, height: 8, borderRadius: radius.round, overflow: 'hidden' },
   fill: { height: '100%', borderRadius: radius.round },
+  backLink: { minHeight: 44, alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  backLabel: { fontSize: typography.form, fontWeight: '600' },
+  jobList: { borderWidth: 1, borderRadius: radius.lg, overflow: 'hidden' },
+  jobRow: { position: 'relative', minHeight: 72, flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
+    paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
+  jobDivider: { position: 'absolute', top: 0, left: 74, right: spacing.md, height: StyleSheet.hairlineWidth },
+  jobThumb: { width: 56, height: 56, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
+  jobArt: { width: 48, height: 48 },
+  jobName: { fontSize: typography.body, fontWeight: '700' },
+  jobLevel: { fontSize: typography.caption, fontWeight: '500' },
+  jobMeta: { fontSize: typography.caption },
+  jobMatch: { alignItems: 'flex-end' },
+  jobScore: { fontSize: typography.body, fontWeight: '700', fontVariant: ['tabular-nums'] },
   pressed: { opacity: 0.75 },
 });

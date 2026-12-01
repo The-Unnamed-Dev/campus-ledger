@@ -181,9 +181,10 @@ test('访客档案可入住、按匹配度派工和换岗，首次入住触发�
   };
   const food = building(1);
   const library = building(2, 'library');
+  const secondLibrary = building(3, 'library');
   const snapshot = () => ({
-    ...campus([food, library]), citizens: [student],
-    buildings: [food, library].map(item => item.id === student.buildingId
+    ...campus([food, library, secondLibrary]), citizens: [student],
+    buildings: [food, library, secondLibrary].map(item => item.id === student.buildingId
       ? { ...item, staff: [student.id], hourlyRate: 6 } : item),
   });
   const { view, http } = await setup(() => ok({ campus: snapshot(), built: [], landFull: false }),
@@ -206,10 +207,11 @@ test('访客档案可入住、按匹配度派工和换岗，首次入住触发�
   expect(view.getByText('「今天想来帮忙。」')).toBeTruthy();
   await fireEvent.press(view.getByRole('button', { name: '邀请入住' }));
   await fireEvent.press(await view.findByRole('button', { name: '安排工作' }));
-  await fireEvent.press(view.getByRole('button', { name: /派到食堂窗口.*厨艺匹配 5\/5/ }));
+  await fireEvent.press(view.getByRole('button', { name: /^派到食堂窗口 · Lv1，空岗 1 个，厨艺匹配 5\/5$/ }));
   await fireEvent.press(await view.findByRole('button', { name: '更换岗位' }));
   expect(view.queryByRole('button', { name: /派到食堂窗口/ })).toBeNull();
-  await fireEvent.press(view.getByRole('button', { name: /派到.*学识匹配 4\/5/ }));
+  expect(view.getByRole('button', { name: /派到书店.*第 1 排第 3 格.*学识匹配 4\/5/ })).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: /派到书店.*第 1 排第 2 格.*学识匹配 4\/5/ }));
   expect(await view.findByText('当前岗位匹配 4/5 · 心情开心')).toBeTruthy();
   await fireEvent.press(view.getByRole('button', { name: '关闭弹层' }));
   expect(await view.findByRole('header', { name: '第一位同学入住啦' })).toBeTruthy();
