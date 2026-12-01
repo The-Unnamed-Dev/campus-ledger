@@ -71,6 +71,7 @@ export function HomeScreen({ navigation }: Props) {
   const { profile, load, action, revision, loadFailed } = useHomeProfile();
   const [period, setPeriod] = useState<Period>('month');
   const [sheet, setSheet] = useState<SheetKind | null>(null);
+  const [recorderPresent, setRecorderPresent] = useState(false);
   const [toast, setToast] = useState('');
   const monthBudget = useBudget('month');
   const weekBudget = useBudget('week', undefined, period === 'week');
@@ -325,6 +326,7 @@ export function HomeScreen({ navigation }: Props) {
       <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
         <ScrollView contentContainerStyle={styles.content}>
           <Hud
+            key={state.userId}
             avatar={
               profile ? (
                 <HomeAvatar profile={profile} revision={revision} />
@@ -339,6 +341,7 @@ export function HomeScreen({ navigation }: Props) {
             avatarRef={avatarRef}
             points={engagement.summary?.account.balance}
             streakDays={engagement.summary?.streak.currentDays}
+            streakVisible={focused && sheet === null && !recorder.open && !recorderPresent}
             onPointsPress={() => open('points')}
             pointsRef={pointsRef}
           />
@@ -512,7 +515,7 @@ export function HomeScreen({ navigation }: Props) {
           returnFocus={opener.current}
         />
       ) : null}
-      <AddEntryModal recorder={recorder} />
+      <AddEntryModal recorder={recorder} onPresenceChange={setRecorderPresent} />
       {guideSheet}
       <Toast text={toast} colorScheme={appearance} />
     </LinearGradient>

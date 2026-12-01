@@ -11,6 +11,8 @@ export const darkHomeColors = {
   // #104：预算条里「计划占用」那一段，暗色下沿用全局警示黄。
   warningFill: '#FFDC7D',
   navInactive: '#9294A3',
+  streakFlame: { off: '#ACA8BE', fill: colors.flameFill, edge: colors.flameEdge },
+  streakFrame: { edge: '#E279738C', shadow: '#EC635459' },
   settingsBackground: '#353A60',
   settingsButton: '#141C4E',
   settingsSelected: '#222A50',
@@ -51,4 +53,6 @@ export const lightHomeColors = {
   sceneControl: '#FFFDF6EB',
   sceneBubble: '#FFF8E8EB',
   tabBar: '#F3EDDF',
+  streakFlame: { off: '#756F66', fill: colors.flameFill, edge: '#9F440A' },
+  streakFrame: { edge: '#B74A487F', shadow: '#CD524840' },
 } as const;

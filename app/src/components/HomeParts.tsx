@@ -6,6 +6,7 @@ import LinearGradient from 'react-native-linear-gradient';
 import xiaohe from '../assets/xiaohe.jpg';
 import { Button } from './AccountUI';
 import { Icon, IconName } from './Icon';
+import { StreakBadge } from './StreakBadge';
 import {
   allocationNote,
   budgetLevel,
@@ -205,6 +206,7 @@ export function Hud({
   avatarRef,
   points,
   streakDays,
+  streakVisible,
   onPointsPress,
   pointsRef,
 }: {
@@ -215,6 +217,7 @@ export function Hud({
   avatarRef?: ComponentProps<typeof Pressable>['ref'];
   points?: string;
   streakDays?: number;
+  streakVisible: boolean;
   onPointsPress?: () => void;
   pointsRef?: ComponentProps<typeof Pressable>['ref'];
 }) {
@@ -240,11 +243,7 @@ export function Hud({
           <Text style={styles.pointsValue}>{points ?? EMPTY}</Text>
         </Pressable>
       </View>
-      <View style={styles.streak} accessibilityHint="签到与记账分别统计" accessibilityLabel={streakDays === undefined ? '连续记账天数暂时不可用' : `连续记账 ${streakDays} 天`}>
-        <Icon name="flame" size={20} />
-        <Text style={styles.streakValue}>{streakDays ?? EMPTY}</Text>
-        <Text style={styles.streakUnit}>天</Text>
-      </View>
+      <StreakBadge days={streakDays} active={streakVisible} />
     </View>
   );
 }
@@ -742,18 +741,6 @@ const createStyles = (light: boolean) => StyleSheet.create({
   },
   pointsLabel: { color: light ? lightHomeColors.textSecondary : colors.textSecondary, fontSize: typography.chip },
   pointsValue: { color: light ? lightHomeColors.gold : colors.primary, fontSize: typography.caption, fontWeight: '700', flexShrink: 1 },
-  streak: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-    padding: spacing.sm,
-    borderRadius: radius.md,
-    backgroundColor: light ? lightHomeColors.surfaceMuted : colors.backgroundDeep,
-    borderWidth: 1,
-    borderColor: light ? lightHomeColors.border : colors.border,
-  },
-  streakValue: { color: light ? lightHomeColors.text : colors.text, fontSize: typography.form, fontWeight: '700' },
-  streakUnit: { color: light ? lightHomeColors.textSecondary : colors.textSecondary, fontSize: typography.chip },
   cardLabel: { color: light ? lightHomeColors.textSecondary : colors.textSecondary, fontSize: typography.small + 1 },
   budgetUnset: { color: light ? lightHomeColors.gold : colors.primary, fontSize: typography.body, fontWeight: '700' },
   budgetTop: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: spacing.sm, flexWrap: 'wrap' },
