@@ -1,4 +1,5 @@
-import { campusWeather, entryLabel, parseCampus, parseSync, xiaoheLine } from '../src/game/campus';
+import { ApiClient } from '../src/api/client';
+import { campusWeather, entryLabel, parseCampus, parseSync, submitCitizenAction, xiaoheLine } from '../src/game/campus';
 import { FAMILY_ART, SITES, WORLD } from '../src/game/campusLayout';
 import { aspectOf, bubbleOpacity, buildingRect, clampCamera, fitCamera, nextSite, overlaps, siteOf, widthFor, zoomAt } from '../src/game/camera';
 
@@ -153,9 +154,30 @@ describe('快照与补建结果校验', () => {
     ['未知楼种', { ...snapshot(), buildings: [{ ...snapshot().buildings[0], family: 'tower' }] }],
     ['重复格子', { ...snapshot(), buildings: [snapshot().buildings[0], { ...snapshot().buildings[0], id: 'x' }] }],
     ['坐标越界', { ...snapshot(), buildings: [{ ...snapshot().buildings[0], tile: { x: 5, y: 0 } }] }],
-    ['规则版本不符', { ...snapshot(), rulesVersion: 'campus-v2' }],
+    ['规则版本不符', { ...snapshot(), rulesVersion: 'campus-v3' }],
   ])('%s 时拒绝', (_name, value) => {
     expect(() => parseCampus(value)).toThrow();
+  });
+
+  it.each([['campus-v1', 20], ['campus-v2', 300]])('按 %s 校验当前快照或旧回执中的周额度', (rulesVersion, limit) => {
+    const data = { ...snapshot(), rulesVersion, exchange: { available: true, weekRemaining: limit } };
+    expect(parseCampus(data).exchange).toEqual(data.exchange);
+    expect(() => parseCampus({ ...data, exchange: { available: true, weekRemaining: limit + 1 } })).toThrow();
+  });
+
+  it('v2 快照允许保留并领取超出 100 币的新上限但未超过旧上限的存量', async () => {
+    const campus = { ...snapshot(), rulesVersion: 'campus-v2', vault: { amount: 0, cap: 100 } };
+    expect(parseCampus({ ...campus, vault: { amount: 120, cap: 100 } }).vault).toEqual({ amount: 120, cap: 100 });
+    expect(() => parseCampus({ ...campus, vault: { amount: 1001, cap: 100 } })).toThrow();
+
+    const client = (collected: number) => new ApiClient({ baseUrl: 'https://api.example.com', fetchImpl: jest.fn(async () => ({
+      ok: true, status: 200, json: async () => ({ data: { campus, collected } }),
+    })) as unknown as typeof fetch });
+    const signal = new AbortController().signal;
+    await expect(submitCitizenAction(client(120), { kind: 'collect' }, 'k'.repeat(32), signal))
+      .resolves.toMatchObject({ collected: 120 });
+    await expect(submitCitizenAction(client(1001), { kind: 'collect' }, 'k'.repeat(32), signal))
+      .rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
   it('新建的楼不在快照里时拒绝', () => {

@@ -1,0 +1,3 @@
+ALTER TABLE `game_exchanges`
+    MODIFY COLUMN `points` INT NOT NULL,
+    ALGORITHM=COPY, LOCK=SHARED;

@@ -12,7 +12,7 @@
 
 `campus.citizens` 包含居民与当天访客。每条档案包含 `id`、`templateKey`、`name`、`personality`、`abilities`、`favoriteFamily`、`lines`、`status`、`buildingId`、`matchScore`、`mood`。`abilities` 的五项键为 `cooking`（厨艺）、`knowledge`（学识）、`sports`（运动）、`social`（社交）、`handiwork`（动手），分值为 1～5。`status` 为 `visitor` 或 `resident`。已派工者的 `matchScore` 是当前楼的主能力分值，`mood` 为 `happy`（4～5）、`neutral`（3）或 `unhappy`（1～2）。未派工时 `buildingId`、`matchScore` 和 `mood` 为 `null`。
 
-`campus.streakDays` 读取连续记账天数。`campus.weather` 为 `sunny`、`cloudy`、`overcast` 或 `rainy`。`campus.buildings[].staff` 是按派工时间排序的同学 ID 列表，`hourlyRate` 是当前岗位和天气下的每小时产量，以币为单位，可带小数。`campus.vault.amount` 和 `collected` 以整币表示。金库无可领取整币时，领取成功并返回 `0`。
+`campus.streakDays` 读取连续记账天数。`campus.weather` 为 `sunny`、`cloudy`、`overcast` 或 `rainy`。`campus.buildings[].staff` 是按派工时间排序的同学 ID 列表，`hourlyRate` 是当前楼栋每小时产量，以币为单位，可带小数。空楼参见 [#155 接口交接](issue-155-game-empty-building-production.md)。`campus.vault.amount` 和 `collected` 以整币表示。金库无可领取整币时，领取成功并返回 `0`。
 
 | HTTP | 错误码 | 客户端处理 |
 | --- | --- | --- |

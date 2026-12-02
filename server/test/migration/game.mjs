@@ -83,6 +83,65 @@ export async function gameMigrationChecks({ root, base, instance, check }) {
   await gameMutationMigrationChecks({ root, base, instance, check });
   await gameExchangeMigrationChecks({ root, base, instance, check });
   await gameCitizenMigrationChecks({ root, base, instance, check });
+  await gameExchangeCapacityMigrationChecks({ root, base, instance, check });
+}
+
+export async function gameExchangeCapacityMigrationChecks({ root, base, instance, check }) {
+  const name = '20261202233000_game_exchange_point_capacity';
+  const source = join(root, 'prisma/migrations');
+  const scratch = await mkdtemp(join(base, '.work-game-exchange-capacity-'));
+  const target = join(scratch, 'migrations');
+  const config = join(scratch, 'prisma.config.ts');
+  const candidate = join(target, name, 'migration.sql');
+  try {
+    await cp(join(base, 'fixtures/prisma.config.ts'), config);
+    await cp(join(root, 'prisma/schema.prisma'), join(scratch, 'schema.prisma'));
+    await mkdir(target);
+    for (const version of await readdir(source)) {
+      if (version === 'migration_lock.toml' || version < name) {
+        await cp(join(source, version), join(target, version), { recursive: true });
+      }
+    }
+    const sql = await readFile(join(source, name, 'migration.sql'), 'utf8');
+    await check('扩宽兑换积分列保留旧记录，DDL 完成后迁移中断可向前恢复', async () => {
+      const db = await instance.createDatabase();
+      const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
+      const run = () => migrate({ root, config, env });
+      const deployed = await run();
+      assert.equal(deployed.code, 0, deployed.output);
+      const { userId, now } = await seedLedgerHistory(instance, db);
+      const insert = (points) => instance.query(db, `INSERT INTO game_exchanges
+        (id,user_id,week_start,coins,points,created_at) VALUES (?,?,'2026-11-23',?,?,?)`,
+      [ledgerId(), userId, points * 100, points, now]);
+      const rows = () => instance.query(db, 'SELECT * FROM game_exchanges WHERE user_id=? ORDER BY points', [userId]);
+      const pointType = async () => (await instance.query(db, "SHOW COLUMNS FROM game_exchanges LIKE 'points'"))[0].Type;
+      assert.equal(await pointType(), 'tinyint');
+      await insert(20);
+      const before = await rows();
+      await mkdir(dirname(candidate));
+      await writeFile(candidate, sql + '\nINVALID_GAME_EXCHANGE_CAPACITY_DDL;\n');
+      assert.notEqual((await run()).code, 0);
+      assert.equal(await pointType(), 'int');
+      assert.deepEqual(await rows(), before);
+      await assertFailedHistoryBlocksDeploy(instance, db, run);
+
+      await writeFile(candidate, sql);
+      const recovery = await command(process.execPath, [resolve(root, 'node_modules/prisma/build/index.js'),
+        'migrate', 'resolve', '--applied', name, '--config', config],
+      { cwd: root, env, timeout: 30000, secrets: [instance.url(db), instance.user, instance.password] });
+      assert.equal(recovery.code, 0, recovery.output);
+      assert.equal((await run()).code, 0);
+      await instance.query(db, sql.trim().replace(/;$/, ''));
+      await insert(300);
+      const after = await rows();
+      assert.deepEqual(after.slice(0, 1), before);
+      assert.equal(Number(after[1].points), 300);
+    });
+  } finally {
+    assert.equal(dirname(resolve(scratch)), resolve(base));
+    assert.ok(basename(scratch).startsWith('.work-game-exchange-capacity-'));
+    await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
+  }
 }
 
 async function gameCitizenMigrationChecks({ root, base, instance, check }) {
@@ -356,11 +415,12 @@ export async function gameChecks({ root, instance, check }) {
     const password = 'test-only game fixture';
     const passwordHash = await app.get(PasswordHasher).hash(password);
     const users = ['game_owner', 'game_racer', 'game_full', 'game_installment', 'game_first_a', 'game_first_b', 'game_history',
-      'game_exchanger', 'game_exchange_peer', 'game_exchange_ack', 'game_visits', 'game_workers', 'game_weather']
+      'game_exchanger', 'game_exchange_peer', 'game_exchange_ack', 'game_visits', 'game_workers', 'game_weather',
+      'game_empty', 'game_legacy', 'game_empty_weather', 'game_legacy_vault']
       .map((account) => ({ id: ledgerId(), account, passwordHash }));
     await prisma.user.createMany({ data: users });
     const [owner, racer, full, installer, firstA, firstB, historian, exchanger, exchangePeer, exchangeAck, visitorHost, employer,
-      weatherOwner] = users;
+      weatherOwner, emptyOwner, legacyOwner, emptyWeatherOwner, legacyVaultOwner] = users;
     const categories = {};
     for (const user of users) {
       categories[user.id] = {};
@@ -432,9 +492,9 @@ export async function gameChecks({ root, instance, check }) {
       }
       const snapshot = results[0].body.data;
       assert.deepEqual({ ...snapshot, serverNow: undefined, citizens: undefined }, {
-        rulesVersion: 'campus-v1', businessDay: '2026-11-20', serverNow: undefined, season: '2026-11', seasonScore: 0,
-        coins: 200, vault: { amount: 0, cap: 1000 }, land: { columns: 5, rows: 6 }, buildings: [], citizens: undefined,
-        quota: { used: 0, limit: 5 }, weather: 'cloudy', streakDays: 0, exchange: { available: false, weekRemaining: 20 },
+        rulesVersion: 'campus-v2', businessDay: '2026-11-20', serverNow: undefined, season: '2026-11', seasonScore: 0,
+        coins: 200, vault: { amount: 0, cap: 100 }, land: { columns: 5, rows: 6 }, buildings: [], citizens: undefined,
+        quota: { used: 0, limit: 5 }, weather: 'cloudy', streakDays: 0, exchange: { available: false, weekRemaining: 300 },
         settledSeason: null,
       });
       assert.equal(snapshot.citizens.length, 1);
@@ -656,6 +716,132 @@ export async function gameChecks({ root, instance, check }) {
     const collect = (user, key = ledgerKey(), client = http) => client.post('/game/collect')
       .set('Authorization', tokens[user.id]).set('Idempotency-Key', key);
 
+    await check('空楼从补建时刻起计产，合成和拆除以操作时刻分段，重复读取和领取不重复计算', async () => {
+      const saved = clock.now;
+      try {
+        clock.now = at('2026-12-04T01:00:00.000Z');
+        await campus(emptyOwner).expect(200);
+        await entry(emptyOwner, 'food', clock.now);
+        await entry(emptyOwner, 'food', clock.now);
+        clock.now = at('2026-12-04T02:00:00.000Z');
+        const { built, campus: initial } = (await sync(emptyOwner).expect(200)).body.data;
+        assert.equal(initial.vault.amount, 0);
+        assert.deepEqual(built.map(({ building }) => building.hourlyRate), [4, 4]);
+        assert.deepEqual(built.map(({ building }) => building), initial.buildings);
+        const [first, second] = built.map(({ building }) => building.id);
+
+        clock.now = at('2026-12-04T02:30:00.000Z');
+        const readings = await Promise.all([campus(emptyOwner).expect(200), campus(emptyOwner, otherHttp).expect(200)]);
+        assert.deepEqual(readings.map(({ body }) => body.data.vault.amount), [4, 4]);
+        clock.now = at('2026-12-04T03:00:00.000Z');
+        const merged = (await merge(emptyOwner, [first, second]).expect(200)).body.data;
+        assert.equal(merged.campus.vault.amount, 8);
+        assert.deepEqual(merged.campus.buildings, [merged.building]);
+        assert.equal(merged.building.hourlyRate, 5);
+
+        clock.now = at('2026-12-04T04:00:00.000Z');
+        const demolished = (await demolish(emptyOwner, first).expect(200)).body.data;
+        assert.equal(demolished.campus.vault.amount, 13);
+        assert.deepEqual(demolished.campus.buildings, []);
+        clock.now = at('2026-12-04T05:00:00.000Z');
+        const claims = await Promise.all([collect(emptyOwner).expect(200), collect(emptyOwner, ledgerKey(), otherHttp).expect(200)]);
+        assert.deepEqual(claims.map(({ body }) => body.data.collected).sort((a, b) => a - b), [0, 13]);
+        assert.equal((await campusData(emptyOwner)).vault.amount, 0);
+      } finally {
+        clock.now = saved;
+      }
+    });
+
+    await check('旧校园只结算历史派工产量，升级后空楼参与并保留毫币余数', async () => {
+      const saved = clock.now;
+      try {
+        const initial = at('2026-12-04T02:00:00.000Z');
+        clock.now = initial;
+        await prisma.gameCampus.create({ data: { userId: legacyOwner.id, rulesVersion: 'campus-v1', season: '2026-12',
+          coins: 200n, vaultMilli: 1234n, vaultRemainder: 123, settledAt: initial, createdAt: initial } });
+        const staffed = await addBuilding(legacyOwner, 1, 0, 0, 'canteen');
+        await addBuilding(legacyOwner, 1, 1);
+        await prisma.gameCitizen.create({ data: { id: ledgerId(), userId: legacyOwner.id, templateKey: 'lin-xiaoman',
+          status: 'resident', visitDay: at('2026-12-04T00:00:00.000Z'), residentAt: initial, assignedAt: initial, buildingId: staffed } });
+        clock.now = at('2026-12-04T03:00:00.000Z');
+        const upgraded = await campusData(legacyOwner);
+        assert.equal(upgraded.rulesVersion, 'campus-v2');
+        assert.equal(upgraded.vault.amount, 10);
+        assert.deepEqual(upgraded.buildings.map(({ hourlyRate }) => hourlyRate), [9, 4]);
+
+        const progress = () => prisma.gameCampus.findUniqueOrThrow({ where: { userId: legacyOwner.id },
+          select: { vaultMilli: true, vaultRemainder: true } });
+        clock.now = at('2026-12-04T03:00:00.001Z');
+        await campus(legacyOwner).expect(200);
+        assert.deepEqual(await progress(), { vaultMilli: 10234n, vaultRemainder: 13123 });
+        clock.now = at('2026-12-04T04:00:00.000Z');
+        await campus(legacyOwner).expect(200);
+        assert.deepEqual(await progress(), { vaultMilli: 23234n, vaultRemainder: 123 });
+      } finally {
+        clock.now = saved;
+      }
+    });
+
+    await check('旧金库超出 100 币的存量停止新增，两个实例并发只完整领取一次', async () => {
+      const saved = clock.now;
+      try {
+        const initial = at('2026-12-04T02:00:00.000Z');
+        clock.now = initial;
+        await prisma.gameCampus.create({ data: { userId: legacyVaultOwner.id, rulesVersion: 'campus-v1', season: '2026-12',
+          coins: 200n, vaultMilli: 98000n, settledAt: initial, createdAt: initial } });
+        const buildingId = await addBuilding(legacyVaultOwner, 1, 0, 0, 'canteen');
+        await prisma.gameCitizen.create({ data: { id: ledgerId(), userId: legacyVaultOwner.id, templateKey: 'lin-xiaoman',
+          status: 'resident', visitDay: at('2026-12-04T00:00:00.000Z'), residentAt: initial, assignedAt: initial, buildingId } });
+        clock.now = at('2026-12-04T03:00:00.000Z');
+        assert.deepEqual((await campusData(legacyVaultOwner)).vault, { amount: 107, cap: 100 });
+        clock.now = at('2026-12-04T04:00:00.000Z');
+        assert.deepEqual((await campusData(legacyVaultOwner)).vault, { amount: 107, cap: 100 });
+        const claims = await Promise.all([collect(legacyVaultOwner).expect(200), collect(legacyVaultOwner, ledgerKey(), otherHttp).expect(200)]);
+        assert.deepEqual(claims.map(({ body }) => body.data.collected).sort((a, b) => a - b), [0, 107]);
+        const claimed = await campusData(legacyVaultOwner);
+        assert.equal(claimed.coins, 307);
+        assert.deepEqual(claimed.vault, { amount: 0, cap: 100 });
+        clock.now = at('2026-12-05T04:00:00.000Z');
+        assert.deepEqual((await campusData(legacyVaultOwner)).vault, { amount: 100, cap: 100 });
+      } finally {
+        clock.now = saved;
+      }
+    });
+
+    await check('五档空楼在四种天气下的快照产率与 MySQL 实际入库一致，空楼满库封顶', async () => {
+      const saved = clock.now;
+      try {
+        clock.now = at('2026-12-04T02:00:00.000Z');
+        await campus(emptyWeatherOwner).expect(200);
+        for (const level of [1, 2, 3, 4, 5]) await addBuilding(emptyWeatherOwner, level, level - 1);
+        const budgetKey = { userId: emptyWeatherOwner.id, period: 'month', startOn: at('2026-12-01T00:00:00.000Z') };
+        const assertWeather = async (weather, hourlyRates, vaultMilli) => {
+          const current = await campusData(emptyWeatherOwner);
+          assert.equal(current.weather, weather);
+          assert.deepEqual(current.buildings.map(({ hourlyRate }) => hourlyRate), hourlyRates);
+          const stored = await prisma.gameCampus.findUniqueOrThrow({ where: { userId: emptyWeatherOwner.id } });
+          assert.equal(stored.vaultMilli, vaultMilli);
+          assert.equal(stored.vaultRemainder, null);
+        };
+        clock.now = at('2026-12-04T02:30:00.000Z');
+        await assertWeather('cloudy', [4, 5, 6, 8, 10], 16500n);
+        await prisma.budget.create({ data: { ...budgetKey, amountMinor: 10000n, version: 1 } });
+        clock.now = at('2026-12-04T03:00:00.000Z');
+        await assertWeather('sunny', [4.4, 5.5, 6.6, 8.8, 11], 34650n);
+        const id = await entry(emptyWeatherOwner, 'food', clock.now, 8000);
+        await prisma.ledgerEntry.update({ where: { id }, data: { occurredOn: at('2026-12-04T00:00:00.000Z') } });
+        clock.now = at('2026-12-04T03:30:00.000Z');
+        await assertWeather('overcast', [4, 5, 6, 8, 10], 51150n);
+        await prisma.budget.update({ where: { userId_period_startOn: budgetKey }, data: { amountMinor: 7999n } });
+        clock.now = at('2026-12-04T04:00:00.000Z');
+        await assertWeather('rainy', [3.6, 4.5, 5.4, 7.2, 9], 66000n);
+        clock.now = at('2026-12-06T06:00:00.000Z');
+        await assertWeather('rainy', [3.6, 4.5, 5.4, 7.2, 9], 100000n);
+      } finally {
+        clock.now = saved;
+      }
+    });
+
     await check('连续六天到访三位，两个实例当天只生成一次，午夜换访客且入住者保留', async () => {
       const saved = clock.now;
       clock.now = at('2026-12-01T15:59:59.999Z');
@@ -722,13 +908,14 @@ export async function gameChecks({ root, instance, check }) {
         assert.equal(winner.campus.vault.amount, 0);
         advance(1);
         const moved = (await job(employer, winner.citizen.id, store).expect(200)).body.data;
-        assert.equal(moved.campus.vault.amount, 9);
-        assert.equal(moved.campus.buildings[0].hourlyRate, 0);
+        assert.equal(moved.campus.vault.amount, 14);
+        assert.equal(moved.campus.buildings[0].hourlyRate, 4.4);
         assert.equal(moved.campus.buildings[1].hourlyRate, winner.citizen.abilities.social === 4 ? 7.92 : 5.94);
         advance(2);
         const departed = (await job(employer, winner.citizen.id, null).expect(200)).body.data;
-        const firstTotal = winner.citizen.abilities.social === 4 ? 17 : 15;
+        const firstTotal = winner.citizen.abilities.social === 4 ? 26 : 24;
         assert.equal(departed.campus.vault.amount, firstTotal);
+        assert.deepEqual(departed.campus.buildings.map(({ hourlyRate }) => hourlyRate), [4.4, 4.4]);
         assert.equal(departed.citizen.buildingId, null);
         assert.equal(departed.citizen.mood, null);
         const key = ledgerKey();
@@ -739,10 +926,10 @@ export async function gameChecks({ root, instance, check }) {
         await job(employer, winner.citizen.id, canteen).expect(200);
         advance(202);
         const removed = (await demolish(employer, canteen).expect(200)).body.data;
-        assert.equal(removed.campus.vault.amount, 1000);
+        assert.equal(removed.campus.vault.amount, 100);
         assert.equal(removed.campus.citizens.find(({ id }) => id === winner.citizen.id).buildingId, null);
-        assert.equal((await collect(employer).expect(200)).body.data.collected, 1000);
-        assert.equal((await campusData(employer)).coins, 1205 + firstTotal);
+        assert.equal((await collect(employer).expect(200)).body.data.collected, 100);
+        assert.equal((await campusData(employer)).coins, 305 + firstTotal);
         const decemberExpense = async (user, amount) => {
           const id = await entry(user, 'food', clock.now, amount);
           await prisma.ledgerEntry.update({ where: { id }, data: { occurredOn: at('2026-12-03T00:00:00Z') } });
@@ -936,7 +1123,7 @@ export async function gameChecks({ root, instance, check }) {
       assert.deepEqual(first.body, replay.body);
       assert.equal(first.body.data.campus.coins, 100);
       assert.equal(first.body.data.coinsSpent, 100);
-      assert.equal(first.body.data.weekRemaining, 19);
+      assert.equal(first.body.data.weekRemaining, 299);
       const result = await exchangeState(exchanger);
       assert.equal(result.coins, 100n);
       assert.equal(result.balance, 1n);
@@ -973,29 +1160,31 @@ export async function gameChecks({ root, instance, check }) {
       assert.equal(after.receipts, 2);
     });
 
-    await check('两实例不同键争抢同一周额度不超发，上海周一零点立即换周', async () => {
+    await check('周上限 300 计入当周已有兑换，两实例并发不超发，上海周一零点立即换周', async () => {
       clock.now = at('2026-11-29T15:59:59.999Z');
-      await instance.query(db, 'UPDATE game_campuses SET coins = 4100 WHERE user_id = ?', [exchanger.id]);
+      await instance.query(db, 'UPDATE game_campuses SET coins = 60100 WHERE user_id = ?', [exchanger.id]);
       const before = await campusData(exchanger);
-      assert.equal(before.coins, 4100);
-      assert.deepEqual(before.exchange, { available: true, weekRemaining: 20 });
+      assert.equal(before.coins, 60100);
+      assert.deepEqual(before.exchange, { available: true, weekRemaining: 300 });
+      assert.equal(codeOf(await exchange(exchanger, 301).expect(409)), 'GAME_EXCHANGE_LIMIT');
+      assert.equal((await exchange(exchanger, 20).expect(200)).body.data.weekRemaining, 280);
       const key = ledgerKey();
-      const results = await Promise.all([exchange(exchanger, 20, key), exchange(exchanger, 20, ledgerKey(), otherHttp)]);
+      const results = await Promise.all([exchange(exchanger, 280, key), exchange(exchanger, 280, ledgerKey(), otherHttp)]);
       assert.deepEqual(results.map(({ status }) => status).sort(), [200, 409],
         JSON.stringify(results.map(({ status, body }) => [status, body.error?.code])));
       assert.equal(codeOf(results.find(({ status }) => status === 409)), 'GAME_EXCHANGE_LIMIT');
       assert.equal((await campusData(exchanger)).exchange.weekRemaining, 0);
       clock.now = at('2026-11-29T16:00:00.000Z');
-      assert.equal((await campusData(exchanger)).exchange.weekRemaining, 20);
-      const next = await exchange(exchanger, 20).expect(200);
+      assert.equal((await campusData(exchanger)).exchange.weekRemaining, 300);
+      const next = await exchange(exchanger, 300).expect(200);
       assert.equal(next.body.data.weekRemaining, 0);
       const result = await exchangeState(exchanger);
       assert.equal(result.coins, 100n);
-      assert.equal(result.balance, 41n);
-      assert.equal(result.rewards.length, 3);
-      assert.equal(result.receipts, 3);
+      assert.equal(result.balance, 601n);
+      assert.equal(result.rewards.length, 4);
+      assert.equal(result.receipts, 4);
       assert.deepEqual(result.records.map(({ weekStart }) => weekStart.toISOString().slice(0, 10)),
-        ['2026-11-16', '2026-11-23', '2026-11-30']);
+        ['2026-11-16', '2026-11-23', '2026-11-23', '2026-11-30']);
     });
 
     await check('兑换提交后确认丢失，另一实例用原键恢复；回执过期仍不会重复扣币', async () => {

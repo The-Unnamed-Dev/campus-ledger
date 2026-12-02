@@ -49,5 +49,17 @@ describe('校园同学与产币规则', () => {
     expect(next).toEqual({ vaultMilli: 1n, vaultRemainder: 2528100 });
     expect(settleVault(VAULT_CAP_MILLI - 1n, 123, 4_000_000n))
       .toEqual({ vaultMilli: VAULT_CAP_MILLI, vaultRemainder: null });
+    expect(settleVault(123456n, 123, 4_000_000n)).toEqual({ vaultMilli: 123456n, vaultRemainder: null });
+  });
+
+  it.each([
+    ['sunny', [4400n, 5500n, 6600n, 8800n, 11000n]],
+    ['cloudy', [4000n, 5000n, 6000n, 8000n, 10000n]],
+    ['overcast', [4000n, 5000n, 6000n, 8000n, 10000n]],
+    ['rainy', [3600n, 4500n, 5400n, 7200n, 9000n]],
+  ] as const)('天气 %s 下每档空楼按基础产率计产，最低匹配员工也能增产', (weather, expected) => {
+    const levels = [1, 2, 3, 4, 5];
+    expect(levels.map(level => hourlyMilli(level, null, weather))).toEqual(expected);
+    levels.forEach((level, index) => expect(hourlyMilli(level, 1, weather)).toBeGreaterThan(expected[index]!));
   });
 });

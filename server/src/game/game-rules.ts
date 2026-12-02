@@ -1,15 +1,15 @@
 import type { CategoryIcon } from '../generated/prisma/client.js';
 
 /** Spec 10 §2.3 规则版本；数值改动须同步 Spec 10 §10 并递增版本。 */
-export const GAME_RULES_VERSION = 'campus-v1';
+export const GAME_RULES_VERSION = 'campus-v2';
 /** Spec 10 §3.2：固定 5 列 × 6 行。 */
 export const LAND = { columns: 5, rows: 6 } as const;
 /** Spec 10 §4.3：每个业务日最多建造 5 次。 */
 export const DAILY_BUILD_LIMIT = 5;
 export const INITIAL_COINS = 200n;
-export const VAULT_CAP = 1000;
+export const VAULT_CAP = 100;
 export const COINS_PER_POINT = 100;
-export const WEEKLY_EXCHANGE_LIMIT = 20;
+export const WEEKLY_EXCHANGE_LIMIT = 300;
 /** Spec 10 §10 等级分，下标为等级。 */
 const LEVEL_SCORE = [0, 1, 3, 8, 20, 50] as const;
 export const MAX_BUILDING_LEVEL = 5;
