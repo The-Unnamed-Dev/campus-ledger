@@ -84,13 +84,13 @@ export function BuildingCard({ building, check, busy, onMerge, onDemolish, onClo
       </View>
       <View style={styles.stats}>
         <Stat label="员工" value={`${building.staff.length}/${slotsOf(building.level)}`} spoken={`员工 ${building.staff.length} 人，岗位 ${slotsOf(building.level)} 个`} />
-        <Stat label="产量" value={`${building.hourlyRate} 币/时`} spoken={`产量每小时 ${building.hourlyRate} 青禾币`} />
-        <Stat label="价值" value={`${valueOf(building.level)} 币`} spoken={`结算价值 ${valueOf(building.level)} 青禾币`} />
+        <Stat label="产量" value={String(building.hourlyRate)} unit="币/时" spoken={`产量每小时 ${building.hourlyRate} 青禾币`} />
+        <Stat label="价值" value={String(valueOf(building.level))} unit="币" spoken={`结算价值 ${valueOf(building.level)} 青禾币`} />
       </View>
       <View style={styles.actions}>
-        <Button title={check.kind === 'max' ? '已满级' : `合成 · ${cost} 币`} colorScheme={scheme} grow
+        <Button title={check.kind === 'max' ? '已满级' : `合成 · ${cost} 币`} colorScheme={scheme} grow compact fillHeight
           disabled={!canMerge} busy={busy} onPress={onMerge} />
-        <Button title={`拆除 · 返还 ${refundOf(building.level)} 币`} colorScheme={scheme} secondary grow busy={busy} onPress={onDemolish} />
+        <Button title={`拆除 · 返还 ${refundOf(building.level)} 币`} colorScheme={scheme} secondary grow compact fillHeight busy={busy} onPress={onDemolish} />
       </View>
       <Text style={[styles.hint, check.kind === 'short' && styles.warn]} accessibilityLiveRegion="polite" testID="merge-hint">
         {mergeHint(check, building)}
@@ -100,12 +100,15 @@ export function BuildingCard({ building, check, busy, onMerge, onDemolish, onClo
   );
 }
 
-function Stat({ label, value, spoken }: { label: string; value: string; spoken: string }) {
+function Stat({ label, value, unit, spoken }: { label: string; value: string; unit?: string; spoken: string }) {
   const styles = useHomeAppearance().appearance === 'light' ? lightStyles : darkStyles;
   return (
     <View style={styles.stat} accessible accessibilityLabel={spoken} accessibilityHint="这栋楼的信息">
       <Text style={styles.statLabel}>{label}</Text>
-      <Text style={styles.statValue}>{value}</Text>
+      <View style={styles.statAmount}>
+        <Text style={styles.statValue}>{value}</Text>
+        {unit ? <Text style={styles.statUnit}>{unit}</Text> : null}
+      </View>
     </View>
   );
 }
@@ -170,12 +173,14 @@ const createStyles = (light: boolean) => StyleSheet.create({
   close: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
   stats: { flexDirection: 'row', gap: spacing.sm },
   stat: {
-    flex: 1, flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: spacing.xs,
+    flex: 1, gap: spacing.xs,
     paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, borderRadius: radius.sm,
     backgroundColor: light ? lightHomeColors.surfaceMuted : colors.backgroundDeep,
   },
   statLabel: { color: light ? lightHomeColors.muted : colors.muted, fontSize: typography.small },
-  statValue: { color: light ? lightHomeColors.text : colors.text, fontSize: typography.caption, fontWeight: '700' },
+  statAmount: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: spacing.xs },
+  statValue: { color: light ? lightHomeColors.text : colors.text, fontSize: typography.caption, fontWeight: '700', fontVariant: ['tabular-nums'], flexShrink: 1 },
+  statUnit: { color: light ? lightHomeColors.muted : colors.muted, fontSize: typography.small, flexShrink: 1 },
   actions: { flexDirection: 'row', gap: spacing.sm },
   hint: { color: light ? lightHomeColors.textSecondary : colors.textSecondary, fontSize: typography.caption },
   warn: { color: light ? lightHomeColors.danger : colors.danger },

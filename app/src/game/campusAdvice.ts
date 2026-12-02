@@ -7,6 +7,9 @@ import { FAMILY_ART } from './campusLayout';
 
 export type TodaySummary = { count: number; expense: string };
 
+export const seasonBudgetAdvice =
+  '赛季结算上线后，设有月预算且月末实际支出未超预算，建筑折算青禾币 ×1.2。';
+
 export function todaySummary(page: LedgerPage): TodaySummary | undefined {
   const expense = page.totals?.expense;
   if (Number.isSafeInteger(page.totalCount) && page.totalCount >= 0 &&

@@ -139,6 +139,17 @@ describe('数值与判定（Spec 10 §5、§10）', () => {
 });
 
 describe('首页地图上的合成与拆除', () => {
+  test('建筑详情完整显示单个及多个整数位的每小时产量和单位', async () => {
+    const rates = [9.9, 99.9, 105.6];
+    const buildings = rates.map((hourlyRate, index) => ({ ...building(index + 1), hourlyRate }));
+    const { view, next } = await setup({ sync: () => sync(buildings) });
+    await view.findByLabelText(/青禾校园地图，共 3 栋楼/);
+    for (const rate of rates) {
+      await next();
+      expect(view.getByLabelText(`产量每小时 ${rate} 青禾币`)).toHaveTextContent(`产量${rate}币/时`);
+    }
+  });
+
   test('选中楼显示信息卡，高亮可合成的楼；确认合成后青禾币与地图立即更新', async () => {
     let buildings = [building(1), building(2), building(3, 'library')];
     let coins = 200;

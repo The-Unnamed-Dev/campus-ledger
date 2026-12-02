@@ -1,6 +1,6 @@
 import { campusWeather, entryLabel, parseCampus, parseSync, xiaoheLine } from '../src/game/campus';
 import { FAMILY_ART, SITES, WORLD } from '../src/game/campusLayout';
-import { aspectOf, bubbleOpacity, buildingRect, clampCamera, fitCamera, nextSite, siteOf, widthFor, zoomAt } from '../src/game/camera';
+import { aspectOf, bubbleOpacity, buildingRect, clampCamera, fitCamera, nextSite, overlaps, siteOf, widthFor, zoomAt } from '../src/game/camera';
 
 const view = { width: 390, height: 450, bottom: 86 };
 const usable = view.height - view.bottom;
@@ -14,6 +14,14 @@ const snapshot = (buildings = build(2), used = 2) => ({
 });
 
 describe('楼位表与镜头', () => {
+  it('访客标记与变高的气泡重叠时让位，贴边或气泡收起时可以显示', () => {
+    const pin = { x: 125, y: 355, width: 104, height: 40 };
+    const speech = { x: 16, y: 395, width: 328, height: 58 };
+    expect(overlaps(pin, speech)).toBe(false);
+    expect(overlaps(pin, { ...speech, y: 365, height: 88 })).toBe(true);
+    expect(overlaps(pin, undefined)).toBe(false);
+  });
+
   it('服务器 30 个坐标对应 30 个不同楼位', () => {
     expect(SITES).toHaveLength(30);
     expect(new Set(SITES.map(s => `${s.footX},${s.footY}`)).size).toBe(30);

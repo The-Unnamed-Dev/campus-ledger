@@ -5,7 +5,7 @@ import { Icon, type IconName } from '../components/Icon';
 import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 import { Building, CampusSnapshot } from './campus';
-import { buildingRect, siteOf } from './camera';
+import { buildingRect, overlaps, siteOf } from './camera';
 
 export type CampusPeople = {
   citizens: CampusSnapshot['citizens'];
@@ -32,18 +32,18 @@ type MapProjection = {
 const GATE = { x: 1083, y: 2434 };
 const PIN_HEIGHT = 40;
 
-function Pin({ x, y, width, projection, toolbar, label, icon, open, light }: {
+function Pin({ x, y, width, projection, toolbar, speech, label, icon, open, light }: {
   x: number; y: number; width: number; projection: MapProjection;
   toolbar: SharedValue<LayoutRectangle | null>;
+  speech?: SharedValue<LayoutRectangle | null>;
   label?: string; icon: IconName; open: () => void; light: boolean;
 }) {
   const { camX, camY, zoom, width: viewWidth, height: viewHeight } = projection;
   const position = useAnimatedStyle(() => {
     const left = (x - camX.value) * zoom.value - width / 2;
     const top = (y - camY.value) * zoom.value - PIN_HEIGHT - 4;
-    const row = toolbar.value;
-    const covered = row && left < row.x + row.width && left + width > row.x &&
-      top < row.y + row.height && top + PIN_HEIGHT > row.y;
+    const bounds = { x: left, y: top, width, height: PIN_HEIGHT };
+    const covered = overlaps(bounds, toolbar.value) || overlaps(bounds, speech?.value);
     const visible = !covered && left >= 0 && left + width <= viewWidth && top >= 0 && top + PIN_HEIGHT <= viewHeight;
     return { display: visible ? 'flex' : 'none', transform: [{ translateX: left }, { translateY: top }] };
   });
@@ -63,8 +63,9 @@ function chipColor(light: boolean) {
     : { backgroundColor: darkHomeColors.surface, borderColor: darkHomeColors.border };
 }
 
-export function CampusPeopleControls({ people, buildings, projection, bottom, light, reduced }: {
+export function CampusPeopleControls({ people, buildings, projection, bottom, speech, light, reduced }: {
   people: CampusPeople; buildings: Building[]; projection?: MapProjection; bottom: number; light: boolean; reduced: boolean;
+  speech?: SharedValue<LayoutRectangle | null>;
 }) {
   const visitors = people.citizens.filter(item => item.status === 'visitor').length;
   const amount = people.vault.amount;
@@ -89,12 +90,12 @@ export function CampusPeopleControls({ people, buildings, projection, bottom, li
 
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
-      {projection && visitors > 0 ? <Pin {...GATE} width={104} projection={projection} toolbar={toolbar} icon="sprout"
+      {projection && visitors > 0 ? <Pin {...GATE} width={104} projection={projection} toolbar={toolbar} speech={speech} icon="sprout"
         label={`${visitors} 位访客`} open={people.open} light={light} /> : null}
       {projection && canCollect ? buildings.filter(item => item.hourlyRate > 0).map(item => {
         const rect = buildingRect(siteOf(item.tile), item.family, item.level);
         return <Pin key={item.id} x={rect.x + rect.width / 2} y={rect.y} width={PIN_HEIGHT}
-          projection={projection} toolbar={toolbar} icon="coin" open={people.collect} light={light} />;
+          projection={projection} toolbar={toolbar} speech={speech} icon="coin" open={people.collect} light={light} />;
       }) : null}
       <View style={[styles.controls, { bottom }]} pointerEvents="box-none"
         onLayout={({ nativeEvent }) => { toolbar.value = nativeEvent.layout; }}>
