@@ -17,11 +17,20 @@ jest.mock('../src/auth/registrationMode', () => ({ directRegistrationEnabled: je
 type Reply = { status: number; data: unknown };
 const ok = (data: unknown): Reply => ({ status: 200, data });
 const fail = (status: number, code: string): Reply => ({ status, data: code });
+const seasonBonus = /建筑折算青禾币 ×1\.2/;
 const respond = ({ status, data }: Reply) => ({
   status, ok: status < 300,
   json: async () => ({ data }),
   text: async () => JSON.stringify(status < 300 ? { data } : { error: { code: data, message: 'safe' } }),
 });
+
+function unsetMonthBudget(url: string): Reply | undefined {
+  const start = url.match(/\/budgets\?period=month&start=(\d{4}-\d{2}-01)/)?.[1];
+  if (start) return ok({
+    period: 'month', start, end: '2099-01-01', budget: null,
+    progress: { spent: '0.00', remaining: null, ratioBps: null, overBudget: false },
+  });
+}
 
 const tile = (order: number) => ({ x: (order - 1) % 5, y: Math.floor((order - 1) / 5) });
 const building = (order: number, family = 'canteen') => ({ id: `b${order}`, family, level: 1, tile: tile(order), staff: [], hourlyRate: 0 });
@@ -289,6 +298,7 @@ test('从多云直接设置月预算，保留预算卡所选的周，并以新�
       });
     });
   const cloudy = await view.findByRole('button', { name: '校园天气：多云' });
+  expect(await view.findByRole('button', { name: /小禾：.*还没设月预算[\s\S]*建筑折算青禾币 ×1\.2/ })).toBeTruthy();
   expect(view.queryByText('产量不变')).toBeNull();
   expect(view.queryByText('多云')).toBeNull();
   await fireEvent.press(view.getByRole('button', { name: '预算与统计' }));
@@ -328,7 +338,7 @@ test('游戏开启：首页主体是校园地图，预算与统计收进抽屉',
 });
 
 test('游戏应急关闭（503 GAME_UNAVAILABLE）：仍是校园首页，小禾说明暂未开放，预算与统计直接展开', async () => {
-  const { view, syncCalls } = await setup(() => fail(503, 'GAME_UNAVAILABLE'));
+  const { view, syncCalls } = await setup(() => fail(503, 'GAME_UNAVAILABLE'), undefined, undefined, unsetMonthBudget);
   await waitFor(() => expect(syncCalls().length).toBeGreaterThan(0));
   await waitFor(() => expect(view.getByText('青禾校园暂未开放，记账、预算和统计照常使用。')).toBeTruthy());
   // 旧版插画首页已退役。
@@ -340,6 +350,8 @@ test('游戏应急关闭（503 GAME_UNAVAILABLE）：仍是校园首页，小禾
   expect(view.queryByText(/青禾校园暂时无法读取/)).toBeNull();
   expect(view.getByRole('button', { name: '公告栏' })).toBeEnabled();
   expect(view.getByRole('button', { name: '记一笔' }).props.accessibilityState.disabled).toBe(false);
+  expect(await view.findByRole('button', { name: /小禾：青禾校园暂未开放.*还没设月预算/ })).toBeTruthy();
+  expect(view.queryByRole('button', { name: seasonBonus })).toBeNull();
 });
 
 test('首次读取失败：校园首页提示可重试，重试成功后显示楼', async () => {
@@ -421,22 +433,25 @@ test('第 6 笔不出新楼，小禾在打开的楼详情上方提示今日已�
   expect(view.queryByRole('button', { name: /今天的 5 栋楼已经盖满/ })).toBeNull();
 });
 
-test('跨日后回到首页：旧的“今日已满”提示不再显示', async () => {
+test('额度用完时先提示建造限制，跨日返回后恢复赛季加成说明', async () => {
   const five = [1, 2, 3, 4, 5].map(n => building(n));
   let used = 5;
-  const { view } = await setup(() => sync(five, [], used));
-  await waitFor(() => expect(view.getByText('今天还没有记账，记一笔吧。')).toBeTruthy());
+  const { view } = await setup(() => sync(five, [], used), undefined, undefined, unsetMonthBudget);
+  expect(await view.findByText('今天还没有记账，记一笔吧。')).toBeTruthy();
+  expect(await view.findByRole('button', { name: seasonBonus })).toBeTruthy();
   await fireEvent.press(view.getByRole('button', { name: '记一笔' }));
   await waitFor(() => expect(view.getByLabelText('6')).toBeTruthy());
   await fireEvent.press(view.getByLabelText('6'));
   await fireEvent.press(view.getByLabelText('保存'));
   await waitFor(() => expect(view.getByText(/今天的 5 栋楼已经盖满啦/)).toBeTruthy());
+  expect(view.queryByRole('button', { name: seasonBonus })).toBeNull();
   used = 0;
   await fireEvent.press(view.getByRole('button', { name: '账单' }));
   await waitFor(() => expect(view.getByRole('button', { name: '首页' })).toBeTruthy());
   await fireEvent.press(view.getByRole('button', { name: '首页' }));
   await waitFor(() => expect(view.getByText('今天还没有记账，记一笔吧。')).toBeTruthy());
   expect(view.queryByText(/今天的 5 栋楼已经盖满啦/)).toBeNull();
+  expect(await view.findByRole('button', { name: seasonBonus })).toBeTruthy();
 });
 
 test('补建出新楼：先播放落地并显示标签，结束后移出队列', async () => {
@@ -489,7 +504,7 @@ test('首页和账单页记账都用账目 ID 匹配新楼，首次回首页提�
   expect(await view.findByText(newBuilding)).toBeTruthy();
 });
 
-test('气泡使用月预算与今日汇总，点按打开小禾问答', async () => {
+test('气泡使用月预算与今日汇总，说明赛季加成条件并打开小禾问答', async () => {
   const { view, http } = await setup(() => sync([building(1)]), undefined, undefined, url => {
     const start = url.match(/\/budgets\?period=month&start=(\d{4}-\d{2})-01/)?.[1];
     if (!start) return;
@@ -500,6 +515,8 @@ test('气泡使用月预算与今日汇总，点按打开小禾问答', async ()
     });
   });
   const bubble = await view.findByRole('button', { name: /小禾：今天还没有记账.*月预算剩余 ¥60\.00/ });
+  expect(bubble.props.accessibilityLabel).toContain('赛季结算上线后，设有月预算且月末实际支出未超预算，建筑折算青禾币 ×1.2。');
+  expect(bubble).toHaveTextContent(seasonBonus);
   await fireEvent.press(bubble);
   await waitFor(() => expect(http.mock.calls.some(([url]) => url.endsWith('/ai/consent'))).toBe(true));
   expect(http.mock.calls.some(([url]) => url.includes('/operations'))).toBe(false);
@@ -538,6 +555,7 @@ test('读取预算和今日账单失败时保留可点击的校园提示，并�
   expect(await view.findByText('今日账单暂不可用')).toBeTruthy();
   expect(view.queryByText('今天还没有记账，记一笔吧。')).toBeNull();
   expect(view.queryByText(/还没设月预算/)).toBeNull();
+  expect(view.queryByRole('button', { name: seasonBonus })).toBeNull();
 });
 
 describe('移除动画', () => {

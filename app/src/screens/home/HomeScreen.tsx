@@ -55,7 +55,7 @@ import { useCampusGuide } from '../../game/useCampusGuide';
 import { recentCampusEntry } from '../../game/campusRecentEntry';
 import { FAMILY_ART } from '../../game/campusLayout';
 import { type CitizenAction, xiaoheLine } from '../../game/campus';
-import { budgetAdvice, buildAdvice, todayAdvice, todaySummary, type TodaySummary } from '../../game/campusAdvice';
+import { budgetAdvice, buildAdvice, seasonBudgetAdvice, todayAdvice, todaySummary, type TodaySummary } from '../../game/campusAdvice';
 import { listSubscriptions } from '../../subscriptions/subscriptionApi';
 import { businessToday, DUE_SOON_DAYS, dueSummary } from '../../subscriptions/due';
 import { AnnouncementSheet } from '../../announcements/AnnouncementSheet';
@@ -320,6 +320,9 @@ export function HomeScreen({ navigation }: Props) {
   } else if (game.status === 'error') {
     campusBubble = '校园暂时没连上，记账不受影响，可以点下面的“重试校园”。';
   }
+  const monthAdvice = monthBudget.state.status === 'ready' ? budgetAdvice(monthBudget.state.view) : undefined;
+  const bubbleDetail = monthAdvice && game.status === 'ready' && !showBuildingTip && !showQuotaTip
+    ? `${monthAdvice}\n${seasonBudgetAdvice}` : monthAdvice;
   const budgetParts = (
     <>
       <Segmented
@@ -379,7 +382,7 @@ export function HomeScreen({ navigation }: Props) {
             onSettle={game.settle}
             height={mapHeight}
             bubble={campusBubble}
-            bubbleDetail={monthBudget.state.status === 'ready' ? budgetAdvice(monthBudget.state.view) : undefined}
+            bubbleDetail={bubbleDetail}
             showBuildTip={game.status === 'ready' && (showBuildingTip || showQuotaTip)}
             onDismissBuildTip={() => {
               dismissBuildAdvice();

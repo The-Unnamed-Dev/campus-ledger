@@ -140,6 +140,7 @@ export function Button({
   secondary = false,
   danger = false,
   grow = false,
+  fillHeight = false,
   compact = false,
   thinShadow = false,
   colorScheme,
@@ -154,6 +155,7 @@ export function Button({
   secondary?: boolean;
   danger?: boolean;
   grow?: boolean;
+  fillHeight?: boolean;
   compact?: boolean;
   thinShadow?: boolean;
   colorScheme?: HomeAppearance;
@@ -193,13 +195,14 @@ export function Button({
         style={[
           ui.button,
           edge,
+          fillHeight && ui.buttonFillHeight,
           settings && grow && ui.settingsRowButtonFill,
           compact && ui.compactButton,
           compact && ui.compactButtonRadius,
         ]}
       >
         {busy ? <ActivityIndicator color={palette.text} /> : null}
-        <Text style={[ui.buttonText, compact && ui.compactButtonText, { color: palette.text }]}>
+        <Text style={[ui.buttonText, compact && ui.compactButtonText, fillHeight && ui.centeredButtonText, { color: palette.text }]}>
           {title}
         </Text>
       </LinearGradient>
@@ -411,6 +414,8 @@ export const ui = StyleSheet.create({
     fontWeight: '700',
     flexShrink: 1,
   },
+  buttonFillHeight: { flexGrow: 1 },
+  centeredButtonText: { textAlign: 'center' },
   lightFeedback: { borderColor: lightHomeColors.goldBorder },
   lightFeedbackError: { color: lightHomeColors.danger },
   lightFeedbackText: { color: lightHomeColors.textSecondary },

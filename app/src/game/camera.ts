@@ -46,6 +46,12 @@ export function union(rects: Rect[]): Rect {
   return { x, y, width: right - x, height: bottom - y };
 }
 
+export function overlaps(a: Rect, b: Rect | null | undefined): boolean {
+  'worklet';
+  return !!b && a.x < b.x + b.width && a.x + a.width > b.x &&
+    a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
 export function clampCamera(camera: Camera, view: View): Camera {
   const clamp = (value: number, size: number, visible: number) =>
     visible >= size ? (size - visible) / 2 : Math.max(0, Math.min(size - visible, value));

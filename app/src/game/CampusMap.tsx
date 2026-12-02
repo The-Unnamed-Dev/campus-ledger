@@ -1,5 +1,5 @@
 import { ComponentProps, ComponentRef, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Image, LayoutChangeEvent, PanResponder, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
+import { Image, LayoutChangeEvent, LayoutRectangle, PanResponder, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, runOnJS, SharedValue, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useFrameCallback, useSharedValue, withDelay, withRepeat, withSequence, withSpring, withTiming,
 } from 'react-native-reanimated';
@@ -92,6 +92,7 @@ export function CampusMap({
   const [view, setView] = useState<Viewport>();
   const viewRef = useRef<Viewport | undefined>(undefined);
   const speechInset = useRef(BUBBLE_INSET);
+  const speechBounds = useSharedValue<LayoutRectangle | null>(null);
   const origin = useRef({ x: 0, y: 0 });
   const frame = useRef<ComponentRef<typeof View>>(null);
   const camX = useSharedValue(0), camY = useSharedValue(0), zoom = useSharedValue(0.2);
@@ -221,6 +222,7 @@ export function CampusMap({
     frame.current?.measureInWindow?.((x: number, y: number) => { origin.current = { x, y }; });
   };
   const onSpeechLayout = ({ nativeEvent: { layout } }: LayoutChangeEvent) => {
+    speechBounds.value = layout;
     const bottom = Math.max(BUBBLE_INSET, Math.ceil(layout.height) + spacing.md * 2);
     if (speechInset.current === bottom) return;
     speechInset.current = bottom;
@@ -391,6 +393,7 @@ export function CampusMap({
       {actions ? <EffectTimer effect={effect} reduced={reduced} onDone={actions.onEffectDone} /> : null}
       {people ? <CampusPeopleControls people={people} buildings={buildings} light={light} reduced={reduced}
         bottom={(view?.bottom ?? BUBBLE_INSET) + (cardBuilding ? cardHeight + spacing.md : 0)}
+        speech={visibleSpeech && (!cardBuilding || showBuildTip) ? speechBounds : undefined}
         projection={view && { camX, camY, zoom, width: view.width, height: view.height }} /> : null}
       {weather ? (
         <Pressable ref={weather.opener} accessibilityRole="button" accessibilityLabel={`校园天气：${campusWeather[weather.kind].label}`}
