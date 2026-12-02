@@ -19,8 +19,9 @@ import type { ActionOutcome, CampusEffect } from './useCampus';
 import { BUILDING_ART, GLOW, GROUND, Mode, Part, SCENERY } from './campusArt';
 import { partMotion, phaseAt, restMotion } from './buildingMotion';
 import { CampusAlbum } from './CampusAlbum';
+import { CampusPeople, CampusPeopleControls } from './CampusPeopleControls';
 import { Walker } from './Walker';
-import { CAST, KIDS, objectZ, Occluder } from './walkers';
+import { CAST, KIDS, citizenKid, objectZ, Occluder } from './walkers';
 
 // 世界层按 BASE 缩小布局，避免创建 2172×2896 点的超大视图；镜头缩放再乘 zoom / BASE。
 const BASE = 0.25;
@@ -62,7 +63,7 @@ function summary(buildings: Building[]) {
 export function CampusMap({
   buildings, arrivals, onSettle, height, bubble, bubbleDetail, showBuildTip = false, onDismissBuildTip,
   onAsk, onSettings, settingsRef,
-  active = true, ready = true, actions, announcement, weather,
+  active = true, ready = true, actions, announcement, weather, people,
 }: {
   buildings: Building[];
   arrivals: Built[];
@@ -77,6 +78,7 @@ export function CampusMap({
   settingsRef?: ComponentProps<typeof Pressable>['ref'];
   announcement?: { open: () => void; opener: ComponentProps<typeof Pressable>['ref']; unread: boolean };
   weather?: { kind: CampusWeather; open: () => void; opener: ComponentProps<typeof Pressable>['ref'] };
+  people?: CampusPeople;
   /** 首页在前台时同学才走动、云才飘。 */
   active?: boolean;
   ready?: boolean;
@@ -322,6 +324,8 @@ export function CampusMap({
     setSelectedId(ordered[(index + 1) % ordered.length].id);
   };
   const sorted = paintOrder(buildings);
+  const residents = useMemo(() => (people?.citizens ?? []).filter(item => item.status === 'resident')
+    .sort((a, b) => a.id.localeCompare(b.id)).slice(0, CAST.length), [people?.citizens]);
   // 同学竖着走时要在这些东西前后换层：独立图层的景物 + 已盖的楼。
   const occluders = useMemo<Occluder[]>(() => [
     ...SCENERY.map(item => ({ y: item.y, x0: item.x0, x1: item.x1 })),
@@ -365,10 +369,12 @@ export function CampusMap({
               <Ghost key={effect.removed.id} building={effect.removed} mode={mode} reduced={reduced}
                 toward={effect.kind === 'merge' ? effect.kept : undefined} />
             ) : null}
-            {CAST.map((item, index) => (
-              <Walker key={index} kid={KIDS[item.kid]} start={item.start} night={mode === 'night'} scale={BASE}
-                occluders={occluders} active={active} reduced={reduced} testID={`walker-${index}`} />
-            ))}
+            {CAST.map((item, index) => {
+              const resident = residents[index];
+              return <Walker key={resident?.id ?? index} kid={resident ? citizenKid(resident.templateKey) : KIDS[item.kid]}
+                start={item.start} night={mode === 'night'} scale={BASE} occluders={occluders} active={active}
+                reduced={reduced} testID={resident ? `walker-resident-${resident.id}` : `walker-${index}`} />;
+            })}
             <Cloud active={active} reduced={reduced} />
             {mode === 'night' ? <Glows /> : null}
             {kept && used ? <>
@@ -383,6 +389,9 @@ export function CampusMap({
       </View>
       <Settler arrivals={arrivals} onSettle={onSettle} reduced={reduced} />
       {actions ? <EffectTimer effect={effect} reduced={reduced} onDone={actions.onEffectDone} /> : null}
+      {people ? <CampusPeopleControls people={people} buildings={buildings} light={light} reduced={reduced}
+        bottom={(view?.bottom ?? BUBBLE_INSET) + (cardBuilding ? cardHeight + spacing.md : 0)}
+        projection={view && { camX, camY, zoom, width: view.width, height: view.height }} /> : null}
       {weather ? (
         <Pressable ref={weather.opener} accessibilityRole="button" accessibilityLabel={`校园天气：${campusWeather[weather.kind].label}`}
           accessibilityHint="查看青禾币产量影响" onPress={weather.open}

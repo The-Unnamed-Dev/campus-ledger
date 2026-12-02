@@ -142,6 +142,13 @@ export const KIDS = {
   orange: { shirt: '#ee8a4f', shirtD: '#cf6f38', hair: '#5a3a28', pants: '#3c3a52', pantsD: '#2c2a3e', bag: '#4f8fd6' },
 } as const;
 export type Kid = (typeof KIDS)[keyof typeof KIDS];
+const kidPalettes = Object.values(KIDS);
+
+export function citizenKid(templateKey: string): Kid {
+  let hash = 0;
+  for (const letter of templateKey) hash = (31 * hash + letter.charCodeAt(0)) % 65521;
+  return kidPalettes[hash % kidPalettes.length];
+}
 
 /** 地图上的 8 个同学：颜色与出发路口（打散在南北各处）。 */
 export const CAST: readonly { kid: keyof typeof KIDS; start: number }[] = [

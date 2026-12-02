@@ -1,5 +1,11 @@
 // Spec 10 §10 数值表（campus-v1），客户端只用于展示与按钮可用性；以服务端结果为准。
-import type { Building } from './campus';
+import type { Ability, Building, Family } from './campus';
+
+export const primaryAbility: Record<Family, Ability> = {
+  canteen: 'cooking', library: 'knowledge', work_center: 'knowledge', bank: 'knowledge',
+  court: 'sports', bike_shed: 'sports', store: 'social', post: 'social', club: 'social',
+  clinic: 'handiwork', dorm: 'handiwork',
+};
 
 export const MAX_LEVEL = 5;
 /** 下标 = 等级（1～5），0 号位不用。 */

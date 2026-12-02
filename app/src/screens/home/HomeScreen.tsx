@@ -48,19 +48,20 @@ import { useCampus } from '../../game/useCampus';
 import { CampusMap } from '../../game/CampusMap';
 import { BudgetWeatherDetails, CampusBar, Drawer } from '../../game/CampusParts';
 import { CampusGuide } from '../../game/CampusGuide';
+import { CampusCitizensSheet } from '../../game/CampusCitizensSheet';
 import { CampusExchangeSheet } from '../../game/CampusExchangeSheet';
 import { useCampusExchange } from '../../game/useCampusExchange';
 import { useCampusGuide } from '../../game/useCampusGuide';
 import { recentCampusEntry } from '../../game/campusRecentEntry';
 import { FAMILY_ART } from '../../game/campusLayout';
-import { xiaoheLine } from '../../game/campus';
+import { type CitizenAction, xiaoheLine } from '../../game/campus';
 import { budgetAdvice, buildAdvice, todayAdvice, todaySummary, type TodaySummary } from '../../game/campusAdvice';
 import { listSubscriptions } from '../../subscriptions/subscriptionApi';
 import { businessToday, DUE_SOON_DAYS, dueSummary } from '../../subscriptions/due';
 import { AnnouncementSheet } from '../../announcements/AnnouncementSheet';
 import { useAnnouncementBadge } from '../../announcements/useAnnouncementBadge';
 
-type SheetKind = 'profile' | 'settings' | 'budget' | 'monthBudget' | 'weather' | 'points' | 'exchange' | 'announcements';
+type SheetKind = 'profile' | 'settings' | 'budget' | 'monthBudget' | 'weather' | 'points' | 'exchange' | 'announcements' | 'citizens';
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
 
 export function HomeScreen({ navigation }: Props) {
@@ -73,6 +74,8 @@ export function HomeScreen({ navigation }: Props) {
   const [sheet, setSheet] = useState<SheetKind | null>(null);
   const [recorderPresent, setRecorderPresent] = useState(false);
   const [toast, setToast] = useState('');
+  const [citizenFeedback, setCitizenFeedback] = useState<{ message: string; error: boolean }>();
+  const [coinReward, setCoinReward] = useState<{ amount: number }>();
   const monthBudget = useBudget('month');
   const weekBudget = useBudget('week', undefined, period === 'week');
   const budget = period === 'month' ? monthBudget : weekBudget;
@@ -93,8 +96,12 @@ export function HomeScreen({ navigation }: Props) {
   const [overdueSubscriptions, setOverdueSubscriptions] = useState(0);
 
   useEffect(() => {
-    if (sheet === 'exchange' && !game.campus) setSheet(null);
+    if ((sheet === 'exchange' || sheet === 'citizens') && !game.campus) setSheet(null);
   }, [sheet, game.campus]);
+  useEffect(() => {
+    setCitizenFeedback(undefined);
+    setCoinReward(undefined);
+  }, [state.userId]);
 
   const loadSummary = useCallback(async () => {
     let scope: ReturnType<typeof manager.scope>;
@@ -173,6 +180,7 @@ export function HomeScreen({ navigation }: Props) {
   const avatarRef = useRef<ComponentRef<typeof Pressable>>(null);
   const pointsRef = useRef<ComponentRef<typeof Pressable>>(null);
   const coinsRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const citizensRef = useRef<ComponentRef<typeof Pressable>>(null);
   const settingsRef = useRef<ComponentRef<typeof Pressable>>(null);
   const budgetRef = useRef<ComponentRef<typeof Pressable>>(null);
   const weatherRef = useRef<ComponentRef<typeof Pressable>>(null);
@@ -197,6 +205,19 @@ export function HomeScreen({ navigation }: Props) {
       clearTimeout(toastTimer.current);
     }
     toastTimer.current = setTimeout(() => setToast(''), 3000);
+  };
+  const runCitizenAction = async (request?: CitizenAction) => {
+    setCitizenFeedback(undefined);
+    const result = await game.citizenWrite(request);
+    if (result.message) setCitizenFeedback({ message: result.message, error: result.status !== 'done' });
+    if (result.collected) setCoinReward({ amount: result.collected });
+    if (result.status === 'done' && sheet !== 'citizens') showToast(result.message);
+    return result.status === 'done';
+  };
+  const openCitizens = () => {
+    if (!game.citizenPending) setCitizenFeedback(undefined);
+    dismissBuildAdvice();
+    setSheet('citizens');
   };
   const recorder = useAddEntry(() => {
     guide.recorded(recentCampusEntry(manager)?.id);
@@ -271,6 +292,11 @@ export function HomeScreen({ navigation }: Props) {
       guideSheet = <CampusGuide title="第一次合成升级"
         message={`两栋同类同级的楼合成了${FAMILY_ART[family].name} Lv${level}。地图上会保留升级后的楼，腾出的地块还可以继续建造。`}
         primary="知道了" onPrimary={guide.dismissUpgrade} onClose={guide.dismissUpgrade} returnFocus={recordRef} />;
+    } else if (guide.canShowFirstResident && game.firstResident && game.campus) {
+      guideSheet = <CampusGuide title="第一位同学入住啦"
+        message={`${game.firstResident.name}已经住进校园。`}
+        xiaoheDetail="可以在同学档案里安排工作。楼里产出的青禾币会存进金库。"
+        primary="知道了" onPrimary={guide.dismissFirstResident} onClose={guide.dismissFirstResident} returnFocus={citizensRef} />;
     }
   }
   const openPhoneSecurity = phoneAuthEnabled() ? () => {
@@ -366,11 +392,19 @@ export function HomeScreen({ navigation }: Props) {
             weather={weather ? { kind: weather, open: () => open('weather'), opener: weatherRef } : undefined}
             active={focused && !!game.campus}
             ready={!!game.campus}
+            people={game.campus?.vault ? {
+              citizens: game.campus.citizens, vault: game.campus.vault, opener: citizensRef, open: openCitizens,
+              collect: () => { runCitizenAction({ kind: 'collect' }); },
+              refresh: () => { game.refresh('focus'); },
+              retry: () => { runCitizenAction(); }, pending: !!game.citizenPending,
+              disabled: game.busy || (game.status !== 'ready' && !game.citizenPending), reward: coinReward,
+            } : undefined}
             actions={game.campus ? {
               coins: game.campus.coins, busy: game.busy, effect: game.effect,
               merge: game.merge, demolish: game.demolish, onEffectDone: game.finishEffect, onMessage: showToast,
             } : undefined}
           />
+          {sheet !== 'citizens' && citizenFeedback?.error ? <Feedback colorScheme={appearance} text={citizenFeedback.message} error /> : null}
           <AskBar onAsk={() => navigation.navigate('AiChat')} />
           {campusDown ? (
             <>
@@ -445,6 +479,11 @@ export function HomeScreen({ navigation }: Props) {
       {sheet === 'exchange' && game.campus ? (
         <CampusExchangeSheet campus={game.campus} stale={game.status !== 'ready'} exchange={exchange}
           onClose={close} returnFocus={coinsRef} />
+      ) : null}
+      {sheet === 'citizens' && game.campus?.vault ? (
+        <CampusCitizensSheet campus={game.campus} stale={game.status !== 'ready'} busy={game.busy}
+          pending={game.citizenPending} feedback={citizenFeedback} onAction={runCitizenAction}
+          onRefresh={() => { game.refresh('focus'); }} onClose={close} returnFocus={citizensRef} />
       ) : null}
       {sheet === 'profile' && profile ? (
         <SettingsAppearanceProvider>

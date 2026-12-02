@@ -172,6 +172,77 @@ test('跳过引导后重开账号仍直接进入校园', async () => {
   expect(reopened.view.queryByRole('header', { name: '欢迎来到青禾校园' })).toBeNull();
 });
 
+test('访客档案可入住、按匹配度派工和换岗，首次入住触发小禾讲解', async () => {
+  const student = {
+    id: 'student-1', templateKey: 'test-student', name: '小林', personality: '沉稳',
+    abilities: { cooking: 5, knowledge: 4, sports: 3, social: 2, handiwork: 1 },
+    favoriteFamily: 'canteen', lines: ['今天想来帮忙。'], status: 'visitor',
+    buildingId: null as string | null, matchScore: null as number | null, mood: null as string | null,
+  };
+  const food = building(1);
+  const library = building(2, 'library');
+  const secondLibrary = building(3, 'library');
+  const snapshot = () => ({
+    ...campus([food, library, secondLibrary]), citizens: [student],
+    buildings: [food, library, secondLibrary].map(item => item.id === student.buildingId
+      ? { ...item, staff: [student.id], hourlyRate: 6 } : item),
+  });
+  const { view, http } = await setup(() => ok({ campus: snapshot(), built: [], landFull: false }),
+    undefined, undefined, (url, init) => {
+      if (url.endsWith('/residence')) {
+        student.status = 'resident';
+        return ok({ citizen: student, campus: snapshot() });
+      }
+      if (url.endsWith('/job')) {
+        student.buildingId = JSON.parse(String(init?.body)).buildingId;
+        student.matchScore = student.buildingId === food.id ? 5 : 4;
+        student.mood = 'happy';
+        return ok({ citizen: student, campus: snapshot() });
+      }
+    });
+
+  await fireEvent.press(await view.findByRole('button', { name: '校园同学，1 位访客' }));
+  await fireEvent.press(view.getByRole('button', { name: '小林，沉稳，查看档案' }));
+  expect(view.getByLabelText('厨艺 5，满分 5')).toBeTruthy();
+  expect(view.getByText('「今天想来帮忙。」')).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '邀请入住' }));
+  await fireEvent.press(await view.findByRole('button', { name: '安排工作' }));
+  await fireEvent.press(view.getByRole('button', { name: /^派到食堂窗口 · Lv1，空岗 1 个，厨艺匹配 5\/5$/ }));
+  await fireEvent.press(await view.findByRole('button', { name: '更换岗位' }));
+  expect(view.queryByRole('button', { name: /派到食堂窗口/ })).toBeNull();
+  expect(view.getByRole('button', { name: /派到书店.*第 1 排第 3 格.*学识匹配 4\/5/ })).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: /派到书店.*第 1 排第 2 格.*学识匹配 4\/5/ }));
+  expect(await view.findByText('当前岗位匹配 4/5 · 心情开心')).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '关闭弹层' }));
+  expect(await view.findByRole('header', { name: '第一位同学入住啦' })).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '知道了' }));
+  expect(localGuide.has('campus-ledger.campus-guide.citizen.person')).toBe(true);
+  expect(http.mock.calls.filter(([url]) => url.endsWith('/job')).map(([, init]) => JSON.parse(String(init?.body))))
+    .toEqual([{ buildingId: food.id }, { buildingId: library.id }]);
+});
+
+test('领币回执丢失时保留原键，重放后以当前快照更新钱包', async () => {
+  const ready = { ...campus([building(1)]), vault: { amount: 9, cap: 1000 } };
+  const receipt = { ...ready, vault: { amount: 0, cap: 1000 }, coins: 209 };
+  const latest = { ...receipt, coins: 229 };
+  let snapshot = ready;
+  const keys: string[] = [];
+  const { view } = await setup(() => ok({ campus: snapshot, built: [], landFull: false }), undefined, undefined, (url, init) => {
+    if (!url.endsWith('/game/collect')) return undefined;
+    keys.push(new Headers(init?.headers).get('Idempotency-Key') ?? '');
+    snapshot = latest;
+    return keys.length === 1 ? fail(503, 'SERVICE_UNAVAILABLE') : ok({ collected: 9, campus: receipt });
+  });
+  await fireEvent.press(await view.findByRole('button', { name: '一键领取全部 9 青禾币' }));
+  expect(await view.findByRole('alert', { name: '结果还没确认，可以重试原操作' })).toBeTruthy();
+  expect(view.getByRole('button', { name: '青禾币 200' })).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '重试原操作' }));
+  expect(await view.findByRole('button', { name: '青禾币 229' })).toBeTruthy();
+  expect(view.getByRole('button', { name: '金库待领取 0 青禾币，刷新金库' })).toBeTruthy();
+  expect(keys[0]).toHaveLength(48);
+  expect(keys).toEqual([keys[0], keys[0]]);
+});
+
 test('引导保存后校园同步失败，重试同步按原记账结果展示新楼且不重复入账', async () => {
   localGuide.delete(introService);
   const food = building(1);

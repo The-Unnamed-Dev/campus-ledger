@@ -20,6 +20,7 @@ import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { useSettingsAppearance } from '../theme/settingsAppearance';
 import { colors, font, radius, spacing, typography } from '../theme/tokens';
 import { useReminderGate } from '../reminders/presentationGate';
+import { Icon } from './Icon';
 
 const AnimatedBackdrop = Animated.createAnimatedComponent(Pressable);
 
@@ -33,6 +34,8 @@ export function Sheet({
   contentKey,
   footer,
   height,
+  back,
+  closeInHeader = false,
   blocksReminders = true,
   appearance,
   children,
@@ -45,6 +48,8 @@ export function Sheet({
   contentKey?: string;
   footer?: ReactNode;
   height?: DimensionValue;
+  back?: { title: string; onPress: () => void };
+  closeInHeader?: boolean;
   blocksReminders?: boolean;
   appearance?: 'homeSettings';
 }>) {
@@ -55,6 +60,14 @@ export function Sheet({
   const settingsGradient = light
     ? [lightHomeColors.surface, lightHomeColors.backgroundEnd]
     : [darkHomeColors.settingsBackground, darkHomeColors.settingsBackground];
+  const headerColor = light ? lightHomeColors.text : colors.text;
+  const headerFill = light ? lightHomeColors.surfaceMuted : darkHomeColors.settingsSelected;
+  const titleNode = (
+    <Text accessibilityRole="header" style={[styles.title, light && styles.lightTitle,
+      (back || closeInHeader) && styles.titleWithActions]}>
+      {title}
+    </Text>
+  );
   const { present, panelStyle, backdropStyle, onShow } = useModalMotion(visible);
   // 退出动画期间弹层仍在屏上，提醒浮层须等它完全移除后再出现。
   useReminderGate('overlay', blocksReminders && present);
@@ -86,6 +99,8 @@ export function Sheet({
           accessibilityRole="button"
           accessibilityLabel="关闭弹层" accessibilityHint="关闭当前弹层"
           accessibilityState={{ disabled: !closable }}
+          accessible={!closeInHeader}
+          importantForAccessibility={closeInHeader ? 'no' : 'auto'}
           disabled={!closable}
           onPress={closable ? onClose : undefined}
         />
@@ -97,9 +112,24 @@ export function Sheet({
           />
           <View accessibilityViewIsModal style={[styles.content, height !== undefined && styles.fill]}>
             <View style={[styles.grab, light && styles.lightGrab]} />
-            <Text accessibilityRole="header" style={[styles.title, light && styles.lightTitle]}>
-              {title}
-            </Text>
+            {back || closeInHeader ? (
+              <View style={styles.header}>
+                {back ? <Pressable accessibilityRole="button" accessibilityLabel={back.title} accessibilityHint="返回上一层"
+                  accessibilityState={{ disabled: !closable }} disabled={!closable} onPress={back.onPress}
+                  style={({ pressed }) => [styles.headerAction, { backgroundColor: headerFill },
+                    (pressed || !closable) && styles.actionDim]}>
+                  <Icon name="left" size={18} color={headerColor} />
+                </Pressable> : null}
+                {titleNode}
+                {closeInHeader ? <Pressable accessibilityRole="button" accessibilityLabel="关闭弹层"
+                  accessibilityHint="返回首页" onPress={onClose}
+                  accessibilityState={{ disabled: !closable }} disabled={!closable}
+                  style={({ pressed }) => [styles.headerAction, { backgroundColor: headerFill },
+                    (pressed || !closable) && styles.actionDim]}>
+                  <Icon name="x" size={18} color={headerColor} />
+                </Pressable> : null}
+              </View>
+            ) : titleNode}
             <ScrollView
               key={contentKey}
               keyboardShouldPersistTaps="handled"
@@ -153,5 +183,12 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
   },
   body: { paddingHorizontal: 18, paddingBottom: 24, gap: spacing.md },
+  header: {
+    flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
+    paddingHorizontal: 18, marginBottom: spacing.sm,
+  },
+  titleWithActions: { flex: 1, paddingHorizontal: 0, marginBottom: 0, fontSize: typography.headline },
+  headerAction: { width: 44, height: 44, borderRadius: radius.round, alignItems: 'center', justifyContent: 'center' },
+  actionDim: { opacity: 0.65 },
   footer: { paddingHorizontal: 18, paddingBottom: spacing.md },
 });
