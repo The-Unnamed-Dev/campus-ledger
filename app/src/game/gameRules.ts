@@ -1,4 +1,4 @@
-// Spec 10 §10 数值表（campus-v1），客户端只用于展示与按钮可用性；以服务端结果为准。
+// Spec 10 §10 数值表，客户端只用于展示与按钮可用性；以服务端结果为准。
 import type { Ability, Building, Family } from './campus';
 
 export const primaryAbility: Record<Family, Ability> = {

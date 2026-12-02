@@ -62,7 +62,9 @@ export interface SyncResult { built: Built[]; landFull: boolean; campus: CampusS
 export const COLUMNS = 5;
 export const ROWS = 6;
 export const COINS_PER_POINT = 100;
-const WEEKLY_EXCHANGE_LIMIT = 20;
+const WEEKLY_EXCHANGE_LIMIT = { 'campus-v1': 20, 'campus-v2': 300 } as const;
+const VAULT_CAP = 100;
+const LEGACY_VAULT_CAP = 1000;
 
 const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
@@ -102,16 +104,22 @@ function parseCitizens(value: unknown): Citizen[] {
   return citizens;
 }
 
-function parseVault(value: unknown): CampusSnapshot['vault'] {
+// v2 暂停超额旧金库的新增产量，仍允许完整领取存量。
+function vaultClaimLimit(cap: number, rulesVersion: string): number {
+  return rulesVersion === 'campus-v2' && cap === VAULT_CAP ? LEGACY_VAULT_CAP : cap;
+}
+
+function parseVault(value: unknown, rulesVersion: string): CampusSnapshot['vault'] {
   if (value === undefined) return null;
-  if (!object(value) || !count(value.amount) || !count(value.cap) || value.cap === 0 || value.amount > value.cap) throw invalid();
+  if (!object(value) || !count(value.amount) || !count(value.cap) || value.cap === 0 ||
+    value.amount > vaultClaimLimit(value.cap, rulesVersion)) throw invalid();
   return { amount: value.amount, cap: value.cap };
 }
 
-function parseExchangeStatus(value: unknown): CampusSnapshot['exchange'] {
+function parseExchangeStatus(value: unknown, rulesVersion: keyof typeof WEEKLY_EXCHANGE_LIMIT): CampusSnapshot['exchange'] {
   if (value === undefined) return { available: false, weekRemaining: 0 };
   if (!object(value) || typeof value.available !== 'boolean' ||
-    !count(value.weekRemaining) || value.weekRemaining > WEEKLY_EXCHANGE_LIMIT) throw invalid();
+    !count(value.weekRemaining) || value.weekRemaining > WEEKLY_EXCHANGE_LIMIT[rulesVersion]) throw invalid();
   return { available: value.available, weekRemaining: value.weekRemaining };
 }
 
@@ -132,7 +140,7 @@ function building(value: unknown): Building {
 }
 
 export function parseCampus(value: unknown): CampusSnapshot {
-  if (!object(value) || value.rulesVersion !== 'campus-v1' || !date(value.businessDay) ||
+  if (!object(value) || (value.rulesVersion !== 'campus-v1' && value.rulesVersion !== 'campus-v2') || !date(value.businessDay) ||
     typeof value.season !== 'string' || !/^\d{4}-\d{2}$/.test(value.season) ||
     !count(value.seasonScore) || !count(value.coins) || !count(value.streakDays) ||
     !object(value.land) || value.land.columns !== COLUMNS || value.land.rows !== ROWS ||
@@ -145,11 +153,11 @@ export function parseCampus(value: unknown): CampusSnapshot {
     rulesVersion: value.rulesVersion, businessDay: value.businessDay as string, season: value.season,
     seasonScore: value.seasonScore, coins: value.coins, streakDays: value.streakDays,
     land: { columns: COLUMNS, rows: ROWS }, buildings,
-    citizens: parseCitizens(value.citizens), vault: parseVault(value.vault),
+    citizens: parseCitizens(value.citizens), vault: parseVault(value.vault, value.rulesVersion),
     quota: { used: value.quota.used, limit: value.quota.limit },
     weather: typeof value.weather === 'string' && Object.hasOwn(campusWeather, value.weather)
       ? value.weather as CampusWeather : null,
-    exchange: parseExchangeStatus(value.exchange),
+    exchange: parseExchangeStatus(value.exchange, value.rulesVersion),
   };
 }
 
@@ -183,7 +191,7 @@ export async function submitCitizenAction(client: ApiClient, action: CitizenActi
     const result = await client.post<unknown>('/game/collect', undefined, options);
     if (!object(result) || !count(result.collected)) throw invalid();
     const campus = parseCampus(result.campus);
-    if (campus.vault?.amount !== 0 || result.collected > campus.vault.cap) throw invalid();
+    if (campus.vault?.amount !== 0 || result.collected > vaultClaimLimit(campus.vault.cap, campus.rulesVersion)) throw invalid();
     return { kind: action.kind, campus, collected: result.collected } as const;
   }
 

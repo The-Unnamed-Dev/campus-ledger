@@ -2,9 +2,9 @@ import { businessDateAt } from '../../src/ledger/business-date.js';
 import { COINS_PER_POINT, WEEKLY_EXCHANGE_LIMIT, exchangeWeekStart } from '../../src/game/game-rules.js';
 
 describe('校园兑换周规则', () => {
-  it('首版每分扣 100 青禾币，每周限 20 分', () => {
+  it('每分扣 100 青禾币，每个上海自然周限 300 分', () => {
     expect(COINS_PER_POINT * 2).toBe(200);
-    expect(WEEKLY_EXCHANGE_LIMIT).toBe(20);
+    expect(WEEKLY_EXCHANGE_LIMIT).toBe(300);
   });
 
   it.each([

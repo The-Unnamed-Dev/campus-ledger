@@ -15,7 +15,9 @@ import { digestIdempotencyKey } from '../ledger/ledger-idempotency.js';
 import { formatMinorAmount } from '../ledger/money.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { matchScore, pickVisitors, presentCitizen } from './game-citizens.js';
-import { hourlyMilli, MILLI_PER_COIN, settleVault, VAULT_CAP_MILLI, weatherForBudget, type Weather } from './game-production.js';
+import {
+  hourlyMilli, LEGACY_VAULT_CAP_MILLI, MILLI_PER_COIN, settleVault, VAULT_CAP_MILLI, weatherForBudget, type Weather,
+} from './game-production.js';
 import {
   businessDayBounds, COINS_PER_POINT, DAILY_BUILD_LIMIT, demolitionRefund, exchangeWeekStart, familyOf, freeTiles,
   GAME_RULES_VERSION, INITIAL_COINS, jobsForLevel, LAND, MAX_BUILDING_LEVEL, mergeCost, seasonOf, seasonScore, staffForLevel,
@@ -64,7 +66,7 @@ interface Candidate {
   categoryName: string | null;
 }
 
-function presentBuilding(building: GameBuilding, staff: string[] = [], rate = 0n) {
+function presentBuilding(building: GameBuilding, staff: string[], rate: bigint) {
   return {
     id: building.id, family: building.family, level: building.level,
     tile: { x: building.tileX, y: building.tileY }, staff, hourlyRate: Number(rate) / Number(MILLI_PER_COIN),
@@ -121,7 +123,7 @@ export class GameService {
           await tx.gameBuildSource.create({ data: {
             userId: ctx.userId, entryId: entry.id, businessDay: dayDate(ctx.day), createdAt: ctx.now,
           } });
-          built.push({ building: presentBuilding(building), entry: {
+          built.push({ building: presentBuilding(building, [], hourlyMilli(building.level, null, weather)), entry: {
             id: entry.id, direction: entry.direction, amount: formatMinorAmount(BigInt(entry.amountMinor)),
             categoryName: entry.categoryName, occurredOn: entry.occurredOn.toISOString().slice(0, 10),
           } });
@@ -307,23 +309,41 @@ export class GameService {
 
   /** 使用事务内最新的岗位状态和结算进度，再执行本次游戏写入。 */
   private async settle(tx: Prisma.TransactionClient, campus: GameCampus, now: Date, weather: Weather): Promise<void> {
-    if (now <= campus.settledAt) return;
     const { userId } = campus;
+    const upgrade = campus.rulesVersion === 'campus-v1';
+    if (now <= campus.settledAt) {
+      if (upgrade) await tx.gameCampus.update({ where: { userId }, data: { rulesVersion: GAME_RULES_VERSION } });
+      return;
+    }
 
+    const cap = upgrade ? LEGACY_VAULT_CAP_MILLI : VAULT_CAP_MILLI;
     let production = 0n;
-    if (campus.vaultMilli < VAULT_CAP_MILLI) {
-      const workers = await tx.gameCitizen.findMany({
-        where: { userId, status: 'resident', building: { is: { userId } } },
-        select: { templateKey: true, assignedAt: true, building: { select: { family: true, level: true } } },
+    if (campus.vaultMilli < cap) {
+      const buildings = await tx.gameBuilding.findMany({
+        where: { userId },
+        select: { createdAt: true, family: true, level: true, citizens: {
+          where: { userId, status: 'resident' }, select: { templateKey: true, assignedAt: true },
+        } },
       });
-      for (const { templateKey, assignedAt, building } of workers) {
-        const start = Math.max(campus.settledAt.getTime(), assignedAt?.getTime() ?? campus.settledAt.getTime());
-        const elapsed = now.getTime() - start;
-        if (building && elapsed > 0) production += BigInt(elapsed) * hourlyMilli(building.level, matchScore(templateKey, building.family), weather);
+      const end = now.getTime();
+      for (const { createdAt, family, level, citizens } of buildings) {
+        const start = Math.max(campus.settledAt.getTime(), createdAt.getTime());
+        if (start >= end) continue;
+        if (citizens.length === 0) {
+          // 旧校园第一次结算只结原有岗位收益，空楼从本次结算时刻开始计产。
+          if (!upgrade) production += BigInt(end - start) * hourlyMilli(level, null, weather);
+          continue;
+        }
+        for (const { templateKey, assignedAt } of citizens) {
+          const elapsed = end - Math.max(start, assignedAt?.getTime() ?? start);
+          if (elapsed > 0) production += BigInt(elapsed) * hourlyMilli(level, matchScore(templateKey, family), weather);
+        }
       }
     }
-    const vault = settleVault(campus.vaultMilli, campus.vaultRemainder, production);
-    await tx.gameCampus.update({ where: { userId }, data: { ...vault, settledAt: now } });
+    const vault = settleVault(campus.vaultMilli, campus.vaultRemainder, production, cap);
+    await tx.gameCampus.update({ where: { userId }, data: {
+      ...vault, settledAt: now, ...(upgrade ? { rulesVersion: GAME_RULES_VERSION } : {}),
+    } });
   }
 
   private async snapshot(tx: Prisma.TransactionClient, ctx: Context, weather: Weather, streak?: number, knownExchange?: ExchangeStatus) {
@@ -366,7 +386,7 @@ export class GameService {
       land: { columns: LAND.columns, rows: LAND.rows },
       buildings: buildings.map((building) => {
         const staff = staffByBuilding.get(building.id);
-        return presentBuilding(building, staff?.ids, staff?.rate);
+        return presentBuilding(building, staff?.ids ?? [], staff?.rate ?? hourlyMilli(building.level, null, weather));
       }),
       citizens: profiles,
       quota: { used: quota?.used ?? 0, limit: DAILY_BUILD_LIMIT },

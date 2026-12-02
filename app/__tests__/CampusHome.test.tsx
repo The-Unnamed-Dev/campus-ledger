@@ -283,7 +283,7 @@ test('建造次数用完时引导确认只记账，没有生成新楼', async ()
 test('从多云直接设置月预算，保留预算卡所选的周，并以新快照刷新天气', async () => {
   let weather = 'cloudy';
   let saved = false;
-  const { view, http } = await setup(() => ok({ built: [], landFull: false, campus: { ...campus([]), weather } }),
+  const { view, http } = await setup(() => ok({ built: [], landFull: false, campus: { ...campus([]), rulesVersion: 'campus-v2', weather } }),
     undefined, undefined, (url, init) => {
       if (url.endsWith('/budgets') && init?.method === 'PUT') {
         saved = true;
@@ -306,6 +306,7 @@ test('从多云直接设置月预算，保留预算卡所选的周，并以新�
   await fireEvent.press(cloudy);
   expect(await view.findByRole('header', { name: '校园天气' })).toBeTruthy();
   expect(view.getByText('产量不变')).toBeTruthy();
+  expect(view.getByText('天气会影响地图上所有楼栋的产量。')).toBeTruthy();
   await fireEvent.press(await view.findByRole('button', { name: '设置月预算' }));
   expect(await view.findByRole('header', { name: '设置本月预算' })).toBeTruthy();
   await fireEvent.changeText(view.getByLabelText('预算金额（元）'), '100');
@@ -371,17 +372,21 @@ test('首次读取失败：校园首页提示可重试，重试成功后显示�
 
 test('点青禾币打开兑换，未知结果按原请求重试并刷新余额与积分', async () => {
   let coins = 200;
-  const campusState = () => ({ ...campus([]), coins, exchange: { available: true, weekRemaining: coins === 200 ? 20 : 19 } });
+  const campusState = () => ({ ...campus([]), rulesVersion: 'campus-v2', coins,
+    exchange: { available: true, weekRemaining: coins === 200 ? 300 : 299 } });
   const send = jest.fn((request: RequestInit | undefined): Reply => {
     expect(request?.body).toBe('{"points":1}');
     if (send.mock.calls.length === 1) return fail(503, 'SERVICE_UNAVAILABLE');
     coins = 100;
-    return ok({ points: 1, coinsSpent: 100, weekRemaining: 19, campus: campusState() });
+    // 请求可能在服务端升级前完成，按原键重放仍返回 v1 回执。
+    return ok({ points: 1, coinsSpent: 100, weekRemaining: 19,
+      campus: { ...campusState(), rulesVersion: 'campus-v1', exchange: { available: true, weekRemaining: 19 } } });
   });
   const { view, http } = await setup(() => ok({ built: [], landFull: false, campus: campusState() }), send);
   const reads = () => http.mock.calls.filter(([url]) => url.endsWith('/engagement/summary')).length;
   await fireEvent.press(await view.findByRole('button', { name: '青禾币 200' }));
   expect(view.getByRole('header', { name: '青禾币兑换积分' })).toBeTruthy();
+  expect(view.getByText('300 积分')).toBeTruthy();
   expect(view.getByText('本次扣除 100 青禾币')).toBeTruthy();
   await fireEvent.changeText(view.getByLabelText('兑换积分'), '3');
   expect(view.getByRole('button', { name: '确认兑换' })).toBeDisabled();

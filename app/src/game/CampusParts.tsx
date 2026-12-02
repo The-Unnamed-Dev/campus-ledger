@@ -57,8 +57,9 @@ function Stat({ icon, label, value, spoken, compact, onPress, buttonRef }: {
   ) : <View style={style} accessible accessibilityLabel={accessibilityLabel} accessibilityHint="青禾校园状态">{content}</View>;
 }
 
-export function BudgetWeatherDetails({ weather, action, onClose, returnFocus }: {
+export function BudgetWeatherDetails({ weather, emptyBuildingProduction, action, onClose, returnFocus }: {
   weather: CampusWeather | null;
+  emptyBuildingProduction: boolean;
   action?: { label: string; onPress: () => void };
   onClose: () => void;
   returnFocus: RefObject<ComponentRef<typeof Pressable> | null>;
@@ -71,6 +72,7 @@ export function BudgetWeatherDetails({ weather, action, onClose, returnFocus }: 
       <Text style={styles.weatherSummary} accessibilityLiveRegion="polite">
         {report?.production ?? '天气暂未同步'}
       </Text>
+      {report && emptyBuildingProduction ? <Text style={styles.weatherSummary}>天气会影响地图上所有楼栋的产量。</Text> : null}
       {weather === 'cloudy' ? <Text style={styles.weatherSummary}>还没设置月预算。</Text> : null}
       {action ? <Button title={action.label} colorScheme={appearance} onPress={action.onPress} /> : null}
       <Button title="关闭" colorScheme={appearance} onPress={onClose} secondary />

@@ -540,7 +540,8 @@ export function HomeScreen({ navigation }: Props) {
         />
       ) : null}
       {sheet === 'weather' ? (
-        <BudgetWeatherDetails weather={weather} action={weatherAction} onClose={close} returnFocus={weatherRef} />
+        <BudgetWeatherDetails weather={weather} emptyBuildingProduction={game.campus?.rulesVersion === 'campus-v2'}
+          action={weatherAction} onClose={close} returnFocus={weatherRef} />
       ) : null}
       {(sheet === 'budget' || sheet === 'monthBudget') && sheetBudget ? (
         <BudgetSheet

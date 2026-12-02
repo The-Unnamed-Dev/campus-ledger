@@ -6,7 +6,7 @@
 
 使用本人会话调用 `POST /game/exchanges`，携带 `Content-Type: application/json` 和本次确认专用的 `Idempotency-Key`。请求示例为 `{"points":1}`。数量为正整数，没有用户、日期或汇率字段。成功返回 HTTP 200，`data` 包含 `points`、`coinsSpent`、`weekRemaining` 和 [校园快照](issue-127-game-campus.md)。返回的快照与回执对应首次操作，重试旧请求后应刷新当前校园及积分。积分流水的 `reason` 为 `campus_exchange`。校园快照的 `exchange` 同时提供 `available` 与 `weekRemaining`，客户端从钱包余额和周剩余额度计算当前可选数量。
 
-初始钱包有 200 青禾币且本周首次兑换时，成功响应如下。
+以下是 `campus-v1` 回执示例，初始钱包有 200 青禾币且本周首次兑换。当前版本和周额度变更见 [#155 接口交接](issue-155-game-empty-building-production.md)。
 
 ```json
 {
