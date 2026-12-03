@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { lstat, readdir } from 'node:fs/promises';
-import type { AuthStore } from '../auth/auth-store.js';
+import type { AuthStore, AuthTransaction } from '../auth/auth-store.js';
 import { readRegularFileStrict, removeRegularFileIfPresent, writeAtomicFile } from './backup-export-storage.js';
 
 export interface DownloadAudit {
@@ -17,8 +17,14 @@ export interface DownloadAudit {
 
 interface AuditReceipt extends DownloadAudit {
   outcome: 'succeeded' | 'failed';
-  reason: 'transfer_aborted' | 'outcome_unknown' | null;
+  reason: string | null;
+  startedId?: string;
   createdAt: string;
+}
+
+interface DownloadAttempt {
+  id: string;
+  startedId: string;
 }
 
 const INTERRUPTED_DOWNLOAD_GRACE_MS = 15 * 60 * 1000;
@@ -34,24 +40,42 @@ export class DownloadAuditJournal {
     private readonly clock: () => Date,
   ) {}
 
-  async begin(entry: DownloadAudit): Promise<string> {
+  async begin(entry: DownloadAudit, authorize: (tx: AuthTransaction) => Promise<unknown>): Promise<DownloadAttempt> {
     const id = randomBytes(16).toString('hex');
+    const startedId = randomBytes(16).toString('hex');
+    const createdAt = this.clock();
     this.active.add(id);
     try {
-      // Reserve a recoverable outcome before any response bytes are sent.
-      await this.write(id, { ...entry, outcome: 'failed', reason: 'outcome_unknown', createdAt: this.clock().toISOString() });
-      return id;
+      // Reserve the final outcome before the start transaction can commit.
+      const reservation: AuditReceipt = {
+        ...entry, startedId, outcome: 'failed', reason: 'outcome_unknown', createdAt: createdAt.toISOString(),
+      };
+      await this.write(id, reservation).catch(async (error: unknown) => {
+        await this.store.transaction(async (tx) => {
+          await authorize(tx);
+          await tx.backupExportAudit.create({
+            data: { ...entry, id, outcome: 'failed', reason: 'audit_unavailable', createdAt },
+          });
+        });
+        throw error;
+      });
+      await this.store.transaction(async (tx) => {
+        await authorize(tx);
+        await tx.backupExportAudit.create({ data: { ...entry, id: startedId, outcome: 'started', createdAt } });
+      });
+      return { id, startedId };
     } catch (error) {
       this.active.delete(id);
       throw error;
     }
   }
 
-  async finish(id: string, entry: DownloadAudit, delivered: boolean): Promise<void> {
+  async finish({ id, startedId }: DownloadAttempt, entry: DownloadAudit, reason: string | null): Promise<void> {
     const receipt: AuditReceipt = {
       ...entry,
-      outcome: delivered ? 'succeeded' : 'failed',
-      reason: delivered ? null : 'transfer_aborted',
+      startedId,
+      outcome: reason === null ? 'succeeded' : 'failed',
+      reason,
       createdAt: this.clock().toISOString(),
     };
     try {
@@ -98,9 +122,10 @@ export class DownloadAuditJournal {
     await this.store.transaction(async (tx) => {
       // Replaying after a lost commit acknowledgement keeps one append-only record.
       if (await tx.backupExportAudit.findUnique({ where: { id }, select: { id: true } })) return;
-      await tx.backupExportAudit.create({
-        data: { ...receipt, id, createdAt: new Date(receipt.createdAt) },
-      });
+      const { startedId, createdAt, ...record } = receipt;
+      // A rejected or rolled-back start must not leave a final audit for an unstarted download.
+      if (startedId && !await tx.backupExportAudit.findUnique({ where: { id: startedId }, select: { id: true } })) return;
+      await tx.backupExportAudit.create({ data: { ...record, id, createdAt: new Date(createdAt) } });
     });
     if (this.directory) await removeRegularFileIfPresent(this.directory, `${id}.json`);
   }

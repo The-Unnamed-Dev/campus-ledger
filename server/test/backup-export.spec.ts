@@ -226,7 +226,7 @@ describe('受控备份与账户导出 配置、加密、存储与 CLI', () => {
           manifestDigest: sha256Hex(bigSums),
           artifactDigest: sha256Hex(bigBundle),
         }),
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(BigInt(bigBundle.length));
 
       await expect(
         verifyBackupBundleIntegrity(scratch, {
@@ -461,7 +461,7 @@ describe('受控备份与账户导出 HTTP 契约', () => {
   let exportJobs: Array<Record<string, unknown>>;
   let audits: Array<Record<string, unknown>>;
   let loseExportCommitReceipt: boolean;
-  let failDownloadAudit: boolean;
+  let failDownloadAudit: 'succeeded' | 'failed' | null;
   let store: AuthStore;
   let ledgerEntries: Array<{
     id: string;
@@ -693,8 +693,8 @@ describe('受控备份与账户导出 HTTP 契约', () => {
     backupExportAudit: {
       findUnique: async ({ where }: { where: { id: string } }) => audits.find((a) => a.id === where.id) ?? null,
       create: async ({ data }: { data: Record<string, unknown> }) => {
-        if (failDownloadAudit && data.action === 'export_download' && data.outcome === 'succeeded') {
-          failDownloadAudit = false;
+        if (failDownloadAudit && ['backup_download', 'export_download'].includes(String(data.action)) && data.outcome === failDownloadAudit) {
+          failDownloadAudit = null;
           throw new Error('audit_database_disconnected');
         }
         audits.push(data);
@@ -842,7 +842,7 @@ describe('受控备份与账户导出 HTTP 契约', () => {
     exportJobs = [];
     audits = [];
     loseExportCommitReceipt = false;
-    failDownloadAudit = false;
+    failDownloadAudit = null;
     ledgerEntries = [
       {
         id: 'e1'.padEnd(32, '0'),
@@ -1148,7 +1148,7 @@ describe('受控备份与账户导出 HTTP 契约', () => {
   it('下载完成审计写入中断后，由新实例从本地回执补写一次', async () => {
     const created = await createLifecycleExport('recover-download-audit-01').expect(201);
     const { id } = created.body.data;
-    failDownloadAudit = true;
+    failDownloadAudit = 'succeeded';
     const actor = { userId: admin1, sessionId: `sess-${admin1}` };
     await app.get(BackupExportService).downloadAccountExport(actor, id, async ({ stream }) => {
       let bytes = 0;
@@ -1232,20 +1232,9 @@ describe('受控备份与账户导出 HTTP 契约', () => {
     expect(() => parseUstarArchive(dup)).toThrow(ArtifactIntegrityError);
   });
 
-  it('异步 202 备份经 result.json 核对完成，超时 running 自动收口且仅 trigger 权限审计隔离', async () => {
-    const server = app.getHttpServer();
-    const keyAsync = 'async-key-'.padEnd(26, '1');
-    workerBehavior = async () => ({ ok: true, accepted: true });
+  const fixtureRecoveryPoint = '20261201T020000Z-777777777777';
 
-    const triggerRes = await request(server)
-      .post('/admin/backups')
-      .set('Authorization', bearer(admin1))
-      .set('Idempotency-Key', keyAsync)
-      .send({ purpose: '异步停写备份' })
-      .expect(202);
-    const asyncJobId = triggerRes.body.data.id as string;
-    expect(triggerRes.body.data.state).toBe('running');
-
+  async function publishBackupFixture(asyncJobId: string, withReceipt = true): Promise<string> {
     // worker 异步写出产物与 job-<id>.result.json
     const mBuf = Buffer.from(
       `format=1\nenvironment=test\nsource_uuid=11111111-1111-1111-1111-111111111111\nschema=campus\nrevision=${'7'.repeat(40)}\nauth_keyring_ref=v1\nrecovery_point_utc=20261201T020000Z\n`,
@@ -1256,7 +1245,7 @@ describe('受控备份与账户导出 HTTP 契约', () => {
       `${sha256Hex(mBuf)}  manifest\n${sha256Hex(dbBuf)}  database.sql.gpg\n${sha256Hex(avBuf)}  avatars.tar.gpg\n`,
     );
     const artifactId = randomBytes(16).toString('hex');
-    const recoveryPoint = `20261201T020000Z-${'7'.repeat(12)}`;
+    const recoveryPoint = fixtureRecoveryPoint;
     const manifestDigest = sha256Hex(sumsBuf);
     const bundle = packUstarArchive([
       { name: 'manifest', content: mBuf },
@@ -1284,6 +1273,7 @@ describe('受控备份与账户导出 HTTP 契约', () => {
         }),
       ),
     );
+    if (!withReceipt) return artifactId;
     await writeAtomicFile(
       publishDir,
       `job-${asyncJobId}.result.json`,
@@ -1300,10 +1290,125 @@ describe('受控备份与账户导出 HTTP 契约', () => {
         }),
       ),
     );
+    return artifactId;
+  }
+
+  async function createAsyncBackup(key: string): Promise<string> {
+    workerBehavior = async () => ({ ok: true, accepted: true });
+    const { body } = await request(app.getHttpServer()).post('/admin/backups')
+      .set('Authorization', bearer(admin1))
+      .set('Idempotency-Key', key)
+      .send({ purpose: '异步备份恢复验证' })
+      .expect(202);
+    return body.data.id as string;
+  }
+
+  it('备份校验后数据库事务暂时失败，同键核对成功且只记一条成功审计', async () => {
+    const key = 'recover-backup-db-commit-01';
+    const id = await createAsyncBackup(key);
+    await publishBackupFixture(id);
+    const service = app.get(BackupExportService);
+    const transaction = jest.spyOn(store, 'transaction');
+    try {
+      transaction.mockRejectedValueOnce(new Error('database disconnected before commit'));
+      await expect(service.reconcileRunningBackupJobs()).rejects.toThrow('database disconnected before commit');
+    } finally {
+      transaction.mockRestore();
+    }
+    expect(backupJobs.find((job) => job.id === id)?.state).toBe('running');
+    const replay = await request(app.getHttpServer()).post('/admin/backups')
+      .set('Authorization', bearer(admin1))
+      .set('Idempotency-Key', key)
+      .send({ purpose: '异步备份恢复验证' })
+      .expect(200);
+    expect(replay.body.data).toMatchObject({ id, state: 'succeeded' });
+    expect(audits.filter((entry) => entry.jobId === id && entry.action === 'backup_trigger')
+      .map((entry) => entry.outcome)).toEqual(['started', 'succeeded']);
+  });
+
+  it('备份结果回执丢失时，只恢复通过完整性校验且与任务绑定的归档', async () => {
+    const complete = await createAsyncBackup('recover-backup-receipt-001');
+    const broken = await createAsyncBackup('recover-backup-receipt-002');
+    await publishBackupFixture(complete, false);
+    const brokenArtifact = await publishBackupFixture(broken, false);
+    await writeFile(join(publishDir, `${brokenArtifact}.tar`), 'corrupt archive');
+    clockNow = new Date(clockNow.getTime() + 16 * 60 * 1000);
+
+    const details = (id: string) => request(app.getHttpServer())
+      .get(`/admin/backups/${id}`).set('Authorization', bearer(admin1)).expect(200);
+    expect((await details(complete)).body.data.state).toBe('succeeded');
+    expect((await details(broken)).body.data.state).toBe('failed');
+  });
+
+  it.each(['backup', 'export'] as const)('下载缺少产物且失败审计断开，补写时保留单条失败结果 (%s)', async (kind) => {
+    let id: string;
+    let path: string;
+    if (kind === 'backup') {
+      id = await createAsyncBackup('recover-backup-audit-failure');
+      const artifactId = await publishBackupFixture(id);
+      await app.get(BackupExportService).reconcileRunningBackupJobs();
+      await unlink(join(publishDir, `${artifactId}.tar`));
+      path = `/admin/backups/${id}/artifact`;
+    } else {
+      const { body } = await createLifecycleExport('recover-export-audit-failure').expect(201);
+      id = body.data.id as string;
+      await unlink(join(exportDir, `${id}.enc`));
+      path = `/admin/account-exports/${id}/download`;
+    }
+
+    const outcomes = () => audits.filter((entry) => entry.jobId === id && entry.action === `${kind}_download`);
+    failDownloadAudit = 'failed';
+    await request(app.getHttpServer()).get(path).set('Authorization', bearer(admin1)).expect(503);
+    expect(outcomes()).toEqual([expect.objectContaining({ outcome: 'started' })]);
+    const journal = new DownloadAuditJournal(join(exportDir, 'download-audit'), store, () => clockNow);
+    await journal.reconcile();
+    await journal.reconcile();
+    expect(outcomes()).toEqual([
+      expect.objectContaining({ outcome: 'started' }),
+      expect.objectContaining({ outcome: 'failed', reason: 'artifact_missing_or_unsafe' }),
+    ]);
+  });
+
+  it('账户导出在最终授权期间到期时拒绝传输并保留失败审计', async () => {
+    const { body } = await createLifecycleExport('recover-export-final-expiry').expect(201);
+    const { id, expiresAt } = body.data as { id: string; expiresAt: string };
+    const expiration = Date.parse(expiresAt);
+    clockNow = new Date(expiration - 1);
+    const sessions = app.get(SessionService);
+    const original = sessions.authorizeRead.bind(sessions);
+    let checks = 0;
+    const authorize = jest.spyOn(sessions, 'authorizeRead').mockImplementation(async (...args) => {
+      await original(...args);
+      if (++checks === 3) clockNow = new Date(expiration);
+    });
+    try {
+      await request(app.getHttpServer()).get(`/admin/account-exports/${id}/download`)
+        .set('Authorization', bearer(admin1)).expect(404);
+    } finally {
+      authorize.mockRestore();
+    }
+    expect(audits).toContainEqual(expect.objectContaining({ jobId: id, action: 'export_download', outcome: 'failed', reason: 'expired' }));
+  });
+
+  it('异步 202 备份经 result.json 核对完成，超时 running 自动收口且仅 trigger 权限审计隔离', async () => {
+    const server = app.getHttpServer();
+    const keyAsync = 'async-key-'.padEnd(26, '1');
+    workerBehavior = async () => ({ ok: true, accepted: true });
+
+    const triggerRes = await request(server)
+      .post('/admin/backups')
+      .set('Authorization', bearer(admin1))
+      .set('Idempotency-Key', keyAsync)
+      .send({ purpose: '异步停写备份' })
+      .expect(202);
+    const asyncJobId = triggerRes.body.data.id as string;
+    expect(triggerRes.body.data.state).toBe('running');
+
+    await publishBackupFixture(asyncJobId);
 
     const detail = await request(server).get(`/admin/backups/${asyncJobId}`).set('Authorization', bearer(admin1)).expect(200);
     expect(detail.body.data.state).toBe('succeeded');
-    expect(detail.body.data.recoveryPoint).toBe(recoveryPoint);
+    expect(detail.body.data.recoveryPoint).toBe(fixtureRecoveryPoint);
 
     // 另一位仅拥有 backup_trigger（无 backup_read）的管理员只能看到自己的备份审计
     perms.find((p) => p.userId === admin2)!.backupTrigger = true;

@@ -398,7 +398,7 @@ export function createWorkerServer({
       `job-${jobId}.result.json`,
       Buffer.from(JSON.stringify({ jobId, ...outcome.body, finishedAt: new Date().toISOString() }), 'utf8'),
       publishGid,
-    ).catch(() => undefined);
+    ).catch(() => console.error('BACKUP_RESULT_PUBLISH_FAILED'));
 
     return outcome;
   }

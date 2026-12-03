@@ -10,6 +10,11 @@ const HEX32 = /^[a-f0-9]{32}$/;
 const HEX64 = /^[a-f0-9]{64}$/;
 const HASH_CHUNK_BYTES = 64 * 1024;
 
+function tolerateMissingFile(error: NodeJS.ErrnoException): null {
+  if (error.code === 'ENOENT') return null;
+  throw error;
+}
+
 export interface PublishedBackupManifest {
   format: 1;
   kind: 'backup_bundle';
@@ -70,13 +75,13 @@ async function openRegularFileStrict(
 ): Promise<{ handle: Awaited<ReturnType<typeof open>>; size: number }> {
   if (!isAbsolute(baseDir)) throw new ArtifactIntegrityError('artifact_dir_invalid');
   const safeName = assertSafeSegment(relativeName);
-  const baseStat = await lstat(baseDir).catch(() => null);
+  const baseStat = await lstat(baseDir).catch(tolerateMissingFile);
   if (!baseStat || baseStat.isSymbolicLink() || !baseStat.isDirectory()) {
     throw new ArtifactIntegrityError('artifact_dir_unavailable');
   }
   const canonicalBase = await realpath(baseDir);
   const candidate = join(baseDir, safeName);
-  const targetStat = await lstat(candidate).catch(() => null);
+  const targetStat = await lstat(candidate).catch(tolerateMissingFile);
   if (!targetStat || targetStat.isSymbolicLink() || !targetStat.isFile()) {
     throw new ArtifactIntegrityError('artifact_missing_or_unsafe');
   }
@@ -287,13 +292,14 @@ async function readAndVerifyBackupManifest(
 ): Promise<PublishedBackupManifest> {
   if (!HEX32.test(expected.artifactId)) throw new ArtifactIntegrityError('artifact_id_invalid');
   const manifestBuf = await readRegularFileStrict(publishDir, `${expected.artifactId}.manifest.json`);
-  let manifest: PublishedBackupManifest;
+  let manifest: PublishedBackupManifest | null;
   try {
     manifest = JSON.parse(manifestBuf.toString('utf8')) as PublishedBackupManifest;
   } catch {
     throw new ArtifactIntegrityError('manifest_parse_failed');
   }
   if (
+    !manifest ||
     manifest.format !== 1 ||
     manifest.kind !== 'backup_bundle' ||
     manifest.jobId !== expected.jobId ||
@@ -320,7 +326,7 @@ export async function verifyBackupBundleIntegrity(
     manifestDigest: string;
     artifactDigest: string;
   },
-): Promise<void> {
+): Promise<bigint> {
   const manifest = await readAndVerifyBackupManifest(publishDir, expected);
   const { handle, size } = await openRegularFileStrict(publishDir, `${expected.artifactId}.tar`);
   try {
@@ -386,6 +392,7 @@ export async function verifyBackupBundleIntegrity(
     if (!constantTimeHexEqual(sha256Hex(shaSumsBuf), expected.manifestDigest)) {
       throw new ArtifactIntegrityError('inner_manifest_digest_mismatch');
     }
+    return BigInt(size);
   } finally {
     await handle.close().catch(() => undefined);
   }
@@ -418,9 +425,36 @@ export async function readBackupJobResult(publishDir: string, jobId: string): Pr
     const parsed = JSON.parse(raw.toString('utf8')) as PublishedBackupJobResult;
     if (!parsed || parsed.jobId !== jobId || typeof parsed.ok !== 'boolean') return null;
     return parsed;
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof ArtifactIntegrityError || error instanceof SyntaxError) return null;
+    return tolerateMissingFile(error as NodeJS.ErrnoException);
   }
+}
+
+export async function findPublishedBackupManifest(
+  publishDir: string,
+  jobId: string,
+): Promise<PublishedBackupJobResult | null> {
+  const names = await readdir(publishDir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return [];
+  });
+  for (const name of names) {
+    const artifactId = /^([a-f0-9]{32})\.manifest\.json$/.exec(name)?.[1];
+    if (!artifactId) continue;
+    try {
+      const raw = await readRegularFileStrict(publishDir, name);
+      const manifest = JSON.parse(raw.toString('utf8')) as PublishedBackupManifest | null;
+      if (manifest?.format === 1 && manifest.kind === 'backup_bundle' &&
+          manifest.jobId === jobId && manifest.artifactId === artifactId) {
+        return { ...manifest, ok: true };
+      }
+    } catch (error) {
+      if (!(error instanceof ArtifactIntegrityError || error instanceof SyntaxError) &&
+          (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  return null;
 }
 
 export async function backupPublicationIsAbsent(publishDir: string, jobId: string, artifactId: string): Promise<boolean> {

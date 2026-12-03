@@ -19,6 +19,7 @@ import {
   backupPublicationIsAbsent,
   deleteExportArtifactFiles,
   deleteStaleExportTempFiles,
+  findPublishedBackupManifest,
   openVerifiedBackupBundleStream,
   openVerifiedExportCiphertextStream,
   readBackupJobResult,
@@ -283,8 +284,10 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
       take: 20,
     });
     for (const job of pendingJobs) {
+      const leaseExpired = now.getTime() - job.createdAt.getTime() >= BACKUP_RUNNING_LEASE_MS;
       if (publishDir) {
-        const result = await readBackupJobResult(publishDir, job.id);
+        const result = await readBackupJobResult(publishDir, job.id)
+          ?? (leaseExpired ? await findPublishedBackupManifest(publishDir, job.id) : null);
         if (result) {
           if (
             result.ok &&
@@ -293,14 +296,14 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
             result.artifactId &&
             result.manifestDigest &&
             result.artifactDigest &&
-            result.artifactBytes &&
             HEX32.test(result.artifactId) &&
             HEX64.test(result.manifestDigest) &&
             HEX64.test(result.artifactDigest) &&
             (result.expiresAt === undefined || Number.isFinite(Date.parse(result.expiresAt)))
           ) {
+            let artifactBytes: bigint;
             try {
-              await verifyBackupBundleIntegrity(publishDir, {
+              artifactBytes = await verifyBackupBundleIntegrity(publishDir, {
                 jobId: job.id,
                 artifactId: result.artifactId,
                 recoveryPoint: result.recoveryPoint,
@@ -308,48 +311,49 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
                 manifestDigest: result.manifestDigest,
                 artifactDigest: result.artifactDigest,
               });
-              await this.store.transaction(async (tx) => {
-                const updated = await tx.backupJob.updateMany({
-                  where: { id: job.id, state: { in: ['pending', 'running'] } },
-                  data: {
-                    state: 'succeeded',
-                    environment: result.environment,
-                    recoveryPoint: result.recoveryPoint,
-                    artifactId: result.artifactId,
-                    manifestDigest: result.manifestDigest,
-                    artifactDigest: result.artifactDigest,
-                    artifactBytes: BigInt(result.artifactBytes!),
-                    finishedAt: now,
-                    expiresAt: result.expiresAt === undefined ? null : new Date(result.expiresAt),
-                  },
-                });
-                if (updated.count === 1) {
-                  await this.recordAudit(tx, {
-                    actorId: job.actorId,
-                    operator: `admin:${job.actorId}`,
-                    jobId: job.id,
-                    scope: 'backup',
-                    action: 'backup_trigger',
-                    purpose: job.purpose,
-                    outcome: 'succeeded',
-                    artifactDigest: result.artifactDigest,
-                    createdAt: now,
-                  });
-                }
-              });
-              continue;
             } catch (error) {
-              const reason = error instanceof ArtifactIntegrityError ? error.reason : 'manifest_invalid';
-              await this.reconcileBackupFailure(job, reason, now);
+              if (!(error instanceof ArtifactIntegrityError)) throw error;
+              await this.reconcileBackupFailure(job, error.reason, now);
               continue;
             }
+
+            await this.store.transaction(async (tx) => {
+              const updated = await tx.backupJob.updateMany({
+                where: { id: job.id, state: { in: ['pending', 'running'] } },
+                data: {
+                  state: 'succeeded',
+                  environment: result.environment,
+                  recoveryPoint: result.recoveryPoint,
+                  artifactId: result.artifactId,
+                  manifestDigest: result.manifestDigest,
+                  artifactDigest: result.artifactDigest,
+                  artifactBytes,
+                  finishedAt: now,
+                  expiresAt: result.expiresAt === undefined ? null : new Date(result.expiresAt),
+                },
+              });
+              if (updated.count === 1) {
+                await this.recordAudit(tx, {
+                  actorId: job.actorId,
+                  operator: `admin:${job.actorId}`,
+                  jobId: job.id,
+                  scope: 'backup',
+                  action: 'backup_trigger',
+                  purpose: job.purpose,
+                  outcome: 'succeeded',
+                  artifactDigest: result.artifactDigest,
+                  createdAt: now,
+                });
+              }
+            });
+            continue;
           }
           await this.reconcileBackupFailure(job, result.reason ?? 'backup_failed', now);
           continue;
         }
       }
 
-      if (now.getTime() - job.createdAt.getTime() >= BACKUP_RUNNING_LEASE_MS) {
+      if (leaseExpired) {
         await this.reconcileBackupFailure(job, 'worker_timeout', now);
       }
     }
@@ -528,8 +532,9 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
       throw new ServiceUnavailableException();
     }
 
+    let artifactBytes: bigint;
     try {
-      await verifyBackupBundleIntegrity(publishDir, {
+      artifactBytes = await verifyBackupBundleIntegrity(publishDir, {
         jobId: prepared.job.id,
         artifactId: result.artifactId,
         recoveryPoint: result.recoveryPoint,
@@ -538,8 +543,9 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
         artifactDigest: result.artifactDigest,
       });
     } catch (error) {
-      const reason = error instanceof ArtifactIntegrityError ? error.reason : 'manifest_invalid';
-      await this.markBackupFailed(actor.userId, prepared.job.id, purpose, reason, finishAt);
+      if (error instanceof ArtifactIntegrityError) {
+        await this.markBackupFailed(actor.userId, prepared.job.id, purpose, error.reason, finishAt);
+      }
       throw new ServiceUnavailableException();
     }
 
@@ -553,7 +559,7 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
           artifactId: result.artifactId,
           manifestDigest: result.manifestDigest,
           artifactDigest: result.artifactDigest,
-          artifactBytes: result.artifactBytes,
+          artifactBytes,
           finishedAt: finishAt,
           expiresAt: result.expiresAt === undefined ? null : new Date(result.expiresAt),
         },
@@ -622,123 +628,85 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
 
     const publishDir = this.config.backupExport?.publishDir;
     if (!publishDir) throw new ServiceUnavailableException();
+    const { artifactId, recoveryPoint, environment, manifestDigest, artifactDigest } = job;
     if (
       job.state !== 'succeeded' ||
       isBackupExpired(job, this.clock()) ||
-      !job.artifactId ||
-      !job.recoveryPoint ||
-      !job.environment ||
-      !job.manifestDigest ||
-      !job.artifactDigest
+      !artifactId ||
+      !recoveryPoint ||
+      !environment ||
+      !manifestDigest ||
+      !artifactDigest
     ) {
       throw new AuthProblem('NOT_FOUND');
     }
 
-    const startAt = this.clock();
-    await this.store.transaction(async (tx) => {
-      await this.authorizeAdmin(tx, actor, 'read', 'backup_read');
-      await this.recordAudit(tx, {
+    await this.deliverWithAudit(
+      {
         actorId: actor.userId,
         operator: `admin:${actor.userId}`,
         jobId: job.id,
         scope: 'backup',
         action: 'backup_download',
         purpose: job.purpose,
-        outcome: 'started',
-        artifactDigest: job.artifactDigest,
-        createdAt: startAt,
-      });
-    });
-
-    let streamArtifact: { stream: Readable; bytes: number };
-    try {
-      streamArtifact = await openVerifiedBackupBundleStream(publishDir, {
-        jobId: job.id,
-        artifactId: job.artifactId,
-        recoveryPoint: job.recoveryPoint,
-        environment: job.environment,
-        manifestDigest: job.manifestDigest,
-        artifactDigest: job.artifactDigest,
-      });
-    } catch (error) {
-      const reason = error instanceof ArtifactIntegrityError ? error.reason : 'artifact_corrupted';
-      await this.store.transaction(async (tx) => {
-        await this.recordAudit(tx, {
-          actorId: actor.userId,
-          operator: `admin:${actor.userId}`,
+        artifactDigest,
+      },
+      (tx) => this.authorizeAdmin(tx, actor, 'read', 'backup_read'),
+      async () => ({
+        filename: `${job.id}.tar`,
+        contentType: 'application/x-tar',
+        ...await openVerifiedBackupBundleStream(publishDir, {
           jobId: job.id,
-          scope: 'backup',
-          action: 'backup_download',
-          purpose: job.purpose,
-          outcome: 'failed',
-          reason,
-          artifactDigest: job.artifactDigest,
-          createdAt: this.clock(),
-        });
-      });
-      throw new ServiceUnavailableException();
-    }
-
-    try {
-      await this.store.transaction(async (tx) => {
-        await this.authorizeAdmin(tx, actor, 'read', 'backup_read');
-      });
-      if (isBackupExpired(job, this.clock())) throw new AuthProblem('NOT_FOUND');
-    } catch (error) {
-      streamArtifact.stream.destroy();
-      await this.store.transaction(async (tx) => {
-        await this.recordAudit(tx, {
-          actorId: actor.userId,
-          operator: `admin:${actor.userId}`,
-          jobId: job.id,
-          scope: 'backup',
-          action: 'backup_download',
-          purpose: job.purpose,
-          outcome: 'failed',
-          reason: isBackupExpired(job, this.clock()) ? 'expired' : 'permission_revoked',
-          artifactDigest: job.artifactDigest,
-          createdAt: this.clock(),
-        });
-      }).catch(() => undefined);
-      throw error;
-    }
-
-    await this.deliverWithAudit({
-      filename: `${job.id}.tar`,
-      contentType: 'application/x-tar',
-      bytes: streamArtifact.bytes,
-      stream: streamArtifact.stream,
-    }, deliver, {
-      actorId: actor.userId,
-      operator: `admin:${actor.userId}`,
-      jobId: job.id,
-      scope: 'backup',
-      action: 'backup_download',
-      purpose: job.purpose,
-      artifactDigest: job.artifactDigest,
-    });
+          artifactId,
+          recoveryPoint,
+          environment,
+          manifestDigest,
+          artifactDigest,
+        }),
+      }),
+      job.expiresAt,
+      deliver,
+    );
   }
 
   private async deliverWithAudit(
-    artifact: BinaryStreamArtifact,
-    deliver: (artifact: BinaryStreamArtifact) => Promise<boolean>,
     entry: DownloadAudit,
+    authorize: (tx: AuthTransaction) => Promise<unknown>,
+    open: () => Promise<BinaryStreamArtifact>,
+    expiresAt: Date | null,
+    deliver: (artifact: BinaryStreamArtifact) => Promise<boolean>,
   ): Promise<void> {
-    let auditId: string;
-    try {
-      auditId = await this.downloadAudits.begin(entry);
-    } catch {
-      artifact.stream.destroy();
-      await this.store.transaction((tx) => this.recordAudit(tx, {
-        ...entry, outcome: 'failed', reason: 'audit_unavailable', createdAt: this.clock(),
-      }));
+    const attempt = await this.downloadAudits.begin(entry, authorize).catch((error: unknown) => {
+      if (error instanceof AuthProblem) throw error;
       throw new ServiceUnavailableException();
-    }
-    let delivered = false;
+    });
+    let artifact: BinaryStreamArtifact | undefined;
+    let reason: string | null = 'artifact_corrupted';
     try {
-      delivered = await deliver(artifact);
+      artifact = await open();
+      reason = 'authorization_unconfirmed';
+      await this.store.transaction(authorize);
+      if (expiresAt !== null && expiresAt <= this.clock()) {
+        reason = 'expired';
+        throw new AuthProblem('NOT_FOUND');
+      }
+      reason = 'transfer_aborted';
+      if (await deliver(artifact)) reason = null;
+    } catch (error) {
+      artifact?.stream.destroy();
+      if (error instanceof ArtifactIntegrityError) {
+        reason = error.reason === 'export_expired' ? 'expired' : error.reason;
+        if (reason === 'expired') throw new AuthProblem('NOT_FOUND');
+      }
+      if (error instanceof AuthProblem) {
+        if (reason === 'authorization_unconfirmed' && error.code !== 'SERVICE_UNAVAILABLE') {
+          reason = 'permission_revoked';
+        }
+        throw error;
+      }
+      throw new ServiceUnavailableException();
     } finally {
-      await this.downloadAudits.finish(auditId, entry, delivered);
+      await this.downloadAudits.finish(attempt, entry, reason);
     }
   }
 
@@ -1085,13 +1053,13 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
       throw new AuthProblem('NOT_FOUND');
     }
 
-    if (job.state !== 'succeeded' || !job.artifactDigest) {
+    const { artifactDigest } = job;
+    if (job.state !== 'succeeded' || !artifactDigest) {
       throw new AuthProblem('NOT_FOUND');
     }
 
-    await this.store.transaction(async (tx) => {
-      await this.authorizeAdmin(tx, actor, 'read', 'account_export');
-      await this.recordAudit(tx, {
+    await this.deliverWithAudit(
+      {
         actorId: actor.userId,
         operator: `admin:${actor.userId}`,
         targetUserId: job.targetUserId,
@@ -1099,84 +1067,23 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
         scope: 'account_export',
         action: 'export_download',
         purpose: job.purpose,
-        outcome: 'started',
-        artifactDigest: job.artifactDigest,
-        createdAt: this.clock(),
-      });
-    });
-
-    let streamArtifact: { stream: Readable; bytes: number };
-    try {
-      streamArtifact = await openVerifiedExportCiphertextStream(exportDir, {
-        id: job.id,
-        actorId: job.actorId,
-        targetUserId: job.targetUserId,
-        artifactDigest: job.artifactDigest,
-        now: this.clock(),
-      });
-    } catch (error) {
-      const reason = error instanceof ArtifactIntegrityError ? error.reason : 'artifact_corrupted';
-      if (reason === 'export_expired') {
-        await this.expireAndDeleteSingleExport(exportDir, job, actor.userId, this.clock());
-        throw new AuthProblem('NOT_FOUND');
-      }
-      await this.store.transaction(async (tx) => {
-        await this.recordAudit(tx, {
-          actorId: actor.userId,
-          operator: `admin:${actor.userId}`,
+        artifactDigest,
+      },
+      (tx) => this.authorizeAdmin(tx, actor, 'read', 'account_export'),
+      async () => ({
+        filename: `${job.id}.enc`,
+        contentType: 'application/octet-stream',
+        ...await openVerifiedExportCiphertextStream(exportDir, {
+          id: job.id,
+          actorId: job.actorId,
           targetUserId: job.targetUserId,
-          jobId: job.id,
-          scope: 'account_export',
-          action: 'export_download',
-          purpose: job.purpose,
-          outcome: 'failed',
-          reason,
-          artifactDigest: job.artifactDigest,
-          createdAt: this.clock(),
-        });
-      });
-      throw new ServiceUnavailableException();
-    }
-
-    try {
-      await this.store.transaction(async (tx) => {
-        await this.authorizeAdmin(tx, actor, 'read', 'account_export');
-      });
-    } catch (error) {
-      streamArtifact.stream.destroy();
-      await this.store.transaction(async (tx) => {
-        await this.recordAudit(tx, {
-          actorId: actor.userId,
-          operator: `admin:${actor.userId}`,
-          targetUserId: job.targetUserId,
-          jobId: job.id,
-          scope: 'account_export',
-          action: 'export_download',
-          purpose: job.purpose,
-          outcome: 'failed',
-          reason: 'permission_revoked',
-          artifactDigest: job.artifactDigest,
-          createdAt: this.clock(),
-        });
-      }).catch(() => undefined);
-      throw error;
-    }
-
-    await this.deliverWithAudit({
-      filename: `${job.id}.enc`,
-      contentType: 'application/octet-stream',
-      bytes: streamArtifact.bytes,
-      stream: streamArtifact.stream,
-    }, deliver, {
-      actorId: actor.userId,
-      operator: `admin:${actor.userId}`,
-      targetUserId: job.targetUserId,
-      jobId: job.id,
-      scope: 'account_export',
-      action: 'export_download',
-      purpose: job.purpose,
-      artifactDigest: job.artifactDigest,
-    });
+          artifactDigest,
+          now: this.clock(),
+        }),
+      }),
+      job.expiresAt,
+      deliver,
+    );
   }
 
   private async expireAndDeleteSingleExport(

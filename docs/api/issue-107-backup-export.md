@@ -71,7 +71,7 @@ npm --prefix server run admin:backup-perm -- revoke <账号> <backup_read|backup
 - `POST /admin/backups` 仅允许提交 `purpose`，不接受路径、命令或环境变量。
 - worker 在 `async`（生产默认）模式下返回 `202`（`state: "running"`），后续读取列表、详情或下载前由服务端自动核对 `job-{id}.result.json` 与清单摘要并收敛为 `succeeded` 或 `failed`；`sync` 模式下返回 `201`（`succeeded`）；同 `Idempotency-Key` 同载荷重放统一返回 `200`。
 - worker 未配置或停用时，发起与下载端点返回 `503 SERVICE_UNAVAILABLE`。
-- Worker 明确失败时记录 `failed` 并返回 `503 SERVICE_UNAVAILABLE`。传输中断或未收到确认时同样返回 `503`，原任务继续等待 Worker 结果文件或租约到期。同键同载荷重试只返回原任务快照，同键异载荷返回 `409 IDEMPOTENCY_CONFLICT`。
+- Worker 明确失败时记录 `failed` 并返回 `503 SERVICE_UNAVAILABLE`。成功状态暂时无法写库时保留原任务供后续核对。结果文件缺失时，租约到期后按任务 ID 查找清单并验证归档。传输中断或未收到确认时同样返回 `503`，原任务继续等待 Worker 结果文件或租约到期。同键同载荷重试只返回原任务快照，同键异载荷返回 `409 IDEMPOTENCY_CONFLICT`。
 - 下载只提供未到期、状态为 `succeeded` 且经清单和 SHA-256 校验的常规文件。到期后任务显示 `expired`，下载返回 `404`。成功下载返回 `application/x-tar`、`Content-Disposition: attachment; filename="{id}.tar"`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`。
 
 ### 2.3 受控账户数据导出
@@ -119,6 +119,6 @@ npm --prefix server run admin:backup-perm -- revoke <账号> <backup_read|backup
 
 ## 4. 迁移与回退
 
-启用下载前按[验证与恢复手册](../runbooks/受控备份与账户导出验证.md)配置持久审计目录。审计回执无法预留时，下载在发出文件前返回 `503 SERVICE_UNAVAILABLE`。已传输的结果在数据库短暂不可用时由后台补记。
+启用下载前按[验证与恢复手册](../runbooks/受控备份与账户导出验证.md)配置持久审计目录。审计回执无法预留时，下载在发出文件前返回 `503 SERVICE_UNAVAILABLE`。校验或传输的最终结果在数据库短暂不可用时由后台补记。
 
 本次迁移仅新增 `admin_backup_permissions`、`backup_jobs`、`account_export_jobs`、`backup_export_audits` 四张表，不修改既有业务表或约束，旧服务可继续运行。回退时停用后台 worker、清理配置并下线对应管理端页签，既有定时备份与审计历史继续保留。
