@@ -4,19 +4,18 @@ import {
 } from '@nestjs/common';
 import { SessionService, type Identity } from '../auth/session.service.js';
 import { currentBudgetCycles } from '../budgets/budget-input.js';
-import { budgetPeriodKey, readSpentMinor } from '../budgets/budget-progress.js';
 import type { BudgetReadPrismaService } from '../budgets/budget-read-prisma.service.js';
 import { ErrorCode } from '../common/errors/error-codes.js';
 import { PointsService } from '../engagement/points.service.js';
 import { currentStreak, dayText } from '../engagement/rules.js';
-import { Prisma, type CategoryIcon, type GameBuilding, type GameCampus, type LedgerDirection } from '../generated/prisma/client.js';
+import { Prisma, type CategoryIcon, type GameBuilding, type GameCampus, type GameSeason, type LedgerDirection } from '../generated/prisma/client.js';
 import { businessDateAt } from '../ledger/business-date.js';
 import { digestIdempotencyKey } from '../ledger/ledger-idempotency.js';
 import { formatMinorAmount } from '../ledger/money.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { matchScore, pickVisitors, presentCitizen } from './game-citizens.js';
 import {
-  hourlyMilli, LEGACY_VAULT_CAP_MILLI, MILLI_PER_COIN, settleVault, VAULT_CAP_MILLI, weatherForBudget, type Weather,
+  hourlyMilli, LEGACY_VAULT_CAP_MILLI, MILLI_PER_COIN, settleVault, VAULT_CAP_MILLI, type Weather,
 } from './game-production.js';
 import {
   businessDayBounds, COINS_PER_POINT, DAILY_BUILD_LIMIT, demolitionRefund, exchangeWeekStart, familyOf, freeTiles,
@@ -24,15 +23,17 @@ import {
   VAULT_CAP, WEEKLY_EXCHANGE_LIMIT,
 } from './game-rules.js';
 import { GAME_CAPABILITY, GAME_CLOCK, GAME_WEATHER_READS, type GameCapability, type GameClock } from './game-runtime.js';
+import { monthlyBudget, presentSeason, seasonCycle, seasonRecord } from './game-seasons.js';
 
 const TRANSACTION_TIMEOUT_MS = 5000;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const WEATHER_ATTEMPTS = 3;
+const SEASONS_PAGE_SIZE = 6;
 const REFRESH_WEATHER = Symbol('REFRESH_WEATHER');
 const gameId = (): string => randomBytes(16).toString('hex');
 const dayDate = (day: string): Date => new Date(`${day}T00:00:00Z`);
 
-interface Context { userId: string; now: Date; day: string; startedAt: Date }
+interface Context { userId: string; now: Date; day: string; startedAt: Date; settledSeason: GameSeason | null }
 type MutationScope = 'merge:v1' | 'demolish:v1' | 'exchange:v1' | 'residence:v1' | 'job:v1' | 'collect:v1';
 type Mutation = { keyHash: string; scope: MutationScope; fingerprint: string };
 type WeatherSample = { month: string; sampledAt: Date; weather: Weather };
@@ -93,6 +94,19 @@ export class GameService {
       await this.ensureVisitors(tx, ctx, streak);
       return this.snapshot(tx, ctx, weather, streak);
     });
+  }
+
+  async seasons(identity: Identity, cursor?: string) {
+    this.assertEnabled();
+    return this.prisma.$transaction(async tx => {
+      await this.sessions.authorizeRead(tx, identity);
+      const rows = await tx.gameSeason.findMany({
+        where: { userId: identity.userId, ...(cursor && { season: { lt: cursor } }) },
+        orderBy: { season: 'desc' }, take: SEASONS_PAGE_SIZE + 1,
+      });
+      const items = rows.slice(0, SEASONS_PAGE_SIZE).map(presentSeason);
+      return { items, nextCursor: rows.length > SEASONS_PAGE_SIZE ? items.at(-1)!.season : null };
+    }, { isolationLevel: 'RepeatableRead', maxWait: 1500, timeout: TRANSACTION_TIMEOUT_MS });
   }
 
   /** Spec 10 §4.3：把今天创建、尚未建楼的账目补建成 Lv1 楼。 */
@@ -299,28 +313,24 @@ export class GameService {
       const sampledAt = await this.clock(tx);
       await this.sessions.authorizeRead(tx, identity);
       const cycle = currentBudgetCycles(sampledAt).find(({ period }) => period === 'month')!;
-      const budget = await tx.budget.findUnique({
-        where: { userId_period_startOn: budgetPeriodKey(identity.userId, cycle) }, select: { amountMinor: true },
-      });
-      const weather = budget ? weatherForBudget(budget.amountMinor, await readSpentMinor(tx, identity.userId, cycle)) : 'cloudy';
+      const { weather } = await monthlyBudget(tx, identity.userId, cycle);
       return { month: seasonOf(cycle.start), sampledAt, weather };
     }, { isolationLevel: 'RepeatableRead', maxWait: 1500, timeout: TRANSACTION_TIMEOUT_MS });
   }
 
   /** 使用事务内最新的岗位状态和结算进度，再执行本次游戏写入。 */
-  private async settle(tx: Prisma.TransactionClient, campus: GameCampus, now: Date, weather: Weather): Promise<void> {
+  private async settle(tx: Prisma.TransactionClient, campus: GameCampus, now: Date, weather: Weather, seasonStart?: Date): Promise<GameCampus> {
     const { userId } = campus;
     const upgrade = campus.rulesVersion === 'campus-v1';
     if (now <= campus.settledAt) {
-      if (upgrade) await tx.gameCampus.update({ where: { userId }, data: { rulesVersion: GAME_RULES_VERSION } });
-      return;
+      return upgrade ? tx.gameCampus.update({ where: { userId }, data: { rulesVersion: GAME_RULES_VERSION } }) : campus;
     }
 
     const cap = upgrade ? LEGACY_VAULT_CAP_MILLI : VAULT_CAP_MILLI;
     let production = 0n;
     if (campus.vaultMilli < cap) {
       const buildings = await tx.gameBuilding.findMany({
-        where: { userId },
+        where: { userId, ...(seasonStart && { createdAt: { gte: seasonStart, lt: now } }) },
         select: { createdAt: true, family: true, level: true, citizens: {
           where: { userId, status: 'resident' }, select: { templateKey: true, assignedAt: true },
         } },
@@ -341,9 +351,67 @@ export class GameService {
       }
     }
     const vault = settleVault(campus.vaultMilli, campus.vaultRemainder, production, cap);
-    await tx.gameCampus.update({ where: { userId }, data: {
+    return tx.gameCampus.update({ where: { userId }, data: {
       ...vault, settledAt: now, ...(upgrade ? { rulesVersion: GAME_RULES_VERSION } : {}),
     } });
+  }
+
+  private async rollSeason(tx: Prisma.TransactionClient, campus: GameCampus, day: string, now: Date) {
+    const season = seasonOf(day);
+    if (campus.season >= season) return { campus, settledSeason: null };
+
+    const { userId } = campus;
+    const { start } = businessDayBounds(`${season}-01`);
+    const where = { userId, createdAt: { lt: start } };
+    const older = await tx.gameBuilding.findMany({
+      where, orderBy: [{ tileY: 'asc' }, { tileX: 'asc' }],
+      select: { id: true, family: true, level: true, tileX: true, tileY: true, createdAt: true },
+    });
+
+    // 旧服务跨月仍可补建。按楼的创建月份区分，结算最近一个有楼的旧月，保留本月的楼和岗位。
+    const dated = older.map(building => ({ building, season: seasonOf(businessDateAt(building.createdAt)) }));
+    const latest = dated.reduce((month, item) => item.season > month ? item.season : month, '');
+    let vault = campus.vaultMilli;
+    let settledSeason: GameSeason | null = null;
+    if (latest) {
+      const cycle = seasonCycle(latest);
+      const budget = await monthlyBudget(tx, userId, cycle);
+      const closing = businessDayBounds(cycle.end).start;
+      const closingCampus = await this.settle(tx, campus, closing, budget.weather, businessDayBounds(cycle.start).start);
+      vault = closingCampus.vaultMilli;
+      const buildings = dated.filter(item => item.season === latest).map(item => item.building);
+      settledSeason = await tx.gameSeason.create({ data: {
+        userId, season: latest, ...seasonRecord(buildings, budget.met), vaultCoins: Number(vault / MILLI_PER_COIN), settledAt: now,
+      } });
+      await tx.gameCitizen.updateMany({
+        where: { userId, buildingId: { in: older.map(building => building.id) } },
+        data: { buildingId: null, assignedAt: null },
+      });
+      await tx.gameBuilding.deleteMany({ where });
+    }
+
+    const updated = await tx.gameCampus.update({ where: { userId }, data: {
+      season, vaultMilli: 0n, vaultRemainder: null,
+      coins: { increment: vault / MILLI_PER_COIN + BigInt(settledSeason?.buildingCoins ?? 0) },
+      // 无人访问的月份不补产，也不重复计算旧服务已结算的时段。
+      settledAt: campus.settledAt > start ? campus.settledAt : start,
+    } });
+    return { campus: updated, settledSeason };
+  }
+
+  private async grantSeasonPoints(tx: Prisma.TransactionClient, userId: string, now: Date, settledSeason: GameSeason | null) {
+    const pending = settledSeason?.pointsReward ? settledSeason : await tx.gameSeason.findFirst({
+      where: { userId, pointsGrantedAt: null, pointsReward: { gt: 0 } }, orderBy: { season: 'asc' },
+    });
+    if (!pending) return settledSeason;
+    const pointsGrantedAt = await this.points.grantCampusSeason(tx, {
+      userId, season: pending.season, points: pending.pointsReward, now,
+    });
+    if (!pointsGrantedAt) return settledSeason;
+    const granted = await tx.gameSeason.update({
+      where: { userId_season: { userId, season: pending.season } }, data: { pointsGrantedAt },
+    });
+    return granted.season === settledSeason?.season ? granted : settledSeason;
   }
 
   private async snapshot(tx: Prisma.TransactionClient, ctx: Context, weather: Weather, streak?: number, knownExchange?: ExchangeStatus) {
@@ -393,15 +461,14 @@ export class GameService {
       weather,
       streakDays: streak ?? await this.streak(tx, ctx),
       exchange,
-      settledSeason: null,
+      seasonHistoryAvailable: true,
+      settledSeason: ctx.settledSeason ? presentSeason(ctx.settledSeason) : null,
     };
   }
 
   private async run<T extends Prisma.InputJsonObject>(identity: Identity,
     work: (tx: Prisma.TransactionClient, ctx: Context, weather: Weather) => Promise<T>, mutation?: Mutation): Promise<T> {
-    if (!this.capability.enabled) {
-      throw new ServiceUnavailableException({ code: ErrorCode.GAME_UNAVAILABLE, message: '青禾校园暂未开放' });
-    }
+    this.assertEnabled();
     let workCompleted = false;
     try {
       const { userId } = identity;
@@ -440,8 +507,10 @@ export class GameService {
           if (existing && sample.sampledAt < existing.settledAt && now > existing.settledAt) return REFRESH_WEATHER;
           const startedAt = await this.ensureControl(tx, now);
           const campus = existing ?? await this.createCampus(tx, userId, now, day);
-          await this.settle(tx, campus, now, sample.weather);
-          const value = await work(tx, { userId, now, day, startedAt }, sample.weather);
+          const rollover = await this.rollSeason(tx, campus, day, now);
+          await this.settle(tx, rollover.campus, now, sample.weather);
+          const settledSeason = await this.grantSeasonPoints(tx, userId, now, rollover.settledSeason);
+          const value = await work(tx, { userId, now, day, startedAt, settledSeason }, sample.weather);
           if (mutation) await tx.gameRequest.create({ data: {
             userId, ...mutation, result: value, createdAt: now,
             receiptExpiresAt: new Date(now.getTime() + RECEIPT_TTL_MS),
@@ -463,6 +532,12 @@ export class GameService {
       const code = error instanceof Prisma.PrismaClientKnownRequestError && /^P\d{4}$/.test(error.code) ? error.code : 'UNKNOWN';
       this.logger.warn(`校园事务结果不可确认，Prisma 错误码=${code}`);
       throw new ServiceUnavailableException();
+    }
+  }
+
+  private assertEnabled() {
+    if (!this.capability.enabled) {
+      throw new ServiceUnavailableException({ code: ErrorCode.GAME_UNAVAILABLE, message: '青禾校园暂未开放' });
     }
   }
 

@@ -9,8 +9,9 @@ import { colors, radius, spacing, typography } from '../theme/tokens';
 import { CampusSnapshot, CampusWeather, campusWeather, seasonLabel } from './campus';
 
 /** 地图上方的校园状态：青禾币、今日建造 n/5、本月赛季分。连续记账天数沿用 Hud。 */
-export function CampusBar({ campus, stale, onCoinsPress, coinsRef }: {
+export function CampusBar({ campus, stale, onCoinsPress, coinsRef, onSeasonsPress, seasonsRef }: {
   campus: CampusSnapshot; stale: boolean; onCoinsPress: () => void; coinsRef?: ComponentProps<typeof Pressable>['ref'];
+  onSeasonsPress?: () => void; seasonsRef?: ComponentProps<typeof Pressable>['ref'];
 }) {
   const full = campus.quota.used >= campus.quota.limit;
   const light = useHomeAppearance().appearance === 'light';
@@ -26,16 +27,18 @@ export function CampusBar({ campus, stale, onCoinsPress, coinsRef }: {
         <Stat compact={compact} icon={<Icon name="sprout" size={16} color={full ? (light ? lightHomeColors.muted : colors.muted) : sprout} />} label="今日建造"
           value={`${Math.min(campus.quota.used, campus.quota.limit)}/${campus.quota.limit}`} spoken={`今日建造 ${campus.quota.used} 栋，上限 ${campus.quota.limit} 栋`} />
         <Stat compact={compact} icon={<Icon name="flag" size={16} color={light ? lightHomeColors.gold : colors.primary} />}
-          label={seasonLabel(campus.season)} value={`${campus.seasonScore} 分`} />
+          label={onSeasonsPress ? '校史馆' : seasonLabel(campus.season)} value={`${onSeasonsPress ? '本月 ' : ''}${campus.seasonScore} 分`}
+          hint={onSeasonsPress ? '查看本月进度与往期合影' : undefined}
+          onPress={onSeasonsPress} buttonRef={seasonsRef} />
       </View>
       {stale ? <Text style={styles.stale} accessibilityLiveRegion="polite">未同步</Text> : null}
     </View>
   );
 }
 
-function Stat({ icon, label, value, spoken, compact, onPress, buttonRef }: {
+function Stat({ icon, label, value, spoken, compact, onPress, buttonRef, hint = '打开积分兑换' }: {
   icon: React.ReactNode; label: string; value: string; spoken?: string; compact: boolean;
-  onPress?: () => void; buttonRef?: ComponentProps<typeof Pressable>['ref'];
+  onPress?: () => void; buttonRef?: ComponentProps<typeof Pressable>['ref']; hint?: string;
 }) {
   const styles = useCampusStyles();
   const accessibilityLabel = spoken ?? `${label} ${value}`;
@@ -51,7 +54,7 @@ function Stat({ icon, label, value, spoken, compact, onPress, buttonRef }: {
   );
   return onPress ? (
     <Pressable ref={buttonRef} style={({ pressed }) => [style, pressed && styles.pressed]} accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel} accessibilityHint="打开积分兑换" onPress={onPress}>
+      accessibilityLabel={accessibilityLabel} accessibilityHint={hint} onPress={onPress}>
       {content}
     </Pressable>
   ) : <View style={style} accessible accessibilityLabel={accessibilityLabel} accessibilityHint="青禾校园状态">{content}</View>;

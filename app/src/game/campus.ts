@@ -10,8 +10,11 @@ export const campusWeather = {
   rainy: { label: '雨', production: '产量 −10%' },
 } as const;
 export type CampusWeather = keyof typeof campusWeather;
-export interface Building {
-  id: string; family: Family; level: number; tile: { x: number; y: number };
+export interface BuildingLayout {
+  family: Family; level: number; tile: { x: number; y: number };
+}
+export interface Building extends BuildingLayout {
+  id: string;
   /** 员工（同学）id；#131 之前为空。 */
   staff: string[];
   /** 每小时产币；#131 之前为 0。 */
@@ -54,7 +57,23 @@ export interface CampusSnapshot {
   weather: CampusWeather | null;
   streakDays: number;
   exchange: { available: boolean; weekRemaining: number };
+  seasonHistoryAvailable?: true;
+  settledSeason?: SeasonRecord;
 }
+export interface SeasonRecord {
+  season: string;
+  buildings: BuildingLayout[];
+  levelCounts: number[];
+  buildingCount: number;
+  highestLevel: number;
+  score: number;
+  buildingCoins: number;
+  vaultCoins: number;
+  budgetMet: boolean;
+  pointsReward: number;
+  pointsPending: boolean;
+}
+export interface SeasonPage { items: SeasonRecord[]; nextCursor: string | null }
 export interface BuiltEntry { id?: string; direction: 'income' | 'expense'; amount: string; categoryName: string | null }
 export interface Built { building: Building; entry: BuiltEntry }
 export interface SyncResult { built: Built[]; landFull: boolean; campus: CampusSnapshot }
@@ -123,32 +142,72 @@ function parseExchangeStatus(value: unknown, rulesVersion: keyof typeof WEEKLY_E
   return { available: value.available, weekRemaining: value.weekRemaining };
 }
 
-function building(value: unknown): Building {
-  if (!object(value) || typeof value.id !== 'string' || value.id.length === 0 ||
-    typeof value.family !== 'string' || !Object.prototype.hasOwnProperty.call(FAMILY_ART, value.family) ||
+const isSeason = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+const tileKey = ({ tile }: BuildingLayout) => tile.y * COLUMNS + tile.x;
+
+function buildingLayout(value: unknown): BuildingLayout {
+  if (!object(value) || typeof value.family !== 'string' || !Object.hasOwn(FAMILY_ART, value.family) ||
     !count(value.level) || value.level < 1 || value.level > 5 || !object(value.tile) ||
     !count(value.tile.x) || value.tile.x >= COLUMNS || !count(value.tile.y) || value.tile.y >= ROWS) throw invalid();
+  return { family: value.family as Family, level: value.level, tile: { x: value.tile.x, y: value.tile.y } };
+}
+
+function building(value: unknown): Building {
+  if (!object(value) || !nonempty(value.id)) throw invalid();
   // staff、hourlyRate 随 #131 才有值；缺省按空处理，有值则必须合法。
   const staff = value.staff ?? [];
   const hourlyRate = value.hourlyRate ?? 0;
   if (!Array.isArray(staff) || !staff.every(id => typeof id === 'string') ||
     typeof hourlyRate !== 'number' || !Number.isFinite(hourlyRate) || hourlyRate < 0) throw invalid();
   return {
-    id: value.id, family: value.family as Family, level: value.level, tile: { x: value.tile.x, y: value.tile.y },
+    id: value.id, ...buildingLayout(value),
     staff: [...staff] as string[], hourlyRate,
   };
 }
 
+function seasonRecord(value: unknown): SeasonRecord {
+  if (!object(value) || !isSeason(value.season) || !count(value.buildingCount) || value.buildingCount < 1 ||
+    value.buildingCount > COLUMNS * ROWS || !Array.isArray(value.buildings) || value.buildings.length !== value.buildingCount ||
+    !count(value.highestLevel) || !count(value.score) || !count(value.buildingCoins) || !count(value.vaultCoins) ||
+    typeof value.budgetMet !== 'boolean' || !count(value.pointsReward) || typeof value.pointsPending !== 'boolean' ||
+    (value.pointsPending && value.pointsReward === 0) || !Array.isArray(value.levelCounts) || value.levelCounts.length !== 5) throw invalid();
+  const buildings = value.buildings.map(buildingLayout);
+  const levelCounts = [1, 2, 3, 4, 5].map(level => buildings.filter(item => item.level === level).length);
+  if (new Set(buildings.map(tileKey)).size !== buildings.length ||
+    levelCounts.some((amount, index) => amount !== (value.levelCounts as unknown[])[index]) ||
+    Math.max(...buildings.map(item => item.level)) !== value.highestLevel) throw invalid();
+  return {
+    season: value.season, buildings, levelCounts, buildingCount: value.buildingCount, highestLevel: value.highestLevel,
+    score: value.score, buildingCoins: value.buildingCoins, vaultCoins: value.vaultCoins, budgetMet: value.budgetMet,
+    pointsReward: value.pointsReward, pointsPending: value.pointsPending,
+  };
+}
+
+export async function listCampusSeasons(api: ApiClient, cursor?: string, signal?: AbortSignal): Promise<SeasonPage> {
+  const value = await api.get(cursor ? `/game/seasons?cursor=${encodeURIComponent(cursor)}` : '/game/seasons', { signal });
+  if (!object(value) || !Array.isArray(value.items) || (value.nextCursor !== null && !isSeason(value.nextCursor))) throw invalid();
+  const items = value.items.map(seasonRecord);
+  let before = cursor;
+  for (const item of items) {
+    if (before && item.season >= before) throw invalid();
+    before = item.season;
+  }
+  if (value.nextCursor !== null && (items.length === 0 || value.nextCursor !== before)) throw invalid();
+  return { items, nextCursor: value.nextCursor };
+}
+
 export function parseCampus(value: unknown): CampusSnapshot {
   if (!object(value) || (value.rulesVersion !== 'campus-v1' && value.rulesVersion !== 'campus-v2') || !date(value.businessDay) ||
-    typeof value.season !== 'string' || !/^\d{4}-\d{2}$/.test(value.season) ||
+    !isSeason(value.season) ||
     !count(value.seasonScore) || !count(value.coins) || !count(value.streakDays) ||
     !object(value.land) || value.land.columns !== COLUMNS || value.land.rows !== ROWS ||
     !object(value.quota) || !count(value.quota.used) || !count(value.quota.limit) ||
     !Array.isArray(value.buildings) || value.buildings.length > COLUMNS * ROWS) throw invalid();
   const buildings = value.buildings.map(building);
-  const tiles = new Set(buildings.map(item => item.tile.y * COLUMNS + item.tile.x));
+  const tiles = new Set(buildings.map(tileKey));
   if (tiles.size !== buildings.length || new Set(buildings.map(item => item.id)).size !== buildings.length) throw invalid();
+  const settledSeason = value.settledSeason == null ? undefined : seasonRecord(value.settledSeason);
+  if (settledSeason && settledSeason.season >= value.season) throw invalid();
   return {
     rulesVersion: value.rulesVersion, businessDay: value.businessDay as string, season: value.season,
     seasonScore: value.seasonScore, coins: value.coins, streakDays: value.streakDays,
@@ -158,6 +217,8 @@ export function parseCampus(value: unknown): CampusSnapshot {
     weather: typeof value.weather === 'string' && Object.hasOwn(campusWeather, value.weather)
       ? value.weather as CampusWeather : null,
     exchange: parseExchangeStatus(value.exchange, value.rulesVersion),
+    ...(value.seasonHistoryAvailable === true && { seasonHistoryAvailable: true as const }),
+    ...(settledSeason && { settledSeason }),
   };
 }
 
@@ -213,7 +274,7 @@ export async function exchangeCampusCoins(client: ApiClient, points: number, key
   if (!object(result) || result.points !== points || result.coinsSpent !== points * COINS_PER_POINT) throw invalid();
   const campus = parseCampus(result.campus);
   if (!campus.exchange.available || result.weekRemaining !== campus.exchange.weekRemaining) throw invalid();
-  return points;
+  return { points, campus };
 }
 
 export interface MergeResult { building: Building; campus: CampusSnapshot }

@@ -44,6 +44,6 @@ export class EngagementController {
     if ([...values.keys()].some(key => !['limit', 'cursor'].includes(key)) || values.getAll('limit').length > 1 || values.getAll('cursor').length > 1) throw invalidEngagement();
     const limit = values.get('limit') ?? '20', cursor = values.get('cursor') ?? undefined;
     if (!/^(?:[1-9]|[1-9][0-9]|100)$/.test(limit) || cursor === '') throw invalidEngagement();
-    return this.points.entries(owner, Number(limit), cursor);
+    return this.points.entries(owner, Number(limit), cursor, request.headers['x-points-entry-reasons'] === 'campus_season');
   }
 }

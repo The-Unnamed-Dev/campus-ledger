@@ -150,6 +150,41 @@ beforeEach(() => {
   pendingAddStore.reset();
 });
 
+test('跨月结果留在首页，校史馆可重试、翻页并展开历史合影', async () => {
+  const report = {
+    season: '2026-10', buildings: [{ family: 'canteen', level: 5, tile: tile(4) }],
+    levelCounts: [0, 0, 0, 0, 1], buildingCount: 1, highestLevel: 5, score: 50,
+    buildingCoins: 960, vaultCoins: 18, budgetMet: true, pointsReward: 10, pointsPending: true,
+  };
+  let attempts = 0;
+  const { view } = await setup(() => ok({
+    built: [], landFull: false, campus: { ...campus([building(1)]), seasonHistoryAvailable: true, settledSeason: report },
+  }), undefined, undefined, url => {
+    if (url.endsWith('/game/seasons')) {
+      if (++attempts === 1) return fail(503, 'SERVICE_UNAVAILABLE');
+      return ok({ items: [{ ...report, pointsPending: false }], nextCursor: '2026-10' });
+    }
+    if (url.endsWith('/game/seasons?cursor=2026-10')) return ok({ items: [{ ...report, season: '2026-09' }], nextCursor: null });
+    return unsetMonthBudget(url);
+  });
+  const notice = await view.findByRole('button', { name: '上一季已结算 · 查看奖励' });
+  expect(attempts).toBe(0);
+  await fireEvent.press(notice);
+  expect(await view.findByText('+978 青禾币')).toBeTruthy();
+  expect(view.getByText('10 积分待发放')).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '前往校史馆' }));
+  expect(await view.findByText('赛季记录暂时没连上')).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '重试' }));
+  await fireEvent.press(await view.findByRole('button', { name: /2026 年 10 月/, expanded: false }));
+  expect(view.getByRole('image', { name: '2026 年 10 月校园合影，1 栋楼' })).toBeTruthy();
+  expect(view.getByText('已发放 10 积分')).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '加载更多赛季' }));
+  expect(await view.findByRole('button', { name: /2026 年 9 月/, expanded: false })).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '关闭弹层' }));
+  expect(await view.findByRole('button', { name: '校史馆 本月 1 分' })).toBeTruthy();
+  expect(view.queryByRole('button', { name: '上一季已结算 · 查看奖励' })).toBeNull();
+});
+
 test('首次引导通过实际记账和对应的新楼完成，重新打开首页时不重复引导', async () => {
   localGuide.delete(introService);
   const food = building(1);

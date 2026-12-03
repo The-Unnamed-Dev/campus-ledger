@@ -4,6 +4,7 @@ import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import { ErrorCode } from '../common/errors/error-codes.js';
 import { ledgerIdempotencyKey } from '../ledger/create-entry.dto.js';
 import { validateRawLedgerBody } from '../ledger/ledger-ingress.js';
+import { businessMonthBounds } from '../ledger/business-date.js';
 import { GameService } from './game.service.js';
 
 interface GameRequest extends AuthenticatedRequest {
@@ -41,10 +42,10 @@ function mergeIds(request: GameRequest, body: unknown): [string, string] {
   return [ids[0], ids[1]];
 }
 
-function identityOf(request: GameRequest) {
+function identityOf(request: GameRequest, allowQuery = false) {
   if (!request.identity) throw new AuthProblem('AUTHENTICATION_FAILED');
-  // 这些接口均无查询参数。
-  if (request.originalUrl.includes('?')) throw invalid();
+  // 只有校史馆接受查询参数。
+  if (!allowQuery && request.originalUrl.includes('?')) throw invalid();
   return request.identity;
 }
 
@@ -57,6 +58,19 @@ export class GameController {
     const identity = identityOf(request);
     if (hasBody(request)) throw invalid();
     return this.game.campus(identity);
+  }
+
+  @Get('seasons')
+  seasons(@Req() request: GameRequest) {
+    const identity = identityOf(request, true);
+    if (hasBody(request)) throw invalid();
+    const query = request.originalUrl.split('?');
+    if (query.length === 1) return this.game.seasons(identity);
+    const fields = [...new URLSearchParams(query[1])];
+    const cursor = fields[0]?.[1];
+    if (query.length !== 2 || fields.length !== 1 || fields[0]?.[0] !== 'cursor') throw invalid();
+    try { businessMonthBounds(cursor); } catch { throw invalid(); }
+    return this.game.seasons(identity, cursor);
   }
 
   @Post('builds/sync')

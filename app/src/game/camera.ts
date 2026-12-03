@@ -3,7 +3,8 @@
 import { CORE, FAMILY_ART, Rect, SITES, Site, WORLD } from './campusLayout';
 
 export type { Rect };
-import type { Building, Family } from './campus';
+import type { Building, BuildingLayout, Family } from './campus';
+import type { Box } from './campusArt';
 
 /** bottom：视口底部被浮层（小禾气泡）遮住的高度，取景时让开。 */
 export interface View { width: number; height: number; bottom?: number }
@@ -24,6 +25,12 @@ export const aspectOf = (family: Family, level = 1) => FAMILY_ART[family].aspect
  */
 export function widthFor(site: Site, family: Family, level = 1) {
   return Math.min(FAMILY_ART[family].width, site.maxWidth, site.maxHeight === null ? Infinity : site.maxHeight / aspectOf(family, level));
+}
+
+export function placeBuildingBox({ tile, family, level }: BuildingLayout, box: Box): Rect {
+  const site = siteOf(tile);
+  const width = widthFor(site, family, level);
+  return { x: site.footX + box.left * width, y: site.footY + box.top * width, width: box.width * width, height: box.height * width };
 }
 
 /** 楼在世界中的外接框（楼体本身，不含影子）：脚底中心对准楼位。 */

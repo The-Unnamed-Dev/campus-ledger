@@ -8,7 +8,7 @@ import { lightHomeColors } from '../theme/homeColors';
 import { colors, spacing, typography } from '../theme/tokens';
 import { loadPoints, PointPage } from './engagement';
 
-const names: Record<string, string> = { checkin: '每日签到', import: '导入微信账单', ai: '有效问答奖励', ai_cost: '小禾问答', streak: '连续记账奖励', campus_exchange: '青禾币兑换' };
+const names: Record<string, string> = { checkin: '每日签到', import: '导入微信账单', ai: '有效问答奖励', ai_cost: '小禾问答', streak: '连续记账奖励', campus_exchange: '青禾币兑换', campus_season: '校园赛季奖励' };
 
 export function PointsSheet({ onClose, returnFocus, onEndOldCheckIn }: {
   onClose: () => void; returnFocus: RefObject<ComponentRef<typeof Pressable> | null>;

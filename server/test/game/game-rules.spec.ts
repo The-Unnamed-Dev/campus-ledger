@@ -1,4 +1,4 @@
-import { demolitionRefund, mergeCost, staffForLevel } from '../../src/game/game-rules.js';
+import { demolitionRefund, mergeCost, seasonReward, staffForLevel } from '../../src/game/game-rules.js';
 
 describe('Spec 10 建筑合成与拆除', () => {
   it('按目标等级收取合成费，按拆除楼的等级返还半价', () => {
@@ -19,4 +19,8 @@ describe('Spec 10 建筑合成与拆除', () => {
     expect(kept.map(({ id }) => id)).toEqual(['a', 'b']);
     expect(released.map(({ id }) => id)).toEqual(['c', 'd']);
   });
+});
+
+it('按赛季成绩分的档位边界发积分', () => {
+  expect([0, 29, 30, 99, 100, 249, 250, 1500].map(seasonReward)).toEqual([0, 0, 10, 10, 20, 20, 40, 40]);
 });

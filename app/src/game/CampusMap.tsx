@@ -12,7 +12,7 @@ import { colors, radius, spacing, typography } from '../theme/tokens';
 import xiaohe from '../assets/xiaohe.jpg';
 import { FAMILY_ART, WORLD } from './campusLayout';
 import { Built, Building, CampusWeather, campusWeather, entryLabel } from './campus';
-import { Camera, bubbleOpacity, buildingAt, buildingRect, clampCamera, fitCamera, paintOrder, screenToWorld, siteOf, View as Viewport, widthFor, zoomAt } from './camera';
+import { Camera, bubbleOpacity, buildingAt, buildingRect, clampCamera, fitCamera, paintOrder, placeBuildingBox, screenToWorld, siteOf, View as Viewport, widthFor, zoomAt } from './camera';
 import { BuildingCard, Confirm, mateLabels } from './BuildingPanel';
 import { MergeCheck, keeperOf, mergeCheck } from './gameRules';
 import type { ActionOutcome, CampusEffect } from './useCampus';
@@ -494,16 +494,9 @@ const markerStyles = StyleSheet.create({
 /** 某栋楼当前等级的素材。 */
 const artOf = (building: Building) => BUILDING_ART[building.family][Math.min(5, Math.max(1, building.level)) - 1];
 
-/** 图片框（相对脚底、以楼种原宽为单位）按楼位上的显示宽度放到世界里。 */
-function placeBox(building: Building, box: { left: number; top: number; width: number; height: number }) {
-  const site = siteOf(building.tile);
-  const width = widthFor(site, building.family, building.level);
-  return { x: site.footX + box.left * width, y: site.footY + box.top * width, width: box.width * width, height: box.height * width };
-}
-
 /** 楼图片在世界中的位置（含影子、超出楼体的部分）：按楼位宽度把楼种原宽的图片框等比缩放。 */
 function spriteRect(building: Building, mode: Mode) {
-  return placeBox(building, artOf(building).box[mode]);
+  return placeBuildingBox(building, artOf(building).box[mode]);
 }
 
 function layoutOf(rect: { x: number; y: number; width: number; height: number }) {
@@ -520,7 +513,7 @@ function Sprite({ building, mode, clock, running }: { building: Building; mode: 
       </View>
       {/* 会动的小部件与楼同层、画在楼之后（层号相同时按渲染顺序在上面） */}
       {art.parts.map((part, index) => (
-        <PartView key={index} part={part} rect={placeBox(building, part.box[mode])} unit={part.unit * width}
+        <PartView key={index} part={part} rect={placeBuildingBox(building, part.box[mode])} unit={part.unit * width}
           mode={mode} z={z} clock={clock} running={running} />
       ))}
     </>

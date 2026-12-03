@@ -128,6 +128,21 @@ export class PointsService {
     if (account.sequence === sequence) throw new ServiceUnavailableException();
   }
 
+  /** Called under the same user lock as other point writers. */
+  async grantCampusSeason(tx: Prisma.TransactionClient, reward: {
+    userId: string; season: string; points: number; now: Date;
+  }): Promise<Date | null> {
+    if (!(await this.campusExchangeAvailable(tx))) return null;
+    const account = await this.account(tx, reward.userId);
+    const delta = BigInt(reward.points);
+    // A full account can still use the campus. Retry delivery after it spends points.
+    if (account.balance + delta > MAX_POINTS || account.version >= 2147483647 || account.sequence >= MAX_POINTS) return null;
+    const entry = await this.append(tx, account, 'campus_season', businessDay(reward.now),
+      `campus-season:${reward.season}`, delta, reward.now);
+    if (entry.delta !== delta || entry.reason !== 'campus_season') throw new ServiceUnavailableException();
+    return entry.createdAt;
+  }
+
   summary(identity: Identity) {
     return this.transaction(identity, async tx => {
       const { now, startedAt } = await this.active(tx), day = businessDay(now);
@@ -230,7 +245,7 @@ export class PointsService {
     } catch { throw invalidEngagement(); }
   }
 
-  entries(identity: Identity, limit: number, cursor?: string) {
+  entries(identity: Identity, limit: number, cursor?: string, includeCampusSeason = false) {
     const position = cursor === undefined ? undefined : this.decode(identity.userId, cursor);
     return this.transaction(identity, async tx => {
       await this.active(tx);
@@ -240,7 +255,7 @@ export class PointsService {
       await this.reconcile(tx, account ?? { userId: identity.userId, balance: 0n, reserved: 0n, sequence: 0n, version: 0 });
       const rows = await tx.pointEntry.findMany({ where: { userId: identity.userId, sequence: {
         lte: BigInt(snapshot.lastSequence), ...(position ? { lt: BigInt(position.last) } : {}),
-      } }, orderBy: { sequence: 'desc' }, take: limit + 1 });
+      }, ...(!includeCampusSeason && { reason: { not: 'campus_season' } }) }, orderBy: { sequence: 'desc' }, take: limit + 1 });
       const items = rows.slice(0, limit).map(row => ({ id: row.id, sequence: row.sequence.toString(),
         businessDay: dayText(row.businessDay), createdAt: row.createdAt.toISOString(), reason: row.reason,
         delta: row.delta.toString(), balanceAfter: row.balanceAfter.toString(),

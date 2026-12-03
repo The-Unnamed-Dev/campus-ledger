@@ -4,7 +4,7 @@ import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
 import { FormOperation, requestId } from '../auth/operations';
 import {
-  Building, Built, CampusSnapshot, CitizenAction, demolishBuilding, mergeBuildings, parseCampus, submitCitizenAction, syncCampus,
+  Building, Built, CampusSnapshot, CitizenAction, demolishBuilding, mergeBuildings, parseCampus, type SeasonRecord, submitCitizenAction, syncCampus,
 } from './campus';
 import { clearCampusEntry, recentCampusEntry } from './campusRecentEntry';
 import { FAMILY_ART } from './campusLayout';
@@ -66,6 +66,26 @@ export function useCampus() {
   const pendingCitizen = useRef<{ action: CitizenAction; key: string } | null>(null);
   const [citizenPending, setCitizenPending] = useState<CitizenAction | null>(null);
   const [firstResident, setFirstResident] = useState<{ name: string }>();
+  const [seasonResult, setSeasonResult] = useState<SeasonRecord>();
+  const lastResult = useRef('');
+  const currentSeason = useRef('');
+
+  const captureSeasonResult = useCallback(({ settledSeason, season }: CampusSnapshot) => {
+    if (settledSeason && season >= currentSeason.current && settledSeason.season > lastResult.current) {
+      lastResult.current = settledSeason.season;
+      setSeasonResult(settledSeason);
+    }
+  }, []);
+  const dismissSeasonResult = useCallback(() => setSeasonResult(undefined), []);
+  const acceptCampus = useCallback((snapshot: CampusSnapshot) => {
+    if (snapshot.season < currentSeason.current) return;
+    if (currentSeason.current && snapshot.season > currentSeason.current) {
+      setArrivals([]); setBuildAdvice(undefined); setNotice(null);
+    }
+    captureSeasonResult(snapshot);
+    currentSeason.current = snapshot.season;
+    setCampus(snapshot);
+  }, [captureSeasonResult]);
 
   useEffect(() => {
     if (owner.current === session.userId) return;
@@ -76,7 +96,10 @@ export function useCampus() {
     pendingCitizen.current = null;
     setCitizenPending(null);
     setFirstResident(undefined);
-  }, [session.userId]);
+    lastResult.current = '';
+    currentSeason.current = '';
+    dismissSeasonResult();
+  }, [session.userId, dismissSeasonResult]);
 
   const refresh = useCallback(async (reason: RefreshReason = 'focus', fromWrite = false) => {
     if (running.current || (writing.current && !fromWrite)) {
@@ -93,16 +116,20 @@ export function useCampus() {
     try {
       if (reason === 'vault') {
         const snapshot = parseCampus(await scope.client.get('/game/campus', { signal: scope.signal }));
-        if (scope.current() && focused.current && started === epoch.current) setCampus(snapshot);
+        if (scope.current()) {
+          captureSeasonResult(snapshot);
+          if (focused.current && started === epoch.current) acceptCampus(snapshot);
+        }
         return;
       }
       const result = await syncCampus(scope.client, scope.signal);
+      if (scope.current()) captureSeasonResult(result.campus);
       if (!scope.current() || !focused.current) return;
       if (started !== epoch.current) {
         again.current = again.current ?? reason;
         return;
       }
-      setCampus(result.campus);
+      acceptCampus(result.campus);
       setStatus('ready');
       if (result.built.length) setArrivals(queue => [...queue, ...result.built.filter(item => !queue.some(q => q.building.id === item.building.id))]);
       const entry = recentCampusEntry(manager);
@@ -131,7 +158,7 @@ export function useCampus() {
         if (next && focused.current) refresh(next).catch(() => undefined);
       }
     }
-  }, [manager]);
+  }, [manager, acceptCampus, captureSeasonResult]);
 
   const earning = status === 'ready' && !!campus?.vault && campus.vault.amount < campus.vault.cap &&
     campus.buildings.some(item => item.hourlyRate > 0);
@@ -184,7 +211,7 @@ export function useCampus() {
       operation.current.clear();
       if (!scope.current()) return { status: 'failed', message: '' };
       epoch.current += 1;
-      setCampus(result.campus);
+      acceptCampus(result.campus);
       setStatus('ready');
       setEffect(result.effect);
       return { status: 'done', message: result.message };
@@ -197,7 +224,7 @@ export function useCampus() {
     } finally {
       finishWrite();
     }
-  }, [manager, refresh, finishWrite]);
+  }, [manager, refresh, finishWrite, acceptCampus]);
 
   const merge = useCallback((a: Building, b: Building) => mutate(
     { kind: 'merge', ids: [a.id, b.id] },
@@ -242,9 +269,10 @@ export function useCampus() {
       setCitizenPending(null);
       epoch.current += 1;
       // 原键重放拿到的是历史回执。用新快照更新余额和档案。
+      captureSeasonResult(result.campus);
       if (previous) await refresh('focus', true);
       else {
-        setCampus(result.campus);
+        acceptCampus(result.campus);
         setStatus('ready');
       }
       if (!scope.current()) return { status: 'failed', message: '' };
@@ -274,7 +302,7 @@ export function useCampus() {
     } finally {
       finishWrite();
     }
-  }, [manager, refresh, finishWrite]);
+  }, [manager, refresh, finishWrite, acceptCampus, captureSeasonResult]);
 
   /** 动画播完：腾出的地块今天还能补建，再同步一次。 */
   const finishEffect = useCallback(() => {
@@ -283,5 +311,6 @@ export function useCampus() {
   }, [refresh]);
 
   return { campus, status, arrivals, buildAdvice, entryResult, notice, refresh, settle, dismissNotice, dismissBuildAdvice,
+    seasonResult, dismissSeasonResult, captureSeasonResult,
     merge, demolish, effect, finishEffect, busy, citizenWrite, citizenPending, firstResident };
 }
