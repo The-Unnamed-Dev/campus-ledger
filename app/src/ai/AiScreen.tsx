@@ -162,7 +162,7 @@ export function AiScreen({ navigation }: Props) {
 
   const body = { color: theme.text };
   const dim = { color: theme.muted };
-  const navigationBar = <TabBar active="ai" onHome={() => navigation.popTo('Home')}
+  const navigationBar = <TabBar active="ai" includeBottomInset={false} onHome={() => navigation.popTo('Home')}
     onLedger={() => navigation.navigate('Ledger')} onImport={() => navigation.navigate('ImportBills')}
     onAdd={recorder.show} />;
   return (
