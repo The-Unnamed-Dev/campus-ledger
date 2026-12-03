@@ -1,7 +1,7 @@
 import React from 'react';
-import { AccessibilityInfo, Vibration } from 'react-native';
+import { AccessibilityInfo, StyleSheet, Vibration } from 'react-native';
 import * as Keychain from 'react-native-keychain';
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SessionProvider } from '../src/auth/context';
@@ -452,7 +452,7 @@ test('已有地图后同步失败：保留画面并标“未同步”', async ()
   expect(view.getByText('校园暂未同步，记账不受影响')).toBeTruthy();
 });
 
-test('第 6 笔不出新楼，小禾在打开的楼详情上方提示今日已满', async () => {
+test('第 6 笔不出新楼，楼详情打开时小禾仍会提示今日已满', async () => {
   const five = [1, 2, 3, 4, 5].map(n => building(n));
   const { view, syncCalls } = await setup(() => sync(five, [], 5));
   await waitFor(() => expect(view.getByText('今天还没有记账，记一笔吧。')).toBeTruthy());
@@ -560,6 +560,28 @@ test('气泡使用月预算与今日汇总，说明赛季加成条件并打开�
   await fireEvent.press(bubble);
   await waitFor(() => expect(http.mock.calls.some(([url]) => url.endsWith('/ai/consent'))).toBe(true));
   expect(http.mock.calls.some(([url]) => url.includes('/operations'))).toBe(false);
+});
+
+test('小禾对话在地图下方，收起和展开时同学与一键领取的位置保持稳定', async () => {
+  const snapshot = { ...campus([building(1)]), vault: { amount: 9, cap: 1000 } };
+  const { view } = await setup(() => ok({ built: [], landFull: false, campus: snapshot }));
+  await view.findByRole('button', { name: '一键领取全部 9 青禾币' });
+  const frame = () => within(view.getByTestId('campus-map-frame'));
+  const toolbar = () => frame().getByTestId('campus-people-toolbar');
+  const mascot = () => frame().getByRole('button', { name: '小禾头像' });
+  const bottom = StyleSheet.flatten(toolbar().props.style).bottom;
+  const height = StyleSheet.flatten(view.getByTestId('campus-map-frame').props.style).height;
+  expect(within(toolbar()).getByRole('button', { name: '校园同学' })).toBeTruthy();
+  expect(within(toolbar()).getByRole('button', { name: '一键领取全部 9 青禾币' })).toBeTruthy();
+  expect(view.getByTestId('xiaohe-speech')).toBeTruthy();
+  expect(frame().queryByTestId('xiaohe-speech')).toBeNull();
+  await fireEvent.press(mascot());
+  expect(view.queryByTestId('xiaohe-speech')).toBeNull();
+  expect(toolbar()).toHaveStyle({ bottom });
+  await fireEvent.press(mascot());
+  expect(view.getByTestId('xiaohe-speech')).toBeTruthy();
+  expect(toolbar()).toHaveStyle({ bottom });
+  expect(view.getByTestId('campus-map-frame')).toHaveStyle({ height });
 });
 
 test('点头像收起建议，从账单页记账回首页仍弹出建楼提示，结束后恢复收起', async () => {

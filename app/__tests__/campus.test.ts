@@ -1,7 +1,7 @@
 import { ApiClient } from '../src/api/client';
 import { campusWeather, entryLabel, parseCampus, parseSync, submitCitizenAction, xiaoheLine } from '../src/game/campus';
 import { FAMILY_ART, SITES, WORLD } from '../src/game/campusLayout';
-import { aspectOf, bubbleOpacity, buildingRect, clampCamera, fitCamera, nextSite, overlaps, siteOf, widthFor, zoomAt } from '../src/game/camera';
+import { aspectOf, buildingRect, clampCamera, fitCamera, nextSite, overlaps, siteOf, widthFor, zoomAt } from '../src/game/camera';
 
 const view = { width: 390, height: 450, bottom: 86 };
 const usable = view.height - view.bottom;
@@ -15,11 +15,11 @@ const snapshot = (buildings = build(2), used = 2) => ({
 });
 
 describe('楼位表与镜头', () => {
-  it('访客标记与变高的气泡重叠时让位，贴边或气泡收起时可以显示', () => {
-    const pin = { x: 125, y: 355, width: 104, height: 40 };
-    const speech = { x: 16, y: 395, width: 328, height: 58 };
-    expect(overlaps(pin, speech)).toBe(false);
-    expect(overlaps(pin, { ...speech, y: 365, height: 88 })).toBe(true);
+  it('访客标记与小禾头像重叠时让位，贴边或头像隐藏时可以显示', () => {
+    const pin = { x: 70, y: 380, width: 104, height: 40 };
+    const mascot = { x: 16, y: 380, width: 54, height: 54 };
+    expect(overlaps(pin, mascot)).toBe(false);
+    expect(overlaps({ ...pin, x: 69 }, mascot)).toBe(true);
     expect(overlaps(pin, undefined)).toBe(false);
   });
 
@@ -29,7 +29,7 @@ describe('楼位表与镜头', () => {
     SITES.forEach(s => expect(siteOf({ x: s.x, y: s.y })).toBe(s));
   });
 
-  it.each([1, 3, 11, 15, 18])('%i 栋时默认镜头框住全部已有楼，且不被底部气泡遮住', n => {
+  it.each([1, 3, 11, 15, 18])('%i 栋时默认镜头框住全部已有楼，并留出底部头像位置', n => {
     const buildings = build(n);
     const cam = fitCamera(buildings, view);
     for (const b of buildings) {
@@ -41,19 +41,17 @@ describe('楼位表与镜头', () => {
     }
   });
 
-  it.each([0, 1, 3, 11, 15, 18, 24, 29, 30])('%i 栋时默认镜头里地图铺满视口（含气泡下方），四周不露底色', n => {
+  it.each([0, 1, 3, 11, 15, 18, 24, 29, 30])('%i 栋时默认镜头里地图铺满视口，四周不露底色', n => {
     for (const v of [view, { width: 411, height: 473, bottom: 86 }, { width: 600, height: 300, bottom: 86 }]) {
       const cam = fitCamera(build(n), v);
       expect(cam.x).toBeGreaterThanOrEqual(-0.01);
       expect(cam.y).toBeGreaterThanOrEqual(-0.01);
       expect(cam.x + v.width / cam.zoom).toBeLessThanOrEqual(WORLD.width + 0.01);
       expect(cam.y + v.height / cam.zoom).toBeLessThanOrEqual(WORLD.height + 0.01);
-      // 默认镜头下小禾气泡完整显示。
-      expect(bubbleOpacity(cam, v)).toBe(1);
     }
   });
 
-  it('拖到哪里都不露出地图外的底色；拖到底时气泡淡出，最南一排完整露出', () => {
+  it('拖动时地图始终铺满视口，拖到底时能框住最南一排楼', () => {
     const phone = { width: 411, height: 473, bottom: 86 };
     const cam = fitCamera(build(30), phone);
     for (const [dx, dy] of [[-1e5, -1e5], [1e5, 1e5], [-1e5, 1e5], [1e5, -1e5]]) {
@@ -64,7 +62,6 @@ describe('楼位表与镜头', () => {
       expect(moved.y + phone.height / moved.zoom).toBeLessThanOrEqual(WORLD.height + 0.01);
     }
     const bottom = clampCamera({ ...cam, y: 1e5 }, phone);
-    expect(bubbleOpacity(bottom, phone)).toBe(0);
     for (const order of [27, 28, 29, 30]) {
       const r = buildingRect(SITES[order - 1], 'canteen');
       expect(r.y).toBeGreaterThanOrEqual(bottom.y);

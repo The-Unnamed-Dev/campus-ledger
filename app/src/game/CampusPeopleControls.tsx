@@ -32,10 +32,10 @@ type MapProjection = {
 const GATE = { x: 1083, y: 2434 };
 const PIN_HEIGHT = 40;
 
-function Pin({ x, y, width, projection, toolbar, speech, label, icon, open, light }: {
+function Pin({ x, y, width, projection, toolbar, mascot, label, icon, open, light }: {
   x: number; y: number; width: number; projection: MapProjection;
   toolbar: SharedValue<LayoutRectangle | null>;
-  speech?: SharedValue<LayoutRectangle | null>;
+  mascot?: SharedValue<LayoutRectangle | null>;
   label?: string; icon: IconName; open: () => void; light: boolean;
 }) {
   const { camX, camY, zoom, width: viewWidth, height: viewHeight } = projection;
@@ -43,7 +43,7 @@ function Pin({ x, y, width, projection, toolbar, speech, label, icon, open, ligh
     const left = (x - camX.value) * zoom.value - width / 2;
     const top = (y - camY.value) * zoom.value - PIN_HEIGHT - 4;
     const bounds = { x: left, y: top, width, height: PIN_HEIGHT };
-    const covered = overlaps(bounds, toolbar.value) || overlaps(bounds, speech?.value);
+    const covered = overlaps(bounds, toolbar.value) || overlaps(bounds, mascot?.value);
     const visible = !covered && left >= 0 && left + width <= viewWidth && top >= 0 && top + PIN_HEIGHT <= viewHeight;
     return { display: visible ? 'flex' : 'none', transform: [{ translateX: left }, { translateY: top }] };
   });
@@ -63,9 +63,9 @@ function chipColor(light: boolean) {
     : { backgroundColor: darkHomeColors.surface, borderColor: darkHomeColors.border };
 }
 
-export function CampusPeopleControls({ people, buildings, projection, bottom, speech, light, reduced }: {
+export function CampusPeopleControls({ people, buildings, projection, bottom, mascot, light, reduced }: {
   people: CampusPeople; buildings: Building[]; projection?: MapProjection; bottom: number; light: boolean; reduced: boolean;
-  speech?: SharedValue<LayoutRectangle | null>;
+  mascot?: SharedValue<LayoutRectangle | null>;
 }) {
   const visitors = people.citizens.filter(item => item.status === 'visitor').length;
   const amount = people.vault.amount;
@@ -90,14 +90,14 @@ export function CampusPeopleControls({ people, buildings, projection, bottom, sp
 
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
-      {projection && visitors > 0 ? <Pin {...GATE} width={104} projection={projection} toolbar={toolbar} speech={speech} icon="sprout"
+      {projection && visitors > 0 ? <Pin {...GATE} width={104} projection={projection} toolbar={toolbar} mascot={mascot} icon="sprout"
         label={`${visitors} 位访客`} open={people.open} light={light} /> : null}
       {projection && canCollect ? buildings.filter(item => item.hourlyRate > 0).map(item => {
         const rect = buildingRect(siteOf(item.tile), item.family, item.level);
         return <Pin key={item.id} x={rect.x + rect.width / 2} y={rect.y} width={PIN_HEIGHT}
-          projection={projection} toolbar={toolbar} speech={speech} icon="coin" open={people.collect} light={light} />;
+          projection={projection} toolbar={toolbar} mascot={mascot} icon="coin" open={people.collect} light={light} />;
       }) : null}
-      <View style={[styles.controls, { bottom }]} pointerEvents="box-none"
+      <View style={[styles.controls, { bottom }]} pointerEvents="box-none" testID="campus-people-toolbar"
         onLayout={({ nativeEvent }) => { toolbar.value = nativeEvent.layout; }}>
         <Pressable ref={people.opener} accessibilityRole="button"
           accessibilityLabel={visitors ? `校园同学，${visitors} 位访客` : '校园同学'} onPress={people.open}
