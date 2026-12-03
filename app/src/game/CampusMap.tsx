@@ -1,5 +1,5 @@
 import { ComponentProps, ComponentRef, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Image, LayoutChangeEvent, LayoutRectangle, PanResponder, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
+import { Image, LayoutChangeEvent, PanResponder, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, SharedValue, useAnimatedStyle, useFrameCallback, useSharedValue, withDelay, withRepeat, withSequence, withSpring, withTiming,
 } from 'react-native-reanimated';
@@ -31,9 +31,8 @@ const DROP = 220;        // 落地动画的起始高度（世界像素）
 const STAGGER = 260;     // 多栋楼依次落地的间隔
 const LABEL_MS = 3600;   // 楼顶标签停留时间
 export const CAMERA_MS = 450;
-const MASCOT_SIZE = 54;
-// 地图里只有小禾头像需要留出空间。下方的对话框不参与取景和控制条定位。
-const MASCOT_INSET = MASCOT_SIZE + spacing.md * 2;
+const MASCOT_SIZE = 48;
+const CONTROLS_INSET = 44 + spacing.md * 2;
 /** 手指移动不超过这么多点、且只有一根手指，算一次点按（选楼）。 */
 const TAP_SLOP = 8;
 /** 合成、拆除动画：被并掉 / 拆掉的楼退场 450ms，保留的楼随后弹起；总时长后通知首页再同步。 */
@@ -92,7 +91,6 @@ export function CampusMap({
   const mode: Mode = light ? 'day' : 'night';
   const [view, setView] = useState<Viewport>();
   const viewRef = useRef<Viewport | undefined>(undefined);
-  const mascotBounds = useSharedValue<LayoutRectangle | null>(null);
   const origin = useRef({ x: 0, y: 0 });
   const frame = useRef<ComponentRef<typeof View>>(null);
   const camX = useSharedValue(0), camY = useSharedValue(0), zoom = useSharedValue(0.2);
@@ -215,7 +213,7 @@ export function CampusMap({
   const onLayout = (event: LayoutChangeEvent) => {
     const { width, height: h } = event.nativeEvent.layout;
     if (!viewRef.current || viewRef.current.width !== width || viewRef.current.height !== h) {
-      viewRef.current = { width, height: h, bottom: MASCOT_INSET };
+      viewRef.current = { width, height: h, bottom: CONTROLS_INSET };
       fitted.current = '';
       setView(viewRef.current);
     }
@@ -371,8 +369,7 @@ export function CampusMap({
       <Settler arrivals={arrivals} onSettle={onSettle} reduced={reduced} />
       {actions ? <EffectTimer effect={effect} reduced={reduced} onDone={actions.onEffectDone} /> : null}
       {people ? <CampusPeopleControls people={people} buildings={buildings} light={light} reduced={reduced}
-        bottom={MASCOT_INSET + (cardBuilding ? cardHeight + spacing.md : 0)}
-        mascot={showMascot ? mascotBounds : undefined}
+        bottom={spacing.md + (cardBuilding ? cardHeight + spacing.md : 0)}
         projection={view && { camX, camY, zoom, width: view.width, height: view.height }} /> : null}
       {weather ? (
         <Pressable ref={weather.opener} accessibilityRole="button" accessibilityLabel={`校园天气：${campusWeather[weather.kind].label}`}
@@ -417,30 +414,31 @@ export function CampusMap({
           } : undefined}
           onHeight={h => setCardHeight(Math.round(h))} />
       ) : null}
-      {showMascot ? (
-        <Pressable accessibilityRole="button" accessibilityLabel="小禾头像" accessibilityState={{ expanded: showSpeech }}
-          accessibilityHint={showSpeech ? '收起小禾的话' : '展开小禾的话'} onPress={toggleSpeech}
-          style={[styles.mascotButton, cardBuilding && { bottom: cardHeight + spacing.md * 2 }]}
-          onLayout={({ nativeEvent }) => { mascotBounds.value = nativeEvent.layout; }}>
-          <Image accessibilityIgnoresInvertColors source={xiaohe} style={[styles.mascot, light && styles.lightMascot]}
-            importantForAccessibility="no" />
-        </Pressable>
-      ) : null}
     </View>
   );
   return (
     <>
       {map}
-      {showSpeech ? (
-        <Pressable testID="xiaohe-speech" disabled={!onAsk} onPress={onAsk}
-          accessibilityRole={onAsk ? 'button' : undefined}
-          accessibilityLabel={detail ? `小禾：${bubble} ${detail}` : `小禾：${bubble}`}
-          accessibilityHint={onAsk ? '打开问问小禾' : undefined}
-          accessibilityLiveRegion="polite"
-          style={[styles.bubble, light && styles.lightBubble]}>
-          <Text style={[styles.bubbleText, light && styles.lightBubbleText]}>{bubble}</Text>
-          {detail ? <Text style={[styles.bubbleText, styles.bubbleDetail, light && styles.lightBubbleText]}>{detail}</Text> : null}
-        </Pressable>
+      {showMascot ? (
+        <View testID="xiaohe-row" style={styles.xiaoheRow}>
+          <Pressable accessibilityRole="button" accessibilityLabel="小禾头像" accessibilityState={{ expanded: showSpeech }}
+            accessibilityHint={showSpeech ? '收起小禾的话' : '展开小禾的话'} onPress={toggleSpeech}>
+            <Image accessibilityIgnoresInvertColors source={xiaohe} style={[styles.mascot, light && styles.lightMascot]}
+              importantForAccessibility="no" />
+          </Pressable>
+          {showSpeech ? (
+            <Pressable testID="xiaohe-speech" disabled={!onAsk} onPress={onAsk}
+              accessibilityRole={onAsk ? 'button' : undefined}
+              accessibilityLabel={detail ? `小禾：${bubble} ${detail}` : `小禾：${bubble}`}
+              accessibilityHint={onAsk ? '打开问问小禾' : undefined}
+              accessibilityLiveRegion="polite"
+              style={[styles.bubble, light && styles.lightBubble]}>
+              <View pointerEvents="none" style={[styles.bubbleTail, light && styles.lightBubble]} />
+              <Text style={[styles.bubbleText, light && styles.lightBubbleText]}>{bubble}</Text>
+              {detail ? <Text style={[styles.bubbleText, styles.bubbleDetail, light && styles.lightBubbleText]}>{detail}</Text> : null}
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
     </>
   );
@@ -743,12 +741,17 @@ const styles = StyleSheet.create({
     position: 'absolute', right: spacing.xs, top: spacing.xs,
     width: 9, height: 9, borderRadius: radius.round, backgroundColor: colors.dangerFill,
   },
-  mascotButton: { position: 'absolute', left: spacing.md, bottom: spacing.md },
+  xiaoheRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   mascot: { width: MASCOT_SIZE, height: MASCOT_SIZE, borderRadius: radius.round, borderWidth: 3, borderColor: colors.bubble },
   bubble: {
-    backgroundColor: colors.bubble, borderWidth: 2, borderColor: colors.bubbleEdge,
+    backgroundColor: colors.bubble, borderWidth: 1, borderColor: colors.bubbleEdge,
     borderRadius: radius.md + 2, padding: spacing.sm, minHeight: 44,
-    justifyContent: 'center', gap: spacing.xs,
+    flex: 1, justifyContent: 'center', gap: spacing.xs,
+  },
+  bubbleTail: {
+    position: 'absolute', left: -5, top: '50%', marginTop: -4, width: 9, height: 9,
+    backgroundColor: colors.bubble, borderColor: colors.bubbleEdge, borderLeftWidth: 1, borderBottomWidth: 1,
+    transform: [{ rotate: '45deg' }],
   },
   bubbleText: { color: colors.bubbleInk, fontSize: typography.caption, fontWeight: '600' },
   bubbleDetail: { fontSize: typography.label, fontWeight: '500' },

@@ -170,14 +170,23 @@ test('跨月结果留在首页，校史馆可重试、翻页并展开历史合�
   const notice = await view.findByRole('button', { name: '上一季已结算 · 查看奖励' });
   expect(attempts).toBe(0);
   await fireEvent.press(notice);
-  expect(await view.findByText('+978 青禾币')).toBeTruthy();
-  expect(view.getByText('10 积分待发放')).toBeTruthy();
+  expect(await view.findByLabelText('+978 青禾币已入账')).toBeTruthy();
+  expect(view.getByLabelText('10 积分，待发放')).toBeTruthy();
+  expect(view.queryByText('建筑折算')).toBeNull();
+  await fireEvent.press(view.getByRole('button', { name: '奖励明细', expanded: false }));
+  expect(view.getByText('预算达标 ×1.2')).toBeTruthy();
   await fireEvent.press(view.getByRole('button', { name: '前往校史馆' }));
   expect(await view.findByText('赛季记录暂时没连上')).toBeTruthy();
   await fireEvent.press(view.getByRole('button', { name: '重试' }));
-  await fireEvent.press(await view.findByRole('button', { name: /2026 年 10 月/, expanded: false }));
+  const recentSeason = await view.findByRole('button', { name: /2026 年 10 月/, expanded: true });
   expect(view.getByRole('image', { name: '2026 年 10 月校园合影，1 栋楼' })).toBeTruthy();
-  expect(view.getByText('已发放 10 积分')).toBeTruthy();
+  expect(view.getByLabelText('10 积分，已发放')).toBeTruthy();
+  await fireEvent.press(recentSeason);
+  expect(view.queryByRole('image', { name: '2026 年 10 月校园合影，1 栋楼' })).toBeNull();
+  await fireEvent.press(view.getByRole('button', { name: /2026 年 10 月/, expanded: false }));
+  expect(view.getByRole('image', { name: '2026 年 10 月校园合影，1 栋楼' })).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '积分奖励档位', expanded: false }));
+  expect(view.getByLabelText('30 分奖励 10 积分，未达成')).toBeTruthy();
   await fireEvent.press(view.getByRole('button', { name: '加载更多赛季' }));
   expect(await view.findByRole('button', { name: /2026 年 9 月/, expanded: false })).toBeTruthy();
   await fireEvent.press(view.getByRole('button', { name: '关闭弹层' }));
@@ -562,19 +571,20 @@ test('气泡使用月预算与今日汇总，说明赛季加成条件并打开�
   expect(http.mock.calls.some(([url]) => url.includes('/operations'))).toBe(false);
 });
 
-test('小禾对话在地图下方，收起和展开时同学与一键领取的位置保持稳定', async () => {
+test('小禾头像和对话在地图下方，收起和展开时同学与一键领取的位置保持稳定', async () => {
   const snapshot = { ...campus([building(1)]), vault: { amount: 9, cap: 1000 } };
   const { view } = await setup(() => ok({ built: [], landFull: false, campus: snapshot }));
   await view.findByRole('button', { name: '一键领取全部 9 青禾币' });
   const frame = () => within(view.getByTestId('campus-map-frame'));
   const toolbar = () => frame().getByTestId('campus-people-toolbar');
-  const mascot = () => frame().getByRole('button', { name: '小禾头像' });
+  const xiaohe = () => within(view.getByTestId('xiaohe-row'));
+  const mascot = () => xiaohe().getByRole('button', { name: '小禾头像' });
   const bottom = StyleSheet.flatten(toolbar().props.style).bottom;
   const height = StyleSheet.flatten(view.getByTestId('campus-map-frame').props.style).height;
   expect(within(toolbar()).getByRole('button', { name: '校园同学' })).toBeTruthy();
   expect(within(toolbar()).getByRole('button', { name: '一键领取全部 9 青禾币' })).toBeTruthy();
-  expect(view.getByTestId('xiaohe-speech')).toBeTruthy();
-  expect(frame().queryByTestId('xiaohe-speech')).toBeNull();
+  expect(xiaohe().getByTestId('xiaohe-speech')).toBeTruthy();
+  expect(frame().queryByTestId('xiaohe-row')).toBeNull();
   await fireEvent.press(mascot());
   expect(view.queryByTestId('xiaohe-speech')).toBeNull();
   expect(toolbar()).toHaveStyle({ bottom });

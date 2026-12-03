@@ -50,7 +50,7 @@ import { BudgetWeatherDetails, CampusBar, Drawer } from '../../game/CampusParts'
 import { CampusGuide } from '../../game/CampusGuide';
 import { CampusCitizensSheet } from '../../game/CampusCitizensSheet';
 import { CampusExchangeSheet } from '../../game/CampusExchangeSheet';
-import { CampusSeasonResult, CampusSeasonsSheet } from '../../game/CampusSeasonsSheet';
+import { CampusSeasonResult, CampusSeasonsSheet, CampusSeasonTicket } from '../../game/CampusSeasonsSheet';
 import { useCampusExchange } from '../../game/useCampusExchange';
 import { useCampusGuide } from '../../game/useCampusGuide';
 import { recentCampusEntry } from '../../game/campusRecentEntry';
@@ -73,6 +73,7 @@ export function HomeScreen({ navigation }: Props) {
   const { profile, load, action, revision, loadFailed } = useHomeProfile();
   const [period, setPeriod] = useState<Period>('month');
   const [sheet, setSheet] = useState<SheetKind | null>(null);
+  const [seasonToView, setSeasonToView] = useState<string>();
   const [recorderPresent, setRecorderPresent] = useState(false);
   const [toast, setToast] = useState('');
   const [citizenFeedback, setCitizenFeedback] = useState<{ message: string; error: boolean }>();
@@ -381,10 +382,11 @@ export function HomeScreen({ navigation }: Props) {
             pointsRef={pointsRef}
           />
           {game.campus ? <CampusBar campus={game.campus} stale={game.status === 'error'} coinsRef={coinsRef}
-            seasonsRef={seasonsRef} onSeasonsPress={game.campus.seasonHistoryAvailable ? () => setSheet('seasons') : undefined}
+            seasonsRef={seasonsRef} onSeasonsPress={game.campus.seasonHistoryAvailable ? () => {
+              setSeasonToView(undefined);
+              setSheet('seasons');
+            } : undefined}
             onCoinsPress={() => { exchange.clearFeedback(); setSheet('exchange'); }} /> : null}
-          {game.seasonResult ? <Button title="上一季已结算 · 查看奖励" colorScheme={appearance} secondary
-            onPress={() => setSheet('seasonResult')} /> : null}
           <CampusMap
             buildings={game.campus?.buildings ?? []}
             arrivals={game.arrivals}
@@ -417,6 +419,7 @@ export function HomeScreen({ navigation }: Props) {
             } : undefined}
           />
           {sheet !== 'citizens' && citizenFeedback?.error ? <Feedback colorScheme={appearance} text={citizenFeedback.message} error /> : null}
+          {game.seasonResult ? <CampusSeasonTicket record={game.seasonResult} onPress={() => setSheet('seasonResult')} /> : null}
           <AskBar onAsk={() => navigation.navigate('AiChat')} />
           {campusDown ? (
             <>
@@ -493,12 +496,16 @@ export function HomeScreen({ navigation }: Props) {
           onClose={close} returnFocus={coinsRef} />
       ) : null}
       {sheet === 'seasons' && game.campus ? (
-        <CampusSeasonsSheet campus={game.campus} onClose={close} returnFocus={seasonsRef} />
+        <CampusSeasonsSheet campus={game.campus} initialSeason={seasonToView} onClose={close} returnFocus={seasonsRef} />
       ) : null}
       {sheet === 'seasonResult' && game.seasonResult ? (
         <CampusSeasonResult record={game.seasonResult} returnFocus={seasonsRef}
           onClose={() => { game.dismissSeasonResult(); close(); }}
-          onHistory={() => { game.dismissSeasonResult(); setSheet('seasons'); }} />
+          onHistory={() => {
+            setSeasonToView(game.seasonResult?.season);
+            game.dismissSeasonResult();
+            setSheet('seasons');
+          }} />
       ) : null}
       {sheet === 'citizens' && game.campus?.vault ? (
         <CampusCitizensSheet campus={game.campus} stale={game.status !== 'ready'} busy={game.busy}
