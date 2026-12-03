@@ -243,10 +243,11 @@ export async function prunePublishedBackups(publishDir, retentionMs, now = Date.
   }
 }
 
-function runFixedBackupScript({ scriptPath, envFile, timeoutMs, signal }) {
+function runBackupProcess({ scriptPath, envFile, timeoutMs, signal, operation }) {
   return new Promise((resolveResult) => {
-    const child = spawn('/bin/bash', ['-c', 'set -a && source "$1" && set +a && exec /bin/bash "$2"', '_', envFile, scriptPath], {
+    const child = spawn('/bin/bash', ['-c', 'set -a && source "$1" && set +a && exec /bin/bash "$2" "$3"', '_', envFile, scriptPath, operation], {
       shell: false,
+      detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -254,25 +255,28 @@ function runFixedBackupScript({ scriptPath, envFile, timeoutMs, signal }) {
     let stderr = '';
     let timedOut = false;
     let aborted = false;
-    const stopChild = () => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-      setTimeout(() => {
+    let killTimer;
+    const signalGroup = (name) => {
+      if (child.pid) {
         try {
-          child.kill('SIGKILL');
+          process.kill(-child.pid, name);
         } catch {
-          // ignore
+          // The process group has already exited.
         }
-      }, 5000).unref();
+      }
+    };
+    const stopChild = () => {
+      if (killTimer) return;
+      signalGroup('SIGTERM');
+      killTimer = setTimeout(() => signalGroup('SIGKILL'), 5000);
+      killTimer.unref();
     };
     const onAbort = () => {
       aborted = true;
       stopChild();
     };
     signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
     const timer = setTimeout(() => {
       timedOut = true;
       stopChild();
@@ -285,15 +289,33 @@ function runFixedBackupScript({ scriptPath, envFile, timeoutMs, signal }) {
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      clearTimeout(killTimer);
       signal?.removeEventListener('abort', onAbort);
       resolveResult({ code: code ?? 1, timedOut: timedOut || aborted, stdout, stderr });
     });
     child.on('error', () => {
       clearTimeout(timer);
+      clearTimeout(killTimer);
       signal?.removeEventListener('abort', onAbort);
       resolveResult({ code: 1, timedOut: false, stdout, stderr: 'spawn_failed' });
     });
   });
+}
+
+function recoverSource(scriptPath, envFile) {
+  return runBackupProcess({ scriptPath, envFile, operation: '--recover-worker', timeoutMs: 125_000 });
+}
+
+async function runFixedBackupScript({ scriptPath, envFile, timeoutMs, signal }) {
+  const result = await runBackupProcess({ scriptPath, envFile, timeoutMs, signal, operation: '--worker' });
+  if (result.timedOut || result.code !== 0) {
+    const recovery = await recoverSource(scriptPath, envFile);
+    if (recovery.code !== 0) {
+      console.error('BACKUP_SOURCE_RECOVERY_FAILED');
+      return { ...result, code: 1, timedOut: false, stderr: 'source_recovery_failed' };
+    }
+  }
+  return result;
 }
 
 function authorized(header, expectedToken) {
@@ -330,6 +352,7 @@ export function createWorkerServer({
   timeoutMs = 720_000,
   retentionMs,
   runner = runFixedBackupScript,
+  shutdownSignal,
 }) {
   if (!isAbsolute(publishDir) || !isAbsolute(backupRootDir)) {
     throw new Error('publishDir 与 backupRootDir 必须是绝对路径');
@@ -427,7 +450,7 @@ export function createWorkerServer({
       if (mode === 'async') {
         res.writeHead(202, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true, accepted: true }));
-        void executeJob(body.jobId).finally(() => {
+        void executeJob(body.jobId, shutdownSignal).finally(() => {
           inFlight = false;
         });
         return;
@@ -439,7 +462,8 @@ export function createWorkerServer({
       };
       res.once('close', onClose);
       try {
-        const outcome = await executeJob(body.jobId, ac.signal);
+        const signal = shutdownSignal ? AbortSignal.any([ac.signal, shutdownSignal]) : ac.signal;
+        const outcome = await executeJob(body.jobId, signal);
         if (!res.writableEnded) {
           res.writeHead(outcome.status, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(outcome.body));
@@ -469,10 +493,15 @@ export function parsePublishGid(rawGid) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const publishDir = process.env.BACKUP_PUBLISH_DIR ?? '';
-  const backupRootDir = process.env.LEDGER_BACKUP_DIR ?? '';
   const scriptPath = process.env.BACKUP_SCRIPT_PATH ?? '/opt/campus-ledger-backup/backup.sh';
   const envFile = process.env.BACKUP_ENV_FILE ?? '/etc/campus-ledger-backup/backup.env';
+  if (process.argv[2] === '--recover') {
+    const recovery = await recoverSource(scriptPath, envFile);
+    if (recovery.code !== 0) console.error('BACKUP_SOURCE_RECOVERY_FAILED');
+    process.exit(recovery.code);
+  }
+  const publishDir = process.env.BACKUP_PUBLISH_DIR ?? '';
+  const backupRootDir = process.env.LEDGER_BACKUP_DIR ?? '';
   const listen = process.env.BACKUP_WORKER_LISTEN ?? '127.0.0.1:9455';
   const token = process.env.BACKUP_WORKER_TOKEN ?? '';
   const mode = process.env.BACKUP_WORKER_MODE === 'sync' ? 'sync' : 'async';
@@ -483,10 +512,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const retentionMs = retentionDays * DAY_MS;
   const target = parseListenTarget(listen);
-  const server = createWorkerServer({ publishDir, backupRootDir, scriptPath, envFile, token, publishGid, mode, retentionMs });
+  const recovery = await recoverSource(scriptPath, envFile);
+  if (recovery.code !== 0) throw new Error('BACKUP_SOURCE_RECOVERY_FAILED');
+  const shutdown = new AbortController();
+  const server = createWorkerServer({
+    publishDir, backupRootDir, scriptPath, envFile, token, publishGid, mode, retentionMs, shutdownSignal: shutdown.signal,
+  });
   const prune = () => prunePublishedBackups(publishDir, retentionMs).catch(() => console.error('BACKUP_PUBLICATION_PRUNE_FAILED'));
   await prune();
-  setInterval(() => void prune(), 60_000).unref();
+  const pruneTimer = setInterval(() => void prune(), 60_000).unref();
+  const stop = () => {
+    clearInterval(pruneTimer);
+    shutdown.abort();
+    server.close();
+  };
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
   if (target.kind === 'unix') {
     await unlink(target.socketPath).catch(() => undefined);
     server.listen(target.socketPath, async () => {

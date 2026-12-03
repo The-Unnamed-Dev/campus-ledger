@@ -119,4 +119,6 @@ npm --prefix server run admin:backup-perm -- revoke <账号> <backup_read|backup
 
 ## 4. 迁移与回退
 
+启用下载前按[验证与恢复手册](../runbooks/受控备份与账户导出验证.md)配置持久审计目录。审计回执无法预留时，下载在发出文件前返回 `503 SERVICE_UNAVAILABLE`。已传输的结果在数据库短暂不可用时由后台补记。
+
 本次迁移仅新增 `admin_backup_permissions`、`backup_jobs`、`account_export_jobs`、`backup_export_audits` 四张表，不修改既有业务表或约束，旧服务可继续运行。回退时停用后台 worker、清理配置并下线对应管理端页签，既有定时备份与审计历史继续保留。

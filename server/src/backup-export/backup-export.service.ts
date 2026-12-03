@@ -1,5 +1,6 @@
 import { HttpException, Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { requireAdmin } from '../auth/admin-role.js';
 import { sha256 } from '../auth/auth-config.js';
@@ -15,6 +16,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { decodeMasterKey, requestFingerprint, sealAccountExport, sha256Hex } from './backup-export-crypto.js';
 import {
   ArtifactIntegrityError,
+  backupPublicationIsAbsent,
   deleteExportArtifactFiles,
   deleteStaleExportTempFiles,
   openVerifiedBackupBundleStream,
@@ -23,6 +25,7 @@ import {
   verifyBackupBundleIntegrity,
   writePublishedExportFiles,
 } from './backup-export-storage.js';
+import { DownloadAuditJournal, type DownloadAudit } from './download-audit-journal.js';
 import {
   BACKUP_EXPORT_CLOCK,
   BACKUP_RUNNING_LEASE_MS,
@@ -138,6 +141,8 @@ export interface BinaryStreamArtifact {
 export class BackupExportService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(BackupExportService.name);
   private cleanupTimer: NodeJS.Timeout | undefined;
+  private maintenanceRunning = false;
+  private readonly downloadAudits: DownloadAuditJournal;
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -146,22 +151,40 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
     private readonly sessions: SessionService,
     @Inject(BACKUP_WORKER_CLIENT) private readonly worker: BackupWorkerClient,
     @Inject(BACKUP_EXPORT_CLOCK) private readonly clock: () => Date,
-  ) {}
+  ) {
+    const directory = config.backupExport?.auditDir ?? config.backupExport?.exportDir;
+    this.downloadAudits = new DownloadAuditJournal(directory && join(directory, 'download-audit'), store, clock);
+  }
 
   onModuleInit(): void {
-    if (this.config.nodeEnv === 'test') return;
-    void this.reconcileRunningBackupJobs().catch((error: unknown) => {
-      this.logger.warn(`BACKUP_RECONCILE_FAILED reason=${error instanceof Error ? error.name : 'unknown'}`);
-    });
-    this.cleanupTimer = setInterval(() => {
-      void this.cleanupExpiredExports().catch((error: unknown) => {
-        this.logger.warn(`ACCOUNT_EXPORT_CLEANUP_FAILED reason=${error instanceof Error ? error.name : 'unknown'}`);
-      });
-      void this.reconcileRunningBackupJobs().catch((error: unknown) => {
-        this.logger.warn(`BACKUP_RECONCILE_FAILED reason=${error instanceof Error ? error.name : 'unknown'}`);
-      });
-    }, CLEANUP_INTERVAL_MS);
+    const settings = this.config.backupExport;
+    if (!settings?.exportDir && !settings?.publishDir && !settings?.auditDir) return;
+    void this.runMaintenance();
+    this.cleanupTimer = setInterval(() => void this.runMaintenance(), CLEANUP_INTERVAL_MS);
     this.cleanupTimer.unref();
+  }
+
+  private async runMaintenance(): Promise<void> {
+    if (this.maintenanceRunning) return;
+    this.maintenanceRunning = true;
+    try {
+      const settings = this.config.backupExport;
+      const tasks = [
+        ['ACCOUNT_EXPORT_CLEANUP_FAILED', settings?.exportDir && this.cleanupExpiredExports()],
+        ['BACKUP_RECONCILE_FAILED', settings?.publishDir && this.reconcileRunningBackupJobs()],
+        ['BACKUP_EXPIRY_AUDIT_FAILED', settings?.publishDir && this.reconcileExpiredBackups()],
+        ['BACKUP_DOWNLOAD_AUDIT_FAILED', this.downloadAudits.reconcile()],
+      ] as const;
+      await Promise.all(tasks.map(async ([label, task]) => {
+        try {
+          await task;
+        } catch {
+          this.logger.warn(label);
+        }
+      }));
+    } finally {
+      this.maintenanceRunning = false;
+    }
   }
 
   onModuleDestroy(): void {
@@ -352,6 +375,46 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
         });
       }
     });
+  }
+
+  async reconcileExpiredBackups(): Promise<void> {
+    const publishDir = this.config.backupExport?.publishDir;
+    if (!publishDir) return;
+    const now = this.clock();
+    // Paginate past partially removed bundles so one retained file cannot block later audits.
+    let after: string | undefined;
+    for (;;) {
+      const jobs: BackupJob[] = await this.prisma.backupJob.findMany({
+        where: { state: 'succeeded', expiresAt: { lte: now }, ...(after && { id: { gt: after } }) },
+        orderBy: [{ id: 'asc' }],
+        take: PAGE_SIZE,
+      });
+      for (const job of jobs) {
+        if (job.artifactId && await backupPublicationIsAbsent(publishDir, job.id, job.artifactId)) {
+          await this.store.transaction(async (tx) => {
+            const result = await tx.backupJob.updateMany({
+              where: { id: job.id, state: 'succeeded', expiresAt: { lte: now } },
+              data: { state: 'expired', reason: 'expired' },
+            });
+            if (result.count === 1) {
+              await this.recordAudit(tx, {
+                actorId: job.actorId,
+                operator: 'worker:backup-cleanup',
+                jobId: job.id,
+                scope: 'backup',
+                action: 'backup_expire_cleanup',
+                purpose: job.purpose,
+                outcome: 'succeeded',
+                artifactDigest: job.artifactDigest,
+                createdAt: now,
+              });
+            }
+          });
+        }
+      }
+      if (jobs.length < PAGE_SIZE) return;
+      after = jobs.at(-1)!.id;
+    }
   }
 
   async capabilities(actor: Identity): Promise<BackupCapabilitiesView> {
@@ -640,47 +703,42 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
       throw error;
     }
 
-    const delivered = await deliver({
+    await this.deliverWithAudit({
       filename: `${job.id}.tar`,
       contentType: 'application/x-tar',
       bytes: streamArtifact.bytes,
       stream: streamArtifact.stream,
-    });
-
-    await this.recordPostDeliveryAudit({
+    }, deliver, {
       actorId: actor.userId,
       operator: `admin:${actor.userId}`,
       jobId: job.id,
       scope: 'backup',
       action: 'backup_download',
       purpose: job.purpose,
-      outcome: delivered ? 'succeeded' : 'failed',
-      reason: delivered ? null : 'transfer_aborted',
       artifactDigest: job.artifactDigest,
     });
   }
 
-  private async recordPostDeliveryAudit(entry: {
-    actorId: string;
-    operator: string;
-    targetUserId?: string | null;
-    jobId: string;
-    scope: 'backup' | 'account_export';
-    action: string;
-    purpose: string;
-    outcome: string;
-    reason: string | null;
-    artifactDigest: string | null;
-  }): Promise<void> {
+  private async deliverWithAudit(
+    artifact: BinaryStreamArtifact,
+    deliver: (artifact: BinaryStreamArtifact) => Promise<boolean>,
+    entry: DownloadAudit,
+  ): Promise<void> {
+    let auditId: string;
     try {
-      await this.store.transaction(async (tx) => {
-        await this.recordAudit(tx, {
-          ...entry,
-          createdAt: this.clock(),
-        });
-      });
+      auditId = await this.downloadAudits.begin(entry);
     } catch {
-      this.logger.warn(`下载响应已发送后审计落库失败（action=${entry.action} outcome=${entry.outcome}）`);
+      artifact.stream.destroy();
+      await this.store.transaction((tx) => this.recordAudit(tx, {
+        ...entry, outcome: 'failed', reason: 'audit_unavailable', createdAt: this.clock(),
+      }));
+      throw new ServiceUnavailableException();
+    }
+    let delivered = false;
+    try {
+      delivered = await deliver(artifact);
+    } finally {
+      await this.downloadAudits.finish(auditId, entry, delivered);
     }
   }
 
@@ -960,12 +1018,17 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
       }
       return { job: toAccountExportView(completed.row, finishAt), replayed: false };
     } catch (error) {
-      await deleteExportArtifactFiles(settings.exportDir, prepared.job.id).catch(() => undefined);
       if (error instanceof AuthProblem) {
-        await this.failAccountExport(actor.userId, dto.targetUserId, prepared.job.id, purpose, 'permission_revoked');
+        if (await this.failAccountExport(actor.userId, dto.targetUserId, prepared.job.id, purpose, 'permission_revoked')) {
+          await deleteExportArtifactFiles(settings.exportDir, prepared.job.id).catch(() => undefined);
+        }
         throw error;
       }
-      await this.failAccountExport(actor.userId, dto.targetUserId, prepared.job.id, purpose, 'commit_failed');
+      // A lost commit acknowledgement can leave a succeeded row. Only delete after a
+      // separate committed transaction confirms this request transitioned it to failed.
+      if (await this.failAccountExport(actor.userId, dto.targetUserId, prepared.job.id, purpose, 'commit_failed')) {
+        await deleteExportArtifactFiles(settings.exportDir, prepared.job.id).catch(() => undefined);
+      }
       throw new ServiceUnavailableException();
     }
   }
@@ -976,9 +1039,9 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
     jobId: string,
     purpose: string,
     reason: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const now = this.clock();
-    await this.store.transaction(async (tx) => {
+    return this.store.transaction(async (tx) => {
       const updated = await tx.accountExportJob.updateMany({
         where: { id: jobId, state: { in: ['pending', 'running'] } },
         data: { state: 'failed', reason, finishedAt: now },
@@ -997,6 +1060,7 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
           createdAt: now,
         });
       }
+      return updated.count === 1;
     });
   }
 
@@ -1098,14 +1162,12 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
       throw error;
     }
 
-    const delivered = await deliver({
+    await this.deliverWithAudit({
       filename: `${job.id}.enc`,
       contentType: 'application/octet-stream',
       bytes: streamArtifact.bytes,
       stream: streamArtifact.stream,
-    });
-
-    await this.recordPostDeliveryAudit({
+    }, deliver, {
       actorId: actor.userId,
       operator: `admin:${actor.userId}`,
       targetUserId: job.targetUserId,
@@ -1113,8 +1175,6 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
       scope: 'account_export',
       action: 'export_download',
       purpose: job.purpose,
-      outcome: delivered ? 'succeeded' : 'failed',
-      reason: delivered ? null : 'transfer_aborted',
       artifactDigest: job.artifactDigest,
     });
   }
@@ -1134,10 +1194,24 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
     }
     await this.store.transaction(async (tx) => {
       if (deleted) {
-        await tx.accountExportJob.updateMany({
+        const result = await tx.accountExportJob.updateMany({
           where: { id: job.id, cleanedAt: null },
           data: { state: 'expired', reason: 'expired', cleanedAt: now },
         });
+        if (result.count === 1) {
+          await this.recordAudit(tx, {
+            actorId,
+            operator: `admin:${actorId}`,
+            targetUserId: job.targetUserId,
+            jobId: job.id,
+            scope: 'account_export',
+            action: 'export_expire_cleanup',
+            purpose: job.purpose,
+            outcome: 'succeeded',
+            artifactDigest: job.artifactDigest,
+            createdAt: now,
+          });
+        }
       } else {
         await tx.accountExportJob.updateMany({
           where: { id: job.id, state: 'succeeded' },

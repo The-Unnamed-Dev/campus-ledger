@@ -423,6 +423,21 @@ export async function readBackupJobResult(publishDir: string, jobId: string): Pr
   }
 }
 
+export async function backupPublicationIsAbsent(publishDir: string, jobId: string, artifactId: string): Promise<boolean> {
+  if (!HEX32.test(jobId) || !HEX32.test(artifactId)) throw new ArtifactIntegrityError('artifact_id_invalid');
+  const directory = await lstat(publishDir);
+  if (!directory.isDirectory() || directory.isSymbolicLink()) throw new ArtifactIntegrityError('artifact_dir_unsafe');
+  const names = [`${artifactId}.tar`, `${artifactId}.manifest.json`, `job-${jobId}.result.json`];
+  const present = await Promise.all(names.map((name) => lstat(join(publishDir, name)).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    },
+  )));
+  return present.every((exists) => !exists);
+}
+
 export async function readVerifiedBackupBundle(
   publishDir: string,
   expected: {

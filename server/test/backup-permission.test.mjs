@@ -5,6 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import '../../deploy/db-backup/backup-worker-recovery.test.mjs';
 import { createWorkerServer, parseListenTarget, parsePublishGid, prunePublishedBackups, publishBackupSet } from '../../deploy/db-backup/backup-worker.mjs';
 import {
   assertDeployedTarget,

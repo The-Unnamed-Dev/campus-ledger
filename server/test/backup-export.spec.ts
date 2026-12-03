@@ -1,8 +1,9 @@
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
+import { jest } from '@jest/globals';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +15,7 @@ import { configureApp } from '../src/bootstrap.js';
 import { ConfigValidationError, loadConfig } from '../src/config/env.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { BackupExportService } from '../src/backup-export/backup-export.service.js';
+import { DownloadAuditJournal } from '../src/backup-export/download-audit-journal.js';
 import {
   BACKUP_EXPORT_CLOCK,
   BACKUP_WORKER_CLIENT,
@@ -62,6 +64,15 @@ describe('受控备份与账户导出 配置、加密、存储与 CLI', () => {
     });
     expect(cfg.backupExport?.publishDir).toBe(dir);
     expect(cfg.backupExport?.workerTimeoutMs).toBe(30000);
+
+    const triggerOnly = loadConfig({
+      ...baseEnv,
+      BACKUP_PUBLISH_DIR: dir,
+      BACKUP_WORKER_URL: 'http://127.0.0.1:9455/jobs',
+      BACKUP_WORKER_TOKEN: 'worker-secret-token-1234',
+    });
+    expect(triggerOnly.backupExport?.workerUrl).toBe('http://127.0.0.1:9455/jobs');
+    expect(triggerOnly.backupExport?.auditDir).toBeUndefined();
 
     expect(() =>
       loadConfig({
@@ -449,6 +460,9 @@ describe('受控备份与账户导出 HTTP 契约', () => {
   let backupJobs: Array<Record<string, unknown>>;
   let exportJobs: Array<Record<string, unknown>>;
   let audits: Array<Record<string, unknown>>;
+  let loseExportCommitReceipt: boolean;
+  let failDownloadAudit: boolean;
+  let store: AuthStore;
   let ledgerEntries: Array<{
     id: string;
     userId: string;
@@ -510,12 +524,16 @@ describe('受控备份与账户导出 HTTP 契约', () => {
         orderBy,
         take,
       }: {
-        where?: { state?: { in?: string[] }; OR?: Array<Record<string, unknown>> };
+        where?: { state?: string | { in?: string[] }; expiresAt?: { lte: Date }; id?: { gt: string }; OR?: Array<Record<string, unknown>> };
         orderBy?: Array<Record<string, 'asc' | 'desc'>>;
         take?: number;
       }) => {
         let rows = [...backupJobs];
-        if (where?.state?.in) rows = rows.filter((j) => where.state!.in!.includes(String(j.state)));
+        const state = where?.state;
+        if (typeof state === 'string') rows = rows.filter((j) => j.state === state);
+        else if (state?.in) rows = rows.filter((j) => state.in!.includes(String(j.state)));
+        if (where?.expiresAt) rows = rows.filter((j) => j.expiresAt instanceof Date && j.expiresAt <= where.expiresAt!.lte);
+        if (where?.id) rows = rows.filter((j) => String(j.id) > where.id!.gt);
         if (where?.OR) rows = rows.filter((j) => matchCursorOr(j, where.OR!));
         return sortRows(rows, orderBy).slice(0, take ?? undefined);
       },
@@ -544,12 +562,15 @@ describe('受控备份与账户导出 HTTP 契约', () => {
         where,
         data,
       }: {
-        where: { id: string; state?: { in?: string[] } };
+        where: { id: string; state?: string | { in?: string[] }; expiresAt?: { lte: Date } };
         data: Record<string, unknown>;
       }) => {
-        const row = backupJobs.find(
-          (j) => j.id === where.id && (!where.state?.in || where.state.in.includes(String(j.state))),
-        );
+        const row = backupJobs.find((j) => {
+          if (j.id !== where.id) return false;
+          const state = where.state;
+          if (typeof state === 'string' ? j.state !== state : state?.in && !state.in.includes(String(j.state))) return false;
+          return !where.expiresAt || (j.expiresAt instanceof Date && j.expiresAt <= where.expiresAt.lte);
+        });
         if (!row) return { count: 0 };
         Object.assign(row, data);
         return { count: 1 };
@@ -670,7 +691,12 @@ describe('受控备份与账户导出 HTTP 契约', () => {
           })),
     },
     backupExportAudit: {
+      findUnique: async ({ where }: { where: { id: string } }) => audits.find((a) => a.id === where.id) ?? null,
       create: async ({ data }: { data: Record<string, unknown> }) => {
+        if (failDownloadAudit && data.action === 'export_download' && data.outcome === 'succeeded') {
+          failDownloadAudit = false;
+          throw new Error('audit_database_disconnected');
+        }
         audits.push(data);
         return data;
       },
@@ -744,7 +770,17 @@ describe('受控备份与账户导出 HTTP 契约', () => {
     const fakeWorker: BackupWorkerClient = {
       triggerBackup: (jobId) => workerBehavior(jobId),
     };
-    const fakeStore = { transaction: async <T>(fn: (tx: ReturnType<typeof makeTx>) => Promise<T>) => fn(makeTx()) };
+    const fakeStore = {
+      transaction: async <T>(fn: (tx: ReturnType<typeof makeTx>) => Promise<T>) => {
+        const running = exportJobs?.find((job) => job.state === 'running');
+        const result = await fn(makeTx());
+        if (loseExportCommitReceipt && running?.state === 'succeeded') {
+          loseExportCommitReceipt = false;
+          throw new Error('export_commit_receipt_disconnected');
+        }
+        return result;
+      },
+    };
     const fakePrisma = {
       $transaction: async <T>(fn: (tx: ReturnType<typeof makeTx>) => Promise<T>) => fn(makeTx()),
       backupJob: { findMany: async (args: Parameters<ReturnType<typeof makeTx>['backupJob']['findMany']>[0]) => makeTx().backupJob.findMany(args) },
@@ -776,6 +812,7 @@ describe('受控备份与账户导出 HTTP 契约', () => {
       .compile();
 
     app = module.createNestApplication();
+    store = app.get(AuthStore);
     app.useLogger(false);
     configureApp(app);
     await app.init();
@@ -804,6 +841,8 @@ describe('受控备份与账户导出 HTTP 契约', () => {
     backupJobs = [];
     exportJobs = [];
     audits = [];
+    loseExportCommitReceipt = false;
+    failDownloadAudit = false;
     ledgerEntries = [
       {
         id: 'e1'.padEnd(32, '0'),
@@ -1061,6 +1100,91 @@ describe('受控备份与账户导出 HTTP 契约', () => {
     const auditSerialized = JSON.stringify(audits);
     expect(auditSerialized).not.toContain('13800138000');
     expect(auditSerialized).not.toContain('alice@example.com');
+  });
+
+  const createLifecycleExport = (key: string) => request(app.getHttpServer())
+    .post('/admin/account-exports')
+    .set('Authorization', bearer(admin1))
+    .set('Idempotency-Key', key)
+    .send({ targetUserId: alice, purpose: '恢复验证', startOn: '2026-11-01', endOn: '2026-11-30' });
+
+  it('导出已提交但回执丢失时，同键重试仍可下载原产物', async () => {
+    const key = 'recover-commit-receipt-001';
+    loseExportCommitReceipt = true;
+    await createLifecycleExport(key).expect(503);
+    const replay = await createLifecycleExport(key).expect(200);
+    const { id, state } = replay.body.data;
+    expect(state).toBe('succeeded');
+    expect(exportJobs).toHaveLength(1);
+    await request(app.getHttpServer()).get(`/admin/account-exports/${id}/download`)
+      .set('Authorization', bearer(admin1)).expect(200);
+  });
+
+  it('测试部署启动周期清理，过期导出无需下载请求即可删除', async () => {
+    const created = await createLifecycleExport('recover-test-cleanup-0001').expect(201);
+    const { id } = created.body.data;
+    const service = app.get(BackupExportService);
+    service.onModuleDestroy();
+    jest.useFakeTimers();
+    const maintenance = jest.spyOn(service as unknown as { runMaintenance(): Promise<void> }, 'runMaintenance');
+    try {
+      // Start one maintenance cycle before expiry, then let the scheduled cycle run after expiry.
+      service.onModuleInit();
+      await maintenance.mock.results[0]?.value;
+      clockNow = new Date('2026-12-02T00:01:00Z');
+      await jest.advanceTimersByTimeAsync(15 * 60 * 1000);
+      expect(maintenance).toHaveBeenCalledTimes(2);
+      await maintenance.mock.results[1]?.value;
+      expect(existsSync(join(exportDir, `${id}.enc`))).toBe(false);
+      expect(existsSync(join(exportDir, `${id}.manifest.json`))).toBe(false);
+      expect(audits.some((entry) => entry.jobId === id && entry.action === 'export_expire_cleanup')).toBe(true);
+    } finally {
+      maintenance.mockRestore();
+      service.onModuleDestroy();
+      jest.useRealTimers();
+    }
+  });
+
+  it('下载完成审计写入中断后，由新实例从本地回执补写一次', async () => {
+    const created = await createLifecycleExport('recover-download-audit-01').expect(201);
+    const { id } = created.body.data;
+    failDownloadAudit = true;
+    const actor = { userId: admin1, sessionId: `sess-${admin1}` };
+    await app.get(BackupExportService).downloadAccountExport(actor, id, async ({ stream }) => {
+      let bytes = 0;
+      for await (const chunk of stream) bytes += Buffer.byteLength(chunk);
+      expect(bytes).toBeGreaterThan(0);
+      return true;
+    });
+    const outcomes = () => audits.filter((a) => a.action === 'export_download').map((a) => a.outcome);
+    expect(outcomes()).toEqual(['started']);
+    const journal = new DownloadAuditJournal(join(exportDir, 'download-audit'), store, () => clockNow);
+    await journal.reconcile();
+    await journal.reconcile();
+    expect(outcomes()).toEqual(['started', 'succeeded']);
+  });
+
+  it('备份归档、清单与回执全部清除后才追加一条过期清理审计', async () => {
+    const id = 'c'.repeat(32);
+    const artifactId = 'd'.repeat(32);
+    const digest = 'e'.repeat(64);
+    backupJobs.push({
+      id, actorId: admin1, state: 'succeeded', artifactId, artifactDigest: digest, purpose: '到期核对',
+      createdAt: new Date('2026-11-28T00:00:00Z'), expiresAt: new Date('2026-11-30T00:00:00Z'),
+    });
+    await mkdir(publishDir, { recursive: true });
+    const remaining = join(publishDir, `job-${id}.result.json`);
+    await writeFile(remaining, '{}');
+    const service = app.get(BackupExportService);
+    await service.reconcileExpiredBackups();
+    expect(audits).toEqual([]);
+    await unlink(remaining);
+    await service.reconcileExpiredBackups();
+    await service.reconcileExpiredBackups();
+    expect(backupJobs[0]?.state).toBe('expired');
+    expect(audits).toEqual([expect.objectContaining({
+      jobId: id, action: 'backup_expire_cleanup', outcome: 'succeeded', artifactDigest: digest,
+    })]);
   });
 
   it('并发校验：同一操作者已有运行中的导出任务时拒绝第二个导出 (409 REQUEST_IN_PROGRESS)', async () => {

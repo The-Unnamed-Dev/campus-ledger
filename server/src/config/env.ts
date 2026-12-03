@@ -61,6 +61,7 @@ export interface AppConfig {
 
 export interface BackupExportSettings {
   readonly publishDir?: string;
+  readonly auditDir?: string;
   readonly workerUrl?: string;
   readonly workerToken?: string;
   readonly workerTimeoutMs: number;
@@ -285,6 +286,7 @@ function readBackupWorkerUrl(source: NodeJS.ProcessEnv, issues: string[]): strin
 function readBackupExportSettings(source: NodeJS.ProcessEnv, issues: string[]): BackupExportSettings | undefined {
   const keys = [
     'BACKUP_PUBLISH_DIR',
+    'BACKUP_AUDIT_DIR',
     'BACKUP_WORKER_URL',
     'BACKUP_WORKER_TOKEN',
     'BACKUP_WORKER_TIMEOUT_MS',
@@ -313,6 +315,7 @@ function readBackupExportSettings(source: NodeJS.ProcessEnv, issues: string[]): 
     issues,
   );
   const exportDir = readBackupDir(source, 'BACKUP_EXPORT_DIR', issues);
+  const auditDir = readBackupDir(source, 'BACKUP_AUDIT_DIR', issues) ?? exportDir;
   const rawKey = source['BACKUP_EXPORT_ENCRYPTION_KEY'];
   let exportEncryptionKey: string | undefined;
   if (rawKey !== undefined && rawKey !== '') {
@@ -337,6 +340,7 @@ function readBackupExportSettings(source: NodeJS.ProcessEnv, issues: string[]): 
   }
   return {
     workerTimeoutMs,
+    ...(auditDir === undefined ? {} : { auditDir }),
     ...(publishDir === undefined ? {} : { publishDir }),
     ...(workerUrl === undefined ? {} : { workerUrl }),
     ...(workerToken === undefined ? {} : { workerToken }),
