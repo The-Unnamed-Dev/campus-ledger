@@ -468,6 +468,9 @@ async function runIntegration(selected) {
   let instance, scratch;
   let active = '初始化';
   let passed = 0;
+  const migrations = migrationStages.filter(([group]) => selected.has(group));
+  const http = httpStages.filter(([group]) => selected.has(group));
+
   async function check(name, fn) {
     active = name;
     const start = Date.now();
@@ -476,30 +479,50 @@ async function runIntegration(selected) {
     console.log(`PASS ${name} (${Date.now() - start}ms)`);
   }
 
-  try {
+  async function openPhase() {
     const started = Date.now();
     // startInstance 只使用隔离测试实例，忽略应用的 DATABASE_URL。
     // 管理连接在有独立超时的 Prisma 子进程运行时可能空闲，仍须在其退出后核对状态及清理。
     instance = await startInstance({ controlSocketTimeoutMs: 180000 });
     console.log(`[metric] mysql_ready_ms=${Date.now() - started}`);
     console.log(`MySQL ${instance.version}, utf8mb4/InnoDB；使用隔离测试实例`);
-    const context = { root, base, instance, check };
-    if (selected.has('migration')) {
-      scratch = await mkdtemp(join(base, '.work-'));
-      await migrationChecks(context, scratch);
-    }
+    return { root, base, instance, check };
+  }
 
-    async function runStages(stages) {
-      for (const [, name, run] of stages) {
-        active = name;
-        await run(context);
+  async function closePhase() {
+    if (!instance) return;
+    const closing = instance;
+    instance = undefined;
+    const started = Date.now();
+    await closing.dispose();
+    console.log(`[metric] mysql_cleanup_ms=${Date.now() - started}`);
+  }
+
+  async function runStages(stages, context) {
+    for (const [, name, run] of stages) {
+      active = name;
+      await run(context);
+    }
+  }
+
+  try {
+    if (selected.has('migration') || migrations.length) {
+      const context = await openPhase();
+      if (selected.has('migration')) {
+        scratch = await mkdtemp(join(base, '.work-'));
+        await migrationChecks(context, scratch);
+      }
+      await runStages(migrations, context);
+      if (http.length) {
+        // CI 借用同一个 MySQL service。进入 HTTP 回归前回收 DDL 测试留下的临时库和授权。
+        active = '清理迁移测试资源';
+        await closePhase();
       }
     }
-    await runStages(migrationStages.filter(([group]) => selected.has(group)));
-    const http = httpStages.filter(([group]) => selected.has(group));
     if (http.length) {
       await check('独立数据库检查入口编译真实服务，不依赖其他 CI job 产物', compileService);
-      await runStages(http);
+      active = '准备 HTTP 测试数据库';
+      await runStages(http, await openPhase());
     }
     assert.ok(passed > 0, '未执行任何集成检查');
   } catch (error) {
@@ -509,13 +532,11 @@ async function runIntegration(selected) {
     if (frame) console.error(frame.trim());
     throw new Error('数据库集成检查失败', { cause: error });
   } finally {
-    const started = Date.now();
     try {
-      await instance?.dispose();
+      await closePhase();
     } finally {
       if (scratch) await removeScratch(scratch);
     }
-    console.log(`[metric] mysql_cleanup_ms=${Date.now() - started}`);
   }
   console.log(`RESULT ${passed}/${passed} 数据库集成检查通过`);
 }
