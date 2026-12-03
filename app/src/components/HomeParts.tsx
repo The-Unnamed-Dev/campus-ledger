@@ -3,6 +3,7 @@ import { MotionPressable, useToastMotion } from '../motion/primitives';
 import { ComponentProps, PropsWithChildren, ReactNode } from 'react';
 import { Image, Pressable, type StyleProp, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import xiaohe from '../assets/xiaohe.jpg';
 import { Button } from './AccountUI';
 import { Icon, IconName } from './Icon';
@@ -517,9 +518,10 @@ export function QuestList({ onImport, onAi, tasks, onCheckIn, busy = false, pend
   );
 }
 
-export function TabBar({ active = 'home', onHome, onLedger, onAdd, onAi, onImport, addRef, followHomeAppearance = false }: {
+export function TabBar({ active = 'home', onHome, onLedger, onAdd, onAi, onImport, addRef, followHomeAppearance = false, includeBottomInset = true }: {
   active?: 'home' | 'ledger' | 'ai' | 'import';
   followHomeAppearance?: boolean;
+  includeBottomInset?: boolean;
   onHome?: () => void;
   onLedger?: () => void;
   onAdd?: () => void;
@@ -528,6 +530,7 @@ export function TabBar({ active = 'home', onHome, onLedger, onAdd, onAi, onImpor
   onImport?: () => void;
 }) {
   const { appearance } = useHomeAppearance();
+  const { bottom } = useSafeAreaInsets();
   const home = active === 'home';
   const homeTheme = home || active === 'ai' || followHomeAppearance;
   const lightHome = homeTheme && appearance === 'light';
@@ -549,7 +552,11 @@ export function TabBar({ active = 'home', onHome, onLedger, onAdd, onAi, onImpor
     </MotionPressable>
   );
   return (
-    <View style={[styles.tabbar, homeTheme && styles.homeTabbar]} accessibilityHint="查看对应信息" accessibilityLabel="主导航">
+    <View
+      style={[styles.tabbar, homeTheme && styles.homeTabbar, includeBottomInset && { paddingBottom: spacing.md + bottom }]}
+      accessibilityHint="查看对应信息"
+      accessibilityLabel="主导航"
+    >
       {tab('首页', 'home', active === 'home', onHome)}
       {tab('账单', 'chart', active === 'ledger', onLedger)}
       <MotionPressable
@@ -608,18 +615,31 @@ export function LogoutConfirm({
   );
 }
 
-export function Toast({ text, colorScheme = 'dark' }: { text?: string; colorScheme?: HomeAppearance }) {
+export function Toast({ text, colorScheme = 'dark', includeBottomInset = true }: {
+  text?: string;
+  colorScheme?: HomeAppearance;
+  includeBottomInset?: boolean;
+}) {
   if (!text) {
     return null;
   }
-  return <ToastBubble key={text} text={text} colorScheme={colorScheme} />;
+  return <ToastBubble key={text} text={text} colorScheme={colorScheme} includeBottomInset={includeBottomInset} />;
 }
 
-function ToastBubble({ text, colorScheme }: { text: string; colorScheme: HomeAppearance }) {
+function ToastBubble({ text, colorScheme, includeBottomInset }: {
+  text: string;
+  colorScheme: HomeAppearance;
+  includeBottomInset: boolean;
+}) {
   const styles = colorScheme === 'light' ? lightStyles : darkStyles;
+  const { bottom } = useSafeAreaInsets();
   const animatedStyle = useToastMotion();
   return (
-    <Animated.View pointerEvents="none" style={[styles.toast, animatedStyle]} accessibilityLiveRegion="polite">
+    <Animated.View
+      pointerEvents="none"
+      style={[styles.toast, includeBottomInset && { bottom: styles.toast.bottom + bottom }, animatedStyle]}
+      accessibilityLiveRegion="polite"
+    >
       <Image accessibilityIgnoresInvertColors source={xiaohe} style={styles.toastAvatar} accessibilityHint="查看对应信息" accessibilityLabel="小禾" />
       <View style={styles.bubble}>
         <Text style={styles.bubbleText}>{text}</Text>

@@ -1117,7 +1117,7 @@ export function AddEntrySheet({
         </SafeAreaView>
         {/* 分类提示浮在面板上、不占布局，避免面板高度变化（PRD §10）；不拦截触摸。 */}
         <View pointerEvents="none" style={styles.recToast}>
-          <Toast text={notice} colorScheme={appearance} />
+          <Toast text={notice} colorScheme={appearance} includeBottomInset={false} />
         </View>
       </LinearGradient>
       </Animated.View>
