@@ -9,6 +9,7 @@
  */
 
 import { createPublicKey } from 'node:crypto';
+import { isAbsolute } from 'node:path';
 
 export type NodeEnv = 'development' | 'test' | 'production';
 
@@ -55,6 +56,17 @@ export interface AppConfig {
    * 鉴权请求全部失败。因此这里拒绝完整 URL，而不是替部署方猜一个来源。
    */
   readonly adminConsoleUrl?: string;
+  readonly backupExport?: BackupExportSettings;
+}
+
+export interface BackupExportSettings {
+  readonly publishDir?: string;
+  readonly auditDir?: string;
+  readonly workerUrl?: string;
+  readonly workerToken?: string;
+  readonly workerTimeoutMs: number;
+  readonly exportDir?: string;
+  readonly exportEncryptionKey?: string;
 }
 
 export const APP_CONFIG = Symbol('APP_CONFIG');
@@ -168,6 +180,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     if (source[name] !== undefined && !['true', 'false'].includes(source[name])) issues.push(`${name} 只允许 true 或 false`);
   }
   const adminConsoleUrl = readAdminConsoleUrl(source, issues);
+  const backupExport = readBackupExportSettings(source, issues);
   if (issues.length > 0 || parsed === undefined) {
     throw new ConfigValidationError(issues.length > 0 ? issues : ['DATABASE_URL 不可用']);
   }
@@ -189,6 +202,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       ...(authRsaPublicKey === undefined ? {} : { authRsaPublicKey }),
     },
     ...(adminConsoleUrl === undefined ? {} : { adminConsoleUrl }),
+    ...(backupExport === undefined ? {} : { backupExport }),
   };
 }
 
@@ -228,6 +242,111 @@ function readAdminConsoleUrl(source: NodeJS.ProcessEnv, issues: string[]): strin
     return undefined;
   }
   return value;
+}
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+function readBackupDir(source: NodeJS.ProcessEnv, key: string, issues: string[]): string | undefined {
+  const value = source[key];
+  if (value === undefined || value === '') return undefined;
+  if (hasWhitespaceOrControl(value) || !isAbsolute(value)) {
+    issues.push(`${key} 必须是不含空白或控制字符的绝对路径`);
+    return undefined;
+  }
+  return value;
+}
+
+function readBackupWorkerUrl(source: NodeJS.ProcessEnv, issues: string[]): string | undefined {
+  const value = source['BACKUP_WORKER_URL'];
+  if (value === undefined || value === '') return undefined;
+  if (hasWhitespaceOrControl(value)) {
+    issues.push('BACKUP_WORKER_URL 不得包含空白或控制字符');
+    return undefined;
+  }
+  if (value.startsWith('unix:')) {
+    const socketPath = value.slice(5);
+    if (!socketPath.startsWith('/')) {
+      issues.push('BACKUP_WORKER_URL 的 unix 套接字必须是绝对路径');
+      return undefined;
+    }
+    return value;
+  }
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' || !LOOPBACK_HOSTS.has(parsed.hostname) || parsed.username !== '' || parsed.password !== '' || parsed.search !== '' || parsed.hash !== '') {
+      throw new Error();
+    }
+    return value;
+  } catch {
+    issues.push('BACKUP_WORKER_URL 必须是本机回环 http:// 地址（不含凭据）或 unix:/ 路径');
+    return undefined;
+  }
+}
+
+function readBackupExportSettings(source: NodeJS.ProcessEnv, issues: string[]): BackupExportSettings | undefined {
+  const keys = [
+    'BACKUP_PUBLISH_DIR',
+    'BACKUP_AUDIT_DIR',
+    'BACKUP_WORKER_URL',
+    'BACKUP_WORKER_TOKEN',
+    'BACKUP_WORKER_TIMEOUT_MS',
+    'BACKUP_EXPORT_DIR',
+    'BACKUP_EXPORT_ENCRYPTION_KEY',
+  ] as const;
+  if (keys.every((key) => source[key] === undefined || source[key] === '')) {
+    return undefined;
+  }
+  const publishDir = readBackupDir(source, 'BACKUP_PUBLISH_DIR', issues);
+  const workerUrl = readBackupWorkerUrl(source, issues);
+  const rawToken = source['BACKUP_WORKER_TOKEN'];
+  let workerToken: string | undefined;
+  if (rawToken !== undefined && rawToken !== '') {
+    if (hasWhitespaceOrControl(rawToken) || rawToken.length < 16 || rawToken.length > 256) {
+      issues.push('BACKUP_WORKER_TOKEN 必须是 16-256 位不含空白或控制字符的令牌');
+    } else {
+      workerToken = rawToken;
+    }
+  }
+  const workerTimeoutMs = readBoundedInt(
+    source,
+    'BACKUP_WORKER_TIMEOUT_MS',
+    30000,
+    { min: 1000, max: 900000 },
+    issues,
+  );
+  const exportDir = readBackupDir(source, 'BACKUP_EXPORT_DIR', issues);
+  const auditDir = readBackupDir(source, 'BACKUP_AUDIT_DIR', issues) ?? exportDir;
+  const rawKey = source['BACKUP_EXPORT_ENCRYPTION_KEY'];
+  let exportEncryptionKey: string | undefined;
+  if (rawKey !== undefined && rawKey !== '') {
+    const decoded = Buffer.from(rawKey, 'base64url');
+    if (decoded.length !== 32 || decoded.toString('base64url') !== rawKey) {
+      issues.push('BACKUP_EXPORT_ENCRYPTION_KEY 必须是 32 字节的 base64url 密钥');
+    } else {
+      exportEncryptionKey = rawKey;
+    }
+  }
+  const hasWorkerTokenRaw = rawToken !== undefined && rawToken !== '';
+  const hasWorkerTimeoutRaw =
+    source['BACKUP_WORKER_TIMEOUT_MS'] !== undefined && source['BACKUP_WORKER_TIMEOUT_MS'] !== '';
+  if (
+    (workerUrl !== undefined || publishDir !== undefined || hasWorkerTokenRaw || hasWorkerTimeoutRaw) &&
+    (!workerUrl || !publishDir || !workerToken)
+  ) {
+    issues.push('启用受控备份 worker 时必须同时配置 BACKUP_WORKER_URL、BACKUP_WORKER_TOKEN 和 BACKUP_PUBLISH_DIR');
+  }
+  if ((exportDir !== undefined) !== (exportEncryptionKey !== undefined)) {
+    issues.push('启用账户受控导出时必须同时配置 BACKUP_EXPORT_DIR 和 BACKUP_EXPORT_ENCRYPTION_KEY');
+  }
+  return {
+    workerTimeoutMs,
+    ...(auditDir === undefined ? {} : { auditDir }),
+    ...(publishDir === undefined ? {} : { publishDir }),
+    ...(workerUrl === undefined ? {} : { workerUrl }),
+    ...(workerToken === undefined ? {} : { workerToken }),
+    ...(exportDir === undefined ? {} : { exportDir }),
+    ...(exportEncryptionKey === undefined ? {} : { exportEncryptionKey }),
+  };
 }
 
 /**

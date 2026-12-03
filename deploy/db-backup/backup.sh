@@ -8,11 +8,40 @@ fail() { printf 'Backup: %s\n' "$1" >&2; exit 1; }
 mode=scheduled
 if [[ $# == 1 && $1 == --maintenance ]]; then
     mode=maintenance
+elif [[ $# == 1 && $1 == --worker ]]; then
+    mode=worker
+elif [[ $# == 1 && $1 == --recover-worker ]]; then
+    mode=recover
 elif (( $# != 0 )); then
-    fail 'usage: bash backup.sh [--maintenance]'
+    fail 'usage: bash backup.sh [--maintenance|--worker|--recover-worker]'
 fi
 [[ ${LEDGER_BACKUP_ENV:-} == test || ${LEDGER_BACKUP_ENV:-} == production ]] || fail 'invalid environment'
 [[ ${LEDGER_BACKUP_APP:-} =~ ^campus-ledger-[a-z0-9-]+\.service$ ]] || fail 'invalid app unit'
+lock_parent=$(dirname -- "$LEDGER_BACKUP_LOCK")
+[[ $lock_parent = /run/lock/campus-ledger-* && -d $lock_parent && ! -L $lock_parent && $(stat -c '%u:%a' -- "$lock_parent") == 0:700 ]] || fail 'maintenance lock directory must be root-only'
+[[ ! -L $LEDGER_BACKUP_LOCK ]] || fail 'maintenance lock must not be a link'
+resume_marker="${LEDGER_BACKUP_LOCK}.worker-resume"
+if [[ $mode != maintenance ]]; then
+    exec 9>>"$LEDGER_BACKUP_LOCK"
+else
+    [[ -f $LEDGER_BACKUP_LOCK && -e /proc/$$/fd/9 ]] || fail 'maintenance requires inherited lock on fd 9'
+    [[ $(stat -Lc '%d:%i' -- /proc/$$/fd/9) == "$(stat -c '%d:%i' -- "$LEDGER_BACKUP_LOCK")" ]] || fail 'inherited fd 9 is not the configured lock'
+fi
+resume_worker_source() {
+    [[ -f $resume_marker && ! -L $resume_marker && $(cat -- "$resume_marker") == "$LEDGER_BACKUP_APP" ]] || return 1
+    timeout --foreground --kill-after=5s 100s systemctl start "$LEDGER_BACKUP_APP" &&
+        systemctl is-active --quiet "$LEDGER_BACKUP_APP" && rm -- "$resume_marker"
+}
+if [[ $mode == recover ]]; then
+    [[ -e $resume_marker || -L $resume_marker ]] || exit 0
+    flock -w 10 9 || fail 'cannot recover source while another maintenance operation holds the lock'
+    [[ -e $resume_marker || -L $resume_marker ]] || exit 0
+    resume_worker_source || fail 'worker source restart failed; recovery marker retained'
+    exit 0
+fi
+flock -n 9 || fail 'another maintenance operation holds the lock'
+[[ ! -e $resume_marker && ! -L $resume_marker ]] || fail 'recover the source service before running another backup'
+
 [[ ${LEDGER_BACKUP_AUTH_KEY_REF:-} =~ ^[a-zA-Z0-9._:-]{1,128}$ ]] || fail 'invalid auth keyring reference'
 [[ ${LEDGER_MYSQL_SCHEMA:-} =~ ^[a-zA-Z0-9_]{1,64}$ ]] || fail 'invalid schema'
 [[ ${LEDGER_MYSQL_UUID:-} =~ ^[a-f0-9-]{36}$ ]] || fail 'invalid instance UUID'
@@ -21,16 +50,6 @@ fi
 [[ $(stat -c '%u:%a' -- "$LEDGER_BACKUP_DIR") == 0:700 ]] || fail 'backup directory must be root-only'
 [[ -f $LEDGER_MYSQL_CNF && ! -L $LEDGER_MYSQL_CNF && $(stat -c '%u:%a' -- "$LEDGER_MYSQL_CNF") == 0:600 ]] || fail 'client file must be root-only'
 [[ -d $LEDGER_GPG_HOME && ! -L $LEDGER_GPG_HOME && $(stat -c '%u:%a' -- "$LEDGER_GPG_HOME") == 0:700 ]] || fail 'keyring must be root-only'
-lock_parent=$(dirname -- "$LEDGER_BACKUP_LOCK")
-[[ $lock_parent = /run/lock/campus-ledger-* && -d $lock_parent && ! -L $lock_parent && $(stat -c '%u:%a' -- "$lock_parent") == 0:700 ]] || fail 'maintenance lock directory must be root-only'
-[[ ! -L $LEDGER_BACKUP_LOCK ]] || fail 'maintenance lock must not be a link'
-if [[ $mode == scheduled ]]; then
-    exec 9>>"$LEDGER_BACKUP_LOCK"
-else
-    [[ -f $LEDGER_BACKUP_LOCK && -e /proc/$$/fd/9 ]] || fail 'maintenance requires inherited lock on fd 9'
-    [[ $(stat -Lc '%d:%i' -- /proc/$$/fd/9) == "$(stat -c '%d:%i' -- "$LEDGER_BACKUP_LOCK")" ]] || fail 'inherited fd 9 is not the configured lock'
-fi
-flock -n 9 || fail 'another maintenance operation holds the lock'
 
 mountpoint -q -- "$LEDGER_AVATAR_MOUNT" || fail 'avatar volume is not mounted'
 avatar_dir=$(realpath -e -- "$LEDGER_AVATAR_DIR")
@@ -45,7 +64,7 @@ identity=$("${mysql[@]}" -e "SELECT @@global.server_uuid, DATABASE(), SUBSTRING_
 [[ $identity == "$LEDGER_MYSQL_UUID"$'\t'"$LEDGER_MYSQL_SCHEMA"$'\t'8.4.11 ]] || fail 'source instance, schema or version mismatch'
 [[ $(systemctl show --property=LoadState --value "$LEDGER_BACKUP_APP") == loaded ]] || fail 'application unit must be defined'
 state=$(systemctl show --property=ActiveState --value "$LEDGER_BACKUP_APP")
-if [[ $mode == scheduled ]]; then
+if [[ $mode != maintenance ]]; then
     [[ $state == active ]] || fail 'application must be active before scheduled backup'
 else
     [[ $state == inactive ]] || fail 'maintenance backup requires a stopped application'
@@ -56,7 +75,12 @@ resume=no
 cleanup() {
     local status=$?
     if [[ $resume == yes ]]; then
-        if ! systemctl start "$LEDGER_BACKUP_APP" || ! systemctl is-active --quiet "$LEDGER_BACKUP_APP"; then
+        if [[ $mode == worker ]]; then
+            if ! resume_worker_source; then
+                printf 'Backup: worker source restart failed; recovery marker retained.\n' >&2
+                status=1
+            fi
+        elif ! systemctl start "$LEDGER_BACKUP_APP" || ! systemctl is-active --quiet "$LEDGER_BACKUP_APP"; then
             printf 'Backup: application restart failed after stopping writes.\n' >&2
             status=1
         fi
@@ -70,7 +94,13 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 stage=$(mktemp -d -- "$backup_dir/.pending.XXXXXX")
-if [[ $mode == scheduled ]]; then
+if [[ $mode != maintenance ]]; then
+    if [[ $mode == worker ]]; then
+        # The maintenance lock protects the marker and its recovery action.
+        marker_tmp=$(mktemp -- "$resume_marker.XXXXXX")
+        printf '%s\n' "$LEDGER_BACKUP_APP" > "$marker_tmp"
+        mv -T -- "$marker_tmp" "$resume_marker"
+    fi
     resume=yes
     systemctl stop "$LEDGER_BACKUP_APP"
 fi
@@ -83,6 +113,7 @@ point=$(date -u +%Y%m%dT%H%M%SZ)
 set_name="$point-${revision:0:12}"
 [[ ! -e $backup_dir/$set_name && ! -L $backup_dir/$set_name ]] || fail 'recovery point already exists'
 budget=(timeout --kill-after=5s 240s)
+if [[ $mode == worker ]]; then budget=(timeout --foreground --kill-after=5s 240s); fi
 encrypt=(gpg --batch --no-tty --homedir "$LEDGER_GPG_HOME" --trust-model always --recipient "$LEDGER_GPG_RECIPIENT" --encrypt)
 "${budget[@]}" "$LEDGER_MYSQL_BIN/mysqldump" "--defaults-file=$LEDGER_MYSQL_CNF" --protocol=socket "--socket=$LEDGER_MYSQL_SOCKET" \
     --single-transaction --skip-lock-tables --no-tablespaces --set-gtid-purged=OFF --hex-blob --routines --events --triggers \

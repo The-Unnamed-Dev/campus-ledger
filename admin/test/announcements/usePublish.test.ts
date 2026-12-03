@@ -61,6 +61,34 @@ describe('usePublish', () => {
     expect(deps.pending.has(ADMIN)).toBe(false);
   });
 
+  it('发布成功提示显示五秒，自动收起时保留新草稿', async () => {
+    vi.useFakeTimers();
+    try {
+      const { hook } = setup();
+      act(() => {
+        hook.result.current.setTitle('维护通知');
+        hook.result.current.setBody('周五维护');
+      });
+      await act(async () => {
+        await hook.result.current.submit();
+      });
+
+      act(() => {
+        vi.advanceTimersByTime(4_999);
+        hook.result.current.setTitle('下一条公告');
+      });
+      expect(hook.result.current.tone).toBe('success');
+      expect(hook.result.current.message).toContain('r1');
+
+      act(() => vi.advanceTimersByTime(1));
+      expect(hook.result.current.tone).toBe('idle');
+      expect(hook.result.current.message).toBe('');
+      expect(hook.result.current.title).toBe('下一条公告');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('提交前去除首尾空白', async () => {
     const { deps, hook } = setup();
     act(() => {

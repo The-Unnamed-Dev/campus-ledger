@@ -10,6 +10,16 @@
 import { type ApiClient } from './client';
 import type { AuditEntry, UserChange, UsersPage } from './users';
 import type { CredentialAudit, CredentialChange, CredentialPool, CredentialReceipt } from './credentials';
+import type {
+  AccountExportJob,
+  AccountExportJobsPage,
+  BackupCapabilities,
+  BackupExportAuditPage,
+  BackupJob,
+  BackupJobsPage,
+  CreateAccountExportRequest,
+  TriggerBackupRequest,
+} from './backupExport';
 
 export interface LoginResult {
   token: string;
@@ -63,6 +73,14 @@ export interface Endpoints {
   credentialAudit(before?: string): Promise<CredentialAudit>;
   credentialOperation(key: string): Promise<CredentialReceipt | null>;
   changeCredential(change: CredentialChange, key: string): Promise<CredentialReceipt>;
+  backupCapabilities(): Promise<BackupCapabilities>;
+  backups(before?: string): Promise<BackupJobsPage>;
+  triggerBackup(body: TriggerBackupRequest, key: string): Promise<BackupJob>;
+  downloadBackup(id: string): Promise<{ blob: Blob; filename: string }>;
+  accountExports(before?: string): Promise<AccountExportJobsPage>;
+  createAccountExport(body: CreateAccountExportRequest, key: string): Promise<AccountExportJob>;
+  downloadAccountExport(id: string): Promise<{ blob: Blob; filename: string }>;
+  backupExportAudit(before?: string): Promise<BackupExportAuditPage>;
 }
 
 /**
@@ -83,6 +101,18 @@ export function createEndpoints(client: ApiClient): Endpoints {
     changeCredential: (change, key) => client.request<CredentialReceipt>('/admin/ai-credentials/operations', {
       method: 'POST', body: change, idempotencyKey: key, timeoutMs: 65_000,
     }),
+    backupCapabilities: () => client.request<BackupCapabilities>('/admin/backup-export/capabilities'),
+    backups: (before) => client.request<BackupJobsPage>('/admin/backups' + (before ? '?before=' + encodeURIComponent(before) : '')),
+    triggerBackup: (body, key) => client.request<BackupJob>('/admin/backups', {
+      method: 'POST', body, idempotencyKey: key, timeoutMs: 65_000,
+    }),
+    downloadBackup: (id) => client.requestBlob('/admin/backups/' + encodeURIComponent(id) + '/artifact', { timeoutMs: 65_000 }),
+    accountExports: (before) => client.request<AccountExportJobsPage>('/admin/account-exports' + (before ? '?before=' + encodeURIComponent(before) : '')),
+    createAccountExport: (body, key) => client.request<AccountExportJob>('/admin/account-exports', {
+      method: 'POST', body, idempotencyKey: key, timeoutMs: 30_000,
+    }),
+    downloadAccountExport: (id) => client.requestBlob('/admin/account-exports/' + encodeURIComponent(id) + '/download', { timeoutMs: 30_000 }),
+    backupExportAudit: (before) => client.request<BackupExportAuditPage>('/admin/backup-export/audit' + (before ? '?before=' + encodeURIComponent(before) : '')),
     login: (account, password, idempotencyKey) =>
       client.request<LoginResult>('/auth/login', {
         method: 'POST',

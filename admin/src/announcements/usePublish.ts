@@ -9,7 +9,7 @@
  *
  * 组件只负责渲染；这里的行为可以脱离 DOM 单测。
  */
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError } from '../api/client';
 import type { AnnouncementReceipt, AnnouncementDraft } from '../api/endpoints';
 import { classifyFailure, payloadOf, type PendingPublish, type PendingPublishes } from './pending';
@@ -46,6 +46,7 @@ const INITIAL: PublishState = {
   tone: 'idle',
   receipt: null,
 };
+const SUCCESS_MESSAGE_MS = 5_000;
 
 export interface PublishController extends PublishState {
   setTitle(value: string): void;
@@ -69,6 +70,17 @@ export function usePublish(deps: PublishDependencies): PublishController {
     return pending === undefined ? INITIAL : restoreDraft(INITIAL, pending);
   });
   const inFlight = useRef(false);
+  const { receipt, tone } = state;
+
+  useEffect(() => {
+    if (tone !== 'success' || receipt === null) return;
+    const timer = setTimeout(() => {
+      setState((previous) => previous.tone === 'success' && previous.receipt === receipt
+        ? { ...previous, message: '', tone: 'idle' }
+        : previous);
+    }, SUCCESS_MESSAGE_MS);
+    return () => clearTimeout(timer);
+  }, [receipt, tone]);
 
   const submit = useCallback(async () => {
     if (!deps.isCurrent() || inFlight.current) return;
