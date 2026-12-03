@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { chmod, chown, lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/promises';
+import { chmod, chown, lstat, mkdir, open, readdir, realpath, rename, unlink } from 'node:fs/promises';
 import http from 'node:http';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const HEX32 = /^[a-f0-9]{32}$/;
 const SAFE_SEGMENT = /^[a-zA-Z0-9._-]+$/;
+const DAY_MS = 86_400_000;
 
 function sha256Hex(buf) {
   return createHash('sha256').update(buf).digest('hex');
@@ -74,18 +75,23 @@ async function writeAtomic(dir, filename, content, publishGid) {
   assertSafeSegment(filename);
   await mkdir(dir, { recursive: true, mode: 0o750 });
   if (publishGid !== undefined) {
-    await chown(dir, -1, publishGid).catch(() => undefined);
+    const stat = await lstat(dir);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== 0 || (stat.mode & 0o022) !== 0) {
+      throw new Error('invalid_publish_directory');
+    }
+    await chown(dir, -1, publishGid);
+    await chmod(dir, 0o750);
   }
   const tmp = resolve(dir, `.tmp.${filename}.${randomBytes(8).toString('hex')}`);
   const dest = resolve(dir, filename);
-  const fh = await open(tmp, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o640);
   try {
-    await fh.writeFile(content);
-    await fh.sync();
-  } finally {
-    await fh.close();
-  }
-  try {
+    const fh = await open(tmp, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o640);
+    try {
+      await fh.writeFile(content);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
     if (publishGid !== undefined) {
       await chown(tmp, -1, publishGid);
     }
@@ -101,7 +107,7 @@ async function writeAtomic(dir, filename, content, publishGid) {
  * 将 #87 backup.sh 产出的加密备份集校验后原子发布到 Web 进程只读目录。
  * Web 进程无需访问完整备份源目录，也不持有 GPG 私钥或 root 权限。
  */
-export async function publishBackupSet({ jobId, sourceSetDir, publishDir, publishGid }) {
+export async function publishBackupSet({ jobId, sourceSetDir, publishDir, publishGid, expectedManifestDigest, retentionMs }) {
   if (!HEX32.test(jobId)) throw new Error('invalid_job_id');
   const required = ['manifest', 'SHA256SUMS', 'database.sql.gpg', 'avatars.tar.gpg'];
   const contents = new Map();
@@ -143,31 +149,50 @@ export async function publishBackupSet({ jobId, sourceSetDir, publishDir, publis
   const recoveryPoint = `${fields.recovery_point_utc}-${fields.revision.slice(0, 12)}`;
   const artifactId = randomBytes(16).toString('hex');
   const manifestDigest = sha256Hex(contents.get('SHA256SUMS'));
+  if (expectedManifestDigest !== undefined && manifestDigest !== expectedManifestDigest) {
+    throw new Error('manifest_invalid');
+  }
+  const createdAt = new Date().toISOString();
+  let expiresAt;
+  if (retentionMs !== undefined) {
+    const match = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(fields.recovery_point_utc);
+    if (!match) throw new Error('manifest_invalid');
+    const [, year, month, day, hour, minute, second] = match;
+    const recoveryAt = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`);
+    if (!Number.isFinite(recoveryAt) || recoveryAt + retentionMs <= Date.now()) throw new Error('manifest_invalid');
+    expiresAt = new Date(recoveryAt + retentionMs).toISOString();
+  }
   const bundle = packUstarArchive(required.map((name) => ({ name, content: contents.get(name) })));
   const artifactDigest = sha256Hex(bundle);
   const artifactBytes = String(bundle.length);
 
   await writeAtomic(publishDir, `${artifactId}.tar`, bundle, publishGid);
-  await writeAtomic(
-    publishDir,
-    `${artifactId}.manifest.json`,
-    Buffer.from(
-      JSON.stringify({
-        format: 1,
-        kind: 'backup_bundle',
-        jobId,
-        artifactId,
-        environment: fields.environment,
-        recoveryPoint,
-        manifestDigest,
-        artifactDigest,
-        artifactBytes,
-        createdAt: new Date().toISOString(),
-      }),
-      'utf8',
-    ),
-    publishGid,
-  );
+  try {
+    await writeAtomic(
+      publishDir,
+      `${artifactId}.manifest.json`,
+      Buffer.from(
+        JSON.stringify({
+          format: 1,
+          kind: 'backup_bundle',
+          jobId,
+          artifactId,
+          environment: fields.environment,
+          recoveryPoint,
+          manifestDigest,
+          artifactDigest,
+          artifactBytes,
+          createdAt,
+          expiresAt,
+        }),
+        'utf8',
+      ),
+      publishGid,
+    );
+  } catch (error) {
+    await unlink(join(publishDir, `${artifactId}.tar`)).catch(() => undefined);
+    throw error;
+  }
 
   return {
     ok: true,
@@ -177,7 +202,45 @@ export async function publishBackupSet({ jobId, sourceSetDir, publishDir, publis
     manifestDigest,
     artifactDigest,
     artifactBytes,
+    ...(expiresAt === undefined ? {} : { expiresAt }),
   };
+}
+
+export async function prunePublishedBackups(publishDir, retentionMs, now = Date.now()) {
+  const directory = await lstat(publishDir).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (!directory) return;
+  if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error('invalid_publish_directory');
+  const names = await readdir(publishDir);
+  const expired = new Set();
+  for (const name of names) {
+    if (!/^[a-f0-9]{32}\.manifest\.json$/.test(name)) continue;
+    const bytes = await readRegularFileStrict(publishDir, name).catch(() => null);
+    if (!bytes) continue;
+    try {
+      const manifest = JSON.parse(bytes.toString('utf8'));
+      if (manifest.kind === 'backup_bundle' && manifest.artifactId === name.slice(0, 32) &&
+          Number.isFinite(Date.parse(manifest.expiresAt)) && Date.parse(manifest.expiresAt) <= now) {
+        expired.add(manifest.artifactId);
+        if (HEX32.test(manifest.jobId)) expired.add(manifest.jobId);
+      }
+    } catch {
+      // A malformed file is still removed when the normal retention deadline passes.
+    }
+  }
+  for (const name of names) {
+    const match = /^(?:job-)?([a-f0-9]{32})\.(?:tar|manifest\.json|result\.json)$/.exec(name);
+    if (!match && !/^\.tmp\.(?:job-)?[a-f0-9]{32}\.(?:tar|manifest\.json|result\.json)\.[a-f0-9]{16}$/.test(name)) continue;
+    const path = join(publishDir, name);
+    try {
+      const stat = await lstat(path);
+      if (stat.isFile() && (expired.has(match?.[1]) || stat.mtimeMs + retentionMs <= now)) await unlink(path);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
 }
 
 function runFixedBackupScript({ scriptPath, envFile, timeoutMs, signal }) {
@@ -265,6 +328,7 @@ export function createWorkerServer({
   publishGid,
   mode = 'async',
   timeoutMs = 720_000,
+  retentionMs,
   runner = runFixedBackupScript,
 }) {
   if (!isAbsolute(publishDir) || !isAbsolute(backupRootDir)) {
@@ -295,12 +359,10 @@ export function createWorkerServer({
             sourceSetDir: join(backupRootDir, setName),
             publishDir,
             publishGid,
+            expectedManifestDigest: match[2],
+            retentionMs,
           });
-          if (published.manifestDigest !== match[2]) {
-            outcome = { status: 500, body: { ok: false, reason: 'manifest_invalid' } };
-          } else {
-            outcome = { status: 200, body: published };
-          }
+          outcome = { status: 200, body: published };
         }
       }
     } catch (error) {
@@ -396,13 +458,12 @@ export function createWorkerServer({
 }
 
 export function parsePublishGid(rawGid) {
-  if (rawGid === undefined || rawGid === '') return undefined;
-  if (!/^\d+$/.test(rawGid)) {
+  if (typeof rawGid !== 'string' || !/^\d+$/.test(rawGid)) {
     throw new Error('BACKUP_PUBLISH_GID 必须为纯数字 GID（fail-closed）');
   }
   const parsed = Number(rawGid);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) {
-    throw new Error('BACKUP_PUBLISH_GID 必须为合法的非负整数 GID');
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed >= 0xffff_ffff) {
+    throw new Error('BACKUP_PUBLISH_GID 必须是有效的非 root 组 ID');
   }
   return parsed;
 }
@@ -416,8 +477,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const token = process.env.BACKUP_WORKER_TOKEN ?? '';
   const mode = process.env.BACKUP_WORKER_MODE === 'sync' ? 'sync' : 'async';
   const publishGid = parsePublishGid(process.env.BACKUP_PUBLISH_GID);
+  const retentionDays = Number(process.env.BACKUP_PUBLISH_RETENTION_DAYS);
+  if (!Number.isSafeInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650) {
+    throw new Error('BACKUP_PUBLISH_RETENTION_DAYS 必须明确设置为 1–3650 的整数');
+  }
+  const retentionMs = retentionDays * DAY_MS;
   const target = parseListenTarget(listen);
-  const server = createWorkerServer({ publishDir, backupRootDir, scriptPath, envFile, token, publishGid, mode });
+  const server = createWorkerServer({ publishDir, backupRootDir, scriptPath, envFile, token, publishGid, mode, retentionMs });
+  const prune = () => prunePublishedBackups(publishDir, retentionMs).catch(() => console.error('BACKUP_PUBLICATION_PRUNE_FAILED'));
+  await prune();
+  setInterval(() => void prune(), 60_000).unref();
   if (target.kind === 'unix') {
     await unlink(target.socketPath).catch(() => undefined);
     server.listen(target.socketPath, async () => {

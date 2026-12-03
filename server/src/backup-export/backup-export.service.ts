@@ -16,6 +16,7 @@ import { decodeMasterKey, requestFingerprint, sealAccountExport, sha256Hex } fro
 import {
   ArtifactIntegrityError,
   deleteExportArtifactFiles,
+  deleteStaleExportTempFiles,
   openVerifiedBackupBundleStream,
   openVerifiedExportCiphertextStream,
   readBackupJobResult,
@@ -61,21 +62,27 @@ function parseDayCountInclusive(startOn: string, endOn: string): number {
   return Math.floor((end - start) / DAY_MS) + 1;
 }
 
-function toBackupJobView(row: BackupJob): BackupJobView {
+function isBackupExpired(job: BackupJob, now: Date): boolean {
+  return job.state === 'succeeded' && Boolean(job.expiresAt && job.expiresAt <= now);
+}
+
+function toBackupJobView(row: BackupJob, now: Date): BackupJobView {
+  const expired = isBackupExpired(row, now);
   return {
     id: row.id,
     actorId: row.actorId,
     purpose: row.purpose,
-    state: row.state as BackupJobState,
+    state: expired ? 'expired' : row.state as BackupJobState,
     environment: row.environment,
     recoveryPoint: row.recoveryPoint,
     manifestDigest: row.manifestDigest,
     artifactDigest: row.artifactDigest,
     artifactBytes: row.artifactBytes === null ? null : row.artifactBytes.toString(),
-    reason: row.reason,
+    reason: expired ? 'expired' : row.reason,
     createdAt: row.createdAt.toISOString(),
     startedAt: row.startedAt?.toISOString() ?? null,
     finishedAt: row.finishedAt?.toISOString() ?? null,
+    expiresAt: row.expiresAt?.toISOString() ?? null,
   };
 }
 
@@ -266,7 +273,8 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
             result.artifactBytes &&
             HEX32.test(result.artifactId) &&
             HEX64.test(result.manifestDigest) &&
-            HEX64.test(result.artifactDigest)
+            HEX64.test(result.artifactDigest) &&
+            (result.expiresAt === undefined || Number.isFinite(Date.parse(result.expiresAt)))
           ) {
             try {
               await verifyBackupBundleIntegrity(publishDir, {
@@ -289,6 +297,7 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
                     artifactDigest: result.artifactDigest,
                     artifactBytes: BigInt(result.artifactBytes!),
                     finishedAt: now,
+                    expiresAt: result.expiresAt === undefined ? null : new Date(result.expiresAt),
                   },
                 });
                 if (updated.count === 1) {
@@ -370,7 +379,8 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: PAGE_SIZE + 1,
       });
-      const items = rows.slice(0, PAGE_SIZE).map(toBackupJobView);
+      const now = this.clock();
+      const items = rows.slice(0, PAGE_SIZE).map((row) => toBackupJobView(row, now));
       return { items, nextBefore: rows.length > PAGE_SIZE ? items.at(-1)!.id : null };
     });
   }
@@ -382,7 +392,7 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
       await this.authorizeAdmin(tx, actor, 'read', 'backup_read');
       const row = await tx.backupJob.findUnique({ where: { id } });
       if (!row) throw new AuthProblem('NOT_FOUND');
-      return toBackupJobView(row);
+      return toBackupJobView(row, this.clock());
     });
   }
 
@@ -433,17 +443,19 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
     });
 
     if (prepared.replayed) {
-      return { job: toBackupJobView(prepared.job), replayed: true };
+      return { job: toBackupJobView(prepared.job, this.clock()), replayed: true };
     }
 
     const result = await this.worker.triggerBackup(prepared.job.id);
     if (result.ok && result.accepted === true) {
-      return { job: toBackupJobView(prepared.job), replayed: false };
+      return { job: toBackupJobView(prepared.job, this.clock()), replayed: false };
     }
 
     const finishAt = this.clock();
     if (!result.ok) {
-      await this.markBackupFailed(actor.userId, prepared.job.id, purpose, result.reason, finishAt);
+      if (!result.outcomeUnknown) {
+        await this.markBackupFailed(actor.userId, prepared.job.id, purpose, result.reason, finishAt);
+      }
       throw new ServiceUnavailableException();
     }
 
@@ -480,6 +492,7 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
           artifactDigest: result.artifactDigest,
           artifactBytes: result.artifactBytes,
           finishedAt: finishAt,
+          expiresAt: result.expiresAt === undefined ? null : new Date(result.expiresAt),
         },
       });
       if (updated.count === 1) {
@@ -499,7 +512,7 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
       return authoritative ?? prepared.job;
     });
 
-    return { job: toBackupJobView(completed), replayed: false };
+    return { job: toBackupJobView(completed, finishAt), replayed: false };
   }
 
   private async markBackupFailed(
@@ -548,6 +561,7 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
     if (!publishDir) throw new ServiceUnavailableException();
     if (
       job.state !== 'succeeded' ||
+      isBackupExpired(job, this.clock()) ||
       !job.artifactId ||
       !job.recoveryPoint ||
       !job.environment ||
@@ -606,6 +620,7 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
       await this.store.transaction(async (tx) => {
         await this.authorizeAdmin(tx, actor, 'read', 'backup_read');
       });
+      if (isBackupExpired(job, this.clock())) throw new AuthProblem('NOT_FOUND');
     } catch (error) {
       streamArtifact.stream.destroy();
       await this.store.transaction(async (tx) => {
@@ -617,7 +632,7 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
           action: 'backup_download',
           purpose: job.purpose,
           outcome: 'failed',
-          reason: 'permission_revoked',
+          reason: isBackupExpired(job, this.clock()) ? 'expired' : 'permission_revoked',
           artifactDigest: job.artifactDigest,
           createdAt: this.clock(),
         });
@@ -1177,11 +1192,13 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (!exportDir) return 0;
+    await deleteStaleExportTempFiles(exportDir, new Date(now.getTime() - EXPORT_RETENTION_MS));
     const expiredJobs = await this.prisma.accountExportJob.findMany({
       where: {
         OR: [
           { state: 'succeeded', expiresAt: { lte: now } },
           { state: 'expired', cleanedAt: null },
+          { state: 'failed', cleanedAt: null, createdAt: { lte: staleDeadline } },
         ],
       },
       orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }],
@@ -1219,8 +1236,8 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
       }
       await this.store.transaction(async (tx) => {
         const result = await tx.accountExportJob.updateMany({
-          where: { id: job.id, cleanedAt: null },
-          data: { state: 'expired', reason: 'expired', cleanedAt: now },
+          where: { id: job.id, state: job.state, cleanedAt: null },
+          data: job.state === 'failed' ? { cleanedAt: now } : { state: 'expired', reason: 'expired', cleanedAt: now },
         });
         if (result.count === 1) {
           await this.recordAudit(tx, {

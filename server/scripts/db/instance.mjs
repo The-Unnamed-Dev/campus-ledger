@@ -207,7 +207,8 @@ export async function startInstance({ controlSocketTimeoutMs = 30000 } = {}) {
           for (const table of tables) {
             if (table.name.toLowerCase() === '_prisma_migrations') continue;
             const identifier = table.name.replaceAll('`', '``');
-            const privileges = table.name === 'point_entries' ? 'SELECT, INSERT' : 'SELECT, INSERT, UPDATE, DELETE';
+            const appendOnly = table.name === 'point_entries' || table.name === 'backup_export_audits';
+            const privileges = appendOnly ? 'SELECT, INSERT' : 'SELECT, INSERT, UPDATE, DELETE';
             await connection.query(`GRANT ${privileges} ON \`${db}\`.\`${identifier}\` TO ?@'%'`, [runtimeUser]);
           }
         }

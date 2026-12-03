@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath, rename, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { constantTimeHexEqual, sha256Hex } from './backup-export-crypto.js';
@@ -21,6 +21,7 @@ export interface PublishedBackupManifest {
   artifactDigest: string;
   artifactBytes: string;
   createdAt: string;
+  expiresAt?: string;
 }
 
 export interface PublishedBackupJobResult {
@@ -34,6 +35,7 @@ export interface PublishedBackupJobResult {
   artifactBytes?: string;
   reason?: string;
   finishedAt?: string;
+  expiresAt?: string;
 }
 
 export interface PublishedExportManifest {
@@ -152,14 +154,14 @@ export async function writeAtomicFile(dir: string, filename: string, content: Bu
   const tmpName = `.tmp.${filename}.${randomBytes(8).toString('hex')}`;
   const tmpPath = resolve(dir, tmpName);
   const finalPath = resolve(dir, filename);
-  const handle = await open(tmpPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600);
   try {
-    await handle.writeFile(content);
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  try {
+    const handle = await open(tmpPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600);
+    try {
+      await handle.writeFile(content);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await rename(tmpPath, finalPath);
   } catch (error) {
     await unlink(tmpPath).catch(() => undefined);
@@ -516,4 +518,21 @@ export async function deleteExportArtifactFiles(exportDir: string, id: string): 
   if (!HEX32.test(id)) return;
   await removeRegularFileIfPresent(exportDir, `${id}.enc`);
   await removeRegularFileIfPresent(exportDir, `${id}.manifest.json`);
+}
+
+export async function deleteStaleExportTempFiles(exportDir: string, cutoff: Date): Promise<void> {
+  const dir = await lstat(exportDir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (!dir) return;
+  if (dir.isSymbolicLink() || !dir.isDirectory()) throw new ArtifactIntegrityError('artifact_dir_unsafe');
+  for (const name of await readdir(exportDir)) {
+    if (!/^\.tmp\.[a-f0-9]{32}\.(?:enc|manifest\.json)\.[a-f0-9]{16}$/.test(name)) continue;
+    const stat = await lstat(join(exportDir, name)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (stat?.isFile() && stat.mtimeMs <= cutoff.getTime()) await removeRegularFileIfPresent(exportDir, name);
+  }
 }

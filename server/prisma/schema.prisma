@@ -1325,6 +1325,7 @@ model BackupJob {
   createdAt      DateTime  @map("created_at") @db.DateTime(3)
   startedAt      DateTime? @map("started_at") @db.DateTime(3)
   finishedAt     DateTime? @map("finished_at") @db.DateTime(3)
+  expiresAt      DateTime? @map("expires_at") @db.DateTime(3)
 
   @@unique([actorId, keyHash], map: "backup_jobs_actor_key")
   @@index([createdAt, id], map: "backup_jobs_created_idx")

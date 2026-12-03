@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS `backup_jobs` (
   `created_at` DATETIME(3) NOT NULL,
   `started_at` DATETIME(3) NULL,
   `finished_at` DATETIME(3) NULL,
+  `expires_at` DATETIME(3) NULL,
   PRIMARY KEY (`id`),
   UNIQUE INDEX `backup_jobs_artifact_id_key` (`artifact_id`),
   UNIQUE INDEX `backup_jobs_actor_key` (`actor_id`, `key_hash`),

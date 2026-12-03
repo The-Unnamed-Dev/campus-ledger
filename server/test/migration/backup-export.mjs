@@ -137,6 +137,7 @@ export async function backupExportChecks({ root, base, instance, check }) {
       return;
     }
     const returnAccepted = workerMode === 'async';
+    const disconnect = workerMode === 'async_disconnect';
     if (returnAccepted) {
       res.writeHead(202, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true, accepted: true }));
@@ -175,8 +176,9 @@ export async function backupExportChecks({ root, base, instance, check }) {
     await writeFile(join(setDir, 'SHA256SUMS'), sumsBuf);
 
     const published = await publishBackupSet({ jobId, sourceSetDir: setDir, publishDir });
-    if (returnAccepted) {
+    if (returnAccepted || disconnect) {
       await writeFile(join(publishDir, `job-${jobId}.result.json`), JSON.stringify({ jobId, ...published }), 'utf8');
+      if (disconnect) res.destroy();
       return;
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -376,6 +378,17 @@ export async function backupExportChecks({ root, base, instance, check }) {
       }
       assert.equal(reconciled?.state, 'succeeded');
 
+      workerMode = 'async_disconnect';
+      const lostKey = id();
+      const lostPayload = { purpose: '回执中断后核对原任务' };
+      const sendLostRequest = () => httpFirst.post('/admin/backups')
+        .set('Authorization', `Bearer ${admin1.token}`).set('Idempotency-Key', lostKey).send(lostPayload);
+      const callsBefore = workerHits;
+      await sendLostRequest().expect(503);
+      const recoveredJob = await sendLostRequest().expect(200);
+      assert.equal(recoveredJob.body.data.state, 'succeeded');
+      assert.equal(workerHits, callsBefore + 1);
+
       const page1 = await httpFirst.get('/admin/backups').set('Authorization', `Bearer ${admin1.token}`).expect(200);
       assert.ok(page1.body.data.items.length >= 2);
       const beforePage = await httpFirst
@@ -483,8 +496,15 @@ export async function backupExportChecks({ root, base, instance, check }) {
         operator: 'script:ci-verifier',
         reason: 'revoke check',
       });
+      await httpFirst.get(`/admin/account-exports/${expId}`).set('Authorization', `Bearer ${admin1.token}`).expect(401);
+      await httpFirst.get(`/admin/account-exports/${expId}/download`).set('Authorization', `Bearer ${admin1.token}`).expect(401);
+      const newToken = randomBytes(32).toString('base64url');
+      await prisma.authSession.create({ data: {
+        id: id(), userId: admin1.userId, tokenHash: sha256(newToken), securityVersion: 1,
+        lastUsedAt: new Date(), expiresAt: new Date(Date.now() + 86_400_000),
+      } });
+      admin1.token = newToken;
       await httpFirst.get(`/admin/account-exports/${expId}`).set('Authorization', `Bearer ${admin1.token}`).expect(404);
-      await httpFirst.get(`/admin/account-exports/${expId}/download`).set('Authorization', `Bearer ${admin1.token}`).expect(404);
 
       // 恢复权限后推进 24 小时，验证过期清理
       await changeBackupPermission({
@@ -499,7 +519,29 @@ export async function backupExportChecks({ root, base, instance, check }) {
       await httpFirst.get(`/admin/account-exports/${expId}/download`).set('Authorization', `Bearer ${admin1.token}`).expect(404);
       assert.equal(existsSync(join(exportDir, `${expId}.enc`)), false);
       const service = first.get(BackupExportService);
-      assert.equal(await service.cleanupExpiredExports(), 0);
+      assert.equal(await service.cleanupExpiredExports(), 1);
+      const earlierFailure = await prisma.accountExportJob.findUniqueOrThrow({ where: { id: activeExportId } });
+      assert.ok(earlierFailure.cleanedAt);
+      const abandoned = await prisma.accountExportJob.create({ data: {
+        id: id(), actorId: admin1.userId, targetUserId: alice.userId, keyHash: sha256(id()),
+        requestDigest: sha256('abandoned'), purpose: '中断清理', startOn: new Date('2026-11-01T00:00:00Z'),
+        endOn: new Date('2026-11-02T00:00:00Z'), state: 'running',
+        createdAt: new Date(clock.now.getTime() - 86_400_000),
+      } });
+      const orphan = join(exportDir, `${abandoned.id}.enc`);
+      const orphanManifest = join(exportDir, `${abandoned.id}.manifest.json`);
+      await writeFile(orphan, 'synthetic encrypted orphan');
+      await writeFile(orphanManifest, '{}');
+      assert.equal(await service.cleanupExpiredExports(), 1);
+      assert.equal(existsSync(orphan), false);
+      assert.equal(existsSync(orphanManifest), false);
+      const collected = await prisma.accountExportJob.findUniqueOrThrow({ where: { id: abandoned.id } });
+      assert.equal(collected.state, 'failed');
+      assert.ok(collected.cleanedAt);
+      const audit = await prisma.backupExportAudit.findFirstOrThrow({ where: { jobId: expId } });
+      await assert.rejects(prisma.backupExportAudit.update({ where: { id: audit.id }, data: { outcome: 'forbidden' } }), /denied/i);
+      await assert.rejects(prisma.backupExportAudit.delete({ where: { id: audit.id } }), /denied/i);
+      assert.equal((await prisma.backupExportAudit.findUniqueOrThrow({ where: { id: audit.id } })).outcome, audit.outcome);
 
       // 会话中账号被降权（role='user'）或停用（enabled=false）后立即拒绝现有会话访问
       await prisma.user.update({ where: { id: admin2.userId }, data: { role: 'user' } });

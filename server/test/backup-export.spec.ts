@@ -326,7 +326,7 @@ describe('受控备份与账户导出 配置、加密、存储与 CLI', () => {
 
   it('HttpBackupWorkerClient 对接本地回环受限 worker，处理成功、锁冲突与拒绝非授权', async () => {
     const scratch = await mkdtemp(join(tmpdir(), 'cl-backup-worker-'));
-    let mode: 'ok' | 'busy' | 'bad_json' = 'ok';
+    let mode: 'ok' | 'busy' | 'bad_json' | 'partial' = 'ok';
     const workerServer = http.createServer((req, res) => {
       if (req.method !== 'POST' || req.url !== '/jobs') {
         res.writeHead(404).end();
@@ -343,6 +343,12 @@ describe('受控备份与账户导出 配置、加密、存储与 CLI', () => {
       }
       if (mode === 'bad_json') {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end('not-json');
+        return;
+      }
+      if (mode === 'partial') {
+        res.writeHead(202, { 'Content-Length': 100 });
+        res.write('{"ok":true,');
+        setImmediate(() => res.destroy());
         return;
       }
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(
@@ -402,6 +408,12 @@ describe('受控备份与账户导出 配置、加密、存储与 CLI', () => {
       expect(await makeClient('secret-worker-token-12345').triggerBackup('a'.repeat(32))).toEqual({
         ok: false,
         reason: 'manifest_invalid',
+      });
+      mode = 'partial';
+      expect(await makeClient('secret-worker-token-12345').triggerBackup('a'.repeat(32))).toEqual({
+        ok: false,
+        reason: 'worker_unavailable',
+        outcomeUnknown: true,
       });
     } finally {
       await new Promise<void>((r) => workerServer.close(() => r()));

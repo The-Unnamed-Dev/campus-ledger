@@ -62,7 +62,8 @@ npm --prefix server run admin:backup-perm -- revoke <账号> <backup_read|backup
     "reason": null,
     "createdAt": "2026-12-01T00:15:00.000Z",
     "startedAt": "2026-12-01T00:15:00.120Z",
-    "finishedAt": "2026-12-01T00:15:12.400Z"
+    "finishedAt": "2026-12-01T00:15:12.400Z",
+    "expiresAt": "2026-12-08T00:15:00.000Z"
   }
 }
 ```
@@ -70,8 +71,8 @@ npm --prefix server run admin:backup-perm -- revoke <账号> <backup_read|backup
 - `POST /admin/backups` 仅允许提交 `purpose`，不接受路径、命令或环境变量。
 - worker 在 `async`（生产默认）模式下返回 `202`（`state: "running"`），后续读取列表、详情或下载前由服务端自动核对 `job-{id}.result.json` 与清单摘要并收敛为 `succeeded` 或 `failed`；`sync` 模式下返回 `201`（`succeeded`）；同 `Idempotency-Key` 同载荷重放统一返回 `200`。
 - worker 未配置或停用时，发起与下载端点返回 `503 SERVICE_UNAVAILABLE`。
-- worker 命中 `maintenance.lock` 锁冲突、超时或执行失败时，任务记录收口为 `failed`（`reason` 为 `lock_busy` / `worker_timeout` / `worker_unavailable` / `manifest_invalid` / `backup_failed`）并写入审计，本次发起返回 `503 SERVICE_UNAVAILABLE`；使用同一 `Idempotency-Key` 与同载荷重试返回已记录的 `failed` 任务快照，不触发第二次执行；同键异载荷返回 `409 IDEMPOTENCY_CONFLICT`。
-- 下载端点仅在 `state === 'succeeded'` 时读取已发布目录中经清单绑定且非符号链接的加密归档，校验清单与 SHA-256 一致后返回 `application/x-tar`、`Content-Disposition: attachment; filename="{id}.tar"`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`。
+- Worker 明确失败时记录 `failed` 并返回 `503 SERVICE_UNAVAILABLE`。传输中断或未收到确认时同样返回 `503`，原任务继续等待 Worker 结果文件或租约到期。同键同载荷重试只返回原任务快照，同键异载荷返回 `409 IDEMPOTENCY_CONFLICT`。
+- 下载只提供未到期、状态为 `succeeded` 且经清单和 SHA-256 校验的常规文件。到期后任务显示 `expired`，下载返回 `404`。成功下载返回 `application/x-tar`、`Content-Disposition: attachment; filename="{id}.tar"`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`。
 
 ### 2.3 受控账户数据导出
 

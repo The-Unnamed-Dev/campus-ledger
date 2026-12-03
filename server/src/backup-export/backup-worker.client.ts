@@ -12,6 +12,7 @@ interface WorkerResponseBody {
   manifestDigest?: unknown;
   artifactDigest?: unknown;
   artifactBytes?: unknown;
+  expiresAt?: unknown;
   reason?: unknown;
 }
 
@@ -67,7 +68,8 @@ export class HttpBackupWorkerClient implements BackupWorkerClient {
         parsedBytes === null ||
         !/^[a-f0-9]{32}$/.test(data.artifactId) ||
         !/^[a-f0-9]{64}$/.test(data.manifestDigest) ||
-        !/^[a-f0-9]{64}$/.test(data.artifactDigest)
+        !/^[a-f0-9]{64}$/.test(data.artifactDigest) ||
+        (data.expiresAt !== undefined && (typeof data.expiresAt !== 'string' || !Number.isFinite(Date.parse(data.expiresAt))))
       ) {
         return { ok: false, reason: 'manifest_invalid' };
       }
@@ -79,12 +81,17 @@ export class HttpBackupWorkerClient implements BackupWorkerClient {
         manifestDigest: data.manifestDigest,
         artifactDigest: data.artifactDigest,
         artifactBytes: parsedBytes,
+        ...(typeof data.expiresAt === 'string' ? { expiresAt: data.expiresAt } : {}),
       };
     } catch (error) {
       if (error instanceof Error && error.message === 'WORKER_TIMEOUT') {
-        return { ok: false, reason: 'worker_timeout' };
+        return { ok: false, reason: 'worker_timeout', outcomeUnknown: true };
       }
-      return { ok: false, reason: 'worker_unavailable' };
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'ECONNREFUSED' || code === 'ENOENT') {
+        return { ok: false, reason: 'worker_unavailable' };
+      }
+      return { ok: false, reason: 'worker_unavailable', outcomeUnknown: true };
     }
   }
 
@@ -115,9 +122,15 @@ export class HttpBackupWorkerClient implements BackupWorkerClient {
         };
       }
 
+      const finish = (error: Error): void => {
+        clearTimeout(deadline);
+        reject(error);
+      };
       const req = http.request(options, (res) => {
         const chunks: Buffer[] = [];
         let total = 0;
+        res.once('aborted', () => finish(new Error('WORKER_RESPONSE_ABORTED')));
+        res.once('error', finish);
         res.on('data', (chunk: Buffer) => {
           total += chunk.length;
           if (total > 65536) {
@@ -127,13 +140,15 @@ export class HttpBackupWorkerClient implements BackupWorkerClient {
           chunks.push(chunk);
         });
         res.on('end', () => {
+          clearTimeout(deadline);
           resolve({ statusCode: res.statusCode ?? 500, body: Buffer.concat(chunks).toString('utf8') });
         });
       });
-      req.setTimeout(timeoutMs, () => {
-        req.destroy(new Error('WORKER_TIMEOUT'));
-      });
-      req.on('error', reject);
+      const deadline = setTimeout(() => {
+        finish(new Error('WORKER_TIMEOUT'));
+        req.destroy();
+      }, timeoutMs);
+      req.once('error', finish);
       req.end(body);
     });
   }

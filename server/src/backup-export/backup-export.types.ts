@@ -30,6 +30,7 @@ export interface BackupJobView {
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
+  expiresAt: string | null;
 }
 
 export interface AccountExportJobView {
@@ -107,6 +108,7 @@ export type BackupWorkerResult =
       manifestDigest: string;
       artifactDigest: string;
       artifactBytes: bigint;
+      expiresAt?: string;
     }
   | {
       ok: true;
@@ -115,6 +117,7 @@ export type BackupWorkerResult =
   | {
       ok: false;
       reason: 'lock_busy' | 'worker_timeout' | 'worker_unavailable' | 'manifest_invalid' | 'backup_failed';
+      outcomeUnknown?: true;
     };
 
 export interface BackupWorkerClient {

@@ -21,7 +21,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/campus-ledger-test/avatars
+ReadWritePaths=/var/lib/campus-ledger-test/avatars -/var/lib/campus-ledger-test/account-exports
 IPAddressDeny=any
 IPAddressAllow=localhost
 
