@@ -14,7 +14,7 @@ import { changeBackupPermission } from '../../scripts/backup-permission.mjs';
 import { assertFailedHistoryBlocksDeploy, waitForMigrationLocks } from './failed-history.mjs';
 import { seedLedgerHistory, snapshotLedgerHistory } from './ledger-fixture.mjs';
 
-const migration = '20261201000000_backup_export';
+const migration = '20261203140000_backup_export';
 const id = () => randomBytes(16).toString('hex');
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
