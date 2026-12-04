@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { Animated, Easing, Image, PixelRatio, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type LayoutRectangle } from 'react-native';
+import { Animated, Easing, PixelRatio, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import Svg, {
   Circle, Defs, G, Line, LinearGradient as SvgGradient, Path, Rect, Stop,
   Text as SvgText,
 } from 'react-native-svg';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import xiaoheLoading from '../../assets/xiaohe-loading.png';
 import { useMotionReduced } from '../../motion/MotionProvider';
 import { TrendLine } from '../../motion/TrendLine';
 import { ApiError } from '../../api/client';
@@ -17,12 +16,13 @@ import { dailyBudgetCents, formatYuan } from '../../budgets/budget';
 import { useBudget } from '../../budgets/useBudget';
 import { Button, Feedback, Page, Panel, ui } from '../../components/AccountUI';
 import { CheckboxMark } from '../../components/CheckboxMark';
-import { Segmented, TabBar, Toast } from '../../components/HomeParts';
+import { Segmented, TabBar, Toast, XiaoheLoading } from '../../components/HomeParts';
+import { TabPageContent, useTabPageLoading } from '../../components/TabPageContent';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { useSettingsAppearance, type SettingsPalette } from '../../theme/settingsAppearance';
 import { colors as themeColors, font, radius, spacing, typography } from '../../theme/tokens';
 import {
-  LEDGER_RANGE_OPTIONS, SCENE_LABELS, addDays, compactYuan, dateTitle, dayTotals, groupByDate, localDate, monthStart,
+  LEDGER_RANGE_OPTIONS, SCENE_LABELS, compactYuan, dateTitle, dayTotals, groupByDate, localDate, monthStart,
   monthTitle, rangeOf, shiftMonth, shortDateTitle, signedAmount,
   type Direction,
 } from './ledgerFormat';
@@ -50,7 +50,7 @@ import { dailyBounds } from './dailyLedger';
 import { useLedgerPage } from './useLedgerPage';
 import { ReportExport } from './ReportExport';
 import { AutoClassificationSheet } from './AutoClassificationSheet';
-import { ClassificationShortcut } from './ClassificationShortcut';
+import { FilterShortcut } from './FilterShortcut';
 import { useClassification } from './useClassification';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Ledger' | 'DailyLedger'>;
@@ -191,6 +191,7 @@ function EntryRow({ item, category, last, onPress, selectable, selected, styles 
 }
 
 export function LedgerScreen({ navigation, route }: Props) {
+  const focused = useIsFocused();
   const { manager, state } = useSession();
   const { appearance, palette: colors } = useSettingsAppearance();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -356,7 +357,6 @@ export function LedgerScreen({ navigation, route }: Props) {
   }, [manager, calendarMonth, trendPeriod, trendKey]);
 
   const [classificationOpen, setClassificationOpen] = useState(false);
-  const [ledgerViewport, setLedgerViewport] = useState<LayoutRectangle>();
   const classificationTrigger = useRef<ComponentRef<typeof Pressable>>(null);
   const classification = useClassification(classificationOpen, () => {
     reload().catch(() => undefined);
@@ -723,9 +723,7 @@ export function LedgerScreen({ navigation, route }: Props) {
   const activeCategory = detailCategoryId === null ? '未分类'
     : selectedCategory?.name ?? (detailCategoryId === undefined ? '全部分类' : '已选分类');
   const directionText = direction === 'all' ? '全部收支' : direction === 'income' ? '收入' : '支出';
-  const inclusiveEnd = window.toExclusive ? addDays(window.toExclusive, -1) : '9999-12-31';
-  const dateRangeText = window.from === inclusiveEnd ? window.from : `${window.from} 至 ${inclusiveEnd}`;
-  const rangeText = range === 'custom' ? dateRangeText : LEDGER_RANGE_OPTIONS.find(option => option.value === range)?.label;
+  const rangeText = LEDGER_RANGE_OPTIONS.find(option => option.value === range)?.label ?? '本月';
   const bulkActionLabel = selectMode ? '取消批量删除' : '批量删除';
   const authenticated = state.status === 'authenticated';
   const waitingForView = tab === 'trend'
@@ -733,6 +731,7 @@ export function LedgerScreen({ navigation, route }: Props) {
     : !filtersReady || !currentCategories || invalidCategory !== undefined ||
       (tab === 'detail' ? loading : !currentShare);
   const showLoading = state.status === 'restoring' || (authenticated && waitingForView);
+  const openingTab = useTabPageLoading(focused, showLoading, !isDaily);
   const showContent = authenticated && !showLoading;
   const filterDisabled = !showContent || (busy && selectMode);
   const loadingLabel = tab === 'trend' ? '正在读取统计…'
@@ -745,10 +744,10 @@ export function LedgerScreen({ navigation, route }: Props) {
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
+        <TabPageContent loading={openingTab} message={loadingLabel} color={colors.textSecondary}>
         <ScrollView
           ref={scroll}
           contentContainerStyle={styles.content}
-          onLayout={({ nativeEvent }) => setLedgerViewport(nativeEvent.layout)}
           scrollEventThrottle={16}
           onScroll={({ nativeEvent }) => { scrollOffset.current = nativeEvent.contentOffset.y; }}
         >
@@ -787,34 +786,29 @@ export function LedgerScreen({ navigation, route }: Props) {
               value={tab}
               onChange={changeTab}
             />
-            {showContent && tab !== 'trend' ? (
+            {showContent && tab === 'detail' ? (
               <Pressable
-                ref={filterTrigger}
+                ref={classificationTrigger}
                 accessibilityRole="button"
-                accessibilityLabel={`筛选，时间段 ${rangeText}，收支类型 ${directionText}，分类 ${activeCategory}`}
-                accessibilityHint="打开账单筛选面板"
-                accessibilityState={{ disabled: filterDisabled, expanded: filterOpen }}
-                disabled={filterDisabled}
-                onPress={() => setFilterOpen(true)}
+                accessibilityLabel="自动分类"
+                accessibilityHint={classification.active ? '打开自动分类进度' : '打开自动分类面板'}
+                accessibilityState={{ busy: classification.active, expanded: classificationOpen }}
+                onPress={() => setClassificationOpen(true)}
                 style={({ pressed }) => [
-                  ui.panel, styles.filterCard,
-                  pressed && styles.filterCardPressed,
+                  ui.panel, styles.classificationCard,
+                  pressed && styles.classificationCardPressed,
                 ]}
               >
-                <Text style={styles.filterSummary} accessibilityLiveRegion="polite">
-                  {`${rangeText} · ${directionText} · ${activeCategory}`}
+                <Text style={styles.classificationLabel} accessibilityLiveRegion="polite">
+                  {classification.active ? '自动分类 · 进行中' : '自动分类'}
                 </Text>
               </Pressable>
             ) : null}
             {showContent && shareUnavailable ? <Feedback text="当前服务暂不支持分类统计" /> : null}
           </>}
 
-          {showLoading ? (
-            <View style={styles.loadingState}>
-              <Image source={xiaoheLoading} resizeMode="contain" accessible={false}
-                accessibilityIgnoresInvertColors importantForAccessibility="no" style={styles.loadingMascot} />
-              <Text accessibilityLiveRegion="polite" style={styles.loadingText}>{loadingLabel}</Text>
-            </View>
+          {focused && showLoading && !openingTab ? (
+            <XiaoheLoading message={loadingLabel} color={colors.textSecondary} />
           ) : null}
 
           {showContent && tab === 'detail' ? (
@@ -1330,10 +1324,12 @@ export function LedgerScreen({ navigation, route }: Props) {
             </>
           ) : null}
         </ScrollView>
-        {!isDaily && ledgerViewport ? (
-          <ClassificationShortcut viewport={ledgerViewport} active={classification.active} hidden={!showContent}
-            triggerRef={classificationTrigger} onPress={() => setClassificationOpen(true)} />
+        {!isDaily ? (
+          <FilterShortcut range={rangeText} direction={directionText} category={activeCategory}
+            hidden={!showContent || tab === 'trend'} disabled={filterDisabled} expanded={filterOpen}
+            triggerRef={filterTrigger} onPress={() => setFilterOpen(true)} />
         ) : null}
+        </TabPageContent>
         {!isDaily ? <TabBar
           active="ledger" followHomeAppearance
           onHome={() => navigation.popTo('Home')}
@@ -1389,22 +1385,16 @@ export function LedgerScreen({ navigation, route }: Props) {
 const createStyles = (colors: SettingsPalette) => StyleSheet.create({
   flex: { flex: 1 },
   content: { padding: spacing.md, gap: 8, flexGrow: 1 },
-  loadingState: {
-    flexGrow: 1, alignItems: 'center', justifyContent: 'center',
-    gap: spacing.sm, paddingVertical: spacing.md,
-  },
-  loadingMascot: { width: 112, height: 112 },
-  loadingText: { color: colors.textSecondary, fontSize: typography.caption, fontFamily: font },
   title: { color: colors.text, fontSize: 24, fontWeight: '700', fontFamily: font, marginTop: 2, marginBottom: 4 },
   toolbar: { flexDirection: 'row', gap: spacing.sm },
   toolbarStack: { flexDirection: 'column' },
-  filterCard: {
+  classificationCard: {
     width: '100%', minHeight: 44, justifyContent: 'center',
     backgroundColor: themeColors.primaryHigh, borderColor: themeColors.primaryLow, borderRadius: radius.md,
     shadowColor: colors.shadow, paddingHorizontal: spacing.md, paddingVertical: spacing.sm + spacing.xs,
   },
-  filterCardPressed: { backgroundColor: themeColors.primary },
-  filterSummary: { color: colors.onPrimary, fontSize: typography.body, fontWeight: '700', fontFamily: font, textAlign: 'center' },
+  classificationCardPressed: { backgroundColor: themeColors.primary },
+  classificationLabel: { color: themeColors.onPrimary, fontSize: typography.body, fontWeight: '700', fontFamily: font, textAlign: 'center' },
   titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   trendPanel: { marginTop: spacing.xs },

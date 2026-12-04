@@ -3,7 +3,10 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import App from '../App';
 import * as Keychain from 'react-native-keychain';
 import { Linking } from 'react-native';
+import { API_BASE_URL } from '../src/api/config';
 import * as resetLinks from '../src/auth/resetLink';
+
+const sessionService = `campus-ledger:${encodeURIComponent(API_BASE_URL)}`;
 
 beforeAll(() => {
   (globalThis as typeof globalThis & { RN$Bridgeless: boolean }).RN$Bridgeless =
@@ -26,7 +29,7 @@ test('登录态重置 503 保留原表单和请求身份，显式重试成功后
   (Linking.getInitialURL as jest.Mock).mockResolvedValueOnce(
     'https://reset.example.test/reset',
   );
-  (Keychain.getGenericPassword as jest.Mock).mockResolvedValueOnce({
+  const savedSession = {
     password: JSON.stringify({
       active: {
         token: 'a'.repeat(43),
@@ -35,7 +38,10 @@ test('登录态重置 503 保留原表单和请求身份，显式重试成功后
       changes: [],
       revocations: [],
     }),
-  });
+  };
+  (Keychain.getGenericPassword as jest.Mock).mockImplementation(async (options?: { service?: string }) =>
+    options?.service === sessionService ? savedSession : false,
+  );
   const keys: string[] = [];
   globalThis.fetch = jest.fn(async (url: string, init: RequestInit) => {
     if (url.endsWith('/auth/password-resets')) {
@@ -129,9 +135,10 @@ test('找回密码按新版 PRD 展示验证码界面且占位不发请求', asy
   requests.mockRestore();
 });
 test('密钥失效显示恢复与本机退出入口，不显示业务页面', async () => {
-  (Keychain.getGenericPassword as jest.Mock).mockRejectedValueOnce(
-    new Error('key invalid'),
-  );
+  (Keychain.getGenericPassword as jest.Mock).mockImplementation(async (options?: { service?: string }) => {
+    if (options?.service === sessionService) throw new Error('key invalid');
+    return false;
+  });
   const view = await render(<App />);
   await waitFor(() =>
     expect(view.getByRole('button', { name: '重新确认登录状态' })).toBeTruthy(),

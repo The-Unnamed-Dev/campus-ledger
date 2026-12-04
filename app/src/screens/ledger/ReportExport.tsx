@@ -1,8 +1,8 @@
 import { useFocusEffect } from '@react-navigation/native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { ApiError } from '../../api/client';
+import exportButton from '../../assets/xiaohe-export-button.png';
 import { useSession } from '../../auth/context';
 import { Button, Feedback } from '../../components/AccountUI';
 import { Segmented } from '../../components/HomeParts';
@@ -57,7 +57,8 @@ export function ReportExport() {
   const [picking, setPicking] = useState<'from' | 'to' | null>(null);
   const [phase, setPhase] = useState<'form' | 'downloading' | 'ready' | 'saving' | 'sharing'>('form');
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
-  const validRange = from !== '' && to !== '' && from <= to;
+  const today = localDate();
+  const validRange = from !== '' && to !== '' && from <= to && to <= today;
   const request = format && validRange ? reportRequest(from, to, format) : undefined;
 
   const release = useCallback(() => {
@@ -164,10 +165,9 @@ export function ReportExport() {
     <>
       <Pressable ref={trigger} accessibilityRole="button" accessibilityLabel="导出报表"
         accessibilityHint="选择日期区间和文件格式" onPress={show}
-        style={({ pressed }) => [styles.iconButton, appearance === 'light' && styles.lightIconButton, pressed && styles.iconPressed]}>
-        <LinearGradient colors={[colors.surfaceHigh, colors.surface]} style={styles.iconContent}>
-          <Icon name="download" size={24} color={colors.text} />
-        </LinearGradient>
+        style={({ pressed }) => [styles.iconButton, pressed && styles.iconPressed]}>
+        <Image source={exportButton} resizeMode="contain" style={styles.exportArt}
+          accessible={false} importantForAccessibility="no" />
       </Pressable>
       {open ? (
         <Sheet visible title="导出统计报表" onClose={close} closable={!destinationBusy} returnFocus={trigger}>
@@ -231,7 +231,7 @@ export function ReportExport() {
           title={picking === 'from' ? '选择起始日期' : '选择结束日期'}
           value={picking === 'from' ? from : to}
           min={picking === 'to' ? from : undefined}
-          max={picking === 'from' ? to : undefined}
+          max={picking === 'from' && to < today ? to : today}
           onPick={date => {
             if (date !== null) {
               if (picking === 'from') setFrom(date);
@@ -247,13 +247,9 @@ export function ReportExport() {
 }
 
 const createStyles = (colors: SettingsPalette) => StyleSheet.create({
-  iconButton: {
-    width: 44, height: 44, borderRadius: radius.md, borderWidth: 2, borderBottomWidth: 3,
-    borderColor: colors.borderHigh, backgroundColor: colors.surface, overflow: 'hidden',
-  },
-  lightIconButton: { borderColor: colors.primary },
+  iconButton: { width: 96, height: 54 },
+  exportArt: { width: '100%', height: '100%' },
   iconPressed: { transform: [{ translateY: 1 }] },
-  iconContent: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   group: { gap: spacing.xs },
   row: { flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap' },
   field: {

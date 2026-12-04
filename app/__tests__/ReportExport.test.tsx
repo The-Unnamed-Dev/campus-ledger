@@ -5,7 +5,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SessionProvider } from '../src/auth/context';
 import type { SessionManager } from '../src/auth/session';
 import { ReportExport } from '../src/screens/ledger/ReportExport';
-import { dateTitle, localDate } from '../src/screens/ledger/ledgerFormat';
+import { addDays, dateTitle, localDate } from '../src/screens/ledger/ledgerFormat';
 
 jest.mock('@react-navigation/native', () => ({
   useFocusEffect: (effect: () => void) => jest.requireActual('react').useEffect(effect, [effect]),
@@ -85,6 +85,21 @@ test('改起始日期后按新区间请求', async () => {
   expect(client.getFile.mock.calls[0][0]).toBe(
     `/reports/statistics?format=xlsx&from=${today}&to=${today}`,
   );
+});
+
+test('结束日期选择器允许今天并禁止之后的日期', async () => {
+  const { view, press } = await setup();
+  await press(`结束日期 ${today}`);
+  expect(view.getByRole('button', { name: '下个月' })).toBeDisabled();
+  const tomorrow = addDays(today, 1);
+  if (tomorrow.slice(0, 7) === today.slice(0, 7)) {
+    const future = view.getByRole('button', { name: dateTitle(tomorrow) });
+    expect(future).toBeDisabled();
+    await fireEvent.press(future);
+    expect(view.getByRole('header', { name: '选择结束日期' })).toBeVisible();
+  }
+  await press(dateTitle(today));
+  expect(view.getByRole('button', { name: `结束日期 ${today}` })).toBeVisible();
 });
 
 test('换号后清理迟到的原生临时文件', async () => {

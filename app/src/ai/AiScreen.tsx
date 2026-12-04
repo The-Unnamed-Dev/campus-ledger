@@ -13,13 +13,14 @@ import { TabBar } from '../components/HomeParts';
 import { Icon } from '../components/Icon';
 import { Sheet } from '../components/Sheet';
 import { ConfirmationSheet } from '../components/ConfirmationSheet';
+import { TabPageContent, useTabPageLoading } from '../components/TabPageContent';
 import { loadSummary } from '../engagement/engagement';
 import { MotionPressable } from '../motion/primitives';
 import type { RootStackParamList } from '../navigation/AccountNavigator';
 import { useHomeAppearance } from '../theme/homeAppearance';
 import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { radius, spacing, typography } from '../theme/tokens';
-import { useBudget } from '../budgets/useBudget';
+import { useBudget, type BudgetState } from '../budgets/useBudget';
 import { formatYuan } from '../budgets/budget';
 import { AddEntryModal } from '../screens/ledger/AddEntryModal';
 import { useAddEntry } from '../screens/ledger/useAddEntry';
@@ -56,7 +57,13 @@ export function AiScreen({ navigation }: Props) {
   const last = state.completed.at(-1);
   const canAsk = Boolean(consent && (state.ready || firstSend) && !state.busy && !state.live);
   const keyboardVisible = isFocused && ime.visible;
-  const { scroll, onScroll, onLayout, onContentSizeChange, follow } = useChatScroll(isFocused && Boolean(state.live || last));
+  const showIntro = Boolean(consent) && !state.completed.length && !state.live;
+  const { state: introBudget } = useBudget('month', undefined, showIntro);
+  const openingTab = useTabPageLoading(isFocused,
+    (state.busy && !state.ready && !last) || (showIntro && introBudget.status === 'loading'));
+  const { scroll, onScroll, onLayout, onContentSizeChange, follow } = useChatScroll(
+    isFocused && Boolean(state.live || last), openingTab,
+  );
 
   const refreshBalance = useCallback(async () => {
     let scope: ReturnType<typeof manager.scope>;
@@ -158,6 +165,7 @@ export function AiScreen({ navigation }: Props) {
       <SafeAreaView edges={['top', 'bottom']} style={styles.flex}>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={[styles.flex, usesWindowInsets && keyboardVisible && { paddingBottom: Math.max(0, ime.bottom - bottom) }]}>
+          <TabPageContent loading={openingTab} message="正在打开小禾…" color={theme.muted}>
           <Animated.ScrollView ref={scroll} style={styles.flex} contentContainerStyle={styles.content}
             keyboardShouldPersistTaps="handled" scrollEventThrottle={16}
             onScroll={onScroll} onLayout={onLayout} onContentSizeChange={onContentSizeChange}>
@@ -175,7 +183,7 @@ export function AiScreen({ navigation }: Props) {
                 <Text accessibilityLiveRegion="polite" style={body}>正在确认小禾状态…</Text>
               </View>
             ) : null}
-            {consent && !state.completed.length && !state.live ? <MonthIntro /> : null}
+            {showIntro ? <MonthIntro budget={introBudget} /> : null}
             {state.completed.map(operation => (
               <Answer key={operation.operationId} operation={operation} showQuestion onBasis={openBasis} balance={balance} />
             ))}
@@ -246,6 +254,7 @@ export function AiScreen({ navigation }: Props) {
               </MotionPressable>
             </View>
           </View>
+          </TabPageContent>
           {!keyboardVisible ? <View style={styles.navigationGap}>{navigationBar}</View> : null}
         </KeyboardAvoidingView>
       </SafeAreaView>
@@ -268,10 +277,9 @@ export function AiScreen({ navigation }: Props) {
   );
 }
 
-function MonthIntro() {
-  const budget = useBudget('month');
+function MonthIntro({ budget }: { budget: BudgetState }) {
   const theme = useChatColors();
-  const progress = budget.state.status === 'ready' ? budget.state.view.progress : undefined;
+  const progress = budget.status === 'ready' ? budget.view.progress : undefined;
   let message = '你可以问我本月花了多少、预算还剩多少，或者有什么省钱办法。';
   if (progress) {
     const remaining = progress.remaining;

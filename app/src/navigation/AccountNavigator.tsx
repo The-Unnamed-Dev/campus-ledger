@@ -1,11 +1,11 @@
 import { type ReactNode, useEffect, useState } from 'react';
-import { Linking } from 'react-native';
+import { Linking, View } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useSession } from '../auth/context';
 import { phoneAuthEnabled } from '../auth/phoneAuth';
 import type { PhoneReceiptPurpose } from '../auth/vault';
 import { parseResetLink, ResetSecret } from '../auth/resetLink';
-import { Button, Feedback, Page, Panel } from '../components/AccountUI';
+import { Button, Feedback, Page, Panel, ui } from '../components/AccountUI';
 import {
   ForgotScreen,
   LoginScreen,
@@ -61,7 +61,8 @@ function settingsScreenLayout({ children }: { children: ReactNode }) {
 }
 
 export function RootNavigator() {
-  const lightHome = useHomeAppearance().appearance === 'light';
+  const { appearance, ready: appearanceReady } = useHomeAppearance();
+  const lightHome = appearance === 'light';
   const settingsHeader = {
     headerShown: true,
     headerStyle: { backgroundColor: lightHome ? lightHomeColors.background : darkHomeColors.settingsBackground },
@@ -103,13 +104,10 @@ export function RootNavigator() {
       subscription.remove();
     };
   }, [phoneMode]);
-  if (state.status === 'restoring') {
+  if (state.status === 'restoring' || (state.status === 'guest' && !appearanceReady)) {
     return (
-      <Page title="正在恢复账户">
-        <Panel>
-          <Feedback text="正在安全读取并验证登录状态…" />
-        </Panel>
-      </Page>
+      <View style={[ui.flex, { backgroundColor: settingsHeader.headerStyle.backgroundColor }]} accessible
+        accessibilityRole="progressbar" accessibilityState={{ busy: true }} accessibilityLabel="正在恢复账户" />
     );
   }
   // 密码操作结果未知时保留原表单内存及请求身份；普通业务仍由 session 门禁阻断。
@@ -166,6 +164,7 @@ export function RootNavigator() {
             component={HomeScreen}
             options={{
               title: '首页',
+              animation: 'none',
               statusBarStyle: lightHome ? 'dark' : 'light',
               contentStyle: {
                 backgroundColor: lightHome ? lightHomeColors.background : darkHomeColors.background,
@@ -177,6 +176,7 @@ export function RootNavigator() {
             component={ImportScreen}
             options={{
               title: '导入账单',
+              animation: 'none',
               statusBarStyle: lightHome ? 'dark' : 'light',
               contentStyle: { backgroundColor: lightHome ? lightHomeColors.background : darkHomeColors.background },
             }}
@@ -185,15 +185,16 @@ export function RootNavigator() {
             statusBarStyle: lightHome ? 'dark' : 'light',
             contentStyle: { backgroundColor: settingsHeader.headerStyle.backgroundColor },
           }}>
-            <Stack.Screen name="Ledger" component={LedgerScreen} options={{ title: '账单' }} />
+            <Stack.Screen name="Ledger" component={LedgerScreen} options={{ title: '账单', animation: 'none' }} />
             <Stack.Screen name="DailyLedger" component={LedgerScreen} options={{ title: '当日账单' }} />
-            <Stack.Screen name="Calendar" component={CalendarScreen} options={{ title: '账单日历' }} />
+            <Stack.Screen name="Calendar" component={CalendarScreen} options={{ title: '账单日历', animation: 'none' }} />
           </Stack.Group>
           <Stack.Screen
             name="AiChat"
             component={AiScreen}
             options={{
               title: '小禾',
+              animation: 'none',
               statusBarStyle: lightHome ? 'dark' : 'light',
               contentStyle: {
                 backgroundColor: lightHome ? lightHomeColors.background : darkHomeColors.background,
@@ -240,7 +241,12 @@ export function RootNavigator() {
           </Stack.Group>
         </>
       ) : (
-        <>
+        <Stack.Group screenLayout={settingsScreenLayout} screenOptions={{
+          animation: 'none',
+          gestureEnabled: false,
+          statusBarStyle: lightHome ? 'dark' : 'light',
+          contentStyle: { backgroundColor: settingsHeader.headerStyle.backgroundColor },
+        }}>
           <Stack.Screen
             name="Login"
             component={LoginScreen}
@@ -256,7 +262,7 @@ export function RootNavigator() {
             component={ForgotScreen}
             options={{ title: '找回密码' }}
           />
-        </>
+        </Stack.Group>
       )}
     </Stack.Navigator>
   );

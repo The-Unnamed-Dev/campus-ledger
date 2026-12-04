@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Image, StyleSheet, Text, View } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import {
   Button,
@@ -12,6 +12,7 @@ import {
   ui,
 } from '../../components/AccountUI';
 import { Brand, Segmented } from '../../components/HomeParts';
+import loginKeyHop from '../../assets/login-b-key-hop.png';
 import { useSession } from '../../auth/context';
 import {
   accountError,
@@ -23,7 +24,9 @@ import {
 import { useClearOnBlur } from '../../auth/useClearOnBlur';
 import { directRegistrationEnabled } from '../../auth/registrationMode';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
-import { colors, typography } from '../../theme/tokens';
+import { useSettingsAppearance } from '../../theme/settingsAppearance';
+import { typography } from '../../theme/tokens';
+import { AuthFormPage } from './AuthFormPage';
 import { errorMessage, useAction } from './useAction';
 import { ChallengeRegisterScreen } from './AuthScreens';
 import { phoneAuthEnabled } from '../../auth/phoneAuth';
@@ -34,9 +37,10 @@ type Props<T extends keyof RootStackParamList> = NativeStackScreenProps<
   T
 >;
 type Errors = Record<string, string | undefined>;
-
 export function LoginScreen({ navigation, route }: Props<'Login'>) {
   const { manager, state } = useSession();
+  const { appearance, palette } = useSettingsAppearance();
+  const light = appearance === 'light';
   const [account, setAccount] = useState(route.params?.account ?? '');
   const [password, setPassword] = useState('');
   const [errors, setErrors] = useState<Errors>({});
@@ -52,10 +56,10 @@ export function LoginScreen({ navigation, route }: Props<'Login'>) {
     }
   }, [route.params?.account]);
   return (
-    <Page title="">
+    <Page solid={light} topInset>
       <Brand subtitle="欢迎回来" />
-      <Panel>
-        <Text accessibilityRole="header" style={styles.formTitle}>
+      <Panel solid={light}>
+        <Text accessibilityRole="header" style={[styles.formTitle, { color: palette.text }]}>
           登录
         </Text>
         <Field
@@ -82,6 +86,7 @@ export function LoginScreen({ navigation, route }: Props<'Login'>) {
         />
         <Button
           title="登录"
+          solid={light}
           busy={action.busy}
           onPress={() =>
             action.run(async () => {
@@ -108,10 +113,13 @@ export function LoginScreen({ navigation, route }: Props<'Login'>) {
           />
         </View>
       </Panel>
+      <Image source={loginKeyHop} resizeMode="contain" style={styles.loginArt}
+        accessible={false} importantForAccessibility="no" />
       {state.pending ? (
         <Button
           title="重试撤销上次会话"
           secondary
+          solid={light}
           onPress={() => action.run(() => manager.revokePending())}
         />
       ) : null}
@@ -124,7 +132,7 @@ export function RegisterScreen(props: Props<'Register'>) {
     return (
       <PhoneOperationScreen
         purpose="registration"
-        onBack={() => props.navigation.goBack()}
+        onBack={() => props.navigation.popTo('Login')}
         onComplete={(account, notice) => props.navigation.popTo('Login', { account, notice })}
       />
     );
@@ -142,6 +150,7 @@ export function PrdRegisterScreen({
   navigation,
 }: Pick<Props<'Register'>, 'navigation'>) {
   const { manager } = useSession();
+  const light = useSettingsAppearance().appearance === 'light';
   const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
@@ -213,12 +222,7 @@ export function PrdRegisterScreen({
     }
   };
   return (
-    <Page title="">
-      <Link title="返回登录" onPress={() => navigation.navigate('Login')} />
-      <Text accessibilityRole="header" style={styles.pageTitle}>
-        注册
-      </Text>
-      <Panel>
+    <AuthFormPage title="注册" onBack={() => navigation.popTo('Login')}>
         <Field
           label="账号"
           value={account}
@@ -301,6 +305,7 @@ export function PrdRegisterScreen({
         <Feedback text={action.message} error={action.failed} />
         <Button
           title="验证并注册"
+          solid={light}
           busy={action.busy}
           onPress={() =>
             action.run(async () => {
@@ -328,19 +333,14 @@ export function PrdRegisterScreen({
               setConfirmation('');
               setCode('');
               operation.clear();
-              navigation.navigate('Login', {
+              navigation.popTo('Login', {
                 account: request.account,
                 notice: '注册成功，请使用新账号登录',
               });
             })
           }
         />
-        <Link
-          title="已有账号，去登录"
-          onPress={() => navigation.navigate('Login')}
-        />
-      </Panel>
-    </Page>
+    </AuthFormPage>
   );
 }
 
@@ -350,7 +350,7 @@ export function ForgotScreen(props: Props<'Forgot'>) {
     return (
       <PhoneOperationScreen
         purpose="password-reset"
-        onBack={() => props.navigation.goBack()}
+        onBack={() => props.navigation.popTo('Login')}
         onComplete={(account, notice) => props.navigation.popTo('Login', { account, notice })}
       />
     );
@@ -359,6 +359,7 @@ export function ForgotScreen(props: Props<'Forgot'>) {
 }
 
 function LegacyForgotScreen({ navigation }: Props<'Forgot'>) {
+  const { appearance, palette } = useSettingsAppearance();
   const [account, setAccount] = useState('');
   const [kind, setKind] = useState<'phone' | 'email'>('phone');
   const [contact, setContact] = useState('');
@@ -373,14 +374,9 @@ function LegacyForgotScreen({ navigation }: Props<'Forgot'>) {
   });
   const pending = () => setNotice('找回密码暂未接入');
   return (
-    <Page title="">
-      <Link title="返回登录" onPress={() => navigation.navigate('Login')} />
-      <Text accessibilityRole="header" style={styles.pageTitle}>
-        找回密码
-      </Text>
-      <Panel>
+    <AuthFormPage title="找回密码" onBack={() => navigation.popTo('Login')}>
         <Field label="账号" value={account} onChangeText={setAccount} />
-        <Text style={ui.caption}>验证方式</Text>
+        <Text style={[ui.caption, { color: palette.textSecondary }]}>验证方式</Text>
         <Segmented
           label="找回验证方式"
           options={[
@@ -433,14 +429,13 @@ function LegacyForgotScreen({ navigation }: Props<'Forgot'>) {
           autoComplete="new-password"
         />
         <Feedback text={notice} />
-        <Button title="重置密码" onPress={pending} />
-      </Panel>
-    </Page>
+        <Button title="重置密码" solid={appearance === 'light'} onPress={pending} />
+    </AuthFormPage>
   );
 }
 
 const styles = StyleSheet.create({
-  formTitle: { color: colors.text, fontSize: typography.headline, fontWeight: '700' },
-  pageTitle: { color: colors.text, fontSize: typography.title, fontWeight: '700' },
+  loginArt: { width: '100%', height: 176 },
+  formTitle: { fontSize: typography.headline, fontWeight: '700' },
   authLinks: { flexDirection: 'row', justifyContent: 'space-between', gap: 10 },
 });

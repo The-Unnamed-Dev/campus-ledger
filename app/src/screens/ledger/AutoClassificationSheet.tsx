@@ -7,6 +7,7 @@ import { useSettingsAppearance } from '../../theme/settingsAppearance';
 import { font, radius, spacing, typography } from '../../theme/tokens';
 import { classificationMessage, defaultClassificationRange, validClassificationRange } from './classificationApi';
 import { DatePickerSheet } from './LedgerSheets';
+import { localDate } from './ledgerFormat';
 import type { useClassification } from './useClassification';
 
 type DateField = 'startOn' | 'endOn';
@@ -24,6 +25,7 @@ export function AutoClassificationSheet({ classification, onClose, returnFocus }
   const startRef = useRef<ComponentRef<typeof Pressable>>(null);
   const endRef = useRef<ComponentRef<typeof Pressable>>(null);
   const { active, busy, error, job, pending, ready } = classification;
+  const today = localDate();
   const progressText = job ? `已处理 ${job.processedCount} / ${job.totalCount} 笔` : '';
   const range = job ?? pending;
   const editing = ready && !job && !pending;
@@ -93,7 +95,7 @@ export function AutoClassificationSheet({ classification, onClose, returnFocus }
             <Text style={[styles.caption, { color: palette.textSecondary }]}>
               有待分类账单时，开始需预留 50 积分。按实际用量扣费，未用部分会释放。
             </Text>
-            <Button title="开始自动分类" disabled={busy || !validClassificationRange(dates)}
+            <Button title="开始自动分类" disabled={busy || dates.endOn > today || !validClassificationRange(dates)}
               onPress={() => { classification.start(dates).catch(() => undefined); }} />
           </>
         ) : null}
@@ -111,7 +113,7 @@ export function AutoClassificationSheet({ classification, onClose, returnFocus }
         title={dateField === 'startOn' ? '选择起始日期' : '选择结束日期'}
         value={dates[dateField]}
         min={dateField === 'endOn' ? dates.startOn : undefined}
-        max={dateField === 'startOn' ? dates.endOn : undefined}
+        max={dateField === 'startOn' && dates.endOn < today ? dates.endOn : today}
         onPick={date => { if (date) setDates(previous => ({ ...previous, [dateField]: date })); }}
         onClose={() => setDateField(null)}
         returnFocus={dateField === 'startOn' ? startRef : endRef}

@@ -21,6 +21,8 @@ import {
   TabBar,
   Toast,
 } from '../../components/HomeParts';
+import { CampusSplash } from '../../components/CampusSplash';
+import { TabPageContent, useTabPageLoading } from '../../components/TabPageContent';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { useHomeAppearance } from '../../theme/homeAppearance';
 import { darkHomeColors, lightHomeColors } from '../../theme/homeColors';
@@ -91,14 +93,24 @@ export function HomeScreen({ navigation }: Props) {
     await Promise.all([game.refresh('focus'), engagement.reload(true)]);
   }, game.captureSeasonResult);
   const screen = useWindowDimensions();
-  const [totals, setTotals] = useState<{ income: string; expense: string; balance: string }>();
+  const [periodSummary, setPeriodSummary] = useState<{ totals?: { income: string; expense: string; balance: string } }>();
   const [daily, setDaily] = useState<{ day: string; summary?: TodaySummary }>();
   const dailySequence = useRef(0);
   const today = localDate();
   const todayLedger = daily?.day === today ? daily.summary : undefined;
   // 浮层当天关掉后不会再弹；这条计数保证「不点进订阅页也能看到有东西要到期」。
-  const [dueSubscriptions, setDueSubscriptions] = useState(0);
+  const [dueSubscriptions, setDueSubscriptions] = useState<number>();
   const [overdueSubscriptions, setOverdueSubscriptions] = useState(0);
+  const [homeShown, setHomeShown] = useState(false);
+  const [overviewLoading, setOverviewLoading] = useState(true);
+  const loadingHome = !homeShown && (game.status === 'loading' || monthBudget.state.status === 'loading' ||
+    !periodSummary || daily?.day !== today || dueSubscriptions === undefined || (!engagement.summary && !engagement.error));
+  const openingTab = useTabPageLoading(focused, loadingHome || overviewLoading);
+  const showHomeSplash = !homeShown && openingTab;
+
+  useEffect(() => {
+    if (focused && !openingTab) setHomeShown(true);
+  }, [focused, openingTab]);
 
   useEffect(() => {
     if (((sheet === 'exchange' || sheet === 'citizens' || sheet === 'seasons') && !game.campus) ||
@@ -122,10 +134,10 @@ export function HomeScreen({ navigation }: Props) {
     try {
       const periodPage = await listEntries(scope.client, { from: window.from, to: window.to, limit: 1 }, scope.signal);
       if (!scope.current()) return;
-      setTotals(periodPage.totals);
+      setPeriodSummary({ totals: periodPage.totals });
     } catch {
       if (scope.current()) {
-        setTotals(undefined);
+        setPeriodSummary({});
       }
     }
   }, [manager, period, today]);
@@ -169,8 +181,12 @@ export function HomeScreen({ navigation }: Props) {
   }, [manager]);
 
   useFocusEffect(useCallback(() => {
-    loadSummary().catch(() => undefined);
-    loadDueSubscriptions().catch(() => undefined);
+    let active = true;
+    setOverviewLoading(true);
+    Promise.allSettled([loadSummary(), loadDueSubscriptions()]).then(() => {
+      if (active) setOverviewLoading(false);
+    });
+    return () => { active = false; };
   }, [loadSummary, loadDueSubscriptions]));
   useFocusEffect(useCallback(() => {
     loadToday().catch(() => undefined);
@@ -359,8 +375,12 @@ export function HomeScreen({ navigation }: Props) {
       locations={[0.25, 1]}
       style={styles.flex}
     >
-      <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}>
-        <ScrollView contentContainerStyle={styles.content}>
+      <SafeAreaView edges={['top', 'left', 'right']} style={styles.flex}
+        pointerEvents={showHomeSplash ? 'none' : 'auto'} accessibilityElementsHidden={showHomeSplash}
+        importantForAccessibility={showHomeSplash ? 'no-hide-descendants' : 'auto'}>
+        <TabPageContent loading={openingTab} message="正在读取首页…"
+          color={appearance === 'light' ? lightHomeColors.textSecondary : colors.textSecondary}>
+        {!loadingHome ? <ScrollView contentContainerStyle={styles.content}>
           <Hud
             key={state.userId}
             avatar={
@@ -425,13 +445,13 @@ export function HomeScreen({ navigation }: Props) {
             <>
               {budgetParts}
               <DayStrip summary={todayLedger} loading={daily?.day !== today} onPress={() => navigation.navigate('Ledger')} />
-              <StatsRow period={period} totals={totals} />
+              <StatsRow period={period} totals={periodSummary?.totals} />
             </>
           ) : (
             <Drawer title="预算与统计">
               {budgetParts}
               <DayStrip summary={todayLedger} loading={daily?.day !== today} onPress={() => navigation.navigate('Ledger')} />
-              <StatsRow period={period} totals={totals} />
+              <StatsRow period={period} totals={periodSummary?.totals} />
             </Drawer>
           )}
           {game.status === 'error' ? (
@@ -440,7 +460,7 @@ export function HomeScreen({ navigation }: Props) {
               <Button title="重试校园" colorScheme={appearance} secondary onPress={() => { game.refresh('focus').catch(() => undefined); }} />
             </>
           ) : null}
-          {dueSubscriptions > 0 ? (
+          {dueSubscriptions !== undefined && dueSubscriptions > 0 ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`${dueSubscriptions} 条订阅需要处理${overdueSubscriptions > 0 ? `，其中 ${overdueSubscriptions} 条已逾期` : ''}，打开订阅管理`}
@@ -475,7 +495,8 @@ export function HomeScreen({ navigation }: Props) {
             </>
           ) : null}
           <Feedback colorScheme={appearance} text={action.message || state.notice} error={action.failed} />
-        </ScrollView>
+        </ScrollView> : null}
+        </TabPageContent>
         <TabBar
           addRef={recordRef}
           onAi={() => navigation.navigate('AiChat')}
@@ -484,6 +505,7 @@ export function HomeScreen({ navigation }: Props) {
           onAdd={() => { dismissBuildAdvice(); recorder.show(); }}
         />
       </SafeAreaView>
+      {showHomeSplash ? <CampusSplash /> : null}
 
       {focused && engagement.checkInReward ? (
         <TaskRewardSheet points={engagement.checkInReward} onClose={engagement.dismissCheckInReward} />

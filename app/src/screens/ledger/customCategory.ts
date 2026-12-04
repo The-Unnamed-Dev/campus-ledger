@@ -8,15 +8,13 @@ export const CATEGORY_NAME_MAX = 4;
 /** 自定义分类的图标选项，键为 #38 的 CategoryIcon。 */
 export const CUSTOM_ICONS: { icon: CategoryIcon; label: string }[] = [
   { icon: 'food', label: '餐饮' },
-  { icon: 'transport', label: '交通' },
-  { icon: 'shopping', label: '购物' },
+  { icon: 'transport', label: '出行' },
+  { icon: 'shopping', label: '生活' },
   { icon: 'study', label: '学习' },
   { icon: 'entertainment', label: '娱乐' },
-  { icon: 'housing', label: '住房' },
-  { icon: 'health', label: '健康' },
-  { icon: 'salary', label: '工资' },
-  { icon: 'scholarship', label: '奖学金' },
-  { icon: 'gift', label: '礼物' },
+  { icon: 'salary', label: '生活费' },
+  { icon: 'scholarship', label: '兼职' },
+  { icon: 'gift', label: '其他收入' },
   { icon: 'other', label: '默认' },
 ];
 

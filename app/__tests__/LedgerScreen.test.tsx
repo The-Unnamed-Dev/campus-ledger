@@ -171,11 +171,14 @@ describe('账单明细', () => {
     const screen = await view([{ ...entry, categoryId: learning.id }], { loadCategories: () => pending });
     expect(await screen.findByText('正在读取账单…')).toBeTruthy();
     await waitFor(() => expect(screen.manager.get.mock.calls.some(([path]) => path.startsWith('/ledger/entries?'))).toBe(true));
+    expect(screen.queryByRole('header', { name: '账单' })).toBeNull();
+    expect(screen.getByRole('button', { name: '首页' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^筛选，/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /^三食堂，/ })).toBeNull();
 
     await act(async () => finishCategories([learning]));
     expect(await screen.findByRole('button', { name: /^三食堂，.*学习/ })).toBeTruthy();
+    expect(screen.getByRole('header', { name: '账单' })).toBeTruthy();
     expect(screen.getByRole('button', { name: /^筛选，/ })).toBeTruthy();
     expect(screen.queryByText('正在读取账单…')).toBeNull();
   });
@@ -435,12 +438,17 @@ describe('账单分类页签', () => {
         }
       },
     });
+    const classification = await screen.findByRole('button', { name: '自动分类' });
+    await fireEvent.press(classification);
+    expect(await screen.findByRole('header', { name: '自动分类' })).toBeTruthy();
+    await fireEvent.press(screen.getByRole('button', { name: '关闭' }));
     await fireEvent.press(await screen.findByRole('button', { name: /^筛选，/ }));
     await fireEvent.press(screen.getByRole('button', { name: '时间段：今天' }));
     await fireEvent.press(screen.getByRole('button', { name: '收支类型：支出' }));
     await fireEvent.press(screen.getByRole('button', { name: '应用筛选' }));
     await fireEvent.press(await screen.findByLabelText('账单视图：分类'));
     expect(screen.getByRole('button', { name: '筛选，时间段 今天，收支类型 支出，分类 全部分类' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '自动分类' })).toBeNull();
     await fireEvent.press(await screen.findByRole('button', { name: '未分类 ¥26.00，占比 100%' }));
     await waitFor(() => expect(screen.manager.get.mock.calls.some(([path]) =>
       path.startsWith('/ledger/entries?') && path.includes(`from=${today.from}`) &&

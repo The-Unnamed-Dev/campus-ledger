@@ -1,11 +1,13 @@
-import Animated from 'react-native-reanimated';
+import Animated, { cancelAnimation, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
+import { useMotionReduced } from '../motion/MotionProvider';
 import { MotionPressable, useToastMotion } from '../motion/primitives';
-import { ComponentProps, PropsWithChildren, ReactNode } from 'react';
-import { Image, Pressable, type StyleProp, StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import { ComponentProps, PropsWithChildren, ReactNode, useEffect } from 'react';
+import { Image, Pressable, type StyleProp, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import xiaohe from '../assets/xiaohe.jpg';
-import { Button } from './AccountUI';
+import xiaoheLoading from '../assets/xiaohe-loading.png';
+import { Button, Panel } from './AccountUI';
 import { Icon, IconName } from './Icon';
 import { StreakBadge } from './StreakBadge';
 import {
@@ -35,13 +37,15 @@ export function periodName(period: Period) {
 }
 
 export function Brand({ subtitle }: { subtitle: string }) {
+  const { palette } = useSettingsAppearance();
   const styles = darkStyles;
   return (
     <View style={styles.brand}>
-      <Image accessibilityIgnoresInvertColors source={xiaohe} style={styles.brandAvatar} accessibilityHint="查看对应信息" accessibilityLabel="小禾头像" />
+      <Image accessibilityIgnoresInvertColors source={xiaohe} style={[styles.brandAvatar, { borderColor: palette.border }]}
+        accessibilityHint="查看对应信息" accessibilityLabel="小禾头像" />
       <View>
-        <Text style={styles.brandTitle}>青禾记账</Text>
-        <Text style={styles.brandSub}>{subtitle}</Text>
+        <Text style={[styles.brandTitle, { color: palette.text }]}>青禾记账</Text>
+        <Text style={[styles.brandSub, { color: palette.muted }]}>{subtitle}</Text>
       </View>
     </View>
   );
@@ -128,75 +132,38 @@ export function Chip({
   );
 }
 
-export function HomeCard({ children }: PropsWithChildren) {
-  const light = useHomeAppearance().appearance === 'light';
-  const styles = light ? lightStyles : darkStyles;
+export function HomeCard({ children, style }: PropsWithChildren<{ style?: StyleProp<ViewStyle> }>) {
+  const styles = useHomePartStyles();
+  return <Panel solid style={[styles.card, style]}>{children}</Panel>;
+}
+
+export function XiaoheLoading({ message, color }: { message: string; color: string }) {
+  const reduced = useMotionReduced();
+  const opacity = useSharedValue(1);
+  const pulse = useAnimatedStyle(() => ({ opacity: opacity.get() }));
+  useEffect(() => {
+    opacity.set(reduced ? 1 : withRepeat(withTiming(0.55, { duration: 650 }), -1, true));
+    return () => cancelAnimation(opacity);
+  }, [opacity, reduced]);
+
   return (
-    <LinearGradient
-      colors={light ? [lightHomeColors.surface, lightHomeColors.surface] : [colors.surfaceHigh, darkHomeColors.surface]}
-      style={styles.card}
-    >
-      {children}
-    </LinearGradient>
+    <View style={loadingStyles.container}>
+      <Animated.Image source={xiaoheLoading} resizeMode="contain" accessible={false}
+        accessibilityIgnoresInvertColors importantForAccessibility="no" style={[loadingStyles.mascot, pulse]} />
+      <Text accessibilityLiveRegion="polite" style={[loadingStyles.message, { color }]}>{message}</Text>
+    </View>
   );
 }
+
+const loadingStyles = StyleSheet.create({
+  container: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.sm, paddingVertical: spacing.md },
+  mascot: { width: 112, height: 112 },
+  message: { fontSize: typography.caption, fontFamily: font },
+});
 
 function BudgetPanel({ children }: PropsWithChildren) {
   const styles = useHomePartStyles();
-  return (
-    <View style={styles.budgetPanel}>
-      {children}
-      <CornerOutline size={spacing.lg} topRightOutset={2} showOuterVertical={false} />
-    </View>
-  );
-}
-
-function OutlineCorner({ size, position, showOuterVertical }: {
-  size: number;
-  position: StyleProp<ViewStyle>;
-  showOuterVertical: boolean;
-}) {
-  const styles = useHomePartStyles();
-  const inset = size * 0.15;
-  const innerLength = size * 0.75;
-  const innerWidth = size / 20;
-  const outerWidth = innerWidth * 1.5;
-  const outerStroke = {
-    borderTopWidth: outerWidth,
-    borderLeftWidth: showOuterVertical ? outerWidth : 0,
-  };
-  return (
-    <View style={[styles.corner, position, { width: size, height: size }]}>
-      <View style={[StyleSheet.absoluteFill, styles.cornerOuter, outerStroke]} />
-      <View style={[styles.cornerInner, styles.cornerInnerHorizontal, { top: inset, width: innerLength, height: innerWidth }]} />
-      <View style={[styles.cornerInner, styles.cornerInnerVertical, { left: inset, height: innerLength, width: innerWidth }]} />
-    </View>
-  );
-}
-
-export function CornerOutline({ size, topRightOutset = 0, diagonal = false, showOuterVertical = true }: {
-  size: number;
-  topRightOutset?: number;
-  diagonal?: boolean;
-  showOuterVertical?: boolean;
-}) {
-  const styles = darkStyles;
-  const cornerProps = { size, showOuterVertical };
-  return (
-    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-      <OutlineCorner position={styles.cornerTopLeft} {...cornerProps} />
-      {!diagonal ? (
-        <>
-          <OutlineCorner
-            position={[styles.cornerTopRight, { right: -topRightOutset }]}
-            {...cornerProps}
-          />
-          <OutlineCorner position={styles.cornerBottomLeft} {...cornerProps} />
-        </>
-      ) : null}
-      <OutlineCorner position={styles.cornerBottomRight} {...cornerProps} />
-    </View>
-  );
+  return <HomeCard style={styles.budgetPanel}>{children}</HomeCard>;
 }
 
 export function Hud({
@@ -388,7 +355,7 @@ export function DayStrip({ summary, loading, onPress }: {
   const today = businessToday();
   const date = `${Number(today.slice(5, 7))}/${Number(today.slice(8))}`;
   return (
-    <View style={styles.dayStrip}>
+    <HomeCard style={styles.dayStrip}>
       <Text style={styles.dayDate}>{date}</Text>
       <View style={styles.dot} />
       <Text style={styles.dayEmpty}>
@@ -408,7 +375,7 @@ export function DayStrip({ summary, loading, onPress }: {
           <Text style={styles.dayLinkText}>查看</Text>
         </Pressable>
       ) : null}
-    </View>
+    </HomeCard>
   );
 }
 
@@ -438,14 +405,16 @@ export function StatsRow({ period, totals }: {
   totals?: { income: string; expense: string; balance: string };
 }) {
   const styles = useHomePartStyles();
+  const { width, fontScale } = useWindowDimensions();
+  const stack = width / fontScale < 320;
   const name = periodName(period);
   const values = [totals?.income, totals?.expense, totals?.balance];
   return (
-    <View style={styles.stats} accessibilityHint="查看对应信息" accessibilityLabel={`${name}收支`}>
+    <View style={[styles.stats, stack && styles.statsStack]} accessibilityHint="查看对应信息" accessibilityLabel={`${name}收支`}>
       {['收入', '支出', '结余'].map((label, index) => (
-        <HomeCard key={label}>
+        <HomeCard key={label} style={stack ? undefined : styles.statCard}>
           <Text style={styles.statLabel}>{name}{label}</Text>
-          <Text style={styles.statValue}>
+          <Text style={styles.statValue} adjustsFontSizeToFit numberOfLines={1}>
             {values[index] === undefined ? EMPTY : formatYuan(values[index] as string)}
           </Text>
         </HomeCard>
@@ -538,7 +507,7 @@ export function TabBar({ active = 'home', onHome, onLedger, onAdd, onAi, onImpor
   const activeColor = lightHome ? lightHomeColors.gold : homeTheme ? colors.primaryHigh : colors.primary;
   const inactiveColor = lightHome ? lightHomeColors.muted : homeTheme ? darkHomeColors.navInactive : colors.muted;
   const tab = (label: string, icon: IconName, selected = false, onPress?: () => void) => (
-    <MotionPressable
+    <Pressable
       key={label}
       disabled={!selected && !onPress}
       onPress={onPress}
@@ -549,7 +518,7 @@ export function TabBar({ active = 'home', onHome, onLedger, onAdd, onAi, onImpor
     >
       <Icon name={icon} size={24} color={selected ? activeColor : inactiveColor} />
       <Text style={[styles.tabLabel, homeTheme && styles.homeTabLabel, selected && (homeTheme ? styles.homeTabLabelActive : styles.tabLabelActive)]}>{label}</Text>
-    </MotionPressable>
+    </Pressable>
   );
   return (
     <View
@@ -697,37 +666,14 @@ const createStyles = (light: boolean) => StyleSheet.create({
   chipText: { color: light ? lightHomeColors.textSecondary : colors.textSecondary, fontSize: typography.chip, fontFamily: font },
   chipGoldText: { color: light ? lightHomeColors.gold : colors.primary },
   card: {
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: light ? lightHomeColors.border : colors.border,
-    padding: spacing.md,
+    backgroundColor: light ? lightHomeColors.surface : darkHomeColors.surface,
+    borderColor: light ? lightHomeColors.border : darkHomeColors.border,
+    shadowColor: light ? lightHomeColors.border : colors.shadow,
     gap: spacing.sm,
-    shadowColor: colors.shadow,
-    shadowOpacity: 0.45,
-    shadowOffset: { width: 0, height: 4 },
-    shadowRadius: 0,
-    elevation: 3,
   },
   budgetPanel: {
-    padding: spacing.md,
-    gap: spacing.sm,
     backgroundColor: light ? lightHomeColors.budgetPanel : darkHomeColors.budgetPanel,
-    borderRightWidth: 3,
-    borderBottomWidth: 3,
-    borderColor: light ? lightHomeColors.budgetEdge : darkHomeColors.budgetEdge,
   },
-  corner: { position: 'absolute' },
-  cornerTopLeft: { top: 0, left: 0 },
-  cornerTopRight: { top: 0, right: 0, transform: [{ scaleX: -1 }] },
-  cornerBottomLeft: { bottom: 0, left: 0, transform: [{ scaleY: -1 }] },
-  cornerBottomRight: { bottom: 0, right: 0, transform: [{ scaleX: -1 }, { scaleY: -1 }] },
-  cornerOuter: {
-    borderColor: light ? lightHomeColors.goldBorder : colors.primary,
-    borderTopLeftRadius: 1,
-  },
-  cornerInner: { position: 'absolute', backgroundColor: light ? lightHomeColors.goldBorder : colors.primary, borderRadius: 0.5 },
-  cornerInnerHorizontal: { left: 0 },
-  cornerInnerVertical: { top: 0 },
   hud: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   avatarRing: {
     width: 58,
@@ -799,14 +745,7 @@ const createStyles = (light: boolean) => StyleSheet.create({
   dayStrip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
     paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.md,
-    marginHorizontal: -spacing.md,
-    backgroundColor: light ? lightHomeColors.surfaceMuted : colors.backgroundDeep,
-    borderTopWidth: 1,
-    borderBottomWidth: 1,
-    borderColor: light ? lightHomeColors.border : colors.border,
   },
   dayDate: { color: light ? lightHomeColors.text : colors.text, fontSize: typography.caption, fontWeight: '700', fontFamily: font },
   dot: { width: 6, height: 6, backgroundColor: light ? lightHomeColors.gold : colors.primary, transform: [{ rotate: '45deg' }] },
@@ -845,6 +784,8 @@ const createStyles = (light: boolean) => StyleSheet.create({
     justifyContent: 'center',
   },
   stats: { flexDirection: 'row', gap: spacing.sm },
+  statsStack: { flexDirection: 'column' },
+  statCard: { flex: 1, minWidth: 0, paddingHorizontal: spacing.sm + spacing.xs },
   statLabel: { color: light ? lightHomeColors.muted : colors.muted, fontSize: typography.small, fontFamily: font },
   statValue: { color: light ? lightHomeColors.text : colors.text, fontSize: typography.body, fontWeight: '700', fontFamily: font },
   sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.sm },

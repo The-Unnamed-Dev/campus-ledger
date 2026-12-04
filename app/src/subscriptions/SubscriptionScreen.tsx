@@ -229,12 +229,12 @@ export function SubscriptionScreen() {
   const due = dueSummary(items ?? [], today());
 
   return (
-    <Page>
+    <Page solid>
       {loading && !items ? <Feedback text="正在读取订阅…" /> : null}
       {loadError ? <Feedback text={loadError} error /> : null}
-      {loadError ? <Button title="重试" secondary onPress={() => { load().catch(() => undefined); }} /> : null}
+      {loadError ? <Button title="重试" secondary solid onPress={() => { load().catch(() => undefined); }} /> : null}
       {items && items.length === 0 ? (
-        <Panel>
+        <Panel solid>
           <Text style={styles.empty}>还没有登记订阅。登记后，到期前会在打开 App 时提醒你确认。</Text>
         </Panel>
       ) : null}
@@ -249,7 +249,7 @@ export function SubscriptionScreen() {
         </View>
       ) : null}
       {items && items.length > 0 ? (
-        <Panel>
+        <Panel solid>
           {items.map((item, index) => {
             const dueInfo = item.enabled ? dueState(item.nextRenewalOn, today()) : undefined;
             return (
@@ -285,7 +285,7 @@ export function SubscriptionScreen() {
           })}
         </Panel>
       ) : null}
-      {!loading && items ? <Button title="登记订阅" onPress={openNew} /> : null}
+      {!loading && items ? <Button title="登记订阅" solid onPress={openNew} /> : null}
       {loading && items ? <Feedback text="正在刷新订阅…" /> : null}
 
       <Sheet

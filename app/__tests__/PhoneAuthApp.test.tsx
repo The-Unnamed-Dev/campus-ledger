@@ -1,6 +1,7 @@
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import App from '../App';
 import * as Keychain from 'react-native-keychain';
+import { API_BASE_URL } from '../src/api/config';
 import * as phoneAuth from '../src/auth/phoneAuth';
 
 test('SMS retry renews the key after confirmed unavailability and reuses it after a dropped response', async () => {
@@ -155,7 +156,7 @@ test('the settings flow verifies the current phone before sending to the new pho
   const originalFetch = globalThis.fetch;
   const token = 'q'.repeat(43);
   const userId = 'test-user';
-  (Keychain.getGenericPassword as jest.Mock).mockResolvedValueOnce({
+  const savedSession = {
     password: JSON.stringify({
       active: {
         token,
@@ -164,7 +165,12 @@ test('the settings flow verifies the current phone before sending to the new pho
       changes: [],
       revocations: [],
     }),
-  });
+  };
+  const sessionService = `campus-ledger:${encodeURIComponent(API_BASE_URL)}`;
+  const readKeychain = Keychain.getGenericPassword as jest.Mock;
+  readKeychain.mockImplementation(async (options?: { service?: string }) =>
+    options?.service === sessionService ? savedSession : false,
+  );
   (globalThis as typeof globalThis & { RN$Bridgeless: boolean }).RN$Bridgeless =
     true;
   const writes: Array<{
@@ -302,6 +308,8 @@ test('the settings flow verifies the current phone before sending to the new pho
       Array(3).fill('Bearer ' + token),
     );
   } finally {
+    readKeychain.mockReset();
+    readKeychain.mockResolvedValue(false);
     mode.mockRestore();
     globalThis.fetch = originalFetch;
   }
