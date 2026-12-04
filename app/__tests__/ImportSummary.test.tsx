@@ -165,7 +165,7 @@ async function mount(view: Preview, filter = 'review') {
     retry: jest.fn(),
   };
   const navigation = {
-    navigate: jest.fn(), goBack: jest.fn(), popTo: jest.fn(),
+    navigate: jest.fn(), goBack: jest.fn(),
     isFocused: () => true, addListener: () => () => {},
   };
   const screen = await render(
@@ -187,7 +187,7 @@ async function mount(view: Preview, filter = 'review') {
 it('导入页底栏的首页按目的地跳转', async () => {
   const view = await mount(preview({}));
   await fireEvent.press(view.getByRole('button', { name: '首页' }));
-  expect(view.navigation.popTo).toHaveBeenCalledWith('Home');
+  expect(view.navigation.navigate).toHaveBeenCalledWith('Home');
   expect(view.navigation.goBack).not.toHaveBeenCalled();
 });
 

@@ -37,7 +37,7 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-function androidChat(navigation = { popTo: jest.fn(), navigate: jest.fn() }) {
+function androidChat(navigation = { navigate: jest.fn() }) {
   return <SafeAreaProvider><AiScreen
     navigation={navigation as unknown as React.ComponentProps<typeof AiScreen>['navigation']}
     route={{ key: 'chat', name: 'AiChat' }} />
@@ -78,7 +78,7 @@ test('已授权时，回答期间仍可编辑草稿，窗口收起键盘后立�
   jest.replaceProperty(Platform, 'OS', 'android');
   jest.spyOn(Platform, 'Version', 'get').mockReturnValue(36);
   mockConsent.extendedGranted = true;
-  const navigation = { popTo: jest.fn(), navigate: jest.fn() };
+  const navigation = { navigate: jest.fn() };
   const screen = await render(androidChat(navigation));
 
   await fireEvent(screen.getByTestId('chat-ime-insets'), 'imeInsetsChange', { nativeEvent: { visible: true, bottom: 280 } });
@@ -93,7 +93,7 @@ test('已授权时，回答期间仍可编辑草稿，窗口收起键盘后立�
   await fireEvent(screen.getByTestId('chat-ime-insets'), 'imeInsetsChange', { nativeEvent: { visible: false, bottom: 0 } });
   await act(() => DeviceEventEmitter.emit('keyboardDidShow', keyboardShown));
   await fireEvent.press(screen.getByRole('button', { name: '首页' }));
-  expect(navigation.popTo).toHaveBeenCalledWith('Home');
+  expect(navigation.navigate).toHaveBeenCalledWith('Home');
 
   await fireEvent(screen.getByTestId('chat-ime-insets'), 'imeInsetsChange', { nativeEvent: { visible: true, bottom: 280 } });
   mockIsFocused = false;

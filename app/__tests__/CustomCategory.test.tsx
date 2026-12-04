@@ -59,8 +59,9 @@ function fakeSession(initial: Category[] = [DINING, LIVING, ALLOWANCE, GYM], cou
     post: jest.fn<Promise<unknown>, Call>(),
     delete: jest.fn<Promise<unknown>, [string, { headers: Record<string, string> }]>(),
   };
+  const { signal } = new AbortController();
   const manager = {
-    scope: () => ({ client, signal: new AbortController().signal, current: () => true, token: 't' }),
+    scope: () => ({ client, signal, current: () => true, token: 't' }),
     restore: jest.fn(async () => undefined),
     subscribe: () => () => undefined,
     snapshot: () => snapshot,

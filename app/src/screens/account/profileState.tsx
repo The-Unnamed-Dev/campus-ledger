@@ -5,6 +5,7 @@ import lin from '../../assets/lin.jpg';
 import { ApiError } from '../../api/client';
 import { useSession } from '../../auth/context';
 import { Button, ui } from '../../components/AccountUI';
+import type { ScheduleFocusRefresh } from '../../navigation/afterTabPaint';
 import { useAction } from '../auth/useAction';
 import { colors, radius } from '../../theme/tokens';
 
@@ -18,7 +19,7 @@ export interface HomeProfile {
   avatarUrl: string | null;
 }
 
-export function useHomeProfile() {
+export function useHomeProfile(scheduleRefresh: ScheduleFocusRefresh) {
   const { manager } = useSession();
   const [profile, setProfile] = useState<HomeProfile>();
   const [revision, setRevision] = useState(0);
@@ -43,11 +44,11 @@ export function useHomeProfile() {
     }
   }, [manager]);
   useFocusEffect(
-    useCallback(() => {
+    useCallback(() => scheduleRefresh(() => {
       run(async () => {
         await load();
       });
-    }, [load, run]),
+    }), [load, run, scheduleRefresh]),
   );
   return { profile, load, action, revision, loadFailed };
 }

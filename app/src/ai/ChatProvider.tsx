@@ -31,10 +31,12 @@ export function ChatProvider({ children }: PropsWithChildren) {
   return <ChatContext.Provider value={chat}>{children}</ChatContext.Provider>;
 }
 
-export function useChat() {
+export function useChat(active = true) {
   const chat = useContext(ChatContext);
   if (!chat) throw new Error('ChatProvider is required');
   const state = useSyncExternalStore(chat.subscribe, chat.snapshot);
-  useEffect(() => { chat.enter(); }, [chat]);
+  useEffect(() => {
+    if (active) chat.enter();
+  }, [active, chat]);
   return { chat, state };
 }

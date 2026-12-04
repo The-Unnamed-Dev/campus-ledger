@@ -5,6 +5,7 @@ import { PENDING_DEFAULT } from './addEntry';
 import { installmentFailure, installmentStorage, validateInstallmentResult, type PendingInstallment } from './installment';
 import { createInstallment, type InstallmentBody, type InstallmentResult } from './ledgerApi';
 import { rememberCampusEntry } from '../../game/campusRecentEntry';
+import { notifyLedgerChanged } from './ledgerChanges';
 
 const writes = new Set<string>();
 const STORAGE_ERROR = '无法读取或安全保存本机分期请求，请重试检查。';
@@ -105,6 +106,7 @@ export function useInstallment(onSaved: () => void) {
       setResult(confirmed);
       if (!cleared) setError('分期已确认。本机原请求仍保留，下次可用原请求核对。');
       rememberCampusEntry(manager, confirmed.entries[0].id, scope.current);
+      notifyLedgerChanged(scope.signal);
       onSaved();
     } catch {
       if (scope.current()) {

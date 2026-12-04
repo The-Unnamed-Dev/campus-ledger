@@ -1,9 +1,10 @@
 import React from 'react';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { launchImageLibrary } from 'react-native-image-picker';
 import { NativeModules, Text } from 'react-native';
+import campusTile from '../src/assets/splash-c-campus-tile-v3.png';
 import { Sheet } from '../src/components/Sheet';
 import { SessionProvider } from '../src/auth/context';
 import { SessionManager } from '../src/auth/session';
@@ -34,7 +35,7 @@ type Profile = {
   avatarUrl: string | null;
 };
 
-async function setup(guest = false) {
+async function setup(guest = false, clearPrivateData?: () => Promise<void>) {
   let vault = {
     active: guest
       ? undefined
@@ -129,6 +130,7 @@ async function setup(guest = false) {
       },
     },
     http as unknown as typeof fetch,
+    clearPrivateData,
   );
   const view = await render(
     <SafeAreaProvider>
@@ -284,8 +286,9 @@ test('短信功能关闭时个人信息不提供绑号入口，仍可保存资�
   await waitFor(() => expect(patchCalls(http)).toHaveLength(1));
 });
 
-test('设置弹层退出需二次确认，取消保留页面，确认回到登录页', async () => {
-  const { view } = await setup();
+test('设置弹层退出需二次确认，清理期间显示校园插画，完成后回到登录页', async () => {
+  const clear = jest.fn(async () => {});
+  const { view, manager } = await setup(false, clear);
   await fireEvent.press(view.getByRole('button', { name: '设置' }));
   await waitFor(() => expect(view.getByText('设置')).toBeTruthy());
   await fireEvent.press(view.getByRole('button', { name: '退出登录' }));
@@ -298,8 +301,27 @@ test('设置弹层退出需二次确认，取消保留页面，确认回到登�
   await waitFor(() =>
     expect(view.getByText('确定退出登录吗？退出后需要重新登录。')).toBeTruthy(),
   );
+  let finish!: () => void;
+  clear.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
   await fireEvent.press(view.getByRole('button', { name: '退出登录' }));
+  const splash = await view.findByRole('progressbar', { name: '正在退出登录' });
+  expect(within(splash).getByTestId('campus-splash-art', { includeHiddenElements: true }).props.source).toEqual(campusTile);
+  expect(view.queryByText('确认登录状态')).toBeNull();
+  expect(view.queryByRole('button', { name: '登录' })).toBeNull();
+  expect(() => manager.scope()).toThrow();
+  await waitFor(() => expect(finish).toBeDefined());
+  await act(() => finish());
   await waitFor(() => expect(view.getByRole('button', { name: '登录' })).toBeTruthy());
+});
+
+test('退出清理失败时结束插画并保留退出重试入口', async () => {
+  const clear = jest.fn(async () => {});
+  const { view, manager } = await setup(false, clear);
+  clear.mockRejectedValueOnce(new Error('test cleanup failure'));
+  await act(() => manager.logout());
+  expect(view.queryByRole('progressbar', { name: '正在退出登录' })).toBeNull();
+  expect(view.getByRole('button', { name: '退出本机账户' })).toBeTruthy();
+  expect(view.queryByRole('button', { name: '登录' })).toBeNull();
 });
 
 test('预算设置弹层真实保存并回显（详细场景见 HomeBudget.test.tsx）', async () => {
@@ -615,9 +637,13 @@ test('取消选图保留头像结果未知状态与原键重试入口', async ()
   }
 });
 
-it('opens import from the tab bar and recording from the home task', async () => {
+it('从首页打开导入页时复用校园地图，返回仍能从任务入口记账', async () => {
   const { view } = await setup();
+  const mapFrame = (includeHiddenElements = false) => view.getByTestId('campus-map-frame', { includeHiddenElements });
+  const layout = mapFrame().props.style;
   await fireEvent.press(view.getByRole('button', { name: '导入' }));
+  expect(view.queryByTestId('campus-map-frame')).toBeNull();
+  expect(mapFrame(true).props.style).toBe(layout);
   expect(await view.findByRole('header', { name: '导入账单' })).toBeTruthy();
   expect(view.getByRole('button', { name: '选择微信账单' })).toBeTruthy();
   await fireEvent.press(view.getByRole('button', { name: '首页' }));

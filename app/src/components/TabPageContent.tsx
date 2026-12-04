@@ -6,10 +6,6 @@ export function useTabPageLoading(focused: boolean, pending: boolean, enabled = 
   const [revealed, setRevealed] = useState(false);
 
   useLayoutEffect(() => {
-    if (!focused) {
-      setRevealed(false);
-      return;
-    }
     if (!enabled || pending || revealed) return;
 
     // Keep content mounted so native layout and initial scroll can settle behind the loader.
@@ -21,7 +17,7 @@ export function useTabPageLoading(focused: boolean, pending: boolean, enabled = 
       cancelAnimationFrame(layoutFrame);
       cancelAnimationFrame(revealFrame);
     };
-  }, [enabled, focused, pending, revealed]);
+  }, [enabled, pending, revealed]);
 
   return enabled && focused && !revealed;
 }

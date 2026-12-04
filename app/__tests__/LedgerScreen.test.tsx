@@ -120,12 +120,13 @@ function makeManager(
     post: jest.fn(), patch: jest.fn(), delete: jest.fn(),
   };
   let snapshot = { status: 'authenticated', userId: 'u' as string | null, pending: 0 };
+  let session = new AbortController();
   const listeners = new Set<() => void>();
   return {
     baseUrl: `https://ledger-${++managerCount}.test`,
     scope: () => {
-      const user = snapshot.userId;
-      return { client, signal: new AbortController().signal, current: () => user === snapshot.userId, token: 't' };
+      const signal = session.signal;
+      return { client, signal, current: () => !signal.aborted, token: 't' };
     },
     restore: jest.fn(async () => undefined),
     subscribe: (listener: () => void) => {
@@ -135,6 +136,8 @@ function makeManager(
     snapshot: () => snapshot,
     get: client.get,
     switchUser: (userId: string | null) => {
+      session.abort();
+      session = new AbortController();
       snapshot = { ...snapshot, userId, status: userId ? 'authenticated' : 'anonymous' };
       listeners.forEach(listener => listener());
     },

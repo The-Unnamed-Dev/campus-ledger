@@ -4,7 +4,6 @@ import {
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
-import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import LinearGradient from 'react-native-linear-gradient';
 import Animated from 'react-native-reanimated';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -16,7 +15,7 @@ import { ConfirmationSheet } from '../components/ConfirmationSheet';
 import { TabPageContent, useTabPageLoading } from '../components/TabPageContent';
 import { loadSummary } from '../engagement/engagement';
 import { MotionPressable } from '../motion/primitives';
-import type { RootStackParamList } from '../navigation/AccountNavigator';
+import type { MainTabScreenProps } from '../navigation/RootNavigator';
 import { useHomeAppearance } from '../theme/homeAppearance';
 import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { radius, spacing, typography } from '../theme/tokens';
@@ -32,12 +31,12 @@ import { useChatScroll } from './useChatScroll';
 import { AndroidImeInsets } from './AndroidImeInsets';
 
 const disclosure = '小禾可按需把你所有年份的脱敏账单发送给 AI 服务，包含分类、商户和备注。默认只发送本年度账单，可在设置中撤回授权。';
-type Props = NativeStackScreenProps<RootStackParamList, 'AiChat'>;
+type Props = MainTabScreenProps<'AiChat'>;
 
 export function AiScreen({ navigation }: Props) {
-  const { chat, state } = useChat();
-  const { manager } = useSession();
   const isFocused = useIsFocused();
+  const { chat, state } = useChat(isFocused);
+  const { manager } = useSession();
   const light = useHomeAppearance().appearance === 'light';
   const background = light ? lightHomeColors : darkHomeColors;
   const theme = useChatColors();
@@ -60,7 +59,8 @@ export function AiScreen({ navigation }: Props) {
   const showIntro = Boolean(consent) && !state.completed.length && !state.live;
   const { state: introBudget } = useBudget('month', undefined, showIntro);
   const openingTab = useTabPageLoading(isFocused,
-    (state.busy && !state.ready && !last) || (showIntro && introBudget.status === 'loading'));
+    (!consent && !state.message) || (state.busy && !state.ready && !last) ||
+    (showIntro && introBudget.status === 'loading'));
   const { scroll, onScroll, onLayout, onContentSizeChange, follow } = useChatScroll(
     isFocused && Boolean(state.live || last), openingTab,
   );
@@ -141,7 +141,7 @@ export function AiScreen({ navigation }: Props) {
 
   function openBasis(basis: BillBasis) {
     if (basis.dateRange) {
-      navigation.push('Ledger', { aiBasis: basis.dateRange });
+      navigation.push('LedgerContext', { aiBasis: basis.dateRange });
     } else if (basis.years.length === 1) {
       openYear(basis.years[0]);
     } else {
@@ -152,12 +152,12 @@ export function AiScreen({ navigation }: Props) {
   function openYear(year: number) {
     const rangeForYear: BillRange = { startOn: `${year}-01-01`, endOn: `${year}-12-31` };
     setBasisYears([]);
-    navigation.push('Ledger', { aiBasis: rangeForYear });
+    navigation.push('LedgerContext', { aiBasis: rangeForYear });
   }
 
   const body = { color: theme.text };
   const dim = { color: theme.muted };
-  const navigationBar = <TabBar active="ai" includeBottomInset={false} onHome={() => navigation.popTo('Home')}
+  const navigationBar = <TabBar active="ai" includeBottomInset={false} onHome={() => navigation.navigate('Home')}
     onLedger={() => navigation.navigate('Ledger')} onImport={() => navigation.navigate('ImportBills')}
     onAdd={recorder.show} />;
   return (
@@ -266,13 +266,13 @@ export function AiScreen({ navigation }: Props) {
           setPendingConsent(undefined);
           send(pendingConsent.payload, pendingConsent.draft, pendingConsent.revision, true);
         }} /> : null}
-      {basisYears.length ? (
+      {isFocused && basisYears.length ? (
         <Sheet visible title="账单依据年份" onClose={() => setBasisYears([])} appearance="homeSettings">
           {basisYears.map(year => <ChatAction key={year} label={`${year} 年`} hint="打开这一年的账单依据"
             onPress={() => openYear(year)} />)}
         </Sheet>
       ) : null}
-      <AddEntryModal recorder={recorder} />
+      <AddEntryModal recorder={recorder} active={isFocused} />
     </LinearGradient>
   );
 }

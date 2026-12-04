@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiClient, ApiError } from '../../api/client';
 import { requestId } from '../../auth/operations';
 import type { SessionManager } from '../../auth/session';
+import { notifyLedgerChanged } from '../ledger/ledgerChanges';
 import type { LedgerDateRange } from '../ledger/ledgerFormat';
 import {
   ConfirmationReceipt,
@@ -141,6 +142,7 @@ export function useImportConfirmation(manager: SessionManager, userId: string) {
         review,
       );
       if (!current()) return;
+      notifyLedgerChanged(manager.scope().signal);
       setState({ stage: 'result', request, receipt, review });
     } catch (error) {
       if (!current()) return;

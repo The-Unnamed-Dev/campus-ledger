@@ -7,7 +7,6 @@ import {
   useState,
 } from 'react';
 import { useIsFocused } from '@react-navigation/native';
-import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -18,7 +17,7 @@ import { CheckboxMark } from '../../components/CheckboxMark';
 import { Chip, Segmented, TabBar } from '../../components/HomeParts';
 import { Sheet } from '../../components/Sheet';
 import { TabPageContent, useTabPageLoading } from '../../components/TabPageContent';
-import type { RootStackParamList } from '../../navigation/RootNavigator';
+import type { MainTabScreenProps } from '../../navigation/RootNavigator';
 import { darkHomeColors } from '../../theme/homeColors';
 import {
   SettingsAppearanceProvider,
@@ -39,7 +38,7 @@ import { ImportRowEditor } from './ImportRowEditor';
 import { ImportConfirmationPanel } from './ImportConfirmationPanel';
 import { useImportConfirmation } from './useImportConfirmation';
 
-type Props = NativeStackScreenProps<RootStackParamList, 'ImportBills'>;
+type Props = MainTabScreenProps<'ImportBills'>;
 type ImportStyles = ReturnType<typeof createStyles>;
 type RowButtonRef = RefObject<ComponentRef<typeof Pressable> | null>;
 type RowSheet = { row: ImportRow; returnFocus: RowButtonRef; mode: 'details' | 'edit' };
@@ -351,7 +350,7 @@ function ImportPage({ navigation }: Props) {
   const openingTab = useTabPageLoading(focused, flow.aliasStorage === 'loading');
   const confirmation = useImportConfirmation(manager, session.userId ?? '');
   const showingConfirmation = confirmation.state.stage !== 'idle';
-  const goHome = () => navigation.popTo('Home');
+  const goHome = () => navigation.navigate('Home');
   const { state, busy, filter, pageLoading } = flow;
   const [rowSheet, setRowSheet] = useState<RowSheet>();
   // #94: tick rows to skip them in one go; 全选 covers every row the review list still asks about.
@@ -498,7 +497,7 @@ function ImportPage({ navigation }: Props) {
                   else flow.reset();
                 }}
                 onLedger={dateRange => {
-                  if (dateRange) navigation.push('Ledger', { importedRange: dateRange });
+                  if (dateRange) navigation.push('LedgerContext', { importedRange: dateRange });
                   else navigation.navigate('Ledger');
                 }}
                 onHome={goHome}
@@ -792,7 +791,7 @@ function ImportPage({ navigation }: Props) {
           onLedger={() => navigation.navigate('Ledger')}
           onAdd={recorder.show}
         />
-        {rowSheet && activeRow && !showingConfirmation ? (
+        {focused && rowSheet && activeRow && !showingConfirmation ? (
           <Sheet
             visible
             title={rowSheet.mode === 'edit' ? `处理第 ${activeRow.source.row} 行` : `第 ${activeRow.source.row} 行详情`}
@@ -829,7 +828,7 @@ function ImportPage({ navigation }: Props) {
           </Sheet>
         ) : null}
       </SafeAreaView>
-      <AddEntryModal recorder={recorder} />
+      <AddEntryModal recorder={recorder} active={focused} />
     </LinearGradient>
   );
 }

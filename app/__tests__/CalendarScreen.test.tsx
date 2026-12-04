@@ -84,13 +84,17 @@ it('原生日期筛选允许同日起止，并将包含的结束日转换为 API
 it('日历底栏保留既有账单和记账入口，返回日历时可重新读取', async () => {
   const { view, http, navigator, openCalendar } = await setup();
   const before = http.mock.calls.filter(([url]) => url.includes('/ledger/calendar')).length;
+  const ledgerRoute = () => navigator.getRootState()?.routes.find(route => route.name === 'Main')
+    ?.state?.routes.find(route => route.name === 'Ledger')?.key;
+  const ledgerKey = ledgerRoute();
+  expect(ledgerKey).toBeDefined();
   await fireEvent.press(view.getByRole('button', { name: '记一笔' }));
   await waitFor(() => expect(view.getByRole('button', { name: '保存' })).toBeTruthy());
-  expect(navigator.getRootState()?.routes.filter(route => route.name === 'Ledger')).toHaveLength(1);
+  expect(ledgerRoute()).toBe(ledgerKey);
   await fireEvent.press(view.getByRole('button', { name: '取消' }));
   expect(navigator.getCurrentRoute()?.name).toBe('Calendar');
   await fireEvent.press(view.getByRole('button', { name: '账单' }));
-  expect(navigator.getRootState()?.routes.filter(route => route.name === 'Ledger')).toHaveLength(1);
+  expect(ledgerRoute()).toBe(ledgerKey);
   await view.findByRole('button', { name: '账单视图：明细' });
   await openCalendar();
   await waitFor(() => expect(http.mock.calls.filter(([url]) => url.includes('/ledger/calendar')).length).toBeGreaterThan(before));
