@@ -96,7 +96,8 @@ test('从账单返回首页且刷新仍在等待时，已完成的任务不会�
   refreshPending = true;
   await fireEvent.press(view.getByRole('button', { name: '首页' }));
   await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
-  expect(view.getByRole('button', { name: '签到：已完成' })).toBeDisabled();
+  expect(view.queryByRole('button', { name: '签到：签到' })).toBeNull();
+  expect(await view.findByRole('button', { name: '签到：已完成' })).toBeDisabled();
   expect(view.getByRole('button', { name: '问问 AI：已完成' })).toBeDisabled();
   expect(view.getByRole('button', { name: '记一笔账' })).toHaveAccessibilityValue({ text: '已完成' });
   await act(() => { finish(reply(completed)); });
