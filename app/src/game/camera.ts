@@ -3,9 +3,10 @@
 import { CORE, FAMILY_ART, Rect, SITES, Site, WORLD } from './campusLayout';
 
 export type { Rect };
-import type { Building, Family } from './campus';
+import type { Building, BuildingLayout, Family } from './campus';
+import type { Box } from './campusArt';
 
-/** bottom：视口底部被浮层（小禾气泡）遮住的高度，取景时让开。 */
+/** bottom：取景时留给视口底部控件的高度。 */
 export interface View { width: number; height: number; bottom?: number }
 export interface Camera { x: number; y: number; zoom: number }
 
@@ -24,6 +25,12 @@ export const aspectOf = (family: Family, level = 1) => FAMILY_ART[family].aspect
  */
 export function widthFor(site: Site, family: Family, level = 1) {
   return Math.min(FAMILY_ART[family].width, site.maxWidth, site.maxHeight === null ? Infinity : site.maxHeight / aspectOf(family, level));
+}
+
+export function placeBuildingBox({ tile, family, level }: BuildingLayout, box: Box): Rect {
+  const site = siteOf(tile);
+  const width = widthFor(site, family, level);
+  return { x: site.footX + box.left * width, y: site.footY + box.top * width, width: box.width * width, height: box.height * width };
 }
 
 /** 楼在世界中的外接框（楼体本身，不含影子）：脚底中心对准楼位。 */
@@ -58,26 +65,14 @@ export function clampCamera(camera: Camera, view: View): Camera {
   return {
     zoom: camera.zoom,
     x: clamp(camera.x, WORLD.width, view.width / camera.zoom),
-    // 地图始终铺满视口，四边都不露出地图外的底色；最南一排拖到底时小禾气泡淡出让开（见 bubbleOpacity）。
+    // 地图始终铺满视口，四边都不露出地图外的底色。
     y: clamp(camera.y, WORLD.height, view.height / camera.zoom),
   };
 }
 
-/** 镜头离地图底边还剩这么多屏幕点以内时，小禾气泡淡出，让出最南一排楼。 */
-export const BUBBLE_FADE = 24;
-
-/** 小禾气泡的不透明度：镜头拖到地图底边附近时淡出；地图纵向无处可拖时始终显示。 */
-export function bubbleOpacity(camera: Camera, view: View) {
-  'worklet';
-  const range = (WORLD.height - view.height / camera.zoom) * camera.zoom;
-  if (range < BUBBLE_FADE * 2) return 1;
-  const left = range - camera.y * camera.zoom;
-  return Math.min(1, Math.max(0, left / BUBBLE_FADE));
-}
-
 const usableHeight = (view: View) => view.height - (view.bottom ?? 0);
 
-/** 地图铺满整个视口（含气泡下方）的最小倍数：再缩小四周就会露出地图外的底色。 */
+/** 地图铺满整个视口的最小倍数：再缩小四周就会露出地图外的底色。 */
 export const minZoom = (view: View) => Math.max(view.width / WORLD.width, view.height / WORLD.height);
 export const maxZoom = (view: View) => Math.max(view.width / (CORE.width * 0.88), minZoom(view));
 
@@ -110,20 +105,18 @@ export function fitCamera(buildings: Pick<Building, 'family' | 'tile' | 'level'>
         height: Math.min(WORLD.height, raw.y + raw.height + margin) - y,
       };
     };
-    // 连同相邻空地一起框不下时，先保证已有的楼都在气泡上方。
+    // 连同相邻空地一起框不下时，先保证已有的楼进入可用区域。
     const fits = (rect: Rect) => rect.width <= view.width / minZoom(view) && rect.height <= usableHeight(view) / minZoom(view);
     target = frame(true);
     if (!fits(target)) target = frame(false);
   }
   const zoom = Math.max(minZoom(view), Math.min(view.width / target.width, usableHeight(view) / target.height, maxZoom(view)));
   const visible = usableHeight(view) / zoom;
-  // 放得下就在气泡上方的区域里居中；放不下（满 30 栋）就在整个视口居中，其余靠拖动。
+  // 放得下就在可用区域里居中；放不下时就在整个视口居中，其余靠拖动。
   const y = target.height <= visible
     ? target.y + target.height / 2 - visible / 2
     : target.y + target.height / 2 - view.height / (2 * zoom);
-  // 默认镜头不停在底边附近，免得小禾气泡一打开就淡出。
-  const rest = Math.max(0, WORLD.height - view.height / zoom - BUBBLE_FADE / zoom);
-  return clampCamera({ x: target.x + target.width / 2 - view.width / (2 * zoom), y: Math.min(y, rest), zoom }, view);
+  return clampCamera({ x: target.x + target.width / 2 - view.width / (2 * zoom), y, zoom }, view);
 }
 
 export const screenToWorld = (point: { x: number; y: number }, camera: Camera) =>

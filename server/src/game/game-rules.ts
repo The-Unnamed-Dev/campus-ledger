@@ -29,10 +29,14 @@ export function mergeCost(targetLevel: number): bigint {
   return cost;
 }
 
-export function demolitionRefund(level: number): bigint {
+export function buildingValue(level: number): bigint {
   const value = BUILDING_VALUE[level];
   if (!value) throw new RangeError('INVALID_BUILDING_LEVEL');
-  return value / 2n;
+  return value;
+}
+
+export function demolitionRefund(level: number): bigint {
+  return buildingValue(level) / 2n;
 }
 
 /** 保留派工最早的员工，派工时刻相同用 id 固定顺序。 */
@@ -103,4 +107,10 @@ export function seasonOf(day: string): string {
 
 export function seasonScore(levels: readonly number[]): number {
   return levels.reduce((sum, level) => sum + (LEVEL_SCORE[level] ?? 0), 0);
+}
+
+export function seasonReward(score: number): number {
+  if (score >= 250) return 40;
+  if (score >= 100) return 20;
+  return score >= 30 ? 10 : 0;
 }

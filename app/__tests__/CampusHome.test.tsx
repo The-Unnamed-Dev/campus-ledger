@@ -1,7 +1,7 @@
 import React from 'react';
-import { AccessibilityInfo, Vibration } from 'react-native';
+import { AccessibilityInfo, StyleSheet, Vibration } from 'react-native';
 import * as Keychain from 'react-native-keychain';
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SessionProvider } from '../src/auth/context';
@@ -148,6 +148,50 @@ beforeEach(() => {
   });
   clearAvatarCache();
   pendingAddStore.reset();
+});
+
+test('跨月结果留在首页，校史馆可重试、翻页并展开历史合影', async () => {
+  const report = {
+    season: '2026-10', buildings: [{ family: 'canteen', level: 5, tile: tile(4) }],
+    levelCounts: [0, 0, 0, 0, 1], buildingCount: 1, highestLevel: 5, score: 50,
+    buildingCoins: 960, vaultCoins: 18, budgetMet: true, pointsReward: 10, pointsPending: true,
+  };
+  let attempts = 0;
+  const { view } = await setup(() => ok({
+    built: [], landFull: false, campus: { ...campus([building(1)]), seasonHistoryAvailable: true, settledSeason: report },
+  }), undefined, undefined, url => {
+    if (url.endsWith('/game/seasons')) {
+      if (++attempts === 1) return fail(503, 'SERVICE_UNAVAILABLE');
+      return ok({ items: [{ ...report, pointsPending: false }], nextCursor: '2026-10' });
+    }
+    if (url.endsWith('/game/seasons?cursor=2026-10')) return ok({ items: [{ ...report, season: '2026-09' }], nextCursor: null });
+    return unsetMonthBudget(url);
+  });
+  const notice = await view.findByRole('button', { name: '上一季已结算 · 查看奖励' });
+  expect(attempts).toBe(0);
+  await fireEvent.press(notice);
+  expect(await view.findByLabelText('+978 青禾币已入账')).toBeTruthy();
+  expect(view.getByLabelText('10 积分，待发放')).toBeTruthy();
+  expect(view.queryByText('建筑折算')).toBeNull();
+  await fireEvent.press(view.getByRole('button', { name: '奖励明细', expanded: false }));
+  expect(view.getByText('预算达标 ×1.2')).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '前往校史馆' }));
+  expect(await view.findByText('赛季记录暂时没连上')).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '重试' }));
+  const recentSeason = await view.findByRole('button', { name: /2026 年 10 月/, expanded: true });
+  expect(view.getByRole('image', { name: '2026 年 10 月校园合影，1 栋楼' })).toBeTruthy();
+  expect(view.getByLabelText('10 积分，已发放')).toBeTruthy();
+  await fireEvent.press(recentSeason);
+  expect(view.queryByRole('image', { name: '2026 年 10 月校园合影，1 栋楼' })).toBeNull();
+  await fireEvent.press(view.getByRole('button', { name: /2026 年 10 月/, expanded: false }));
+  expect(view.getByRole('image', { name: '2026 年 10 月校园合影，1 栋楼' })).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '积分奖励档位', expanded: false }));
+  expect(view.getByLabelText('30 分奖励 10 积分，未达成')).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '加载更多赛季' }));
+  expect(await view.findByRole('button', { name: /2026 年 9 月/, expanded: false })).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: '关闭弹层' }));
+  expect(await view.findByRole('button', { name: '校史馆 本月 1 分' })).toBeTruthy();
+  expect(view.queryByRole('button', { name: '上一季已结算 · 查看奖励' })).toBeNull();
 });
 
 test('首次引导通过实际记账和对应的新楼完成，重新打开首页时不重复引导', async () => {
@@ -417,7 +461,7 @@ test('已有地图后同步失败：保留画面并标“未同步”', async ()
   expect(view.getByText('校园暂未同步，记账不受影响')).toBeTruthy();
 });
 
-test('第 6 笔不出新楼，小禾在打开的楼详情上方提示今日已满', async () => {
+test('第 6 笔不出新楼，楼详情打开时小禾仍会提示今日已满', async () => {
   const five = [1, 2, 3, 4, 5].map(n => building(n));
   const { view, syncCalls } = await setup(() => sync(five, [], 5));
   await waitFor(() => expect(view.getByText('今天还没有记账，记一笔吧。')).toBeTruthy());
@@ -525,6 +569,29 @@ test('气泡使用月预算与今日汇总，说明赛季加成条件并打开�
   await fireEvent.press(bubble);
   await waitFor(() => expect(http.mock.calls.some(([url]) => url.endsWith('/ai/consent'))).toBe(true));
   expect(http.mock.calls.some(([url]) => url.includes('/operations'))).toBe(false);
+});
+
+test('小禾头像和对话在地图下方，收起和展开时同学与一键领取的位置保持稳定', async () => {
+  const snapshot = { ...campus([building(1)]), vault: { amount: 9, cap: 1000 } };
+  const { view } = await setup(() => ok({ built: [], landFull: false, campus: snapshot }));
+  await view.findByRole('button', { name: '一键领取全部 9 青禾币' });
+  const frame = () => within(view.getByTestId('campus-map-frame'));
+  const toolbar = () => frame().getByTestId('campus-people-toolbar');
+  const xiaohe = () => within(view.getByTestId('xiaohe-row'));
+  const mascot = () => xiaohe().getByRole('button', { name: '小禾头像' });
+  const bottom = StyleSheet.flatten(toolbar().props.style).bottom;
+  const height = StyleSheet.flatten(view.getByTestId('campus-map-frame').props.style).height;
+  expect(within(toolbar()).getByRole('button', { name: '校园同学' })).toBeTruthy();
+  expect(within(toolbar()).getByRole('button', { name: '一键领取全部 9 青禾币' })).toBeTruthy();
+  expect(xiaohe().getByTestId('xiaohe-speech')).toBeTruthy();
+  expect(frame().queryByTestId('xiaohe-row')).toBeNull();
+  await fireEvent.press(mascot());
+  expect(view.queryByTestId('xiaohe-speech')).toBeNull();
+  expect(toolbar()).toHaveStyle({ bottom });
+  await fireEvent.press(mascot());
+  expect(view.getByTestId('xiaohe-speech')).toBeTruthy();
+  expect(toolbar()).toHaveStyle({ bottom });
+  expect(view.getByTestId('campus-map-frame')).toHaveStyle({ height });
 });
 
 test('点头像收起建议，从账单页记账回首页仍弹出建楼提示，结束后恢复收起', async () => {

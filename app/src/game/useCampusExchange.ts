@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
 import { requestId } from '../auth/operations';
-import { exchangeCampusCoins } from './campus';
+import { exchangeCampusCoins, type CampusSnapshot } from './campus';
 
 const refusal: Record<string, string> = {
   GAME_COINS_INSUFFICIENT: '青禾币余额不足，未扣币',
@@ -12,7 +12,7 @@ const refusal: Record<string, string> = {
   IDEMPOTENCY_CONFLICT: '兑换请求与原操作不一致，请核对校园余额和积分流水',
 };
 
-export function useCampusExchange(refresh: () => Promise<unknown>) {
+export function useCampusExchange(refresh: () => Promise<unknown>, onCampus: (campus: CampusSnapshot) => void) {
   const { manager, state: session } = useSession();
   const writing = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -34,8 +34,9 @@ export function useCampusExchange(refresh: () => Promise<unknown>) {
       if (!scope.current()) return;
       try {
         const awarded = await exchangeCampusCoins(scope.client, receipt.points, receipt.key, scope.signal);
+        if (scope.current()) onCampus(awarded.campus);
         await manager.clearCampusExchange(userId, receipt.key);
-        if (scope.current()) setFeedback({ text: `兑换成功，获得 ${awarded} 积分`, error: false });
+        if (scope.current()) setFeedback({ text: `兑换成功，获得 ${awarded.points} 积分`, error: false });
       } catch (error) {
         if (!scope.current()) return;
         const message = error instanceof ApiError && Object.hasOwn(refusal, error.code) ? refusal[error.code] : undefined;

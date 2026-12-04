@@ -72,7 +72,7 @@ export function parsePointPage(value: unknown): PointPage {
     !Array.isArray(value.items) || value.items.length > 100 || !value.items.every(item => object(item) &&
       typeof item.id === 'string' && /^[a-f0-9]{32}$/.test(item.id) && integer(item.sequence) && item.sequence !== '0' &&
       date(item.businessDay) && timestamp(item.createdAt) &&
-      ['checkin', 'import', 'ai', 'ai_cost', 'streak', 'campus_exchange'].includes(String(item.reason)) &&
+      ['checkin', 'import', 'ai', 'ai_cost', 'streak', 'campus_exchange', 'campus_season'].includes(String(item.reason)) &&
       (item.aiPurpose === undefined || (item.reason === 'ai_cost' &&
         (item.aiPurpose === 'classification' || item.aiPurpose === 'question'))) &&
       typeof item.delta === 'string' && /^-?[1-9][0-9]{0,18}$/.test(item.delta) &&
@@ -87,5 +87,7 @@ export async function loadSummary(client: ApiClient, signal: AbortSignal) {
   return parseSummary(await client.get<unknown>('/engagement/summary', { signal }));
 }
 export async function loadPoints(client: ApiClient, signal: AbortSignal, cursor?: string) {
-  return parsePointPage(await client.get<unknown>(`/engagement/points/entries?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { signal }));
+  return parsePointPage(await client.get<unknown>(`/engagement/points/entries?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, {
+    signal, headers: { 'X-Points-Entry-Reasons': 'campus_season' },
+  }));
 }

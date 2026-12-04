@@ -79,6 +79,7 @@ model User {
   gameVisitDays      GameVisitDay[]
   gameRequests       GameRequest[]
   gameExchanges      GameExchange[]
+  gameSeasons        GameSeason[]
   pointsAccount     PointsAccount?
   pointEntries      PointEntry[]
   pointRequests     PointRequest[]
@@ -1100,6 +1101,27 @@ model GameCampus {
   user         User     @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
 
   @@map("game_campuses")
+}
+
+model GameSeason {
+  userId          String    @map("user_id") @db.Char(32)
+  season          String    @db.Char(7)
+  buildings       Json
+  levelCounts     Json      @map("level_counts")
+  buildingCount   Int       @map("building_count") @db.UnsignedTinyInt
+  highestLevel    Int       @map("highest_level") @db.UnsignedTinyInt
+  score           Int       @db.UnsignedSmallInt
+  buildingCoins   Int       @map("building_coins") @db.UnsignedInt
+  vaultCoins      Int       @map("vault_coins") @db.UnsignedInt
+  budgetMet       Boolean   @map("budget_met")
+  pointsReward    Int       @map("points_reward") @db.UnsignedTinyInt
+  pointsGrantedAt DateTime? @map("points_granted_at") @db.DateTime(3)
+  settledAt       DateTime  @map("settled_at") @db.DateTime(3)
+  user            User      @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([userId, season])
+  @@index([userId, pointsGrantedAt, season], map: "game_seasons_pending_idx")
+  @@map("game_seasons")
 }
 
 model GameBuilding {

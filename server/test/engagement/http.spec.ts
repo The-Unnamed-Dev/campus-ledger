@@ -30,7 +30,9 @@ describe('积分接口鉴权、输入及统一出口', () => {
     expect((await get('/engagement/summary').expect(200)).headers['cache-control']).toBe('no-store');
     expect(points.summary).toHaveBeenCalledWith(identity);
     await get('/engagement/points/entries?limit=100').expect(200);
-    expect(points.entries).toHaveBeenCalledWith(identity, 100, undefined);
+    expect(points.entries).toHaveBeenCalledWith(identity, 100, undefined, false);
+    await get('/engagement/points/entries').set('X-Points-Entry-Reasons', 'campus_season').expect(200);
+    expect(points.entries).toHaveBeenCalledWith(identity, 20, undefined, true);
     await post({ businessDay: '2026-11-23', rulesVersion: 'points-v1' }).expect(200);
     expect(points.checkIn).toHaveBeenCalledWith(identity, key, { businessDay: '2026-11-23', rulesVersion: 'points-v1' });
   });

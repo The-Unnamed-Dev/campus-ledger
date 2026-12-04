@@ -94,7 +94,7 @@
    2. 计算每栋楼的结算价值（第 10 节）之和，若上一自然月设置了月预算且未超支，再乘以“预算达标系数”，向下取整后转入钱包；
    3. 计算赛季成绩分 = 各楼“等级分”之和（第 10 节），按档位确定积分奖励；
    4. 写入赛季记录：赛季标识、楼数、各等级数量、最高等级、成绩分、换算的青禾币、积分奖励、预算是否达标、楼的布局快照（楼种、等级、坐标）；
-   5. 删除全部楼，居民全部改为待业；青禾币、居民、赛季记录保留。
+   5. 删除旧赛季的楼并释放其岗位，青禾币、居民、赛季记录保留。升级前已跨月补建时按楼的创建时间区分，保留当月楼及其岗位，并以最近一个有楼的旧月生成记录。
 3. **积分奖励**通过 Spec 09 的发放能力写入积分账本，以“本人 + 赛季”作为奖励唯一身份。Spec 09 生效并提供该能力之前，赛季记录中的积分奖励保持“待发放”，能力可用后补发一次；补发不改变赛季记录的其他内容。
 4. **校史馆**：`GET /game/seasons` 按时间倒序返回本人赛季记录，客户端据布局快照绘制该赛季的校园合影。
 5. 当前赛季的成绩分随快照实时返回，供客户端显示“本月进度”。
@@ -145,7 +145,7 @@
 | `GameDailyQuota` | 主键（user, business_day）；`used` |
 | `GameCitizen` | `id`；`template_key`、`status`（visitor/resident）、`building_id`（可空）、`visit_day`、`assigned_at`、`resident_at`；唯一（user, template_key） |
 | `GameVisitDay` | 主键（user, business_day）；标记当天访客已生成 |
-| `GameSeason` | 主键（user, season）；楼数、各等级数量、最高等级、`score`、`coins_awarded`、`points_award`、`points_granted_at`（可空）、`budget_met`、`layout`（JSON）、`created_at` |
+| `GameSeason` | 主键（user, season）；楼数、各等级数量、最高等级、成绩分、建筑折算币数、金库转入币数、积分奖励与发放状态、预算是否达标、建筑布局、结算时间 |
 | `GameExchange` | `id`；`week_start`、`coins`、`points`、`created_at`；索引（user, week_start） |
 | `GameRequest` | 主键（user, key_hash）；`scope`、`fingerprint`、`created_at`（持久幂等证据）；`result`、`receipt_expires_at`（到期可清理） |
 
