@@ -14,6 +14,7 @@ export const AI_CLOCK = Symbol('AI_CLOCK');
 
 type Tx = Prisma.TransactionClient;
 type Consent = { revision: string; granted: boolean };
+type ConsentState = Consent & { extendedGranted: boolean };
 type Scope = { revision: string; active: boolean; additionalYears: number[] };
 
 function initialRevision(kind: 'consent' | 'foreground', id: string): string {
@@ -45,17 +46,18 @@ export class AiAuthorizationService {
     }
   }
 
-  async consent(tx: Tx, identity: Identity, locked = false): Promise<Consent> {
+  async consent(tx: Tx, identity: Identity, locked = false): Promise<ConsentState> {
     // A result transaction may already have a repeatable read snapshot.
     const persisted = locked
-      ? (await tx.$queryRaw<Array<{ revision: string; granted: boolean | number | bigint }>>`
-        SELECT revision, granted FROM ai_consents WHERE user_id = ${identity.userId} FOR UPDATE
+      ? (await tx.$queryRaw<Array<{ revision: string; granted: boolean | number | bigint; extendedRevision: string | null }>>`
+        SELECT revision, granted, extended_revision AS extendedRevision FROM ai_consents WHERE user_id = ${identity.userId} FOR UPDATE
       `)[0]
       : await tx.aiConsent.findUnique({
-        where: { userId: identity.userId }, select: { revision: true, granted: true },
+        where: { userId: identity.userId }, select: { revision: true, granted: true, extendedRevision: true },
       });
-    return persisted ? { revision: persisted.revision, granted: Number(persisted.granted) === 1 }
-      : { revision: initialRevision('consent', identity.userId), granted: false };
+    if (!persisted) return { revision: initialRevision('consent', identity.userId), granted: false, extendedGranted: false };
+    const granted = Number(persisted.granted) === 1;
+    return { revision: persisted.revision, granted, extendedGranted: granted && persisted.extendedRevision === persisted.revision };
   }
 
   /** Durable job recovery checks an already locked account, without fabricating a login session. */
@@ -94,7 +96,7 @@ export class AiAuthorizationService {
     return { consent, scope };
   }
 
-  private async state(tx: Tx, identity: Identity, consent?: Consent) {
+  private async state(tx: Tx, identity: Identity, consent?: ConsentState) {
     const current = consent ?? await this.consent(tx, identity);
     return {
       ...current, currentYear: Number(businessDateAt(this.now()).slice(0, 4)),
@@ -106,12 +108,19 @@ export class AiAuthorizationService {
     return this.write(identity, tx => this.state(tx, identity));
   }
 
-  set(identity: Identity, input: Consent) {
+  set(identity: Identity, input: Consent & { extended?: boolean }) {
     return this.write(identity, async tx => {
       const current = await this.consent(tx, identity);
       if (current.revision !== input.revision) throw aiConflict();
-      if (current.granted && input.granted) return this.state(tx, identity, current);
-      const replacement = { revision: newRevision(), granted: input.granted, updatedAt: this.now() };
+      if (current.granted && input.granted) {
+        if (!input.extended || current.extendedGranted) return this.state(tx, identity, current);
+        await tx.aiConsent.update({ where: { userId: identity.userId },
+          data: { extendedRevision: current.revision, updatedAt: this.now() } });
+        return this.state(tx, identity, { ...current, extendedGranted: true });
+      }
+      const revision = newRevision();
+      const extendedGranted = input.granted && input.extended === true;
+      const replacement = { revision, granted: input.granted, extendedRevision: extendedGranted ? revision : null, updatedAt: this.now() };
       const consent = await tx.aiConsent.upsert({
         where: { userId: identity.userId },
         create: { userId: identity.userId, ...replacement }, update: replacement,
@@ -125,7 +134,7 @@ export class AiAuthorizationService {
           data: { consentRevision: consent.revision },
         });
       }
-      return this.state(tx, identity, consent);
+      return this.state(tx, identity, { ...consent, extendedGranted });
     });
   }
 

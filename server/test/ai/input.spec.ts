@@ -61,6 +61,9 @@ describe('小禾出站数据', () => {
 describe('小禾授权入参', () => {
   it('仅接受明确授权动作和完整年份', () => {
     expect(parseConsent({ revision, granted: false })).toEqual({ revision, granted: false });
+    expect(parseConsent({ revision, granted: true, extended: true })).toEqual({ revision, granted: true, extended: true });
+    expect(() => parseConsent({ revision, granted: false, extended: true })).toThrow();
+    expect(() => parseConsent({ revision, granted: true, extended: false })).toThrow();
     expect(parseOpen({ revision, consentRevision: revision })).toEqual({ revision, consentRevision: revision });
     expect(parseYearGrant({ revision, years: [2025, 2024] }).years).toEqual([2024, 2025]);
     expect(() => parseConsent({ revision, granted: true, userId: 'someone' })).toThrow();

@@ -232,7 +232,7 @@ export function HomeScreen({ navigation }: Props) {
     if (period === 'week') weekBudget.reload();
     loadSummary().catch(() => undefined);
     loadToday().catch(() => undefined);
-    engagement.reload();
+    engagement.reload(true);
     game.refresh('entry').catch(() => undefined);
   });
   const announcementBadge = useAnnouncementBadge(focused && sheet === null && !recorder.open);
@@ -456,9 +456,11 @@ export function HomeScreen({ navigation }: Props) {
               <Text style={styles.dueBannerAction}>去查看 ›</Text>
             </Pressable>
           ) : null}
-          <QuestList onImport={() => navigation.navigate('ImportBills')} onAi={() => navigation.navigate('AiChat')}
-            tasks={engagement.summary?.tasks} busy={engagement.busy} pending={engagement.pending}
-            onCheckIn={engagement.summary ? () => { engagement.checkIn(); } : undefined} />
+          <QuestList onRecord={() => { dismissBuildAdvice(); recorder.show(); }} onAi={() => navigation.navigate('AiChat')}
+            tasks={engagement.summary ? [...engagement.summary.tasks.filter(task => task.kind !== 'import'),
+              ...(engagement.summary.recordTask ? [engagement.summary.recordTask] : [])] : undefined}
+            busy={engagement.busy} pending={engagement.pending}
+            onCheckIn={engagement.summary && !engagement.error ? () => { engagement.checkIn(); } : undefined} />
           <Feedback colorScheme={appearance} text={engagement.error || engagement.message || (!engagement.summary ? '正在读取积分和今日任务' : '')} error={!!engagement.error} />
           {engagement.error ? <Button title="重试积分和任务" colorScheme={appearance} secondary onPress={() => { engagement.reload(); }} /> : null}
           {loadFailed ? (

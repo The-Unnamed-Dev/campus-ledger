@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { ApiError } from '../api/client';
@@ -6,9 +6,12 @@ import { useSession } from '../auth/context';
 import { requestId } from '../auth/operations';
 import { EngagementSummary, loadSummary } from './engagement';
 
+type SummarySnapshot = { value: EngagementSummary; expiresAt: number; current: () => boolean };
+
 export function useEngagement() {
   const { manager, state: session } = useSession();
-  const [summary, setSummary] = useState<EngagementSummary>();
+  const [snapshot, setSnapshot] = useState<SummarySnapshot>();
+  const summary = snapshot?.current() && snapshot.expiresAt > Date.now() ? snapshot.value : undefined;
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [checkInReward, setCheckInReward] = useState<string>();
@@ -23,19 +26,34 @@ export function useEngagement() {
     try { scope = manager.scope(); } catch { return; }
     const request = {};
     inFlight.current = request;
+    const startedAt = Date.now();
     try {
       const result = await loadSummary(scope.client, scope.signal);
-      if (scope.current() && focused.current && sequence.current === version) { setSummary(result); setError(''); }
+      if (scope.current() && focused.current && sequence.current === version) {
+        // Anchor the business-day deadline to elapsed time from the request, even if the device clock differs.
+        const expiresAt = startedAt + Date.parse(result.nextResetAt) - Date.parse(result.serverNow);
+        setSnapshot({ value: result, expiresAt, current: scope.current });
+        setError('');
+      }
     } catch {
-      if (scope.current() && focused.current && sequence.current === version) { setSummary(undefined); setError('积分和任务暂时无法读取，请重试'); }
+      if (scope.current() && focused.current && sequence.current === version) setError('积分和任务暂时无法读取，请重试');
     } finally {
       if (inFlight.current === request) inFlight.current = undefined;
     }
   }, [manager]);
+  useEffect(() => {
+    if (!snapshot) return;
+    const timer = setTimeout(() => {
+      setSnapshot(current => current === snapshot ? undefined : current);
+      if (focused.current) reload();
+    }, Math.max(0, snapshot.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [reload, snapshot]);
+
   useFocusEffect(useCallback(() => {
     if (!session.userId) return;
     focused.current = true;
-    setSummary(undefined); setError(''); setMessage(''); setCheckInReward(undefined); setBusy(false); setUnavailableKey('');
+    setMessage(''); setCheckInReward(undefined); setBusy(writing.current); setUnavailableKey('');
     reload();
     const timer = setInterval(() => { if (AppState.currentState === 'active') reload(); }, 10000);
     const listener = AppState.addEventListener('change', next => { if (next === 'active') reload(); });
@@ -43,7 +61,7 @@ export function useEngagement() {
   }, [reload, session.userId]));
 
   const checkIn = async () => {
-    if (writing.current || !summary || !session.userId) return;
+    if (writing.current || error || !snapshot?.current() || snapshot.expiresAt <= Date.now() || !summary || !session.userId) return;
     writing.current = true; setBusy(true); setMessage('');
     const userId = session.userId;
     let scope: ReturnType<typeof manager.scope> | undefined;

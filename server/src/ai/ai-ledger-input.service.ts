@@ -68,6 +68,12 @@ function requireYears(allowed: readonly number[], requested: readonly number[]) 
   if (requested.some(year => !permitted.has(year))) throw aiYearsRequired();
 }
 
+function recentBillCount(question: string): number {
+  const count = /(?:最近|最后)([1-9]\d?)\s*笔(?:记账|账单|消费|账目|收支)/.exec(question)?.[1];
+  if (count) return Math.min(Number(count), 20);
+  return /(?:最近|最后|上一)(?:的)?一?笔(?:记账|账单|消费|账目|收支)|上次记账/.test(question) ? 1 : 0;
+}
+
 @Injectable()
 export class AiLedgerInputService {
   private readonly logger = new Logger(AiLedgerInputService.name);
@@ -92,19 +98,10 @@ export class AiLedgerInputService {
         const monthStart = `${month}-01`;
         const monthEnd = `${month}-${daysInMonth(currentYear, Number(month.slice(5)))}`;
         const allowedYears = [...new Set([currentYear, ...scope.additionalYears])].sort((left, right) => left - right);
-        const selection = selectBillDates(allowedYears, requestedDates);
-        requireYears(allowedYears, selection.years);
-        const carriedYears = new Set([currentYear, ...selection.years]);
-        const history = turns.map(turn => {
-          const prior = turn.authorization;
-          if (prior.identity.userId !== identity.userId || prior.identity.sessionId !== identity.sessionId ||
-            prior.foregroundRevision !== scopeRevision || prior.consentRevision !== consent.revision) throw aiConflict();
-          requireYears(allowedYears, prior.years);
-          for (const year of prior.years) carriedYears.add(year);
-          return { question: turn.question, answer: turn.answer };
-        });
-
-        const entries = await tx.ledgerEntry.findMany({
+        // New clients send explicit dates. Legacy clients can still select extra years for their session.
+        let selection = selectBillDates(allowedYears, requestedDates);
+        if (!consent.extendedGranted) requireYears(allowedYears, selection.years);
+        const readEntries = () => tx.ledgerEntry.findMany({
           // Even the shortest 6,000 serialized lines exceed the 512 KiB request limit.
           take: MAX_LEDGER_ROWS,
           where: { userId: identity.userId, OR: selection.ranges.map(range => ({
@@ -114,7 +111,33 @@ export class AiLedgerInputService {
           select: { id: true, occurredOn: true, direction: true, amountMinor: true, category: { select: { name: true } },
             scene: true, merchant: true, note: true },
         });
+        let entries = await readEntries();
+        const requestedCount = consent.extendedGranted && !requestedDates ? recentBillCount(question) : 0;
+        if (entries.length < requestedCount) {
+          const earlier = await tx.ledgerEntry.findMany({
+            where: { userId: identity.userId, occurredOn: { lt: day(`${currentYear}-01-01`) } },
+            orderBy: [{ occurredOn: 'desc' }, { id: 'desc' }], take: requestedCount - entries.length,
+            select: { occurredOn: true },
+          });
+          const oldest = earlier.at(-1);
+          if (oldest) {
+            selection = selectBillDates([], { startOn: oldest.occurredOn.toISOString().slice(0, 10), endOn: `${currentYear}-12-31` });
+            entries = await readEntries();
+          }
+        }
         if (entries.length === MAX_LEDGER_ROWS) throw aiInputTooLarge();
+        const carriedYears = new Set([currentYear, ...selection.years]);
+        const history = turns.flatMap(turn => {
+          const prior = turn.authorization;
+          if (prior.identity.userId !== identity.userId || prior.identity.sessionId !== identity.sessionId ||
+            prior.foregroundRevision !== scopeRevision || prior.consentRevision !== consent.revision) throw aiConflict();
+          if (consent.extendedGranted) {
+            if (prior.years.some(year => !carriedYears.has(year))) return [];
+          } else requireYears(allowedYears, prior.years);
+          for (const year of prior.years) carriedYears.add(year);
+          return [{ question: turn.question, answer: turn.answer }];
+        });
+
         const budget = await tx.budget.findUnique({
           where: { userId_period_startOn: { userId: identity.userId, period: 'month', startOn: day(monthStart) } },
           select: { amountMinor: true },
@@ -169,7 +192,7 @@ export class AiLedgerInputService {
     const { consent, scope } = await this.authorization.requireScope(tx, identity, foregroundRevision, true);
     const date = businessDateAt(this.now());
     if (consent.revision !== consentRevision || (checkMonth && date.slice(0, 7) !== month)) throw aiConflict();
-    requireYears([Number(date.slice(0, 4)), ...scope.additionalYears], years);
+    if (!consent.extendedGranted) requireYears([Number(date.slice(0, 4)), ...scope.additionalYears], years);
   }
 
   /**

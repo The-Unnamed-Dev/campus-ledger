@@ -454,14 +454,14 @@ export function StatsRow({ period, totals }: {
   );
 }
 
-const QUESTS: { title: string; reward: string; icon: IconName }[] = [
-  { title: '导入微信账单', reward: '+20 积分', icon: 'inbox' },
-  { title: '问问 AI', reward: '+20 积分', icon: 'search' },
-  { title: '签到', reward: '+20 积分', icon: 'check' },
+const QUESTS: { kind: 'record' | 'ai' | 'checkin'; title: string; icon: IconName }[] = [
+  { kind: 'record', title: '记一笔账', icon: 'plus' },
+  { kind: 'ai', title: '问问 AI', icon: 'search' },
+  { kind: 'checkin', title: '签到', icon: 'check' },
 ];
 
-export function QuestList({ onImport, onAi, tasks, onCheckIn, busy = false, pending = false }: {
-  onImport: () => void;
+export function QuestList({ onRecord, onAi, tasks, onCheckIn, busy = false, pending = false }: {
+  onRecord: () => void;
   onAi?: () => void;
   tasks?: { kind: string; state: string; reward: string }[];
   onCheckIn?: () => void;
@@ -480,12 +480,12 @@ export function QuestList({ onImport, onAi, tasks, onCheckIn, busy = false, pend
         <Chip colorScheme={appearance} text={`${tasks ? tasks.filter(task => task.state === 'completed').length : EMPTY} / 3`} tone="gold" />
       </View>
       <HomeCard>
-        {QUESTS.map((quest, index) => {
-          const kind = ['import', 'ai', 'checkin'][index];
+        {QUESTS.map(quest => {
+          const kind = quest.kind;
           const task = tasks?.find(item => item.kind === kind);
           const complete = task?.state === 'completed';
           const waiting = task?.state === 'pending';
-          const actionable = kind === 'import' || (kind === 'ai' && !!onAi && !complete && !waiting) ||
+          const actionable = kind === 'record' || (kind === 'ai' && !!onAi && !complete && !waiting) ||
             (kind === 'checkin' && !!onCheckIn && !busy && (!complete || pending));
           const label = kind === 'checkin' && busy ? '确认中' : kind === 'checkin' && pending ? '重试签到' : complete ? '已完成' : waiting ? '处理中' : kind === 'checkin' ? '签到' : '前往';
           const completedAppearance = complete && !(kind === 'checkin' && pending);
@@ -500,11 +500,11 @@ export function QuestList({ onImport, onAi, tasks, onCheckIn, busy = false, pend
             </View>
             <Pressable
               disabled={!actionable}
-              onPress={kind === 'import' ? onImport : kind === 'ai' ? onAi : onCheckIn}
+              onPress={kind === 'record' ? onRecord : kind === 'ai' ? onAi : onCheckIn}
               accessibilityRole="button"
-              accessibilityLabel={kind === 'import' ? quest.title : `${quest.title}：${label}`}
-              accessibilityHint={kind === 'import' ? '打开导入账单' : kind === 'checkin' ? '签到不会生成账目或增加连续记账天数' : '打开小禾对话'}
-              accessibilityValue={kind === 'import' && complete ? { text: label } : undefined}
+              accessibilityLabel={kind === 'record' ? quest.title : `${quest.title}：${label}`}
+              accessibilityHint={kind === 'record' ? '打开记账面板' : kind === 'checkin' ? '签到不会生成账目或增加连续记账天数' : '打开小禾对话'}
+              accessibilityValue={kind === 'record' ? { text: label } : undefined}
               accessibilityState={{ disabled: !actionable, busy: kind === 'checkin' && busy }}
               style={[styles.questAction, (!actionable || completedAppearance) && styles.questActionMuted]}
             >

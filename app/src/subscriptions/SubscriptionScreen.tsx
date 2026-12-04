@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
 import { requestId } from '../auth/operations';
 import { Button, Feedback, Field, Page, Panel, ui } from '../components/AccountUI';
+import { ConfirmationSheet } from '../components/ConfirmationSheet';
 import { Sheet } from '../components/Sheet';
 import { DatePickerSheet } from '../screens/ledger/LedgerSheets';
 import { type SettingsPalette, useSettingsAppearance } from '../theme/settingsAppearance';
@@ -64,6 +65,8 @@ export function SubscriptionScreen() {
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
   const [picking, setPicking] = useState(false);
+  const [confirmStop, setConfirmStop] = useState(false);
+  const stopOpener = useRef<ComponentRef<typeof Pressable>>(null);
   // A create request keeps its id across retries with identical content, so a lost
   // response cannot turn one registration into two subscriptions.
   const createId = useRef<CreateAnchor>({ id: requestId().slice(0, 32), signature: '' });
@@ -171,30 +174,20 @@ export function SubscriptionScreen() {
     }
   }
 
-  function confirmCancel(item: Subscription) {
-    Alert.alert('停止提醒', `停止「${item.name}」的续费提醒？已确认的历史仍会保留。`, [
-      { text: '取消', style: 'cancel' },
-      {
-        text: '停止提醒',
-        style: 'destructive',
-        onPress: () => {
-          (async () => {
-            let scope: ReturnType<typeof manager.scope>;
-            try {
-              scope = manager.scope();
-            } catch {
-              return;
-            }
-            try {
-              await cancelSubscription(scope.client, item.id, item.version, scope.signal);
-              if (scope.current()) await load();
-            } catch {
-              if (scope.current()) setLoadError('停止提醒尚未同步，请重试。');
-            }
-          })().catch(() => undefined);
-        },
-      },
-    ]);
+  async function stop(item: Subscription) {
+    if (running.current) return;
+    let scope: ReturnType<typeof manager.scope>;
+    try { scope = manager.scope(); } catch { return; }
+    closeForm();
+    running.current = true;
+    try {
+      await cancelSubscription(scope.client, item.id, item.version, scope.signal);
+      if (scope.current()) await load();
+    } catch {
+      if (scope.current()) setLoadError('停止提醒尚未同步，请重试。');
+    } finally {
+      running.current = false;
+    }
   }
 
   async function resume(item: Subscription) {
@@ -303,8 +296,8 @@ export function SubscriptionScreen() {
         footer={(
           <View style={styles.footer}>
             {editing?.mode === 'edit' ? (editing.item.enabled ? (
-              <Button title="停止提醒" secondary grow disabled={saving}
-                onPress={() => { closeForm(); confirmCancel(editing.item); }} />
+              <Button title="停止提醒" secondary grow disabled={saving} ref={stopOpener}
+                onPress={() => setConfirmStop(true)} />
             ) : (
               <Button title="恢复提醒" secondary grow busy={saving}
                 onPress={() => { resume(editing.item); }} />
@@ -342,6 +335,12 @@ export function SubscriptionScreen() {
           maxLength={120} editable={!saving} placeholder="例如 家庭版" />
         <Feedback text={formError} error />
       </Sheet>
+      {confirmStop && editing?.mode === 'edit' ? <ConfirmationSheet title="停止提醒"
+        message={`停止「${editing.item.name}」的续费提醒？已确认的历史仍会保留。`} confirmLabel="停止提醒" danger
+        returnFocus={stopOpener} onCancel={() => setConfirmStop(false)} onConfirm={() => {
+          setConfirmStop(false);
+          stop(editing.item);
+        }} /> : null}
 
       <DatePickerSheet
         visible={picking}

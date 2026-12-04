@@ -5,6 +5,8 @@
 
 实现见[授权控制器](../../server/src/ai/ai.controller.ts)和[模型输入服务](../../server/src/ai/ai-ledger-input.service.ts)。
 
+本页描述旧客户端协议。新版账号级授权、默认账单年份和向后兼容行为见 [#158 交接](issue-158-app-polish.md)。
+
 ## App 接口
 
 以下请求均使用当前账号的 `Authorization: Bearer <token>`。写入使用 JSON。成功返回 `200`、`Cache-Control: no-store` 和统一的 `{ "data": ... }` 结构。响应中的版本是绑定账号或登录会话的服务端令牌，供下次写入原样带回。

@@ -1,11 +1,14 @@
 import React from 'react';
-import { AppState, type AppStateStatus } from 'react-native';
+import { AppState, Pressable, type AppStateStatus } from 'react-native';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as Keychain from 'react-native-keychain';
 import type { ApiClient } from '../src/api/client';
 import { ApiError } from '../src/api/client';
 import { ReminderPresentation } from '../src/reminders/ReminderPresentation';
+import { HomeAppearanceProvider, useHomeAppearance } from '../src/theme/homeAppearance';
+import { lightHomeColors } from '../src/theme/homeColors';
+import { colors } from '../src/theme/tokens';
 import { useReminderGate } from '../src/reminders/presentationGate';
 import {
   confirmReminders, MAX_CONFIRMATION_ITEMS, reminderBusinessDate, type PendingReminderGroup,
@@ -92,6 +95,27 @@ test('记账面板退出后展示周预算，再独立展示月预算', async ()
   await fireEvent.press(await screen.findByRole('button', { name: '确认' }));
   expect(mockPut).toHaveBeenCalledWith('/reminders/groups/week_budget/confirmation', { ids: ['a'] }, expect.anything());
   await screen.findByRole('header', { name: '月预算预警' });
+});
+
+test('全局月预算提醒随首页切换明暗主题', async () => {
+  function SwitchTheme() {
+    const { selectAppearance } = useHomeAppearance();
+    return <Pressable accessibilityRole="button" accessibilityLabel="切换首页暗色"
+      accessibilityHint="将首页和提醒改为暗色主题" onPress={() => selectAppearance('dark')} />;
+  }
+  mockGet.mockResolvedValue({ groups: [month] });
+  const screen = await render(<HomeAppearanceProvider loadPreference={false}>
+    <SwitchTheme />
+    {view(true)}
+  </HomeAppearanceProvider>);
+  const title = await screen.findByRole('header', { name: '月预算预警' });
+  const item = screen.getByText('本月达到 100%');
+  expect(title).toHaveStyle({ color: lightHomeColors.text });
+  expect(item).toHaveStyle({ color: lightHomeColors.text });
+  await fireEvent.press(screen.getByRole('button', { name: '切换首页暗色' }));
+  expect(title).toHaveStyle({ color: colors.text });
+  expect(item).toHaveStyle({ color: colors.text });
+  expect(mockPut).not.toHaveBeenCalled();
 });
 
 test('离开首页时跳过预算，但同类续费仍一次展示和确认', async () => {

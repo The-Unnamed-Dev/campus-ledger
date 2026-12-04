@@ -34,9 +34,10 @@ export function revisionOf(value: unknown, invalidRequest = invalidAiRequest): s
 }
 
 export function parseConsent(value: unknown) {
-  const { revision, granted } = fields(value, ['revision', 'granted']);
-  if (typeof granted !== 'boolean') throw invalidAiRequest();
-  return { revision: revisionOf(revision), granted };
+  const hasExtended = value !== null && typeof value === 'object' && Object.hasOwn(value, 'extended');
+  const { revision, granted, extended } = fields(value, hasExtended ? ['revision', 'granted', 'extended'] : ['revision', 'granted']);
+  if (typeof granted !== 'boolean' || (hasExtended && (extended !== true || !granted))) throw invalidAiRequest();
+  return { revision: revisionOf(revision), granted, ...(extended === true && { extended: true }) };
 }
 
 export function parseForeground(value: unknown) {

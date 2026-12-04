@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Image, Text, View } from 'react-native';
+import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
+import { Image, type Pressable, Text, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { launchImageLibrary } from 'react-native-image-picker';
@@ -11,6 +11,7 @@ import {
   Panel,
   ui,
 } from '../../components/AccountUI';
+import { ConfirmationSheet } from '../../components/ConfirmationSheet';
 import { useSession } from '../../auth/context';
 import { phoneAuthEnabled } from '../../auth/phoneAuth';
 import { ApiError } from '../../api/client';
@@ -166,6 +167,9 @@ export function AccountScreen({ navigation }: Props<'Account'>) {
   const { profile, load, action, revision, loadFailed } = useProfile();
   const phoneMode = phoneAuthEnabled();
   const receipt = profile && manager.changeReceipt(profile.account);
+  const [confirm, setConfirm] = useState<{ kind: 'end-change'; key: string } | { kind: 'logout' }>();
+  const endChangeRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const logoutRef = useRef<ComponentRef<typeof Pressable>>(null);
   return (
     <Page title="我的账户">
       <Panel>
@@ -237,23 +241,8 @@ export function AccountScreen({ navigation }: Props<'Account'>) {
               title="结束原操作确认"
               secondary
               disabled={action.busy}
-              onPress={() =>
-                Alert.alert(
-                  '结束原操作确认',
-                  '原操作结果仍可能未知。结束确认后，可由你重新发起一次修改密码；这不会自动重试原操作。',
-                  [
-                    { text: '继续确认', style: 'cancel' },
-                    {
-                      text: '结束确认',
-                      onPress: () =>
-                        action.run(async () => {
-                          await manager.clearChange(profile!.account);
-                          return '已结束原操作确认';
-                        }),
-                    },
-                  ],
-                )
-              }
+              ref={endChangeRef}
+              onPress={() => setConfirm({ kind: 'end-change', key: receipt })}
             />
           </>
         ) : null}
@@ -262,21 +251,25 @@ export function AccountScreen({ navigation }: Props<'Account'>) {
         title="退出登录"
         secondary
         disabled={action.busy}
-        onPress={() =>
-          Alert.alert(
-            '退出登录',
-            '退出本机账户，并请求撤销当前设备的服务端会话。',
-            [
-              { text: '取消', style: 'cancel' },
-              {
-                text: '退出登录',
-                style: 'destructive',
-                onPress: () => manager.logout(),
-              },
-            ],
-          )
-        }
+        ref={logoutRef}
+        onPress={() => setConfirm({ kind: 'logout' })}
       />
+      {confirm?.kind === 'end-change' && profile && receipt === confirm.key ? <ConfirmationSheet title="结束原操作确认"
+        message="原操作结果仍可能未知。结束确认后，可由你重新发起一次修改密码。"
+        cancelLabel="继续确认" confirmLabel="结束确认" returnFocus={endChangeRef}
+        onCancel={() => setConfirm(undefined)} onConfirm={() => {
+          setConfirm(undefined);
+          action.run(async () => {
+            await manager.clearChange(profile.account);
+            return '已结束原操作确认';
+          });
+        }} /> : null}
+      {confirm?.kind === 'logout' ? <ConfirmationSheet title="退出登录" danger
+        message="退出本机账户，并请求撤销当前设备的服务端会话。" confirmLabel="退出登录"
+        returnFocus={logoutRef} onCancel={() => setConfirm(undefined)} onConfirm={() => {
+          setConfirm(undefined);
+          manager.logout();
+        }} /> : null}
     </Page>
   );
 }

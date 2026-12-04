@@ -12,6 +12,12 @@ export const nextReset = (day: string) => new Date(dayDate(day).getTime() + 16 *
 export const previousDay = (day: string) => dayText(new Date(dayDate(day).getTime() - 86400000));
 export const invalidEngagement = () => new BadRequestException({ code: 'VALIDATION_ERROR', message: '积分请求格式不正确' });
 
+export function recordTaskEnabled(day: string): boolean {
+  const start = process.env['ENGAGEMENT_RECORD_TASK_START_DAY'];
+  return !!start && /^\d{4}-\d{2}-\d{2}$/.test(start) &&
+    Number.isFinite(dayDate(start).getTime()) && dayText(dayDate(start)) === start && day >= start;
+}
+
 export function checkInInput(raw: unknown): { businessDay: string; rulesVersion: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalidEngagement();
   const value = raw as Record<string, unknown>;

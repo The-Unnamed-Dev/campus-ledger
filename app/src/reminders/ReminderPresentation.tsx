@@ -5,7 +5,8 @@ import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
 import { Button, Feedback } from '../components/AccountUI';
 import { Sheet } from '../components/Sheet';
-import { colors, radius, spacing, typography } from '../theme/tokens';
+import { SettingsAppearanceProvider, useSettingsAppearance } from '../theme/settingsAppearance';
+import { radius, spacing, typography } from '../theme/tokens';
 import { ReminderGateContext, type ReminderGate } from './presentationGate';
 import { evaluatePlannedExpenseReminders } from '../planned-expenses/plannedExpenseApi';
 import { readLocalDeferrals, recordLocalDeferral } from './localDeferrals';
@@ -39,7 +40,9 @@ export function ReminderPresentation({ children }: PropsWithChildren) {
       {state.status === 'authenticated' && state.userId ? (
         <>
           <DailyReminderHost key={`daily-${state.userId}`} userId={state.userId} />
-          <ReminderHost key={state.userId} userId={state.userId} homeReady={gates.home > 0} blocked={gates.overlay > 0} />
+          <SettingsAppearanceProvider>
+            <ReminderHost key={state.userId} userId={state.userId} homeReady={gates.home > 0} blocked={gates.overlay > 0} />
+          </SettingsAppearanceProvider>
         </>
       ) : null}
     </ReminderGateContext.Provider>
@@ -73,6 +76,7 @@ type Operation = 'confirm' | 'close';
 
 function ReminderHost({ userId, homeReady, blocked }: { userId: string; homeReady: boolean; blocked: boolean }) {
   const { manager } = useSession();
+  const { palette } = useSettingsAppearance();
   const active = useReminderAppActive();
   const [selected, setSelected] = useState<PendingReminderGroup>();
   const [busy, setBusy] = useState<Operation>();
@@ -245,9 +249,9 @@ function ReminderHost({ userId, homeReady, blocked }: { userId: string; homeRead
     >
       <View style={styles.list}>
         {selected.items.map((item) => (
-          <View key={item.id} style={styles.item}>
-            <Text style={styles.title}>{item.title}</Text>
-            <Text style={styles.detail}>{item.detail}</Text>
+          <View key={item.id} style={[styles.item, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+            <Text style={[styles.title, { color: palette.text }]}>{item.title}</Text>
+            <Text style={[styles.detail, { color: palette.textSecondary }]}>{item.detail}</Text>
           </View>
         ))}
       </View>
@@ -258,15 +262,13 @@ function ReminderHost({ userId, homeReady, blocked }: { userId: string; homeRead
 const styles = StyleSheet.create({
   list: { gap: spacing.sm },
   item: {
-    backgroundColor: colors.backgroundDeep,
-    borderColor: colors.border,
     borderWidth: 1,
     borderRadius: radius.md,
     padding: spacing.md,
     gap: spacing.xs,
   },
-  title: { color: colors.text, fontSize: typography.body, fontWeight: '700' },
-  detail: { color: colors.textSecondary, fontSize: typography.caption },
+  title: { fontSize: typography.body, fontWeight: '700' },
+  detail: { fontSize: typography.caption },
   footer: { gap: spacing.sm },
   actions: { flexDirection: 'row', gap: spacing.sm },
 });

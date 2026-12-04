@@ -1,6 +1,8 @@
-import { ComponentRef, RefObject, useState } from 'react';
+import { ComponentRef, RefObject, useRef, useState } from 'react';
 import { StyleSheet, Text, View , Pressable } from 'react-native';
-import { Button } from '../../components/AccountUI';
+import { Button, Feedback } from '../../components/AccountUI';
+import { ConfirmationSheet } from '../../components/ConfirmationSheet';
+import { useChat } from '../../ai/ChatProvider';
 import { Sheet } from '../../components/Sheet';
 import { LogoutConfirm, Segmented } from '../../components/HomeParts';
 import { type HomeAppearance, useHomeAppearance } from '../../theme/homeAppearance';
@@ -42,6 +44,10 @@ export function SettingsSheet({
   returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
 }) {
   const [confirmLogout, setConfirmLogout] = useState(false);
+  const [confirmRevoke, setConfirmRevoke] = useState(false);
+  const [revokeRequested, setRevokeRequested] = useState(false);
+  const revokeOpener = useRef<ComponentRef<typeof Pressable>>(null);
+  const { chat, state: chatState } = useChat();
   const { appearance, selectAppearance, saveFailed } = useHomeAppearance();
   const light = appearance === 'light';
   const captionStyle = [styles.account, light && styles.lightAccount];
@@ -80,6 +86,10 @@ export function SettingsSheet({
           <Button {...controlAppearance} title="修改密码" secondary onPress={onChangePassword} />
         )}
         <Button {...controlAppearance} title="提醒设置" secondary onPress={onReminderSettings} />
+        {chatState.consent?.granted ? <Button {...controlAppearance} title="撤回小禾账单授权" secondary ref={revokeOpener}
+          disabled={chatState.busy} onPress={() => setConfirmRevoke(true)} /> : null}
+        {revokeRequested ? <Feedback {...controlAppearance} error={!!chatState.message}
+          text={chatState.busy ? '正在撤回授权…' : chatState.message || (chatState.consent?.granted === false ? '小禾账单授权已撤回' : '')} /> : null}
         <Button {...controlAppearance} title="订阅管理" secondary onPress={onSubscriptions} />
         <Button {...controlAppearance} title="计划支出" secondary onPress={onPlannedExpenses} />
         <Text style={captionStyle}>登记未来要花的钱，计入对应月份预算</Text>
@@ -96,6 +106,10 @@ export function SettingsSheet({
           </View>
         )}
       </View>
+      {confirmRevoke && chatState.consent?.granted ? <ConfirmationSheet title="撤回小禾账单授权？"
+        message="撤回后，小禾会停止发送账单。下次提问时，你可以重新同意。"
+        confirmLabel="撤回授权" danger returnFocus={revokeOpener} onCancel={() => setConfirmRevoke(false)}
+        onConfirm={() => { setConfirmRevoke(false); setRevokeRequested(true); chat.changeConsent(false); }} /> : null}
     </Sheet>
   );
 }

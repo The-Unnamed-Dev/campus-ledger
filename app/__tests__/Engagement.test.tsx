@@ -62,19 +62,44 @@ test('零余额签到显示真实 20 分、任务完成；签到不增加记账�
   expect(view.getByText('每日签到')).toBeTruthy(); expect(view.getByText('余额 20')).toBeTruthy();
 });
 
-test('今日任务完成后统一签到的外观，仍能打开导入', async () => {
-  const completed = summary(true);
+test('今日任务完成后统一签到的外观，仍能打开记账', async () => {
+  const completed = { ...summary(true), recordTask: { kind: 'record', state: 'completed', reward: '20' } };
   completed.tasks.forEach(task => { task.state = 'completed'; });
   const { view } = await setup(false, false, {}, url =>
     url.endsWith('/engagement/summary') ? reply(completed) : undefined);
 
   const checkIn = await view.findByRole('button', { name: '签到：已完成' });
   const ask = view.getByRole('button', { name: '问问 AI：已完成' });
-  const importBills = view.getByRole('button', { name: '导入微信账单' });
+  const record = view.getByRole('button', { name: '记一笔账' });
   expect(StyleSheet.flatten(ask.props.style)).toEqual(StyleSheet.flatten(checkIn.props.style));
-  expect(StyleSheet.flatten(importBills.props.style)).toEqual(StyleSheet.flatten(checkIn.props.style));
-  expect(importBills).toHaveAccessibilityValue({ text: '已完成' });
-  expect(importBills).toBeEnabled();
+  expect(StyleSheet.flatten(record.props.style)).toEqual(StyleSheet.flatten(checkIn.props.style));
+  expect(record).toHaveAccessibilityValue({ text: '已完成' });
+  expect(record).toBeEnabled();
+});
+
+test('从账单返回首页且刷新仍在等待时，已完成的任务不会短暂变回前往', async () => {
+  const completed = { ...summary(true), recordTask: { kind: 'record', state: 'completed', reward: '20' } };
+  completed.tasks.forEach(task => { task.state = 'completed'; });
+  let refreshPending = false;
+  let finish: (value: ReturnType<typeof reply>) => void = () => {};
+  const refresh = jest.fn(() => new Promise<ReturnType<typeof reply>>(resolve => { finish = resolve; }));
+  const { view } = await setup(false, false, {}, url => {
+    if (url.endsWith('/engagement/summary')) return refreshPending ? refresh() : reply(completed);
+    if (url.includes('/ledger/entries?')) {
+      return reply({ items: [], nextCursor: null, totalCount: 0, totals: { income: '0.00', expense: '0.00', balance: '0.00' } });
+    }
+    if (url.endsWith('/categories')) return reply([]);
+  });
+
+  await view.findByRole('button', { name: '签到：已完成' });
+  await fireEvent.press(view.getByRole('button', { name: '账单' }));
+  refreshPending = true;
+  await fireEvent.press(view.getByRole('button', { name: '首页' }));
+  await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+  expect(view.getByRole('button', { name: '签到：已完成' })).toBeDisabled();
+  expect(view.getByRole('button', { name: '问问 AI：已完成' })).toBeDisabled();
+  expect(view.getByRole('button', { name: '记一笔账' })).toHaveAccessibilityValue({ text: '已完成' });
+  await act(() => { finish(reply(completed)); });
 });
 
 test('提交成功后断网保留原键，用户重试恢复结果，不能因首页已完成丢失确认入口', async () => {
@@ -144,15 +169,17 @@ test('接口校验保持 64 位整数精度，拒绝不一致余额、重复任�
   expect(() => parsePointPage({ items: [{ sequence: '2', delta: '1.5' }], nextCursor: null, snapshot: { balance: '0', lastSequence: '2', accountVersion: 0 } })).toThrow();
 });
 
-test('新版积分流水兼容签到和青禾币兑换记录', () => {
+test('积分流水同页兼容每日记账、校园赛季、兑换与签到', () => {
   const point = { businessDay: day, createdAt: `${day}T08:00:00.000Z` };
   const page = {
     items: [
+      { ...point, id: 'd'.repeat(32), reason: 'import', taskPurpose: 'record', sequence: '4', delta: '20', balanceAfter: '71' },
+      { ...point, id: 'c'.repeat(32), reason: 'campus_season', sequence: '3', delta: '30', balanceAfter: '51' },
       { ...point, id: 'b'.repeat(32), reason: 'campus_exchange', sequence: '2', delta: '1', balanceAfter: '21' },
       { ...point, id: 'a'.repeat(32), reason: 'checkin', sequence: '1', delta: '20', balanceAfter: '20' },
     ],
     nextCursor: null,
-    snapshot: { accountVersion: 2, balance: '21', lastSequence: '2' },
+    snapshot: { accountVersion: 4, balance: '71', lastSequence: '4' },
   };
   expect(parsePointPage(page)).toEqual(page);
 });
