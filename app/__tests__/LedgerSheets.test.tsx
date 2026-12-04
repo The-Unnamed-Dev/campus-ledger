@@ -45,14 +45,20 @@ describe('记一笔面板', () => {
     expect(onSave.mock.calls[0][0]).not.toHaveProperty('source');
   });
 
-  it('金额为空或为零时不提交并提示', async () => {
+  it('金额为空时弹窗提示，关闭后可以继续输入和保存', async () => {
     const onSave = jest.fn();
     const screen = await wrap(
       <AddEntrySheet visible categories={categories} onClose={jest.fn()} onSave={onSave} />,
     );
     await fireEvent.press(await screen.findByLabelText('保存'));
     expect(onSave).not.toHaveBeenCalled();
+    await screen.findByRole('header', { name: '检查金额' });
     await screen.findByText('请输入金额');
+    await fireEvent.press(screen.getByRole('button', { name: '知道了' }));
+    expect(screen.queryByRole('header', { name: '检查金额' })).toBeNull();
+    await fireEvent.press(screen.getByLabelText('1'));
+    await fireEvent.press(screen.getByLabelText('保存'));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ amount: '1.00' }));
   });
 
   it('切换收支时更新分类并保留已填写的金额、商户和备注', async () => {

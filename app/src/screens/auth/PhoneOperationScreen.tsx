@@ -32,6 +32,7 @@ import {
   ui,
 } from '../../components/AccountUI';
 import { errorMessage, useAction } from './useAction';
+import { AuthFormPage } from './AuthFormPage';
 import { useSettingsAppearance } from '../../theme/settingsAppearance';
 
 type Purpose = 'registration' | 'password-reset' | PhoneReceiptPurpose;
@@ -55,7 +56,7 @@ export function PhoneOperationScreen({
   maskedPhone?: string;
 }) {
   const { manager, state } = useSession();
-  const { palette } = useSettingsAppearance();
+  const { appearance, palette } = useSettingsAppearance();
   const caption = [ui.caption, { color: palette.textSecondary }];
   const [account, setAccount] = useState('');
   const [inputPhone, setPhone] = useState('');
@@ -398,10 +399,8 @@ export function PhoneOperationScreen({
 
   const keyboardLocked = action.busy || unknown || confirmed || !!receipt;
   const primaryChallenge = rebind ? newChallenge : challenge;
-  return (
-    <Page title={copy[purpose].title}>
-      <Link title={isPublic ? '返回登录' : '返回'} onPress={onBack} />
-      <Panel>
+  const form = (
+    <>
         {maskedPhone ? (
           <Text style={caption}>已绑定手机号：{maskedPhone}</Text>
         ) : null}
@@ -587,11 +586,20 @@ export function PhoneOperationScreen({
         <Feedback text={action.message} error={action.failed} />
         <Button
           title={unknown ? '确认原操作结果' : copy[purpose].submit}
+          solid={isPublic && appearance === 'light'}
           busy={action.busy}
           disabled={!primaryChallenge || confirmed || !!receipt}
           onPress={confirm}
         />
-      </Panel>
+    </>
+  );
+  if (isPublic) {
+    return <AuthFormPage title={copy[purpose].title} onBack={onBack}>{form}</AuthFormPage>;
+  }
+  return (
+    <Page title={copy[purpose].title}>
+      <Link title="返回" onPress={onBack} />
+      <Panel>{form}</Panel>
     </Page>
   );
 }

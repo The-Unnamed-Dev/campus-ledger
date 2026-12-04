@@ -2,6 +2,7 @@ import { ComponentProps, ComponentRef, PropsWithChildren, RefObject, useState } 
 import { Image, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Icon } from '../components/Icon';
 import { Button } from '../components/AccountUI';
+import { HomeCard } from '../components/HomeParts';
 import { Sheet } from '../components/Sheet';
 import { useHomeAppearance } from '../theme/homeAppearance';
 import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
@@ -101,7 +102,7 @@ export function Drawer({ title, children }: PropsWithChildren<{ title: string }>
   const light = useHomeAppearance().appearance === 'light';
   const styles = light ? lightStyles : darkStyles;
   return (
-    <View style={styles.drawer}>
+    <HomeCard style={styles.drawer}>
       <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint={open ? '收起' : '展开'}
         accessibilityState={{ expanded: open }} onPress={() => setOpen(value => !value)} style={styles.drawerHead}>
         <Icon name="wallet" size={18} color={light ? lightHomeColors.gold : colors.primary} />
@@ -109,7 +110,7 @@ export function Drawer({ title, children }: PropsWithChildren<{ title: string }>
         <Icon name={open ? 'up' : 'down'} size={18} color={light ? lightHomeColors.textSecondary : colors.textSecondary} />
       </Pressable>
       {open ? <View style={styles.drawerBody}>{children}</View> : null}
-    </View>
+    </HomeCard>
   );
 }
 
@@ -140,11 +141,7 @@ const createStyles = (light: boolean) => StyleSheet.create({
   weatherSummary: {
     color: light ? lightHomeColors.text : colors.text, fontSize: typography.body,
   },
-  drawer: {
-    borderRadius: radius.lg, overflow: 'hidden',
-    backgroundColor: light ? lightHomeColors.surface : darkHomeColors.surface,
-    borderWidth: 1, borderColor: light ? lightHomeColors.border : colors.border,
-  },
+  drawer: { padding: 0, gap: 0 },
   drawerHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.md, minHeight: 48 },
   drawerTitle: { flex: 1, color: light ? lightHomeColors.text : colors.text, fontSize: typography.body, fontWeight: '700' },
   drawerBody: { gap: spacing.md, paddingHorizontal: spacing.md, paddingBottom: spacing.md },

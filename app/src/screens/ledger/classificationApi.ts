@@ -1,5 +1,5 @@
 import { ApiClient, ApiError } from '../../api/client';
-import { addDays, localDate, monthEndExclusive, monthStart } from './ledgerFormat';
+import { localDate, monthStart } from './ledgerFormat';
 
 export const classificationNotice = 'classification-v1';
 const statuses = ['queued', 'running', 'completed', 'stopped', 'failed', 'cancelled'] as const;
@@ -21,7 +21,7 @@ export type ClassificationJob = ClassificationRange & {
 
 export function defaultClassificationRange(now = new Date()): ClassificationRange {
   const today = localDate(now);
-  return { startOn: monthStart(today), endOn: addDays(monthEndExclusive(today), -1) };
+  return { startOn: monthStart(today), endOn: today };
 }
 
 function isDate(value: unknown): value is string {

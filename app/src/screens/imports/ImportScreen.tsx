@@ -6,15 +6,18 @@ import {
   useRef,
   useState,
 } from 'react';
+import { useIsFocused } from '@react-navigation/native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSession } from '../../auth/context';
+import receiptTug from '../../assets/import-a-receipt-tug.png';
 import { Button, Feedback, Panel, ui } from '../../components/AccountUI';
 import { CheckboxMark } from '../../components/CheckboxMark';
 import { Chip, Segmented, TabBar } from '../../components/HomeParts';
 import { Sheet } from '../../components/Sheet';
+import { TabPageContent, useTabPageLoading } from '../../components/TabPageContent';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { darkHomeColors } from '../../theme/homeColors';
 import {
@@ -338,14 +341,17 @@ export function ImportScreen(props: Props) {
 }
 
 function ImportPage({ navigation }: Props) {
+  const focused = useIsFocused();
   const { appearance, palette } = useSettingsAppearance();
   const dark = appearance === 'dark';
   const styles = useMemo(() => createStyles(palette, dark), [palette, dark]);
   const { manager, state: session } = useSession();
   const recorder = useAddEntry();
   const flow = useImportPreview(manager, session.userId);
+  const openingTab = useTabPageLoading(focused, flow.aliasStorage === 'loading');
   const confirmation = useImportConfirmation(manager, session.userId ?? '');
   const showingConfirmation = confirmation.state.stage !== 'idle';
+  const goHome = () => navigation.popTo('Home');
   const { state, busy, filter, pageLoading } = flow;
   const [rowSheet, setRowSheet] = useState<RowSheet>();
   // #94: tick rows to skip them in one go; 全选 covers every row the review list still asks about.
@@ -448,7 +454,8 @@ function ImportPage({ navigation }: Props) {
       style={ui.flex}
     >
       <SafeAreaView edges={['top', 'left', 'right']} style={ui.flex}>
-        <View style={[ui.page, styles.workspace]}>
+        <TabPageContent loading={openingTab} message="正在打开导入…" color={palette.textSecondary}
+          style={[ui.page, styles.workspace]}>
           <Text accessibilityRole="header" style={[ui.title, { color: palette.text }]}>
             导入账单
           </Text>
@@ -494,7 +501,7 @@ function ImportPage({ navigation }: Props) {
                   if (dateRange) navigation.push('Ledger', { importedRange: dateRange });
                   else navigation.navigate('Ledger');
                 }}
-                onHome={() => navigation.popTo('Home')}
+                onHome={goHome}
               />
             </ScrollView>
           ) : (
@@ -672,6 +679,8 @@ function ImportPage({ navigation }: Props) {
                 ) : null}
                 {choosingFile ? (
                   <View style={styles.filePicker}>
+                    <Image source={receiptTug} resizeMode="contain" style={styles.filePickerArt}
+                      accessibilityIgnoresInvertColors accessible={false} importantForAccessibility="no" />
                     <Button
                       title="选择微信账单"
                       onPress={flow.choose}
@@ -774,12 +783,12 @@ function ImportPage({ navigation }: Props) {
           ) : !showingConfirmation && loading ? (
             <Button title="取消" onPress={flow.cancel} secondary />
           ) : null}
-        </View>
+        </TabPageContent>
         <TabBar
           active="import"
           followHomeAppearance
           onAi={() => navigation.navigate('AiChat')}
-          onHome={navigation.goBack}
+          onHome={goHome}
           onLedger={() => navigation.navigate('Ledger')}
           onAdd={recorder.show}
         />
@@ -838,6 +847,7 @@ const createStyles = (palette: SettingsPalette, dark: boolean) => StyleSheet.cre
   billContent: { padding: spacing.md, gap: spacing.md },
   filePickerContent: { flexGrow: 1, justifyContent: 'center' },
   filePicker: { alignSelf: 'center', width: '100%', maxWidth: 224, gap: spacing.sm },
+  filePickerArt: { width: '100%', height: 176 },
   filePickerHint: { textAlign: 'center' },
   footer: { gap: spacing.sm },
   stepTrack: {

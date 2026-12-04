@@ -1,4 +1,5 @@
 import React from 'react';
+import { NavigationContext } from '@react-navigation/native';
 import { fireEvent, render } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import type { Preview, ImportRow } from '../src/screens/imports/importApi';
@@ -163,18 +164,32 @@ async function mount(view: Preview, filter = 'review') {
     applyDefaults: jest.fn(),
     retry: jest.fn(),
   };
-  const navigation = { navigate: jest.fn(), goBack: jest.fn(), popTo: jest.fn() };
-  return await render(
+  const navigation = {
+    navigate: jest.fn(), goBack: jest.fn(), popTo: jest.fn(),
+    isFocused: () => true, addListener: () => () => {},
+  };
+  const screen = await render(
     <SafeAreaProvider
       initialMetrics={{
         frame: { x: 0, y: 0, width: 360, height: 780 },
         insets: { top: 0, left: 0, right: 0, bottom: 0 },
       }}
     >
-      <ImportScreen navigation={navigation as never} route={{ key: 'k', name: 'ImportBills' } as never} />
+      <NavigationContext.Provider value={navigation as never}>
+        <ImportScreen navigation={navigation as never} route={{ key: 'k', name: 'ImportBills' } as never} />
+      </NavigationContext.Provider>
     </SafeAreaProvider>,
   );
+  await screen.findByRole('header', { name: '导入账单' });
+  return Object.assign(screen, { navigation });
 }
+
+it('导入页底栏的首页按目的地跳转', async () => {
+  const view = await mount(preview({}));
+  await fireEvent.press(view.getByRole('button', { name: '首页' }));
+  expect(view.navigation.popTo).toHaveBeenCalledWith('Home');
+  expect(view.navigation.goBack).not.toHaveBeenCalled();
+});
 
 describe('导入确认页的默认决策展示', () => {
   it('待核对摘要只显示各异常类型的数量', async () => {

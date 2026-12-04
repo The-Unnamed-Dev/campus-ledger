@@ -73,32 +73,35 @@ const settingsButtonGradients: Record<HomeAppearance, Partial<Record<ButtonTone,
 
 export function Page({
   title,
+  solid = false,
+  topInset = false,
   children,
-}: PropsWithChildren<{ title?: string }>) {
+}: PropsWithChildren<{ title?: string; solid?: boolean; topInset?: boolean }>) {
   const { palette } = useSettingsAppearance();
-  return (
-    <LinearGradient
-      colors={[palette.surface, palette.background, palette.backgroundDeep]}
-      style={ui.flex}
-    >
-      <SafeAreaView edges={['bottom', 'left', 'right']} style={ui.flex}>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={ui.flex}
+  const content = (
+    <SafeAreaView edges={topInset ? ['top', 'bottom', 'left', 'right'] : ['bottom', 'left', 'right']} style={ui.flex}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={ui.flex}
+      >
+        <ScrollView
+          contentContainerStyle={ui.page}
+          keyboardShouldPersistTaps="handled"
         >
-          <ScrollView
-            contentContainerStyle={ui.page}
-            keyboardShouldPersistTaps="handled"
-          >
-            {title ? (
-              <Text accessibilityRole="header" style={[ui.title, { color: palette.text }]}>
-                {title}
-              </Text>
-            ) : null}
-            {children}
-          </ScrollView>
-        </KeyboardAvoidingView>
-      </SafeAreaView>
+          {title ? (
+            <Text accessibilityRole="header" style={[ui.title, { color: palette.text }]}>
+              {title}
+            </Text>
+          ) : null}
+          {children}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+  if (solid) return <View style={[ui.flex, { backgroundColor: palette.background }]}>{content}</View>;
+  return (
+    <LinearGradient colors={[palette.surface, palette.background, palette.backgroundDeep]} style={ui.flex}>
+      {content}
     </LinearGradient>
   );
 }
@@ -143,6 +146,7 @@ export function Button({
   fillHeight = false,
   compact = false,
   thinShadow = false,
+  solid = false,
   colorScheme,
   appearance,
   ref,
@@ -158,6 +162,7 @@ export function Button({
   fillHeight?: boolean;
   compact?: boolean;
   thinShadow?: boolean;
+  solid?: boolean;
   colorScheme?: HomeAppearance;
   appearance?: 'settings';
   ref?: ComponentProps<typeof Pressable>['ref'];
@@ -172,6 +177,22 @@ export function Button({
   const gradient = settings || inherited
     ? settingsButtonGradients[scheme][tone] ?? palette.gradient
     : palette.gradient;
+  const faceStyle = [
+    ui.button,
+    edge,
+    fillHeight && ui.buttonFillHeight,
+    settings && grow && ui.settingsRowButtonFill,
+    compact && ui.compactButton,
+    compact && ui.compactButtonRadius,
+  ];
+  const faceContent = (
+    <>
+      {busy ? <ActivityIndicator color={palette.text} /> : null}
+      <Text style={[ui.buttonText, compact && ui.compactButtonText, fillHeight && ui.centeredButtonText, { color: palette.text }]}>
+        {title}
+      </Text>
+    </>
+  );
   return (
     <MotionPressable
       ref={ref}
@@ -190,22 +211,11 @@ export function Button({
         (busy || (disabled && dimWhenDisabled)) && ui.disabled,
       ]}
     >
-      <LinearGradient
-        colors={gradient}
-        style={[
-          ui.button,
-          edge,
-          fillHeight && ui.buttonFillHeight,
-          settings && grow && ui.settingsRowButtonFill,
-          compact && ui.compactButton,
-          compact && ui.compactButtonRadius,
-        ]}
-      >
-        {busy ? <ActivityIndicator color={palette.text} /> : null}
-        <Text style={[ui.buttonText, compact && ui.compactButtonText, fillHeight && ui.centeredButtonText, { color: palette.text }]}>
-          {title}
-        </Text>
-      </LinearGradient>
+      {solid ? (
+        <View style={[faceStyle, { backgroundColor: gradient[0] }]}>{faceContent}</View>
+      ) : (
+        <LinearGradient colors={gradient} style={faceStyle}>{faceContent}</LinearGradient>
+      )}
     </MotionPressable>
   );
 }

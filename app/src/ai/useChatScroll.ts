@@ -10,8 +10,8 @@ const BOTTOM_TOLERANCE = 8;
 // Critically damped. A growing reply can retarget without dropping the current scroll velocity.
 const followSpring = { mass: 1, stiffness: 2500, damping: 100, overshootClamping: true };
 
-export function useChatScroll(active: boolean) {
-  const reduced = useMotionReduced();
+export function useChatScroll(active: boolean, openingTab = false) {
+  const immediate = useMotionReduced() || openingTab;
   const scroll = useAnimatedRef<ScrollView>();
   const following = useSharedValue(true);
   const viewport = useSharedValue(0);
@@ -37,16 +37,16 @@ export function useChatScroll(active: boolean) {
 
   useAnimatedReaction(
     () => active && following.get() && viewport.get() > 0
-      ? { bottom: Math.ceil(Math.max(0, content.get() - viewport.get())), reduced }
+      ? { bottom: Math.ceil(Math.max(0, content.get() - viewport.get())), immediate }
       : null,
     (next, previous) => {
       if (!next) {
         cancelAnimation(position);
         return;
       }
-      if (next.bottom === previous?.bottom && next.reduced === previous.reduced) return;
+      if (next.bottom === previous?.bottom && next.immediate === previous.immediate) return;
       if (!previous) position.set(Math.max(0, offset.get()));
-      position.set(next.reduced ? next.bottom : withSpring(next.bottom, followSpring));
+      position.set(next.immediate ? next.bottom : withSpring(next.bottom, followSpring));
     },
   );
 

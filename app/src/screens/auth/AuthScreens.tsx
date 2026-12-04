@@ -25,6 +25,8 @@ import { useClearOnBlur } from '../../auth/useClearOnBlur';
 import { PasswordReset } from '../../auth/passwordReset';
 import { directRegistrationEnabled } from '../../auth/registrationMode';
 import { ApiError } from '../../api/client';
+import { useSettingsAppearance } from '../../theme/settingsAppearance';
+import { AuthFormPage } from './AuthFormPage';
 
 type Props<T extends keyof RootStackParamList> = NativeStackScreenProps<
   RootStackParamList,
@@ -116,6 +118,8 @@ export function RegisterScreen(props: Props<'Register'>) {
 
 export function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
   const { manager } = useSession();
+  const { appearance, palette } = useSettingsAppearance();
+  const light = appearance === 'light';
   const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
@@ -162,8 +166,7 @@ export function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
     return !Object.values(next).some(Boolean);
   };
   return (
-    <Page title="注册">
-      <Panel>
+    <AuthFormPage title="注册" onBack={() => navigation.popTo('Login')}>
         <Field
           label="账号"
           value={account}
@@ -197,6 +200,7 @@ export function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
               : '验证方式：手机（切换为邮箱）'
           }
           secondary
+          solid={light}
           disabled={!!challenge || action.busy}
           onPress={() => setKind(kind === 'email' ? 'phone' : 'email')}
         />
@@ -220,7 +224,7 @@ export function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
               editable={!action.busy}
               error={errors.code}
             />
-            <Text style={ui.caption}>
+            <Text style={[ui.caption, { color: palette.textSecondary }]}>
               {Date.parse(challenge.expiresAt) > now
                 ? '请填写收到的 6 位验证码'
                 : '验证码已过期，请重新获取'}
@@ -237,6 +241,7 @@ export function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
               : '获取验证码'
           }
           secondary={!!challenge}
+          solid={light}
           busy={action.busy}
           disabled={retryAt > now}
           onPress={() =>
@@ -265,6 +270,7 @@ export function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
           <>
             <Button
               title="验证并注册"
+              solid={light}
               busy={action.busy}
               onPress={() =>
                 action.run(async () => {
@@ -309,6 +315,7 @@ export function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
             <Button
               title="结束原申请并重新获取验证码"
               secondary
+              solid={light}
               disabled={action.busy || retryAt > now}
               onPress={() => {
                 issue.clear();
@@ -323,6 +330,7 @@ export function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
               <Button
                 title="结束原确认并重新注册"
                 secondary
+                solid={light}
                 disabled={action.busy}
                 onPress={() => {
                   confirm.clear();
@@ -335,9 +343,7 @@ export function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
             ) : null}
           </>
         ) : null}
-      </Panel>
-      <Link title="返回登录" onPress={() => navigation.navigate('Login')} />
-    </Page>
+    </AuthFormPage>
   );
 }
 

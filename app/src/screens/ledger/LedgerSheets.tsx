@@ -5,7 +5,6 @@ import { MotionPressable, useModalMotion } from '../../motion/primitives';
 import { useMotionReduced } from '../../motion/MotionProvider';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import Svg, { Path } from 'react-native-svg';
 import foodMascot from '../../assets/category-mascots/food-mascot-original.png';
 import shoppingMascot from '../../assets/category-mascots/shopping-mascot.png';
 import transportMascot from '../../assets/category-mascots/transport-mascot.png';
@@ -38,71 +37,38 @@ import {
   CATEGORY_NAME_MAX, CUSTOM_ICONS, categoryName, categoryNameError, type CategoryEditorActions,
 } from './customCategory';
 
-const HOUSING_ART = {
-  color: '#d99a3a',
-  paths: ['M4 11l8-6.5 8 6.5v8.5a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z'],
-};
+const HOUSING_COLOR = '#d99a3a';
 
-// 预置分类的底色和线稿来自 PRD Demo。
-const CATEGORY_ART: Record<string, { color: string; paths: string[] }> = {
-  餐饮: {
-    color: '#e8804a',
-    paths: ['M4 11h16a8 8 0 0 1-16 0z',
-      'M8 7.5c0-1 1-1.4 1-2.5M12 7.5c0-1 1-1.4 1-2.5M16 7.5c0-1 1-1.4 1-2.5'],
-  },
-  生活: { color: '#3fae99', paths: ['M6 8h12l-1 12H7z', 'M9 8a3 3 0 0 1 6 0'] },
-  出行: {
-    color: '#4b8ff0',
-    paths: ['M5 7a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z',
-      'M5 11h14M8 20v-3M16 20v-3'],
-  },
-  学习: {
-    color: '#8b6fe0',
-    paths: ['M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z',
-      'M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5'],
-  },
-  娱乐: {
-    color: '#de5d98',
-    paths: ['M8 8h8a5 5 0 0 1 0 10H8A5 5 0 0 1 8 8z', 'M8 11v4M6 13h4',
-      'M15.5 12h.01M17.5 14h.01'],
-  },
-  住房: HOUSING_ART,
-  其他: { color: '#7f7cb6', paths: ['M6 12h.01M12 12h.01M18 12h.01'] },
-  生活费: {
-    color: '#2f9d5c',
-    paths: ['M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16z', 'M9 8.5l3 3.5 3-3.5M12 12v5M9.5 13.5h5'],
-  },
-  兼职: { color: '#c9952a', paths: ['M4 7h16v12H4z', 'M9 7V5h6v2M4 12h16'] },
-  退款: { color: '#2f9d5c', paths: ['M20 7H9.5a5 5 0 0 0 0 10H12M8 3L4 7l4 4'] },
+// 分类图案使用小禾素材，底色沿用现有分类色。
+const CATEGORY_COLORS: Record<string, string> = {
+  餐饮: '#e8804a',
+  生活: '#3fae99',
+  出行: '#4b8ff0',
+  学习: '#8b6fe0',
+  娱乐: '#de5d98',
+  住房: HOUSING_COLOR,
+  其他: '#7f7cb6',
+  生活费: '#2f9d5c',
+  兼职: '#c9952a',
+  退款: '#2f9d5c',
 };
 const ICON_TO_NAME: Record<string, string> = {
   food: '餐饮', transport: '出行', shopping: '生活', study: '学习',
   entertainment: '娱乐', housing: '住房', health: '其他', salary: '生活费',
   scholarship: '学习', gift: '其他', other: '其他',
 };
-// 照搬 PRD Demo quest.js 的 CUSTOM_IC：自定义分类按所选图标（#38 CategoryIcon）显示（PRD §10）。
-const CUSTOM_ART: Record<string, { color: string; paths: string[] }> = {
-  food: { color: '#c9773f', paths: CATEGORY_ART['餐饮'].paths },
-  transport: { color: '#3f9fc4', paths: CATEGORY_ART['出行'].paths },
-  shopping: { color: '#c46ad6', paths: CATEGORY_ART['生活'].paths },
-  study: { color: '#6f7ff0', paths: CATEGORY_ART['学习'].paths },
-  entertainment: { color: '#e0566b', paths: CATEGORY_ART['娱乐'].paths },
-  housing: HOUSING_ART,
-  health: {
-    color: '#45b36b',
-    paths: ['M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z', 'M12 9.5v5M9.5 12h5'],
-  },
-  salary: { color: '#2f9d5c', paths: CATEGORY_ART['生活费'].paths },
-  scholarship: {
-    color: '#e5a934',
-    paths: ['M3 9.5L12 5l9 4.5-9 4.5z', 'M7 11.5v4c0 1.4 2.2 2.5 5 2.5s5-1.1 5-2.5v-4M21 9.5v5'],
-  },
-  gift: {
-    color: '#d9637f',
-    paths: ['M5.5 9h13a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-8A1.5 1.5 0 0 1 5.5 9z',
-      'M3 9h18M12 9v11M12 9c-1.5-3-5-4-5-1.5S10 9 12 9zM12 9c1.5-3 5-4 5-1.5S14 9 12 9z'],
-  },
-  other: { color: '#7f7cb6', paths: CATEGORY_ART['其他'].paths },
+const CUSTOM_COLORS: Record<string, string> = {
+  food: '#c9773f',
+  transport: '#3f9fc4',
+  shopping: '#c46ad6',
+  study: '#6f7ff0',
+  entertainment: '#e0566b',
+  housing: HOUSING_COLOR,
+  health: '#45b36b',
+  salary: '#2f9d5c',
+  scholarship: '#e5a934',
+  gift: '#d9637f',
+  other: CATEGORY_COLORS['其他'],
 };
 
 const PRESET_MASCOTS: Record<Direction, Partial<Record<string, ImageSourcePropType>>> = {
@@ -116,24 +82,15 @@ const LEGACY_MASCOT_NAMES: Record<Direction, Partial<Record<string, string>>> = 
 };
 const CUSTOM_MASCOTS: Partial<Record<string, ImageSourcePropType>> = {
   food: foodMascot, transport: transportMascot, shopping: shoppingMascot, study: studyMascot,
-  entertainment: entertainmentMascot, salary: livingAllowanceMascot, gift: otherIncomeMascot,
+  entertainment: entertainmentMascot, salary: livingAllowanceMascot, scholarship: partTimeMascot, gift: otherIncomeMascot,
 };
 
 type ArtCategory = Pick<Category, 'name' | 'icon'> & { isPreset?: boolean };
 
-function categoryArt(category?: ArtCategory | null) {
-  if (category) {
-    if (category.isPreset === false && CUSTOM_ART[category.icon]) return CUSTOM_ART[category.icon];
-    const byName = CATEGORY_ART[category.name];
-    if (byName) return byName;
-    const byIcon = CATEGORY_ART[ICON_TO_NAME[category.icon]];
-    if (byIcon) return byIcon;
-  }
-  return CATEGORY_ART['其他'];
-}
-
 export function categoryColor(category?: ArtCategory | null): string {
-  return categoryArt(category).color;
+  if (!category) return CATEGORY_COLORS['其他'];
+  return (category.isPreset === false ? CUSTOM_COLORS[category.icon] : undefined) ??
+    CATEGORY_COLORS[category.name] ?? CATEGORY_COLORS[ICON_TO_NAME[category.icon]] ?? CATEGORY_COLORS['其他'];
 }
 
 export function CategoryBadge({ category, fallbackDirection = 'expense', size = 38 }: {
@@ -144,12 +101,12 @@ export function CategoryBadge({ category, fallbackDirection = 'expense', size = 
   const mascot = category?.isPreset === false ? CUSTOM_MASCOTS[category.icon] ?? customDefaultMascot
     : category ? PRESET_MASCOTS[category.direction][LEGACY_MASCOT_NAMES[category.direction][category.name] ?? category.name]
       : PRESET_MASCOTS[fallbackDirection]['其他'];
-  return <ArtBadge art={categoryArt(category)} size={size} mascot={mascot} />;
+  return <ArtBadge color={categoryColor(category)} size={size} mascot={mascot ?? customDefaultMascot} />;
 }
 
 /** 新建分类时的图标选项（与自定义分类显示一致）。 */
 export function IconBadge({ icon, size = 34 }: { icon: string; size?: number }) {
-  return <ArtBadge art={CUSTOM_ART[icon] ?? CUSTOM_ART.other} size={size} mascot={CUSTOM_MASCOTS[icon] ?? customDefaultMascot} />;
+  return <ArtBadge color={CUSTOM_COLORS[icon] ?? CUSTOM_COLORS.other} size={size} mascot={CUSTOM_MASCOTS[icon] ?? customDefaultMascot} />;
 }
 
 const badgeStyles = StyleSheet.create({
@@ -157,10 +114,10 @@ const badgeStyles = StyleSheet.create({
   mascotClip: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
 });
 
-function ArtBadge({ art, size, mascot }: { art: { color: string; paths: string[] }; size: number; mascot?: ImageSourcePropType }) {
+function ArtBadge({ color, size, mascot }: { color: string; size: number; mascot: ImageSourcePropType }) {
   return (
     <View
-      style={[badgeStyles.badge, { width: size, height: size, backgroundColor: art.color }]}
+      style={[badgeStyles.badge, { width: size, height: size, backgroundColor: color }]}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
@@ -169,23 +126,9 @@ function ArtBadge({ art, size, mascot }: { art: { color: string; paths: string[]
           <Image source={mascot} resizeMode="contain" resizeMethod="resize"
             accessibilityIgnoresInvertColors style={{ width: size, height: size }} />
         </View>
-      ) : mascot ? (
+      ) : (
         <Image source={mascot} resizeMode="contain" resizeMethod="resize"
           accessibilityIgnoresInvertColors style={{ width: size, height: size }} />
-      ) : (
-        <Svg width={size * 0.55} height={size * 0.55} viewBox="0 0 24 24">
-          {art.paths.map((d, index) => (
-            <Path
-              key={index}
-              d={d}
-              fill="none"
-              stroke="#fff"
-              strokeWidth={1.9}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          ))}
-        </Svg>
       )}
     </View>
   );
@@ -259,7 +202,6 @@ export function DatePickerSheet({
   const { appearance, palette, styles } = useLedgerSheetTheme();
   const arrow = [styles.calendarArrow, { backgroundColor: palette.surface }];
   const arrowText = [styles.calendarArrowText, { color: palette.primary }];
-  const hint = [styles.hint, { color: palette.muted }];
   const minMonth = min && min.slice(0, 7) > MIN_MONTH ? min.slice(0, 7) : MIN_MONTH;
   const maxMonth = max && max.slice(0, 7) < MAX_MONTH ? max.slice(0, 7) : MAX_MONTH;
   const initial = (value ?? today).slice(0, 7);
@@ -329,12 +271,6 @@ export function DatePickerSheet({
           );
         })}
       </View>
-      {min !== undefined ? (
-        <Text style={hint}>不能早于起始日期 {min}</Text>
-      ) : null}
-      {max !== undefined ? (
-        <Text style={hint}>不能晚于结束日期 {max}</Text>
-      ) : null}
       <View style={styles.rowButtons}>
         {allowClear ? <Button title="清除" secondary grow onPress={() => { onPick(null); onClose(); }} /> : null}
         <Button title="取消" secondary grow onPress={onClose} />
@@ -843,12 +779,13 @@ export function AddEntrySheet({
   const [merchant, setMerchant] = useState('');
   const [note, setNote] = useState('');
   const [scene, setScene] = useState<Scene | null>(null);
-  const [message, setMessage] = useState('');
+  const [amountError, setAmountError] = useState('');
   const [notice, setNotice] = useState('');
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<Category | null>(null);
   const [installmentOpen, setInstallmentOpen] = useState(false);
   const installmentOpener = useRef<ComponentRef<typeof Pressable>>(null);
+  const saveButton = useRef<ComponentRef<typeof Pressable>>(null);
   const [rowHeight, setRowHeight] = useState(0);
   const gridRef = useRef<ComponentRef<typeof ScrollView>>(null);
   // 新建后新分类排在“自定义”之前、即分类区末尾：内容高度更新后滚到底，使其可见（PRD §10）。
@@ -875,7 +812,7 @@ export function AddEntrySheet({
     setMerchant(lockedPayload?.merchant ?? '');
     setNote(lockedPayload?.note ?? '');
     setScene(lockedPayload?.scene ?? null);
-    setMessage('');
+    setAmountError('');
     setNotice('');
     setCreating(false);
     setDeleting(null);
@@ -895,10 +832,10 @@ export function AddEntrySheet({
     if (locked) return;
     const checked = validateAmount(amount);
     if (!checked.amount) {
-      setMessage(checked.error ?? '金额无效');
+      setAmountError(checked.error ?? '金额无效');
       return;
     }
-    setMessage('');
+    setAmountError('');
     onSave({
       amount: checked.amount,
       direction,
@@ -908,7 +845,7 @@ export function AddEntrySheet({
       scene: sceneVisible ? scene : null,
     });
   };
-  const feedback = message || error || pending?.message || '';
+  const feedback = error || pending?.message || '';
   const displayedAmount = formatYuan(amount || '0.00');
   // PRD §10：超过两行时分类区固定为两行半高，在区域内部滚动；“自定义”始终排在最后。
   const rows = Math.ceil((options.length + 1) / CAT_COLUMNS);
@@ -927,7 +864,7 @@ export function AddEntrySheet({
   const openCreate = () => {
     if (locked) return;
     if (!categoryActions) {
-      setMessage('自定义分类暂未接入');
+      setNotice('自定义分类暂未接入');
       return;
     }
     setNotice('');
@@ -979,10 +916,11 @@ export function AddEntrySheet({
             ) : null}
             <Panel solid>
               <Text accessibilityLabel={`金额 ${displayedAmount}`} accessibilityHint="使用数字键盘修改金额"
-                accessibilityLiveRegion="polite" style={styles.recorderAmount}>
+                accessibilityLiveRegion="polite" adjustsFontSizeToFit numberOfLines={1} style={styles.recorderAmount}>
                 {displayedAmount}
               </Text>
             </Panel>
+            <Feedback text={feedback} error={Boolean(feedback)} />
             <View>
               {/* 锁定（待确认原操作）时不提示分类状态，避免与“不要重新记一笔”冲突。 */}
               {!locked && categoryStatus === 'loading' && options.length === 0 ? (
@@ -1098,7 +1036,6 @@ export function AddEntrySheet({
               disabled={locked}
               onKey={key => { if (!locked) setAmount(current => appendAmount(current, key)); }}
             />
-            <Feedback text={feedback} error={Boolean(feedback)} />
             {pending?.kind === 'pending' ? (
               <View style={styles.rowButtons}>
                 <Button title="放弃，到账单核对" secondary grow onPress={() => onAbandon?.()} disabled={busy} />
@@ -1111,7 +1048,7 @@ export function AddEntrySheet({
             ) : (
               <View style={styles.rowButtons}>
                 <Button title="取消" secondary grow onPress={onClose} disabled={busy} />
-                <Button title="保存" grow onPress={submit} busy={busy} />
+                <Button title="保存" ref={saveButton} grow onPress={submit} busy={busy} />
               </View>
             )}
           </ScrollView>
@@ -1122,6 +1059,13 @@ export function AddEntrySheet({
         </View>
       </LinearGradient>
       </Animated.View>
+      {visible && amountError ? (
+        <Sheet visible title="检查金额" appearance="homeSettings" returnFocus={saveButton}
+          onClose={() => setAmountError('')}
+          footer={<Button title="知道了" solid onPress={() => setAmountError('')} />}>
+          <Feedback text={amountError} error />
+        </Sheet>
+      ) : null}
       {categoryActions ? (
         <>
           <NewCategorySheet

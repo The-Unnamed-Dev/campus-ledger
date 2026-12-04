@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react';
-import { Animated, Image, PanResponder, Pressable, StyleSheet, Text, View, type LayoutRectangle } from 'react-native';
+import { Animated, Image, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import xiaohe from '../../assets/xiaohe-classification.png';
 import { useSettingsAppearance } from '../../theme/settingsAppearance';
 import { radius, spacing, typography } from '../../theme/tokens';
@@ -12,15 +12,19 @@ type Point = typeof origin;
 type Size = { width: number; height: number };
 const emptySize = { width: 0, height: 0 };
 
-export function ClassificationShortcut({ active, hidden, onPress, triggerRef, viewport }: {
-  active: boolean;
+export function FilterShortcut({ range, direction, category, hidden, disabled, expanded, onPress, triggerRef }: {
+  range: string;
+  direction: string;
+  category: string;
   hidden: boolean;
+  disabled: boolean;
+  expanded: boolean;
   onPress: () => void;
   triggerRef: RefObject<ComponentRef<typeof Pressable> | null>;
-  viewport: LayoutRectangle;
 }) {
   const { palette } = useSettingsAppearance();
   const [translation] = useState(() => new Animated.ValueXY());
+  const [viewport, setViewport] = useState<Size>(emptySize);
   const [shortcut, setShortcut] = useState<Size>(emptySize);
   const offset = useRef<Point>(origin);
   const start = useRef<Point>(origin);
@@ -49,18 +53,21 @@ export function ClassificationShortcut({ active, hidden, onPress, triggerRef, vi
   return (
     <View pointerEvents={hidden ? 'none' : 'box-none'} accessibilityElementsHidden={hidden}
       importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
-      style={[styles.overlay, { left: viewport.x, top: viewport.y, width: viewport.width, height: viewport.height }, hidden && styles.hidden]}>
+      style={[StyleSheet.absoluteFill, hidden && styles.hidden]}
+      onLayout={({ nativeEvent: { layout: { width, height } } }) => setViewport({ width, height })}>
       <Animated.View {...pan.panHandlers} onLayout={({ nativeEvent: { layout: { width, height } } }) => setShortcut({ width, height })}
         style={[styles.anchor, { transform: translation.getTranslateTransform() }]}>
-        <Pressable ref={triggerRef} accessibilityRole="button" accessibilityLabel="自动分类"
-          accessibilityHint={active ? '打开自动分类进度' : '打开自动分类面板，可拖动调整位置'}
-          accessibilityState={{ busy: active }}
+        <Pressable ref={triggerRef} accessibilityRole="button"
+          accessibilityLabel={`筛选，时间段 ${range}，收支类型 ${direction}，分类 ${category}`}
+          accessibilityHint="打开账单筛选面板，可拖动调整位置"
+          accessibilityState={{ disabled, expanded }} disabled={disabled}
           onPress={onPress} style={({ pressed }) => [styles.target, pressed && styles.pressed]}>
           <Image source={xiaohe} resizeMode="contain" accessibilityIgnoresInvertColors
             accessible={false} importantForAccessibility="no" style={styles.avatar} />
           <View style={[styles.label, { backgroundColor: palette.surface, borderColor: palette.borderHigh }]}>
-            <Text style={[styles.labelText, { color: palette.text }]}>自动分类</Text>
-            {active ? <Text style={[styles.progress, { color: palette.textSecondary }]}>进行中</Text> : null}
+            <Text style={[styles.labelText, { color: palette.text }]} accessibilityLiveRegion="polite">
+              {`${range} · ${direction} · ${category}`}
+            </Text>
           </View>
         </Pressable>
       </Animated.View>
@@ -69,13 +76,11 @@ export function ClassificationShortcut({ active, hidden, onPress, triggerRef, vi
 }
 
 const styles = StyleSheet.create({
-  overlay: { position: 'absolute' },
   hidden: { opacity: 0 },
   anchor: { position: 'absolute', right: inset, bottom: bottomInset },
-  target: { alignItems: 'center', maxWidth: 132 },
+  target: { alignItems: 'center', maxWidth: 184 },
   pressed: { opacity: 0.78 },
   avatar: { width: 88, height: 88 },
   label: { alignItems: 'center', paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, borderWidth: 1, borderRadius: radius.round },
   labelText: { fontSize: typography.label, fontWeight: '700', textAlign: 'center' },
-  progress: { fontSize: typography.small, textAlign: 'center' },
 });

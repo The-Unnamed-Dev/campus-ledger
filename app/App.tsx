@@ -10,7 +10,7 @@ import { HomeAppearanceProvider } from './src/theme/homeAppearance';
 function AppNavigation() {
   const { state } = useSession();
   return (
-    <HomeAppearanceProvider loadPreference={state.status === 'authenticated'}>
+    <HomeAppearanceProvider loadPreference={state.status === 'guest' || state.status === 'authenticated'}>
       <NavigationContainer>
         <ReminderPresentation>
           <RootNavigator />

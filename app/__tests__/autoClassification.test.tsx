@@ -51,15 +51,15 @@ beforeEach(() => {
   mockScope.mockImplementation(() => ({ client: mockClient, signal: new AbortController().signal, current: () => true }));
 });
 
-it('跨过北京时间零点切换月份，并保留闰年末日', () => {
+it('默认范围从月初到北京时间当天，跨月和跨年都按当天计算', () => {
   expect(defaultClassificationRange(new Date('2024-02-29T15:59:59Z'))).toEqual({
     startOn: '2024-02-01', endOn: '2024-02-29',
   });
   expect(defaultClassificationRange(new Date('2024-02-29T16:00:00Z'))).toEqual({
-    startOn: '2024-03-01', endOn: '2024-03-31',
+    startOn: '2024-03-01', endOn: '2024-03-01',
   });
   expect(defaultClassificationRange(new Date('2026-12-31T16:00:00Z'))).toEqual({
-    startOn: '2027-01-01', endOn: '2027-01-31',
+    startOn: '2027-01-01', endOn: '2027-01-01',
   });
 });
 
