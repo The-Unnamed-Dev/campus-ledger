@@ -57,10 +57,11 @@ export function mergeHint(check: MergeCheck, building: Building) {
 }
 
 /** 地图底部的楼信息卡：种类、等级、员工、产量、结算价值，合成与拆除入口。 */
-export function BuildingCard({ building, check, busy, onMerge, onDemolish, onClose, onHeight, confirmation }: {
+export function BuildingCard({ building, check, busy, bottom, onMerge, onDemolish, onClose, onHeight, confirmation }: {
   building: Building;
   check: MergeCheck;
   busy: boolean;
+  bottom: number;
   onMerge: () => void;
   onDemolish: () => void;
   onClose: () => void;
@@ -74,7 +75,7 @@ export function BuildingCard({ building, check, busy, onMerge, onDemolish, onClo
   const cost = mergeCostFrom(building.level);
   const canMerge = check.kind === 'ok';
   return (
-    <View style={styles.card} testID="building-card" onLayout={event => onHeight?.(event.nativeEvent.layout.height)}>
+    <View style={[styles.card, { bottom }]} testID="building-card" onLayout={event => onHeight?.(event.nativeEvent.layout.height)}>
       {confirmation ? <ConfirmationContent {...confirmation} busy={busy} /> : <>
       <View style={styles.head}>
         <Text style={styles.title} accessibilityRole="header">{nameOf(building)}</Text>
@@ -162,7 +163,7 @@ function ConfirmationContent({ action, coins, busy, error, retry, canChangeTarge
 
 const createStyles = (light: boolean) => StyleSheet.create({
   card: {
-    position: 'absolute', left: spacing.md, right: spacing.md, bottom: spacing.md,
+    position: 'absolute', left: spacing.md, right: spacing.md,
     paddingHorizontal: spacing.md, paddingVertical: spacing.sm + 2, gap: spacing.sm,
     borderRadius: radius.md + 2, borderWidth: 2,
     backgroundColor: light ? lightHomeColors.sceneBubble : 'rgba(29, 32, 56, 0.94)',

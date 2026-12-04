@@ -190,8 +190,14 @@ test('跨月结果留在首页，校史馆可重试、翻页并展开历史合�
   await fireEvent.press(view.getByRole('button', { name: '加载更多赛季' }));
   expect(await view.findByRole('button', { name: /2026 年 9 月/, expanded: false })).toBeTruthy();
   await fireEvent.press(view.getByRole('button', { name: '关闭弹层' }));
-  expect(await view.findByRole('button', { name: '校史馆 本月 1 分' })).toBeTruthy();
+  const stats = within(view.getByTestId('campus-status-row'));
+  const seasonEntry = stats.getByRole('button', { name: '校史馆 本月 1 分' });
+  expect(within(seasonEntry).getByText('11月赛季')).toBeTruthy();
+  expect(stats.getByRole('button', { name: '青禾币 200' })).toBeTruthy();
   expect(view.queryByRole('button', { name: '上一季已结算 · 查看奖励' })).toBeNull();
+  await fireEvent.press(seasonEntry);
+  expect(await view.findByRole('header', { name: '校史馆' })).toBeTruthy();
+  expect(await view.findByRole('button', { name: /2026 年 10 月/, expanded: false })).toBeTruthy();
 });
 
 test('首次引导通过实际记账和对应的新楼完成，重新打开首页时不重复引导', async () => {
