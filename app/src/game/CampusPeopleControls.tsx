@@ -31,6 +31,7 @@ type MapProjection = {
 // 南门两柱之间，见矢量校园 vec-campus.js 的南门图层。
 const GATE = { x: 1083, y: 2434 };
 const PIN_HEIGHT = 40;
+export const PEOPLE_TOOLBAR_MIN_HEIGHT = 44;
 
 function Pin({ x, y, width, projection, toolbar, label, icon, open, light }: {
   x: number; y: number; width: number; projection: MapProjection;
@@ -62,8 +63,9 @@ function chipColor(light: boolean) {
     : { backgroundColor: darkHomeColors.surface, borderColor: darkHomeColors.border };
 }
 
-export function CampusPeopleControls({ people, buildings, projection, bottom, light, reduced }: {
-  people: CampusPeople; buildings: Building[]; projection?: MapProjection; bottom: number; light: boolean; reduced: boolean;
+export function CampusPeopleControls({ people, buildings, projection, onHeight, light, reduced }: {
+  people: CampusPeople; buildings: Building[]; projection?: MapProjection;
+  onHeight: (height: number) => void; light: boolean; reduced: boolean;
 }) {
   const visitors = people.citizens.filter(item => item.status === 'visitor').length;
   const amount = people.vault.amount;
@@ -95,8 +97,11 @@ export function CampusPeopleControls({ people, buildings, projection, bottom, li
         return <Pin key={item.id} x={rect.x + rect.width / 2} y={rect.y} width={PIN_HEIGHT}
           projection={projection} toolbar={toolbar} icon="coin" open={people.collect} light={light} />;
       }) : null}
-      <View style={[styles.controls, { bottom }]} pointerEvents="box-none" testID="campus-people-toolbar"
-        onLayout={({ nativeEvent }) => { toolbar.value = nativeEvent.layout; }}>
+      <View style={styles.controls} pointerEvents="box-none" testID="campus-people-toolbar"
+        onLayout={({ nativeEvent: { layout } }) => {
+          toolbar.value = layout;
+          onHeight(Math.ceil(layout.height));
+        }}>
         <Pressable ref={people.opener} accessibilityRole="button"
           accessibilityLabel={visitors ? `校园同学，${visitors} 位访客` : '校园同学'} onPress={people.open}
           accessibilityHint="打开访客与已入住同学的列表"
@@ -127,10 +132,10 @@ export function CampusPeopleControls({ people, buildings, projection, bottom, li
 }
 
 const styles = StyleSheet.create({
-  controls: { position: 'absolute', left: spacing.md, right: spacing.md, flexDirection: 'row', gap: spacing.sm,
+  controls: { position: 'absolute', left: spacing.md, right: spacing.md, bottom: spacing.md, flexDirection: 'row', gap: spacing.sm,
     justifyContent: 'space-between', alignItems: 'flex-end' },
   pin: { position: 'absolute', left: 0, top: 0, height: PIN_HEIGHT },
-  chip: { minHeight: 44, borderRadius: radius.round, borderWidth: 1, flexDirection: 'row', alignItems: 'center',
+  chip: { minHeight: PEOPLE_TOOLBAR_MIN_HEIGHT, borderRadius: radius.round, borderWidth: 1, flexDirection: 'row', alignItems: 'center',
     paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, gap: spacing.xs },
   pinChip: { minHeight: PIN_HEIGHT, flex: 1, paddingHorizontal: 0, justifyContent: 'center' },
   toolbarChip: { borderRadius: radius.md, flexShrink: 1 },

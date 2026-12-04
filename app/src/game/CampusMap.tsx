@@ -19,7 +19,7 @@ import type { ActionOutcome, CampusEffect } from './useCampus';
 import { BUILDING_ART, GLOW, GROUND, Mode, Part, SCENERY } from './campusArt';
 import { partMotion, phaseAt, restMotion } from './buildingMotion';
 import { CampusAlbum } from './CampusAlbum';
-import { CampusPeople, CampusPeopleControls } from './CampusPeopleControls';
+import { CampusPeople, CampusPeopleControls, PEOPLE_TOOLBAR_MIN_HEIGHT } from './CampusPeopleControls';
 import { Walker } from './Walker';
 import { CAST, KIDS, citizenKid, objectZ, Occluder } from './walkers';
 
@@ -32,7 +32,6 @@ const STAGGER = 260;     // 多栋楼依次落地的间隔
 const LABEL_MS = 3600;   // 楼顶标签停留时间
 export const CAMERA_MS = 450;
 const MASCOT_SIZE = 48;
-const CONTROLS_INSET = 44 + spacing.md * 2;
 /** 手指移动不超过这么多点、且只有一根手指，算一次点按（选楼）。 */
 const TAP_SLOP = 8;
 /** 合成、拆除动画：被并掉 / 拆掉的楼退场 450ms，保留的楼随后弹起；总时长后通知首页再同步。 */
@@ -89,8 +88,12 @@ export function CampusMap({
   const chromeIconColor = light ? lightHomeColors.text : colors.bubble;
   // 亮色首页配白天的校园，暗色首页配夜晚（亮窗、路灯）。
   const mode: Mode = light ? 'day' : 'night';
-  const [view, setView] = useState<Viewport>();
+  const [size, setSize] = useState<Omit<Viewport, 'bottom'>>();
+  const [toolbarHeight, setToolbarHeight] = useState(PEOPLE_TOOLBAR_MIN_HEIGHT);
+  const cardBottom = people ? spacing.md + toolbarHeight + spacing.sm : spacing.md;
+  const view = useMemo(() => size && { ...size, bottom: cardBottom + spacing.sm }, [size, cardBottom]);
   const viewRef = useRef<Viewport | undefined>(undefined);
+  viewRef.current = view;
   const origin = useRef({ x: 0, y: 0 });
   const frame = useRef<ComponentRef<typeof View>>(null);
   const camX = useSharedValue(0), camY = useSharedValue(0), zoom = useSharedValue(0.2);
@@ -194,7 +197,7 @@ export function CampusMap({
   useEffect(() => {
     if (!view || !selected || !cardHeight || effect) return;
     const targets = kept && used ? [kept, used] : [selected, ...mates];
-    const bottom = cardHeight + spacing.md * 2;
+    const bottom = (view.bottom ?? 0) + cardHeight;
     const camera = { x: camX.value, y: camY.value, zoom: zoom.value };
     const visible = targets.every(item => {
       const rect = buildingRect(siteOf(item.tile), item.family, item.level);
@@ -213,9 +216,8 @@ export function CampusMap({
   const onLayout = (event: LayoutChangeEvent) => {
     const { width, height: h } = event.nativeEvent.layout;
     if (!viewRef.current || viewRef.current.width !== width || viewRef.current.height !== h) {
-      viewRef.current = { width, height: h, bottom: CONTROLS_INSET };
       fitted.current = '';
-      setView(viewRef.current);
+      setSize({ width, height: h });
     }
     frame.current?.measureInWindow?.((x: number, y: number) => { origin.current = { x, y }; });
   };
@@ -369,7 +371,7 @@ export function CampusMap({
       <Settler arrivals={arrivals} onSettle={onSettle} reduced={reduced} />
       {actions ? <EffectTimer effect={effect} reduced={reduced} onDone={actions.onEffectDone} /> : null}
       {people ? <CampusPeopleControls people={people} buildings={buildings} light={light} reduced={reduced}
-        bottom={spacing.md + (cardBuilding ? cardHeight + spacing.md : 0)}
+        onHeight={setToolbarHeight}
         projection={view && { camX, camY, zoom, width: view.width, height: view.height }} /> : null}
       {weather ? (
         <Pressable ref={weather.opener} accessibilityRole="button" accessibilityLabel={`校园天气：${campusWeather[weather.kind].label}`}
@@ -402,7 +404,7 @@ export function CampusMap({
       ) : null}
       <CampusAlbum visible={ready && album} buildings={buildings} onClose={() => setAlbum(false)} returnFocus={albumRef} />
       {actions && cardBuilding ? (
-        <BuildingCard building={cardBuilding}
+        <BuildingCard building={cardBuilding} bottom={cardBottom}
           check={check ?? { kind: 'alone' }} busy={actions.busy}
           onMerge={startMerge} onDemolish={() => openConfirm({ kind: 'demolish', target: cardBuilding })}
           onClose={() => setSelectedId(null)}

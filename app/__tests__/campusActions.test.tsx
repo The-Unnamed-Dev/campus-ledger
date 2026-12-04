@@ -15,6 +15,7 @@ import { buildingAt, buildingRect, siteOf } from '../src/game/camera';
 import { keeperOf, mergeCheck, mergeCostFrom, refundOf, slotsOf, valueOf } from '../src/game/gameRules';
 import { mateLabels, mergeHint } from '../src/game/BuildingPanel';
 import { ApiClient } from '../src/api/client';
+import { spacing } from '../src/theme/tokens';
 
 jest.mock('../src/auth/registrationMode', () => ({ directRegistrationEnabled: jest.fn(() => true) }));
 
@@ -166,7 +167,17 @@ describe('首页地图上的合成与拆除', () => {
       },
     });
     await waitFor(() => expect(view.getByLabelText('青禾币 200')).toBeTruthy());
+    const toolbar = () => view.getByTestId('campus-people-toolbar');
+    const card = () => view.getByTestId('building-card');
+    const fixed = { left: spacing.md, right: spacing.md, bottom: spacing.md };
+    const toolbarHeight = 64;
+    const cardBottom = spacing.md + toolbarHeight + spacing.sm;
+    await fireEvent(toolbar(), 'layout', { nativeEvent: { layout: { x: 16, y: 340, width: 358, height: toolbarHeight } } });
+    expect(toolbar()).toHaveStyle(fixed);
     await next();
+    await fireEvent(card(), 'layout', { nativeEvent: { layout: { height: 140 } } });
+    expect(toolbar()).toHaveStyle(fixed);
+    expect(card()).toHaveStyle({ bottom: cardBottom });
     expect(view.getByText('食堂窗口 Lv1')).toBeTruthy();
     expect(view.getByLabelText('员工 0 人，岗位 1 个')).toBeTruthy();
     expect(view.getByLabelText('结算价值 10 青禾币')).toBeTruthy();
@@ -178,6 +189,9 @@ describe('首页地图上的合成与拆除', () => {
     // 只有一栋可合成：直接进入确认。
     await fireEvent.press(view.getByRole('button', { name: '合成 · 50 币' }));
     await waitFor(() => expect(view.getByText('花费 50 青禾币，余额 200 → 150。')).toBeTruthy());
+    await fireEvent(card(), 'layout', { nativeEvent: { layout: { height: 185 } } });
+    expect(toolbar()).toHaveStyle(fixed);
+    expect(card()).toHaveStyle({ bottom: cardBottom });
     expect(calls(url => url.endsWith('/game/merges'))).toHaveLength(0);
     await fireEvent.press(view.getByRole('button', { name: '确认合成' }));
 
