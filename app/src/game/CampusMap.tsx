@@ -1,17 +1,19 @@
 import { ComponentProps, ComponentRef, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import { Image, LayoutChangeEvent, PanResponder, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, SharedValue, useAnimatedStyle, useFrameCallback, useSharedValue, withDelay, withRepeat, withSequence, withSpring, withTiming,
 } from 'react-native-reanimated';
 import Svg, { Ellipse } from 'react-native-svg';
+import { afterTabPaint, type ScheduleFocusRefresh } from '../navigation/afterTabPaint';
 import { useMotionReduced } from '../motion/MotionProvider';
 import { Icon } from '../components/Icon';
 import { useHomeAppearance } from '../theme/homeAppearance';
-import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
+import { darkHomeColors, lightHomeColors, xiaoheAvatarBorder } from '../theme/homeColors';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 import xiaohe from '../assets/xiaohe.jpg';
 import { FAMILY_ART, WORLD } from './campusLayout';
-import { Built, Building, CampusWeather, campusWeather, entryLabel } from './campus';
+import { Built, Building, CampusWeather, campusWeather, entryLabel, type Citizen } from './campus';
 import { Camera, buildingAt, buildingRect, clampCamera, fitCamera, paintOrder, placeBuildingBox, screenToWorld, siteOf, View as Viewport, widthFor, zoomAt } from './camera';
 import { BuildingCard, Confirm, mateLabels } from './BuildingPanel';
 import { MergeCheck, keeperOf, mergeCheck } from './gameRules';
@@ -59,10 +61,10 @@ function summary(buildings: Building[]) {
   return `青禾校园地图，共 ${buildings.length} 栋楼：${[...counts].map(([name, n]) => `${name} ${n} 栋`).join('，')}`;
 }
 
-export function CampusMap({
+export const CampusMap = memo(function CampusMapView({
   buildings, arrivals, onSettle, height, bubble, bubbleDetail, showBuildTip = false, onDismissBuildTip,
   onAsk, onSettings, settingsRef,
-  active = true, ready = true, actions, announcement, weather, people,
+  active = true, ready = true, scheduleMotion, actions, announcement, weather, people,
 }: {
   buildings: Building[];
   arrivals: Built[];
@@ -78,8 +80,9 @@ export function CampusMap({
   announcement?: { open: () => void; opener: ComponentProps<typeof Pressable>['ref']; unread: boolean };
   weather?: { kind: CampusWeather; open: () => void; opener: ComponentProps<typeof Pressable>['ref'] };
   people?: CampusPeople;
-  /** 首页在前台时同学才走动、云才飘。 */
+  /** 测试或独立地图可直接控制动效。首页由导航焦点控制。 */
   active?: boolean;
+  scheduleMotion?: ScheduleFocusRefresh;
   ready?: boolean;
   actions?: CampusActions;
 }) {
@@ -158,16 +161,8 @@ export function CampusMap({
     setSelectedId(outcome.status === 'done' && confirm.kind === 'merge' ? keeperOf(confirm.a, confirm.b).id : null);
     if (outcome.message) actions.onMessage(outcome.message);
   };
-  // 楼上会动的小部件共用一个时钟（秒）；首页不在前台或“移除动画”时停住。
   const clock = useSharedValue(0);
-  const running = useSharedValue(active && !reduced);
-  const ticker = useFrameCallback(info => { clock.value += (info.timeSincePreviousFrame ?? 16) / 1000; }, false);
-  useEffect(() => {
-    running.value = active && !reduced;
-    ticker.setActive(active && !reduced);
-    // ticker、running 的引用在组件生命周期内不变。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, reduced]);
+  const running = useSharedValue(false);
 
   const fitKey = buildings.map(item => `${item.id}@${item.tile.x},${item.tile.y}`).sort().join('|');
   const moveTo = useCallback((target: Camera, animate: boolean) => {
@@ -288,9 +283,9 @@ export function CampusMap({
     setSpeechExpanded(!showSpeech);
   };
 
-  const arriving = new Map(arrivals.map((item, index) => [item.building.id, { item, index }]));
+  const arriving = useMemo(() => new Map(arrivals.map((item, index) => [item.building.id, { item, index }])), [arrivals]);
   // 读屏可按地块顺序选楼，也可直接在同一张地图上按画面方位选合成对象。
-  const ordered = [...buildings].sort((a, b) => (a.tile.y * 5 + a.tile.x) - (b.tile.y * 5 + b.tile.x));
+  const ordered = useMemo(() => [...buildings].sort((a, b) => (a.tile.y * 5 + a.tile.x) - (b.tile.y * 5 + b.tile.x)), [buildings]);
   const labels = selected && check?.kind === 'ok' ? mateLabels(selected, mates) : new Map<string, string>();
   const a11yActions = actions && buildings.length ? [
     { name: 'nextBuilding', label: '选下一栋楼' },
@@ -304,7 +299,7 @@ export function CampusMap({
     const index = ordered.findIndex(item => item.id === selectedId);
     setSelectedId(ordered[(index + 1) % ordered.length].id);
   };
-  const sorted = paintOrder(buildings);
+  const sorted = useMemo(() => paintOrder(buildings), [buildings]);
   const residents = useMemo(() => (people?.citizens ?? []).filter(item => item.status === 'resident')
     .sort((a, b) => a.id.localeCompare(b.id)).slice(0, CAST.length), [people?.citizens]);
   // 同学竖着走时要在这些东西前后换层：独立图层的景物 + 已盖的楼。
@@ -320,6 +315,8 @@ export function CampusMap({
     touched.current = false;
     moveTo(fitCamera(buildings, view), !reduced);
   };
+
+  const ambient = { active, clock, mode, occluders, reduced, residents, running };
 
   const map = (
     <View style={[styles.frame, light && styles.lightFrame, { height }]} testID="campus-map-frame">
@@ -350,13 +347,7 @@ export function CampusMap({
               <Ghost key={effect.removed.id} building={effect.removed} mode={mode} reduced={reduced}
                 toward={effect.kind === 'merge' ? effect.kept : undefined} />
             ) : null}
-            {CAST.map((item, index) => {
-              const resident = residents[index];
-              return <Walker key={resident?.id ?? index} kid={resident ? citizenKid(resident.templateKey) : KIDS[item.kid]}
-                start={item.start} night={mode === 'night'} scale={BASE} occluders={occluders} active={active}
-                reduced={reduced} testID={resident ? `walker-resident-${resident.id}` : `walker-${index}`} />;
-            })}
-            <Cloud active={active} reduced={reduced} />
+            {scheduleMotion ? <FocusedCampusMotion {...ambient} schedule={scheduleMotion} /> : <CampusMotion {...ambient} />}
             {mode === 'night' ? <Glows /> : null}
             {kept && used ? <>
               <MergeMarker building={kept} label="原地升级" kept light={light} />
@@ -444,7 +435,56 @@ export function CampusMap({
       ) : null}
     </>
   );
+});
+
+type CampusMotionProps = {
+  active: boolean;
+  clock: SharedValue<number>;
+  mode: Mode;
+  occluders: readonly Occluder[];
+  reduced: boolean;
+  residents: readonly Citizen[];
+  running: SharedValue<boolean>;
+};
+
+function FocusedCampusMotion({ schedule, ...props }: CampusMotionProps & { schedule: ScheduleFocusRefresh }) {
+  const [motionActive, setMotionActive] = useState(false);
+  const pendingPause = useRef<(() => void) | undefined>(undefined);
+  useFocusEffect(useCallback(() => {
+    pendingPause.current?.();
+    pendingPause.current = undefined;
+    const cancelResume = schedule(() => setMotionActive(true));
+    return () => {
+      cancelResume?.();
+      pendingPause.current = afterTabPaint(() => {
+        pendingPause.current = undefined;
+        setMotionActive(false);
+      });
+    };
+  }, [schedule]));
+  useEffect(() => () => { pendingPause.current?.(); }, []);
+  return <CampusMotion {...props} active={props.active && motionActive} />;
 }
+
+// 切页时只更新动效层。地图底图、楼和手势留在原来的组件树中。
+const CampusMotion = memo(function CampusMotionView({ active, clock, mode, occluders, reduced, residents, running }: CampusMotionProps) {
+  const ticker = useFrameCallback(info => { clock.value += (info.timeSincePreviousFrame ?? 16) / 1000; }, false);
+  useEffect(() => {
+    running.value = active && !reduced;
+    ticker.setActive(active && !reduced);
+    // ticker、running 的引用在组件生命周期内不变。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, reduced]);
+  return <>
+    {CAST.map((item, index) => {
+      const resident = residents[index];
+      return <Walker key={resident?.id ?? index} kid={resident ? citizenKid(resident.templateKey) : KIDS[item.kid]}
+        start={item.start} night={mode === 'night'} scale={BASE} occluders={occluders} active={active}
+        reduced={reduced} testID={resident ? `walker-resident-${resident.id}` : `walker-${index}`} />;
+    })}
+    <Cloud active={active} reduced={reduced} />
+  </>;
+});
 
 function MergeMarker({ building, label, kept = false, light }: { building: Building; label: string; kept?: boolean; light: boolean }) {
   const site = siteOf(building.tile);
@@ -482,7 +522,9 @@ function layoutOf(rect: { x: number; y: number; width: number; height: number })
   return { left: rect.x * BASE, top: rect.y * BASE, width: rect.width * BASE, height: rect.height * BASE };
 }
 
-function Sprite({ building, mode, clock, running }: { building: Building; mode: Mode; clock: SharedValue<number>; running: SharedValue<boolean> }) {
+const Sprite = memo(function CampusSprite({ building, mode, clock, running }: {
+  building: Building; mode: Mode; clock: SharedValue<number>; running: SharedValue<boolean>;
+}) {
   const art = artOf(building), z = objectZ(siteOf(building.tile).footY);
   const width = widthFor(siteOf(building.tile), building.family, building.level);
   return (
@@ -497,7 +539,13 @@ function Sprite({ building, mode, clock, running }: { building: Building; mode: 
       ))}
     </>
   );
-}
+}, (previous, next) => {
+  // 员工与产量更新不影响这栋楼的贴图和动效位置。
+  const a = previous.building;
+  const b = next.building;
+  return previous.mode === next.mode && previous.clock === next.clock && previous.running === next.running &&
+    a.id === b.id && a.family === b.family && a.level === b.level && a.tile.x === b.tile.x && a.tile.y === b.tile.y;
+});
 
 /** 楼上会动的一个小部件：按矢量版的关键帧变换（转轴、周期、延迟与矢量版一致）。 */
 function PartView({ part, rect, unit, mode, z, clock, running }: {
@@ -744,7 +792,7 @@ const styles = StyleSheet.create({
     width: 9, height: 9, borderRadius: radius.round, backgroundColor: colors.dangerFill,
   },
   xiaoheRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  mascot: { width: MASCOT_SIZE, height: MASCOT_SIZE, borderRadius: radius.round, borderWidth: 3, borderColor: colors.bubble },
+  mascot: { width: MASCOT_SIZE, height: MASCOT_SIZE, borderRadius: radius.round, borderWidth: 3, borderColor: xiaoheAvatarBorder.dark },
   bubble: {
     backgroundColor: colors.bubble, borderWidth: 1, borderColor: colors.bubbleEdge,
     borderRadius: radius.md + 2, padding: spacing.sm, minHeight: 44,
@@ -757,7 +805,7 @@ const styles = StyleSheet.create({
   },
   bubbleText: { color: colors.bubbleInk, fontSize: typography.caption, fontWeight: '600' },
   bubbleDetail: { fontSize: typography.label, fontWeight: '500' },
-  lightMascot: { borderColor: lightHomeColors.goldBorder },
+  lightMascot: { borderColor: xiaoheAvatarBorder.light },
   lightBubble: { backgroundColor: lightHomeColors.sceneBubble, borderColor: lightHomeColors.border },
   lightBubbleText: { color: lightHomeColors.text },
   bottomOrigin: { transformOrigin: 'bottom' },

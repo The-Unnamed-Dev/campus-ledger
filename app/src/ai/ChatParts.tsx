@@ -8,7 +8,7 @@ import { useMotionReduced } from '../motion/MotionProvider';
 import { motion, MotionPressable } from '../motion/primitives';
 import { Icon } from '../components/Icon';
 import { useHomeAppearance } from '../theme/homeAppearance';
-import { lightHomeColors } from '../theme/homeColors';
+import { lightHomeColors, xiaoheAvatarBorder } from '../theme/homeColors';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 import type { AiOperation, BillBasis } from './aiApi';
 import { resultMessage } from './chatSession';
@@ -70,8 +70,9 @@ function ReplyDot({ index, color, progress, reduced }: {
 }
 
 export function XiaoheAvatar({ large = false }: { large?: boolean }) {
-  return <Image accessible={false} accessibilityIgnoresInvertColors source={avatar}
-    style={[styles.avatar, large && styles.avatarLarge]} />;
+  const { appearance } = useHomeAppearance();
+  return <Image testID="xiaohe-avatar" accessible={false} accessibilityIgnoresInvertColors source={avatar}
+    style={[styles.avatar, large && styles.avatarLarge, { borderColor: xiaoheAvatarBorder[appearance] }]} />;
 }
 
 export function Question({ text }: { text: string }) {
@@ -183,7 +184,7 @@ export function Answer({ operation, showQuestion, onBasis, balance }: {
 }
 
 const styles = StyleSheet.create({
-  avatar: { height: 36, width: 36, borderRadius: radius.round, borderWidth: 2, borderColor: colors.bubble },
+  avatar: { height: 36, width: 36, borderRadius: radius.round, borderWidth: 2 },
   avatarLarge: { height: 52, width: 52, borderWidth: 3 },
   message: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
   userMessage: { alignItems: 'flex-end' },

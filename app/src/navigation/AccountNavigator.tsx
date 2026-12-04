@@ -1,11 +1,14 @@
 import { type ReactNode, useEffect, useState } from 'react';
-import { Linking, View } from 'react-native';
+import { Linking, StatusBar, View } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { type CompositeScreenProps, type NavigationProp, type NavigatorScreenParams, type RouteProp } from '@react-navigation/native';
 import { useSession } from '../auth/context';
 import { phoneAuthEnabled } from '../auth/phoneAuth';
 import type { PhoneReceiptPurpose } from '../auth/vault';
 import { parseResetLink, ResetSecret } from '../auth/resetLink';
 import { Button, Feedback, Page, Panel, ui } from '../components/AccountUI';
+import { CampusSplash } from '../components/CampusSplash';
 import {
   ForgotScreen,
   LoginScreen,
@@ -34,18 +37,17 @@ import { AiScreen } from '../ai/AiScreen';
 import { ChatProvider } from '../ai/ChatProvider';
 import type { BillRange } from '../ai/aiApi';
 import type { LedgerDateRange } from '../screens/ledger/ledgerFormat';
+import { createMainTabNavigator, type MainTabParamList } from './MainTabs';
 
 export type RootStackParamList = {
   Login: { account?: string; notice?: string } | undefined;
   Register: undefined;
   Forgot: undefined;
-  Home: undefined;
+  Main: NavigatorScreenParams<MainTabParamList> | undefined;
   ReminderSettings: undefined;
   Subscriptions: undefined;
   PlannedExpenses: undefined;
-  ImportBills: undefined;
-  Ledger: { aiBasis?: BillRange; importedRange?: LedgerDateRange } | undefined;
-  AiChat: undefined;
+  LedgerContext: { aiBasis: BillRange } | { importedRange: LedgerDateRange };
   DailyLedger: { date: string };
   Calendar: { selection?: CalendarSelection } | undefined;
   Account: undefined;
@@ -55,9 +57,24 @@ export type RootStackParamList = {
   PhoneOperation: { purpose: PhoneReceiptPurpose; maskedPhone?: string };
 };
 const Stack = createNativeStackNavigator<RootStackParamList>();
+const MainTabs = createMainTabNavigator<MainTabParamList>();
+
+export type MainTabScreenProps<Name extends keyof MainTabParamList> = CompositeScreenProps<
+  { navigation: NavigationProp<MainTabParamList, Name>; route: RouteProp<MainTabParamList, Name> },
+  NativeStackScreenProps<RootStackParamList, 'Main'>
+>;
 
 function settingsScreenLayout({ children }: { children: ReactNode }) {
   return <SettingsAppearanceProvider>{children}</SettingsAppearanceProvider>;
+}
+
+function SignedInTabs() {
+  return <MainTabs.Navigator initialRouteName="Home" backBehavior="history">
+    <MainTabs.Screen name="Home" component={HomeScreen} />
+    <MainTabs.Screen name="Ledger" component={LedgerScreen} layout={settingsScreenLayout} />
+    <MainTabs.Screen name="AiChat" component={AiScreen} />
+    <MainTabs.Screen name="ImportBills" component={ImportScreen} />
+  </MainTabs.Navigator>;
 }
 
 export function RootNavigator() {
@@ -121,6 +138,14 @@ export function RootNavigator() {
       />
     );
   }
+  if (state.status === 'signingOut') {
+    return (
+      <View style={ui.flex}>
+        <StatusBar barStyle={lightHome ? 'dark-content' : 'light-content'} />
+        <CampusSplash signingOut />
+      </View>
+    );
+  }
   if (state.status === 'blocked') {
     return (
       <Page title="确认登录状态">
@@ -161,8 +186,8 @@ export function RootNavigator() {
       {state.status === 'authenticated' ? (
         <>
           <Stack.Screen
-            name="Home"
-            component={HomeScreen}
+            name="Main"
+            component={SignedInTabs}
             options={{
               title: '首页',
               animation: 'none',
@@ -172,36 +197,14 @@ export function RootNavigator() {
               },
             }}
           />
-          <Stack.Screen
-            name="ImportBills"
-            component={ImportScreen}
-            options={{
-              title: '导入账单',
-              animation: 'none',
-              statusBarStyle: lightHome ? 'dark' : 'light',
-              contentStyle: { backgroundColor: lightHome ? lightHomeColors.background : darkHomeColors.background },
-            }}
-          />
           <Stack.Group screenLayout={settingsScreenLayout} screenOptions={{
             statusBarStyle: lightHome ? 'dark' : 'light',
             contentStyle: { backgroundColor: settingsHeader.headerStyle.backgroundColor },
           }}>
-            <Stack.Screen name="Ledger" component={LedgerScreen} options={{ title: '账单', animation: 'none' }} />
+            <Stack.Screen name="LedgerContext" component={LedgerScreen} options={{ title: '账单', animation: 'none' }} />
             <Stack.Screen name="DailyLedger" component={LedgerScreen} options={{ title: '当日账单' }} />
             <Stack.Screen name="Calendar" component={CalendarScreen} options={{ title: '账单日历', animation: 'none' }} />
           </Stack.Group>
-          <Stack.Screen
-            name="AiChat"
-            component={AiScreen}
-            options={{
-              title: '小禾',
-              animation: 'none',
-              statusBarStyle: lightHome ? 'dark' : 'light',
-              contentStyle: {
-                backgroundColor: lightHome ? lightHomeColors.background : darkHomeColors.background,
-              },
-            }}
-          />
           <Stack.Screen
             name="Account"
             component={AccountScreen}

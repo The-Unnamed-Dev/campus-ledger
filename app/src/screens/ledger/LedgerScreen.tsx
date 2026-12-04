@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Animated, Easing, PixelRatio, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useFocusEffect, useIsFocused } from '@react-navigation/native';
+import { CommonActions, StackActions, useFocusEffect, useIsFocused } from '@react-navigation/native';
 import Svg, {
   Circle, Defs, G, Line, LinearGradient as SvgGradient, Path, Rect, Stop,
   Text as SvgText,
@@ -18,7 +18,9 @@ import { Button, Feedback, Page, Panel, ui } from '../../components/AccountUI';
 import { CheckboxMark } from '../../components/CheckboxMark';
 import { Segmented, TabBar, Toast, XiaoheLoading } from '../../components/HomeParts';
 import { TabPageContent, useTabPageLoading } from '../../components/TabPageContent';
-import type { RootStackParamList } from '../../navigation/RootNavigator';
+import type { MainTabScreenProps, RootStackParamList } from '../../navigation/RootNavigator';
+import { afterTabPaint } from '../../navigation/afterTabPaint';
+import { useMainTabReady, type MainTabParamList } from '../../navigation/MainTabs';
 import { useSettingsAppearance, type SettingsPalette } from '../../theme/settingsAppearance';
 import { colors as themeColors, font, radius, spacing, typography } from '../../theme/tokens';
 import {
@@ -48,12 +50,13 @@ import { useAddEntry } from './useAddEntry';
 import { categoryEvents } from './customCategory';
 import { dailyBounds } from './dailyLedger';
 import { useLedgerPage } from './useLedgerPage';
+import { ledgerRefreshAfterMs, notifyLedgerChanged, useLedgerChanges } from './ledgerChanges';
 import { ReportExport } from './ReportExport';
 import { AutoClassificationSheet } from './AutoClassificationSheet';
 import { FilterShortcut } from './FilterShortcut';
 import { useClassification } from './useClassification';
 
-type Props = NativeStackScreenProps<RootStackParamList, 'Ledger' | 'DailyLedger'>;
+type Props = MainTabScreenProps<'Ledger'> | NativeStackScreenProps<RootStackParamList, 'LedgerContext' | 'DailyLedger'>;
 type Tab = 'detail' | 'category' | 'trend';
 type ShareState = { userId: string; key: string } & (
   { status: 'ready'; data: FilteredCategoryShare } |
@@ -144,12 +147,12 @@ function ShareRow({ item, category, direction, onPress, styles }: {
   );
 }
 
-function EntryRow({ item, category, last, onPress, selectable, selected, styles }: {
+const EntryRow = memo(function LedgerEntryRow({ item, category, last, onPress, selectable, selected, styles }: {
   styles: ReturnType<typeof createStyles>;
   item: LedgerEntry;
   category?: Category;
   last: boolean;
-  onPress: () => void;
+  onPress: (item: LedgerEntry) => void;
   selectable?: boolean;
   selected?: boolean;
 }) {
@@ -167,7 +170,7 @@ function EntryRow({ item, category, last, onPress, selectable, selected, styles 
       accessibilityState={selectable ? { checked: selected === true } : undefined}
       accessibilityLabel={[title, amountLabel, classification, period, remark].filter(Boolean).join('，')}
       accessibilityHint={selectable ? '选择或取消选择此账目，用于批量删除' : '打开账目详情'}
-      onPress={onPress}
+      onPress={() => onPress(item)}
       style={[styles.rec, !last && styles.recDivider]}
     >
       {selectable ? (
@@ -188,24 +191,26 @@ function EntryRow({ item, category, last, onPress, selectable, selected, styles 
       </Text>
     </Pressable>
   );
-}
+});
 
 export function LedgerScreen({ navigation, route }: Props) {
   const focused = useIsFocused();
   const { manager, state } = useSession();
+  const { signal, revision } = useLedgerChanges();
   const { appearance, palette: colors } = useSettingsAppearance();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { width, fontScale } = useWindowDimensions();
   const stackActions = width / fontScale < 285;
   const chartHighlight = appearance === 'light' ? colors.primary : colors.primaryHigh;
   const isDaily = route.name === 'DailyLedger';
+  const isMainTab = route.name === 'Ledger';
   const selectedDate = route.params && 'date' in route.params ? route.params.date : '';
   const aiBasis = route.params && 'aiBasis' in route.params ? route.params.aiBasis : undefined;
   const importedRange = route.params && 'importedRange' in route.params ? route.params.importedRange : undefined;
   const [tab, setTab] = useState<Tab>('detail');
   const contextualRange = importedRange ?? (aiBasis ? { from: aiBasis.startOn, to: aiBasis.endOn } : undefined);
   const { filters, ready: filtersReady, setFilters, saveFilters, clearCategory } =
-    useLedgerFilters(manager.baseUrl, state.userId, !isDaily && !aiBasis, contextualRange);
+    useLedgerFilters(manager.baseUrl, state.userId, !isDaily && !aiBasis, contextualRange, signal);
   const { range, custom, direction, categoryId } = filters;
   const [filterOpen, setFilterOpen] = useState(false);
   const filterTrigger = useRef<ComponentRef<typeof Pressable>>(null);
@@ -225,7 +230,7 @@ export function LedgerScreen({ navigation, route }: Props) {
   const { items, nextCursor, totalCount, totals, loading, moreLoading, error, load, reload, status: listStatus } = useLedgerPage({
     ...(isDaily ? bounds ?? { from: '' } : { from, to }),
     direction: queryDirection, categoryId: detailCategoryId, limit: 20,
-  }, filtersReady && (!isDaily || bounds !== undefined));
+  }, filtersReady && (!isDaily || bounds !== undefined), isMainTab, revision);
   const [selected, setSelected] = useState<LedgerEntry | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -260,15 +265,22 @@ export function LedgerScreen({ navigation, route }: Props) {
   const detailSeq = useRef(0);
   const categorySeq = useRef(0);
   const shareRequest = useRef<AbortController | null>(null);
+  const shareRead = useRef<{ key: string; revision: number; at: number } | undefined>(undefined);
   const trendSeq = useRef(0);
+  const trendRead = useRef<{ key: string; revision: number; at: number } | undefined>(undefined);
   const detailForm = useRef(new FormOperation());
   const deleteForm = useRef(new FormOperation());
-  const monthBudget = useBudget('month', `${calendarMonth}-01`);
+  const monthBudget = useBudget('month', `${calendarMonth}-01`, tab === 'trend' && trendPeriod === 'month');
+  const { reload: reloadMonthBudget } = monthBudget;
+  const trendBudgetRevision = useRef(revision);
+  const showMainTab = (screen: keyof MainTabParamList) => {
+    navigation.dispatch(isMainTab ? CommonActions.navigate(screen) : StackActions.popTo('Main', { screen }));
+  };
 
-  const showToast = (text: string) => {
+  const showToast = useCallback((text: string) => {
     setToast(text);
     setTimeout(() => setToast(''), 3000);
-  };
+  }, []);
 
   const loadCategories = useCallback(async () => {
     const userId = state.userId;
@@ -278,6 +290,7 @@ export function LedgerScreen({ navigation, route }: Props) {
     try { scope = manager.scope(); } catch { return; }
     try {
       const next = await listCategories(scope.client, scope.signal);
+      if (!Array.isArray(next)) throw new Error('分类响应格式错误');
       if (sequence === categorySeq.current && scope.current()) {
         setCategoryResult({ userId, items: next, status: 'ready' });
       }
@@ -311,14 +324,17 @@ export function LedgerScreen({ navigation, route }: Props) {
     scope.signal.addEventListener('abort', abort);
     if (scope.signal.aborted) controller.abort();
     const accept = () => !controller.signal.aborted && scope.current();
-    setShareState(null);
     try {
       const next = await getFilteredCategoryShare(
         scope.client, { from, to, direction: queryDirection, categoryId }, controller.signal,
       );
-      if (accept()) setShareState({ userId, key: shareKey, status: 'ready', data: next });
+      if (accept()) {
+        shareRead.current = { key: shareKey, revision, at: Date.now() };
+        setShareState({ userId, key: shareKey, status: 'ready', data: next });
+      }
     } catch (caught) {
       if (!accept()) return;
+      shareRead.current = undefined;
       if (caught instanceof ApiError && caught.status === 404) {
         restoreCategoryOffset.current = false;
         setDrilldownCategoryId(undefined);
@@ -331,13 +347,12 @@ export function LedgerScreen({ navigation, route }: Props) {
       scope.signal.removeEventListener('abort', abort);
       if (shareRequest.current === controller) shareRequest.current = null;
     }
-  }, [manager, state.userId, filtersReady, shareKey, from, to, queryDirection, categoryId]);
+  }, [manager, state.userId, filtersReady, shareKey, from, to, queryDirection, categoryId, revision]);
 
   const loadTrend = useCallback(async () => {
     let scope: ReturnType<typeof manager.scope>;
     try { scope = manager.scope(); } catch { return; }
     const id = ++trendSeq.current;
-    setTrendResult(null);
     const start = trendPeriod === 'month'
       ? `${calendarMonth}-01` : `${calendarMonth.slice(0, 4)}-01-01`;
     const [overviewResult, calendarResult] = await Promise.allSettled([
@@ -347,6 +362,9 @@ export function LedgerScreen({ navigation, route }: Props) {
         : Promise.resolve(null),
     ]);
     if (id !== trendSeq.current || !scope.current()) return;
+    trendRead.current = overviewResult.status === 'fulfilled' && calendarResult.status === 'fulfilled'
+      ? { key: trendKey, revision, at: Date.now() }
+      : undefined;
     setTrendResult({
       key: trendKey,
       overview: overviewResult.status === 'fulfilled' ? overviewResult.value : null,
@@ -354,14 +372,12 @@ export function LedgerScreen({ navigation, route }: Props) {
       trendError: overviewResult.status === 'rejected' ? errorText(overviewResult.reason) : '',
       calendarError: calendarResult.status === 'rejected' ? errorText(calendarResult.reason) : '',
     });
-  }, [manager, calendarMonth, trendPeriod, trendKey]);
+  }, [manager, calendarMonth, trendPeriod, trendKey, revision]);
 
   const [classificationOpen, setClassificationOpen] = useState(false);
   const classificationTrigger = useRef<ComponentRef<typeof Pressable>>(null);
   const classification = useClassification(classificationOpen, () => {
-    reload().catch(() => undefined);
-    if (tab === 'category') loadShare().catch(() => undefined);
-    if (tab === 'trend') loadTrend().catch(() => undefined);
+    if (signal) notifyLedgerChanged(signal);
   });
   useEffect(() => { setClassificationOpen(false); }, [state.userId]);
 
@@ -371,11 +387,13 @@ export function LedgerScreen({ navigation, route }: Props) {
     setDetailOpen(false);
     setCategoryResult(undefined);
     setShareState(null);
+    shareRead.current = undefined;
     setDrilldownCategoryId(undefined);
     categoryOffset.current = 0;
     restoreCategoryOffset.current = false;
     // 换号后旧会话的趋势与日历一律丢弃；递增序号让在途请求的收尾不再改动新会话状态。
     trendSeq.current += 1;
+    trendRead.current = undefined;
     setTrendResult(null);
     if (state.userId) loadCategories().catch(() => undefined);
   }, [state.userId, loadCategories]);
@@ -399,16 +417,28 @@ export function LedgerScreen({ navigation, route }: Props) {
 
   useFocusEffect(useCallback(() => {
     if (tab !== 'category') return;
-    loadShare().catch(() => undefined);
-    return () => { shareRequest.current?.abort(); };
-  }, [tab, loadShare]));
+    const previous = shareRead.current;
+    const current = isMainTab && previous?.key === shareKey;
+    if (current && previous.revision === revision && Date.now() - previous.at < ledgerRefreshAfterMs) return;
+    const run = () => { loadShare().catch(() => undefined); };
+    const cancel = current ? afterTabPaint(run) : undefined;
+    if (!cancel) run();
+    return () => {
+      cancel?.();
+      shareRequest.current?.abort();
+    };
+  }, [isMainTab, tab, loadShare, revision, shareKey]));
 
   const changeTab = (next: Tab) => {
     if (next === tab) return;
     restoreCategoryOffset.current = next === 'category' && categoryDrilldown;
-    if (next === 'category') setShareState(null);
+    if (next === 'category') {
+      shareRead.current = undefined;
+      setShareState(null);
+    }
     if (next === 'trend') {
       trendSeq.current += 1;
+      trendRead.current = undefined;
       setTrendResult(null);
     }
     if (next !== 'detail') setDrilldownCategoryId(undefined);
@@ -435,9 +465,22 @@ export function LedgerScreen({ navigation, route }: Props) {
     setTab('detail');
   };
 
-  useEffect(() => {
-    if (tab === 'trend' && state.userId) loadTrend().catch(() => undefined);
-  }, [tab, state.userId, loadTrend]);
+  useFocusEffect(useCallback(() => {
+    if (tab !== 'trend' || !state.userId) return;
+    const previous = trendRead.current;
+    const current = isMainTab && previous?.key === trendKey;
+    const run = () => {
+      if (!current || previous.revision !== revision || Date.now() - previous.at >= ledgerRefreshAfterMs) {
+        loadTrend().catch(() => undefined);
+      }
+      if (trendPeriod === 'month' && trendBudgetRevision.current !== revision) {
+        trendBudgetRevision.current = revision;
+        reloadMonthBudget();
+      }
+    };
+    if (current) return afterTabPaint(run);
+    run();
+  }, [isMainTab, tab, state.userId, loadTrend, revision, trendKey, trendPeriod, reloadMonthBudget]));
 
   const resetFilters = () => {
     setDrilldownCategoryId(undefined);
@@ -452,7 +495,7 @@ export function LedgerScreen({ navigation, route }: Props) {
     setFilterOpen(false);
   };
 
-  const openDetail = async (item: LedgerEntry) => {
+  const openDetail = useCallback(async (item: LedgerEntry) => {
     let scope: ReturnType<typeof manager.scope>;
     try { scope = manager.scope(); } catch { return; }
     const id = ++detailSeq.current;
@@ -467,7 +510,7 @@ export function LedgerScreen({ navigation, route }: Props) {
       showToast(errorText(caught));
       if (caught instanceof ApiError && caught.status === 404) { await reload(); }
     }
-  };
+  }, [manager, reload, showToast]);
 
   const saveDetail = async (payload: DetailPayload) => {
     if (!selected) return;
@@ -483,8 +526,7 @@ export function LedgerScreen({ navigation, route }: Props) {
       setSelected(updated);
       setDetailOpen(false);
       showToast('账目已更新，收支、预算和统计已同步');
-      monthBudget.reload();
-      await reload();
+      notifyLedgerChanged(scope.signal);
     } catch (caught) {
       if (scope.current()) setDetailError(errorText(caught));
     } finally {
@@ -507,8 +549,7 @@ export function LedgerScreen({ navigation, route }: Props) {
       setDetailOpen(false);
       setSelected(null);
       showToast('账目已删除');
-      monthBudget.reload();
-      await reload();
+      notifyLedgerChanged(scope.signal);
     } catch (caught) {
       if (scope.current()) setDeleteError(errorText(caught));
     } finally {
@@ -528,14 +569,14 @@ export function LedgerScreen({ navigation, route }: Props) {
     setAskBulkDelete(false);
   };
 
-  const togglePick = (id: string) => {
+  const togglePick = useCallback((item: LedgerEntry) => {
     setPicked(previous => {
       const next = new Set(previous);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (next.has(item.id)) next.delete(item.id);
+      else next.add(item.id);
       return next;
     });
-  };
+  }, []);
 
   const pickAll = () => {
     setPicked(new Set(items.map(item => item.id)));
@@ -571,15 +612,11 @@ export function LedgerScreen({ navigation, route }: Props) {
     setSelectMode(false);
     setPicked(new Set<string>());
     showToast(failed ? `已删除 ${removed} 条，${failed} 条失败` : `已删除 ${removed} 条`);
-    monthBudget.reload();
-    await reload();
+    notifyLedgerChanged(scope.signal);
   };
 
   const recorder = useAddEntry(() => {
-    monthBudget.reload();
-    reload().catch(() => undefined);
     loadCategories().catch(() => undefined);
-    if (tab === 'category') loadShare().catch(() => undefined);
   });
 
   const categoryOf = (id: string | null) => id === null ? undefined
@@ -712,7 +749,9 @@ export function LedgerScreen({ navigation, route }: Props) {
     : (overview?.trend.findIndex(point => point.bucket === selectedDay) ?? -1);
   const selectedCents = selectedIndex >= 0 ? days[selectedIndex] ?? 0 : null;
   const yuan = (cents: number) => (cents / 100).toFixed(2);
-  const groups = groupByDate(items);
+  const groups = useMemo(() => groupByDate(items).map(group => ({
+    ...group, expense: dayTotals(group.items).expense,
+  })), [items]);
   // PRD 月历周一起始：按当月 1 号的星期补前置空格。
   const calLead = (() => {
     const first = new Date(Date.UTC(
@@ -732,6 +771,7 @@ export function LedgerScreen({ navigation, route }: Props) {
       (tab === 'detail' ? loading : !currentShare);
   const showLoading = state.status === 'restoring' || (authenticated && waitingForView);
   const openingTab = useTabPageLoading(focused, showLoading, !isDaily);
+  useMainTabReady('Ledger', isMainTab && authenticated && filtersReady && !loading && Boolean(currentCategories));
   const showContent = authenticated && !showLoading;
   const filterDisabled = !showContent || (busy && selectMode);
   const loadingLabel = tab === 'trend' ? '正在读取统计…'
@@ -763,7 +803,7 @@ export function LedgerScreen({ navigation, route }: Props) {
             <>
               <Text style={styles.hint}>小禾回答的账单范围 · {aiBasis.startOn} 至 {aiBasis.endOn}</Text>
               <Button title="返回小禾" secondary onPress={() => navigation.goBack()} />
-              <Button title="查看全部账单" secondary onPress={() => navigation.replace('Ledger')} />
+              <Button title="查看全部账单" secondary onPress={() => showMainTab('Ledger')} />
             </>
           ) : null}
           {isDaily ? <>
@@ -835,13 +875,13 @@ export function LedgerScreen({ navigation, route }: Props) {
                   <Button title="重试" secondary onPress={() => load('reset')} />
                 </>
               ) : null}
-              {!error && items.length === 0 ? (
+              {listStatus === 'ready' && items.length === 0 ? (
                 <View style={styles.empty}>
                   <Text style={styles.emptyTitle}>{isDaily ? '当天暂无符合条件的账单' : '没有符合条件的账单'}</Text>
                   <Button title={isDaily ? '恢复当天全部收支' : '清除筛选'} secondary onPress={resetFilters} />
                 </View>
               ) : null}
-              {!loading && !error && items.length > 0 ? (
+              {listStatus === 'ready' && items.length > 0 ? (
                 <View style={styles.bulkBar}>
                   <Pressable
                     accessibilityRole="button"
@@ -880,13 +920,13 @@ export function LedgerScreen({ navigation, route }: Props) {
                 </View>
               ) : null}
               {groups.map(group => {
-                const day = isDaily ? totals : dayTotals(group.items);
+                const expense = isDaily ? totals.expense : group.expense;
                 return (
                   <View key={group.date}>
                     <View style={styles.dayHead}>
                       <Text style={styles.dayHeadText}>{shortDateTitle(group.date)}</Text>
                       <Text style={styles.dayHeadText}>
-                        {day.expense !== '0.00' ? `支出 ${formatYuan(day.expense)}` : ''}
+                        {expense !== '0.00' ? `支出 ${formatYuan(expense)}` : ''}
                       </Text>
                     </View>
                     <Panel solid style={styles.listPanel}>
@@ -899,17 +939,14 @@ export function LedgerScreen({ navigation, route }: Props) {
                           last={index === group.items.length - 1}
                           selectable={selectMode}
                           selected={picked.has(item.id)}
-                          onPress={() => {
-                            if (selectMode) togglePick(item.id);
-                            else openDetail(item);
-                          }}
+                          onPress={selectMode ? togglePick : openDetail}
                         />
                       ))}
                     </Panel>
                   </View>
                 );
               })}
-              {nextCursor ? (
+              {nextCursor && !error ? (
                 <Button title={moreLoading ? '正在加载…' : '加载更多'} secondary
                   onPress={() => load('more', nextCursor)} busy={moreLoading} />
               ) : null}
@@ -1332,28 +1369,28 @@ export function LedgerScreen({ navigation, route }: Props) {
         </TabPageContent>
         {!isDaily ? <TabBar
           active="ledger" followHomeAppearance
-          onHome={() => navigation.popTo('Home')}
+          onHome={() => showMainTab('Home')}
           onLedger={() => undefined}
-          onAi={() => aiBasis ? navigation.goBack() : navigation.navigate('AiChat')}
+          onAi={() => aiBasis ? navigation.goBack() : showMainTab('AiChat')}
           onAdd={recorder.show}
-          onImport={() => navigation.navigate('ImportBills')}
+          onImport={() => showMainTab('ImportBills')}
         /> : null}
       </SafeAreaView>
 
-      {classificationOpen ? <AutoClassificationSheet
+      {focused && classificationOpen ? <AutoClassificationSheet
         classification={classification} returnFocus={classificationTrigger}
         onClose={() => setClassificationOpen(false)}
       /> : null}
-      {filterOpen ? <LedgerFilterSheet
+      {focused && filterOpen ? <LedgerFilterSheet
         filters={categoryDrilldown ? { ...filters, categoryId: detailCategoryId } : filters}
         categories={categories} date={isDaily ? selectedDate : undefined}
         categoryActions={recorder.categoryActions} onCategoryCreated={rememberCategory} onCategoryReload={loadCategories}
         returnFocus={filterTrigger} onApply={applyFilters} onClose={() => setFilterOpen(false)}
-        onCalendar={isDaily ? undefined : () => { setFilterOpen(false); navigation.navigate('Calendar'); }}
+        onCalendar={isDaily ? undefined : () => { setFilterOpen(false); navigation.dispatch(CommonActions.navigate('Calendar')); }}
       /> : null}
       {selected ? (
         <EntryDetailSheet
-          visible={detailOpen}
+          visible={focused && detailOpen}
           entry={selected}
           categories={categories}
           categoryActions={recorder.categoryActions}
@@ -1368,7 +1405,7 @@ export function LedgerScreen({ navigation, route }: Props) {
       ) : null}
       {selected ? (
         <DeleteConfirmSheet
-          visible={deleteOpen}
+          visible={focused && deleteOpen}
           entry={selected}
           busy={busy}
           error={deleteError}
@@ -1376,7 +1413,7 @@ export function LedgerScreen({ navigation, route }: Props) {
           onConfirm={confirmDelete}
         />
       ) : null}
-      <AddEntryModal recorder={recorder} />
+      <AddEntryModal recorder={recorder} active={focused} />
       <Toast text={toast} colorScheme={appearance} />
     </View>
   );

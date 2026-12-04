@@ -83,7 +83,7 @@ test('从账单返回首页且刷新仍在等待时，已完成的任务不会�
   let refreshPending = false;
   let finish: (value: ReturnType<typeof reply>) => void = () => {};
   const refresh = jest.fn(() => new Promise<ReturnType<typeof reply>>(resolve => { finish = resolve; }));
-  const { view } = await setup(false, false, {}, url => {
+  const { view, http } = await setup(false, false, {}, url => {
     if (url.endsWith('/engagement/summary')) return refreshPending ? refresh() : reply(completed);
     if (url.includes('/ledger/entries?')) {
       return reply({ items: [], nextCursor: null, totalCount: 0, totals: { income: '0.00', expense: '0.00', balance: '0.00' } });
@@ -93,6 +93,8 @@ test('从账单返回首页且刷新仍在等待时，已完成的任务不会�
 
   await view.findByRole('button', { name: '签到：已完成' });
   await fireEvent.press(view.getByRole('button', { name: '账单' }));
+  await view.findByLabelText('向小禾提问', { includeHiddenElements: true });
+  expect(http.mock.calls.filter(([url]) => url.endsWith('/engagement/summary'))).toHaveLength(1);
   refreshPending = true;
   await fireEvent.press(view.getByRole('button', { name: '首页' }));
   await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));

@@ -13,7 +13,7 @@ export type LedgerFilters = {
 
 export const DEFAULT_LEDGER_FILTERS: LedgerFilters = { range: 'month', custom: {}, direction: 'all' };
 
-const cached = new Map<string, LedgerFilters>();
+const cached = new WeakMap<AbortSignal, LedgerFilters>();
 let writes = Promise.resolve();
 
 async function readFilters(service: string, userId: string): Promise<LedgerFilters> {
@@ -27,8 +27,8 @@ async function readFilters(service: string, userId: string): Promise<LedgerFilte
   return value;
 }
 
-function writeFilters(service: string, userId: string, value: LedgerFilters) {
-  cached.set(service, value);
+function writeFilters(signal: AbortSignal | undefined, service: string, userId: string, value: LedgerFilters) {
+  if (signal && !signal.aborted) cached.set(signal, value);
   writes = writes.then(async () => {
     await Keychain.setGenericPassword(userId, JSON.stringify(value), {
       service,
@@ -39,11 +39,12 @@ function writeFilters(service: string, userId: string, value: LedgerFilters) {
   }).catch(() => undefined);
 }
 
-export function useLedgerFilters(baseUrl: string, userId: string | undefined, remember: boolean, context?: LedgerDateRange) {
+export function useLedgerFilters(baseUrl: string, userId: string | undefined, remember: boolean,
+  context?: LedgerDateRange, signal?: AbortSignal) {
   const service = remember && userId
     ? `campus-ledger:ledger-filters:${encodeURIComponent(baseUrl)}:${encodeURIComponent(userId)}` : undefined;
   const restore = !context && service !== undefined;
-  const stored = restore ? cached.get(service) : undefined;
+  const stored = restore && signal ? cached.get(signal) : undefined;
   const [filters, setFilters] = useState<LedgerFilters>(() => context
     ? { ...DEFAULT_LEDGER_FILTERS, range: 'custom', custom: context }
     : stored ?? DEFAULT_LEDGER_FILTERS);
@@ -56,51 +57,57 @@ export function useLedgerFilters(baseUrl: string, userId: string | undefined, re
     if (!service || !userId || !contextFrom || !contextTo) return;
     const value: LedgerFilters = { ...DEFAULT_LEDGER_FILTERS, range: 'custom', custom: { from: contextFrom, to: contextTo } };
     lastRestored.current = value;
-    writeFilters(service, userId, value);
-  }, [contextFrom, contextTo, service, userId]);
+    writeFilters(signal, service, userId, value);
+  }, [contextFrom, contextTo, service, signal, userId]);
 
-  useFocusEffect(useCallback(() => {
+  const applyStored = useCallback((value: LedgerFilters, forService: string) => {
+    if (lastRestored.current !== value) {
+      lastRestored.current = value;
+      setFilters(value);
+    }
+    setReadyService(forService);
+  }, []);
+
+  useEffect(() => {
     if (!restore || !service || !userId) return;
-    const current = cached.get(service);
-    const apply = (value: LedgerFilters) => {
-      if (lastRestored.current !== value) {
-        lastRestored.current = value;
-        setFilters(value);
-      }
-      setReadyService(service);
-    };
+    const current = signal && cached.get(signal);
     if (current) {
-      apply(current);
+      applyStored(current, service);
       return;
     }
     let live = true;
     readFilters(service, userId).then(value => {
-      if (!live) return;
-      const resolved = cached.get(service) ?? value;
-      cached.set(service, resolved);
-      apply(resolved);
+      if (!live || signal?.aborted) return;
+      const resolved = (signal && cached.get(signal)) ?? value;
+      if (signal) cached.set(signal, resolved);
+      applyStored(resolved, service);
     }, () => {
-      if (live) apply(cached.get(service) ?? DEFAULT_LEDGER_FILTERS);
+      if (live && !signal?.aborted) applyStored((signal && cached.get(signal)) ?? DEFAULT_LEDGER_FILTERS, service);
     });
     return () => { live = false; };
-  }, [restore, service, userId]));
+  }, [applyStored, restore, service, signal, userId]);
+
+  useFocusEffect(useCallback(() => {
+    const current = signal && cached.get(signal);
+    if (restore && service && current) applyStored(current, service);
+  }, [applyStored, restore, service, signal]));
 
   const saveFilters = (value: LedgerFilters) => {
     setFilters(value);
     if (!service || !userId) return;
     lastRestored.current = value;
-    writeFilters(service, userId, value);
+    writeFilters(signal, service, userId, value);
   };
 
   const clearCategory = useCallback((id: string) => {
     setFilters(current => current.categoryId === id ? { ...current, categoryId: undefined } : current);
-    const previous = service ? cached.get(service) : undefined;
+    const previous = service && signal ? cached.get(signal) : undefined;
     if (service && userId && previous?.categoryId === id) {
       const value = { ...previous, categoryId: undefined };
       lastRestored.current = value;
-      writeFilters(service, userId, value);
+      writeFilters(signal, service, userId, value);
     }
-  }, [service, userId]);
+  }, [service, signal, userId]);
 
   return { filters, ready: !restore || readyService === service, setFilters, saveFilters, clearCategory };
 }

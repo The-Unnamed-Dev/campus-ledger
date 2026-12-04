@@ -4,13 +4,21 @@ import { useSession } from '../src/auth/context';
 import type { SessionManager } from '../src/auth/session';
 import { dailyBounds } from '../src/screens/ledger/dailyLedger';
 import { useLedgerPage } from '../src/screens/ledger/useLedgerPage';
+import { notifyLedgerChanged, useLedgerChanges } from '../src/screens/ledger/ledgerChanges';
 import type { LedgerEntry, LedgerPage } from '../src/screens/ledger/ledgerApi';
 
 jest.mock('../src/auth/context', () => ({ useSession: jest.fn() }));
+let mockFocused = true;
 jest.mock('@react-navigation/native', () => {
   const React = require('react');
-  return { useFocusEffect: (callback: () => void) => React.useEffect(callback, [callback]) };
+  return { useFocusEffect: (callback: () => void) => {
+    const focused = mockFocused;
+    React.useEffect(() => {
+      if (focused) return callback();
+    }, [callback, focused]);
+  } };
 });
+afterEach(() => { mockFocused = true; });
 const entry = (id: string, date = '2024-02-29'): LedgerEntry => ({ id, amount: '1.00', direction: 'expense', categoryId: null,
   merchant: id, note: null, occurredOn: date, version: 1, source: 'manual', scene: null, createdAt: '', updatedAt: '' });
 function response(items = [entry('first')], nextCursor: string | null = null): Response {
@@ -139,4 +147,87 @@ it('换号清除旧页，会话撤销后不采纳在途响应', async () => {
   await waitFor(() => expect(http).toHaveBeenCalledTimes(2));
   await act(() => { session.abort(); late(response([entry('stale-secret')])); });
   expect(view.result.current.items).toEqual([]);
+});
+
+it('预加载进行中打开账单复用同一请求，来回切页保留分页和合计', async () => {
+  const { http } = setup();
+  let complete!: (value: Response) => void;
+  http.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }))
+    .mockResolvedValueOnce(response([entry('second')]));
+  mockFocused = false;
+  const view = await renderHook(() => useLedgerPage(query(), true, true));
+  await waitFor(() => expect(http).toHaveBeenCalledTimes(1));
+  mockFocused = true;
+  await view.rerender(undefined);
+  expect(http).toHaveBeenCalledTimes(1);
+  await act(() => complete(response([entry('first')], 'next')));
+  await waitFor(() => expect(view.result.current.status).toBe('ready'));
+  await act(() => view.result.current.load('more', 'next'));
+  mockFocused = false;
+  await view.rerender(undefined);
+  mockFocused = true;
+  await view.rerender(undefined);
+  expect(view.result.current.items.map(item => item.id)).toEqual(['first', 'second']);
+  expect(view.result.current.totals.expense).toBe('37.00');
+  expect(http).toHaveBeenCalledTimes(2);
+});
+
+it('账单预加载失败后首次打开会重试', async () => {
+  const { http } = setup();
+  http.mockResolvedValueOnce({ ok: false, status: 503, text: async () => '' } as Response)
+    .mockResolvedValueOnce(response([entry('available')]));
+  mockFocused = false;
+  const view = await renderHook(() => useLedgerPage(query(), true, true));
+  await waitFor(() => expect(view.result.current.status).toBe('error'));
+  expect(http).toHaveBeenCalledTimes(1);
+
+  mockFocused = true;
+  await view.rerender(undefined);
+  await waitFor(() => expect(view.result.current.items.map(item => item.id)).toEqual(['available']));
+  expect(http).toHaveBeenCalledTimes(2);
+});
+
+it('刷新多页时，同一笔账目跨页移动只显示一次并保留已读行数', async () => {
+  const { http } = setup();
+  http.mockResolvedValueOnce(response([entry('first'), entry('second')], 'old-next'))
+    .mockResolvedValueOnce(response([entry('third')]))
+    .mockResolvedValueOnce(response([entry('first'), entry('second')], 'new-next'))
+    .mockResolvedValueOnce(response([entry('second')], 'after-moved'))
+    .mockResolvedValueOnce(response([entry('third')], 'more'));
+  const view = await renderHook(() => useLedgerPage(query(), true, true));
+  await waitFor(() => expect(view.result.current.status).toBe('ready'));
+  await act(() => view.result.current.load('more', 'old-next'));
+  await act(() => view.result.current.reload());
+
+  expect(view.result.current.items.map(item => item.id)).toEqual(['first', 'second', 'third']);
+  expect(view.result.current.nextCursor).toBe('more');
+  expect(http).toHaveBeenCalledTimes(5);
+});
+
+it('写入使本会话账单过期，回切先显示同筛选的旧数据，刷新失败可重试', async () => {
+  const { http, session } = setup();
+  let fail!: (value: Response) => void;
+  http.mockResolvedValueOnce(response([entry('before-write')]))
+    .mockImplementationOnce(() => new Promise(resolve => { fail = resolve; }))
+    .mockResolvedValueOnce(response([entry('after-write')]));
+  const view = await renderHook(() => {
+    const { revision } = useLedgerChanges();
+    return useLedgerPage(query(), true, true, revision);
+  });
+  await waitFor(() => expect(view.result.current.status).toBe('ready'));
+  mockFocused = false;
+  await view.rerender(undefined);
+  await act(() => notifyLedgerChanged(new AbortController().signal));
+  await act(() => notifyLedgerChanged(session.signal));
+  expect(http).toHaveBeenCalledTimes(1);
+
+  mockFocused = true;
+  await view.rerender(undefined);
+  expect(view.result.current.items[0]?.id).toBe('before-write');
+  await waitFor(() => expect(http).toHaveBeenCalledTimes(2));
+  await act(() => fail({ ok: false, status: 503, text: async () => '' } as Response));
+  await waitFor(() => expect(view.result.current.error).toContain('上次读取'));
+  expect(view.result.current.status).toBe('ready');
+  await act(() => view.result.current.load('reset'));
+  expect(view.result.current.items[0]?.id).toBe('after-write');
 });

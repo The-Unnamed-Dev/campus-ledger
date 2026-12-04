@@ -112,7 +112,9 @@ it('月历筛选不污染当日全部明细，多页可达，跨月编辑后返�
   await waitFor(() => expect(http.mock.calls.filter(([url]) => url.includes('/ledger/calendar')).length).toBeGreaterThan(before));
   expect(view.getByRole('button', { name: '收支类型：支出' }).props.accessibilityState.selected).toBe(true);
   expect(view.getByRole('button', { name: new RegExp(`^${dateTitle(`${month}-05`)}`) }).props.accessibilityState.selected).toBe(true);
-  expect(navigator.getRootState()?.routes.map(route => route.name)).toEqual(['Home', 'Ledger', 'Calendar']);
+  const routes = navigator.getRootState()?.routes;
+  expect(routes?.map(route => route.name)).toEqual(['Main', 'Calendar']);
+  expect(routes?.[0].state?.routes[routes[0].state?.index ?? 0]?.name).toBe('Ledger');
 }, 30000);
 
 it('删除当天最后一笔后变为空态，恢复全部仍锁定当天，返回月历重新读取', async () => {

@@ -8,7 +8,7 @@ function uniqueCredentials(values: Credential[]) {
 }
 
 export type SessionState = {
-  status: 'restoring' | 'guest' | 'authenticated' | 'blocked';
+  status: 'restoring' | 'guest' | 'authenticated' | 'signingOut' | 'blocked';
   userId?: string;
   notice?: string;
   pending: number;
@@ -441,8 +441,8 @@ export class SessionManager {
     const active = this.vault.active;
     this.rotate();
     this.mustClear = true;
-    this.publish({ status: 'blocked', notice: '正在清理本机会话' });
-    // epoch 和 blocked 立即停用交互会话；持久化状态只在同一队列内变更。
+    this.publish({ status: 'signingOut' });
+    // epoch 和退出状态立即停用交互会话；持久化状态只在同一队列内变更。
     if (active) {
       this.revocationBacklog = uniqueCredentials([
         ...this.revocationBacklog,

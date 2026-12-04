@@ -56,3 +56,8 @@ export const lightHomeColors = {
   streakFlame: { off: '#756F66', fill: colors.flameFill, edge: '#9F440A' },
   streakFrame: { edge: '#B74A487F', shadow: '#CD524840' },
 } as const;
+
+export const xiaoheAvatarBorder = {
+  light: lightHomeColors.goldBorder,
+  dark: colors.bubble,
+} as const;

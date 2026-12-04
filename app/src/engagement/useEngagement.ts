@@ -4,11 +4,12 @@ import { useFocusEffect } from '@react-navigation/native';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
 import { requestId } from '../auth/operations';
+import type { ScheduleFocusRefresh } from '../navigation/afterTabPaint';
 import { EngagementSummary, loadSummary } from './engagement';
 
 type SummarySnapshot = { value: EngagementSummary; expiresAt: number; current: () => boolean };
 
-export function useEngagement() {
+export function useEngagement(scheduleRefresh?: ScheduleFocusRefresh) {
   const { manager, state: session } = useSession();
   const [snapshot, setSnapshot] = useState<SummarySnapshot>();
   const summary = snapshot?.current() && snapshot.expiresAt > Date.now() ? snapshot.value : undefined;
@@ -54,11 +55,19 @@ export function useEngagement() {
     if (!session.userId) return;
     focused.current = true;
     setMessage(''); setCheckInReward(undefined); setBusy(writing.current); setUnavailableKey('');
-    reload();
+    const cancel = scheduleRefresh?.(() => { reload(); });
+    if (!scheduleRefresh) reload();
     const timer = setInterval(() => { if (AppState.currentState === 'active') reload(); }, 10000);
     const listener = AppState.addEventListener('change', next => { if (next === 'active') reload(); });
-    return () => { focused.current = false; sequence.current++; inFlight.current = undefined; clearInterval(timer); listener.remove(); };
-  }, [reload, session.userId]));
+    return () => {
+      focused.current = false;
+      cancel?.();
+      sequence.current++;
+      inFlight.current = undefined;
+      clearInterval(timer);
+      listener.remove();
+    };
+  }, [reload, scheduleRefresh, session.userId]));
 
   const checkIn = async () => {
     if (writing.current || error || !snapshot?.current() || snapshot.expiresAt <= Date.now() || !summary || !session.userId) return;

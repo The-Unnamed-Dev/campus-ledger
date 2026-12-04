@@ -1,7 +1,10 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { Pressable, Text } from 'react-native';
 import * as Keychain from 'react-native-keychain';
+import { XiaoheAvatar } from '../src/ai/ChatParts';
 import { HomeAppearanceProvider, useHomeAppearance } from '../src/theme/homeAppearance';
+import { lightHomeColors } from '../src/theme/homeColors';
+import { colors } from '../src/theme/tokens';
 
 const service = 'campus-ledger:home-appearance';
 const storage = Keychain.STORAGE_TYPE.AES_GCM_NO_AUTH;
@@ -55,4 +58,17 @@ test('会话恢复期间延迟读取首页偏好', async () => {
   expect(Keychain.getGenericPassword).not.toHaveBeenCalled();
   await view.rerender(<HomeAppearanceProvider><AppearanceControl /></HomeAppearanceProvider>);
   await waitFor(() => expect(Keychain.getGenericPassword).toHaveBeenCalledWith({ service }));
+});
+
+test('小禾页的大头像和对话头像随首页外观使用金色或白色边框', async () => {
+  const view = await render(<HomeAppearanceProvider>
+    <AppearanceControl />
+    <XiaoheAvatar large />
+    <XiaoheAvatar />
+  </HomeAppearanceProvider>);
+  const avatars = () => view.getAllByTestId('xiaohe-avatar', { includeHiddenElements: true });
+  expect(avatars()).toHaveLength(2);
+  for (const avatar of avatars()) expect(avatar).toHaveStyle({ borderColor: lightHomeColors.goldBorder });
+  await fireEvent.press(view.getByRole('button', { name: '切换暗色' }));
+  for (const avatar of avatars()) expect(avatar).toHaveStyle({ borderColor: colors.bubble });
 });

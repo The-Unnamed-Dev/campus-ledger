@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSession } from '../../auth/context';
 import { FormOperation } from '../../auth/operations';
 import { rememberCampusEntry } from '../../game/campusRecentEntry';
+import { notifyLedgerChanged } from './ledgerChanges';
 import {
   buildCreateBody, classifyFailure, pendingAddStore, type AddPayload, type PendingAdd,
 } from './addEntry';
@@ -111,6 +112,7 @@ export function useAddEntry(onSaved?: () => void) {
       form.current.clear();
       if (!scope.current()) return;
       rememberCampusEntry(manager, entry?.id, scope.current);
+      notifyLedgerChanged(scope.signal);
       setOpen(false);
       notifySaved();
     } catch (caught) {

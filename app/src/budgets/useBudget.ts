@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
+import type { ScheduleFocusRefresh } from '../navigation/afterTabPaint';
 import { asBudgetView, BudgetPeriod, BudgetView, businessToday, periodStart } from './budget';
 
 export type BudgetState =
@@ -24,7 +25,7 @@ export function budgetLoadMessage(error: unknown): string {
 // 读取指定周期（周/月）的预算与进度。不传 start 时读当前周期；传入该周期起始日时
 // 读历史周期（账单页趋势按所选月份读预算）。每个周期只采纳最后一次请求的结果，
 // 会话切换（换号、退出）后迟到的响应一律丢弃。
-export function useBudget(period: BudgetPeriod, start?: string, enabled = true) {
+export function useBudget(period: BudgetPeriod, start?: string, enabled = true, scheduleRefresh?: ScheduleFocusRefresh) {
   const { manager, state: session } = useSession();
   const cycleStart = start ?? periodStart(period, businessToday());
   const key = JSON.stringify([session.userId, period, cycleStart]);
@@ -77,8 +78,10 @@ export function useBudget(period: BudgetPeriod, start?: string, enabled = true) 
 
   useFocusEffect(
     useCallback(() => {
-      if (enabled) load();
-    }, [enabled, load]),
+      if (!enabled) return;
+      if (scheduleRefresh) return scheduleRefresh(load);
+      load();
+    }, [enabled, load, scheduleRefresh]),
   );
 
   return { state: states[key] ?? ({ status: 'loading' } as BudgetState), reload: load };

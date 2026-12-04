@@ -3,6 +3,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
 import { FormOperation, requestId } from '../auth/operations';
+import type { ScheduleFocusRefresh } from '../navigation/afterTabPaint';
 import {
   Building, Built, CampusSnapshot, CitizenAction, demolishBuilding, mergeBuildings, parseCampus, type SeasonRecord, submitCitizenAction, syncCampus,
 } from './campus';
@@ -45,7 +46,7 @@ function failureText(failure: unknown) {
  * 游戏未开放或读取失败时保留校园首页。已有快照时可继续查看上次读取的地图。
  * 本次新建的楼进入 arrivals 队列，地图播放完落地动画后调用 settle 移出。
  */
-export function useCampus() {
+export function useCampus(scheduleRefresh: ScheduleFocusRefresh) {
   const { manager, state: session } = useSession();
   const [campus, setCampus] = useState<CampusSnapshot>();
   const [status, setStatus] = useState<CampusStatus>('loading');
@@ -171,15 +172,16 @@ export function useCampus() {
   useFocusEffect(useCallback(() => {
     if (!session.userId) return;
     focused.current = true;
-    refresh('focus').catch(() => undefined);
+    const cancel = scheduleRefresh(() => { refresh('focus').catch(() => undefined); });
     return () => {
       focused.current = false;
+      cancel?.();
       again.current = null;
       const entry = recentCampusEntry(manager);
       if (entry) clearCampusEntry(manager, entry);
       setBuildAdvice(undefined);
     };
-  }, [manager, refresh, session.userId]));
+  }, [manager, refresh, scheduleRefresh, session.userId]));
 
   const settle = useCallback((ids: string[]) => {
     setArrivals(queue => queue.filter(item => !ids.includes(item.building.id)));
