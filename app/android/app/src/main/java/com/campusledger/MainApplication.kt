@@ -19,6 +19,7 @@ class MainApplication : Application(), ReactApplication {
           add(ReportDocumentsPackage())
           add(LedgerReminderPackage())
           add(ChatClipboardPackage())
+          add(ImeInsetsPackage())
           // Packages that cannot be autolinked yet can be added manually here, for example:
           // add(MyReactNativePackage())
         },

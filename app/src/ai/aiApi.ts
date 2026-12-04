@@ -7,6 +7,7 @@ export type BillBasis = { month: string; years: number[]; dateRange: BillRange |
 export type AiQuestion = { question: string; dateRange?: BillRange };
 export type AiConsent = {
   granted: boolean;
+  extendedGranted?: boolean;
   revision: string;
   currentYear: number;
   foreground: { revision: string; active: boolean; additionalYears: number[] };
@@ -20,7 +21,6 @@ export type AiOperation = {
   answer: { text: string; basis: BillBasis; kind?: 'reasoning' } | null;
   points?: { charged: string };
 };
-export type AiPage<T> = { items: T[]; nextBefore: string | null };
 
 const idPattern = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
 const revisionPattern = /^[a-f0-9]{64}$/;
@@ -52,12 +52,14 @@ function validRange(value: unknown): value is BillRange {
 
 function consent(value: unknown): AiConsent {
   if (!object(value) || typeof value.granted !== 'boolean' || !isYear(value.currentYear) ||
+      (value.extendedGranted !== undefined && (typeof value.extendedGranted !== 'boolean' || (value.extendedGranted && !value.granted))) ||
       typeof value.revision !== 'string' || !revisionPattern.test(value.revision) ||
       !object(value.foreground) || typeof value.foreground.active !== 'boolean' ||
       typeof value.foreground.revision !== 'string' || !revisionPattern.test(value.foreground.revision) ||
       !Array.isArray(value.foreground.additionalYears) || !value.foreground.additionalYears.every(isYear)) invalid();
   return {
     granted: value.granted,
+    extendedGranted: value.extendedGranted as boolean | undefined,
     revision: value.revision,
     currentYear: value.currentYear,
     foreground: {
@@ -99,13 +101,6 @@ export function parseOperation(value: unknown, expectedId?: string): AiOperation
     reason: value.reason, answer, points };
 }
 
-function page<T>(value: unknown, parse: (item: unknown) => T): AiPage<T> {
-  if (!object(value) || !Array.isArray(value.items) ||
-      (value.nextBefore !== null && typeof value.nextBefore !== 'string')) invalid();
-  return { items: value.items.map(parse), nextBefore: value.nextBefore };
-}
-
-function cursor(before?: string) { return before ? `?before=${encodeURIComponent(before)}` : ''; }
 function operationPath(id: string, key: string) { return `/ai/conversations/${id}/operations/${key}`; }
 
 export async function getConsent(scope: AiScope) {
@@ -113,7 +108,7 @@ export async function getConsent(scope: AiScope) {
 }
 
 export async function setConsent(scope: AiScope, revision: string, granted: boolean) {
-  return consent(await scope.client.put('/ai/consent', { revision, granted }, { signal: scope.signal }));
+  return consent(await scope.client.put('/ai/consent', { revision, granted, ...(granted ? { extended: true } : {}) }, { signal: scope.signal }));
 }
 
 export async function startForeground(scope: AiScope, state: AiConsent) {
@@ -126,21 +121,8 @@ export async function endForeground(scope: AiScope, revision: string) {
   return consent(await scope.client.put('/ai/foreground/end', { revision }, { signal: scope.signal }));
 }
 
-export async function addYears(scope: AiScope, revision: string, years: number[]) {
-  return consent(await scope.client.put('/ai/foreground/years', { revision, years }, { signal: scope.signal }));
-}
-
 export async function openConversation(scope: AiScope, foregroundRevision: string) {
   return conversation(await scope.client.put('/ai/conversations/current', { foregroundRevision }, { signal: scope.signal }));
-}
-
-export async function listConversations(scope: AiScope, before?: string) {
-  return page(await scope.client.get(`/ai/conversations${cursor(before)}`, { signal: scope.signal }), conversation);
-}
-
-export async function listOperations(scope: AiScope, id: string, before?: string) {
-  return page(await scope.client.get(`/ai/conversations/${id}/operations${cursor(before)}`, { signal: scope.signal }),
-    item => parseOperation(item));
 }
 
 export async function readOperation(scope: AiScope, id: string, key: string, signal: AbortSignal) {

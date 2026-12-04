@@ -1,6 +1,6 @@
 import { ApiError } from '../src/api/client';
 import { AiStream, type AiConsent, type AiScope } from '../src/ai/aiApi';
-import { ChatSession, requiredYears, resultMessage } from '../src/ai/chatSession';
+import { ChatSession, questionRange, resultMessage } from '../src/ai/chatSession';
 
 const first = 'a'.repeat(64);
 const next = 'b'.repeat(64);
@@ -131,12 +131,13 @@ test('closes the known scope and any late start that wins a background race', as
   expect(chat.snapshot().ready).toBe(false);
 });
 
-test('asks for additional years only when the question or selected range calls for them', () => {
-  expect(requiredYears({ question: '和上个月比呢？' }, consent, '2026-01-09')).toEqual([2025]);
-  expect(requiredYears({ question: '2025 年的支出' }, consent, '2026-11-28')).toEqual([2025]);
-  expect(requiredYears({ question: '这次买电脑花了 2025 元' }, consent, '2026-11-28')).toEqual([]);
-  expect(requiredYears({ question, dateRange: { startOn: '2024-03-01', endOn: '2026-04-03' } }, consent))
-    .toEqual([2024, 2025]);
+test('selects dates needed by a cross-year question and leaves ordinary questions on the server default', () => {
+  expect(questionRange('和上个月比呢？', 2026, '2026-01-09')).toEqual({ startOn: '2025-12-01', endOn: '2026-01-31' });
+  expect(questionRange('2025 年的支出', 2026, '2026-11-28')).toEqual({ startOn: '2025-01-01', endOn: '2025-12-31' });
+  expect(questionRange('2024年2月的支出', 2026, '2026-11-28')).toEqual({ startOn: '2024-02-01', endOn: '2024-02-29' });
+  expect(questionRange('和去年比呢？', 2026, '2026-11-28')).toEqual({ startOn: '2025-01-01', endOn: '2026-12-31' });
+  expect(questionRange('这次买电脑花了 2025 元', 2026, '2026-11-28')).toBeUndefined();
+  expect(questionRange(question, 2026, '2026-11-28')).toBeUndefined();
 });
 
 test('distinguishes capped cost, timeout, unavailable and settled but incomplete answers', () => {

@@ -10,12 +10,14 @@ export interface EngagementSummary {
   trackingStartedOn: string;
   account: { balance: string; reserved: string; available: string; version: number };
   tasks: Task[];
+  recordTask?: Omit<Task, 'kind'> & { kind: 'record' };
   streak: { currentDays: number; lastActivityDay: string | null };
 }
 export interface PointItem {
   id: string; sequence: string; businessDay: string; createdAt: string;
   reason: string; delta: string; balanceAfter: string;
   aiPurpose?: 'classification' | 'question';
+  taskPurpose?: 'record';
 }
 export interface PointPage {
   items: PointItem[]; nextCursor: string | null;
@@ -62,6 +64,9 @@ export function parseSummary(value: unknown): EngagementSummary {
     !Array.isArray(value.tasks) || value.tasks.length !== 3 || !value.tasks.every(task => object(task) &&
       ['import', 'ai', 'checkin'].includes(String(task.kind)) && ['incomplete', 'pending', 'completed'].includes(String(task.state)) && integer(task.reward)) ||
     new Set(value.tasks.map(task => task.kind)).size !== 3) throw invalid();
+  const record = value.recordTask;
+  if (record !== undefined && (!object(record) || record.kind !== 'record' || !integer(record.reward) ||
+    !['incomplete', 'pending', 'completed'].includes(String(record.state)))) throw invalid();
   return value as unknown as EngagementSummary;
 }
 
@@ -73,6 +78,7 @@ export function parsePointPage(value: unknown): PointPage {
       typeof item.id === 'string' && /^[a-f0-9]{32}$/.test(item.id) && integer(item.sequence) && item.sequence !== '0' &&
       date(item.businessDay) && timestamp(item.createdAt) &&
       ['checkin', 'import', 'ai', 'ai_cost', 'streak', 'campus_exchange', 'campus_season'].includes(String(item.reason)) &&
+      (item.taskPurpose === undefined || (item.reason === 'import' && item.taskPurpose === 'record')) &&
       (item.aiPurpose === undefined || (item.reason === 'ai_cost' &&
         (item.aiPurpose === 'classification' || item.aiPurpose === 'question'))) &&
       typeof item.delta === 'string' && /^-?[1-9][0-9]{0,18}$/.test(item.delta) &&

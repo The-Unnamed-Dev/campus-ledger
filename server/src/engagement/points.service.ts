@@ -3,8 +3,8 @@ import { AuthKeys, equalDigest, sha256 } from '../auth/auth-config.js';
 import { SessionService, type Identity } from '../auth/session.service.js';
 import { type PointsAccount, Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { ENGAGEMENT_CLOCK, type EngagementClock } from './activity.js';
-import { businessDay, currentStreak, dayDate, dayText, engagementId, invalidEngagement, MAX_POINTS, nextReset, REWARD, RULES, streakMilestones } from './rules.js';
+import { databaseNow, ENGAGEMENT_CLOCK, type EngagementClock } from './activity.js';
+import { businessDay, currentStreak, dayDate, dayText, engagementId, invalidEngagement, MAX_POINTS, nextReset, recordTaskEnabled, REWARD, RULES, streakMilestones } from './rules.js';
 
 const conflict = (code: string, message: string) => new ConflictException({ code, message });
 const QUESTION_MINIMUM = 30n;
@@ -146,12 +146,15 @@ export class PointsService {
   summary(identity: Identity) {
     return this.transaction(identity, async tx => {
       const { now, startedAt } = await this.active(tx), day = businessDay(now);
+      const date = dayDate(day);
+      const recordEnabled = recordTaskEnabled(day);
       const account = await tx.pointsAccount.findUnique({ where: { userId: identity.userId } });
       await this.reconcile(tx, account ?? { userId: identity.userId, balance: 0n, reserved: 0n, sequence: 0n, version: 0 });
-      const [rewards, pending, days] = await Promise.all([
-        tx.pointEntry.findMany({ where: { userId: identity.userId, businessDay: dayDate(day), reason: { in: ['checkin', 'import', 'ai'] } }, select: { reason: true } }),
-        tx.engagementEvent.count({ where: { userId: identity.userId, kind: 'import', businessDay: dayDate(day), processedAt: null } }),
-        tx.activityDay.findMany({ where: { userId: identity.userId, businessDay: { lte: dayDate(day) } }, orderBy: { businessDay: 'desc' } }),
+      const [rewards, pending, days, pendingRecord] = await Promise.all([
+        tx.pointEntry.findMany({ where: { userId: identity.userId, businessDay: date, reason: { in: ['checkin', 'import', 'record', 'ai'] } }, select: { reason: true } }),
+        recordEnabled ? 0 : tx.engagementEvent.count({ where: { userId: identity.userId, kind: 'import', businessDay: date, processedAt: null } }),
+        tx.activityDay.findMany({ where: { userId: identity.userId, businessDay: { lte: date } }, orderBy: { businessDay: 'desc' } }),
+        recordEnabled ? tx.engagementEvent.count({ where: { userId: identity.userId, kind: 'record', businessDay: date, processedAt: null } }) : 0,
       ]);
       const complete = new Set(rewards.map(item => item.reason));
       return { businessDay: day, serverNow: now.toISOString(), nextResetAt: nextReset(day), rulesVersion: RULES,
@@ -160,6 +163,8 @@ export class PointsService {
           available: ((account?.balance ?? 0n) - (account?.reserved ?? 0n)).toString(), version: account?.version ?? 0 },
         tasks: (['import', 'ai', 'checkin'] as const).map(kind => ({ kind, reward: REWARD.toString(),
           state: complete.has(kind) ? 'completed' : kind === 'import' && pending > 0 ? 'pending' : 'incomplete' })),
+        ...(recordEnabled && { recordTask: { kind: 'record', reward: REWARD.toString(),
+          state: complete.has('record') ? 'completed' : pendingRecord > 0 ? 'pending' : 'incomplete' } }),
         streak: { currentDays: currentStreak(days.map(item => dayText(item.businessDay)), day), lastActivityDay: days[0] ? dayText(days[0].businessDay) : null },
       };
     }, true);
@@ -257,9 +262,11 @@ export class PointsService {
         lte: BigInt(snapshot.lastSequence), ...(position ? { lt: BigInt(position.last) } : {}),
       }, ...(!includeCampusSeason && { reason: { not: 'campus_season' } }) }, orderBy: { sequence: 'desc' }, take: limit + 1 });
       const items = rows.slice(0, limit).map(row => ({ id: row.id, sequence: row.sequence.toString(),
-        businessDay: dayText(row.businessDay), createdAt: row.createdAt.toISOString(), reason: row.reason,
+        businessDay: dayText(row.businessDay), createdAt: row.createdAt.toISOString(),
+        reason: row.reason === 'record' ? 'import' : row.reason,
         delta: row.delta.toString(), balanceAfter: row.balanceAfter.toString(),
-        ...(row.reason === 'ai_cost' && { aiPurpose: row.rewardKey.startsWith('ai_classification_cost:') ? 'classification' : 'question' }) }));
+        ...(row.reason === 'ai_cost' && { aiPurpose: row.rewardKey.startsWith('ai_classification_cost:') ? 'classification' : 'question' }),
+        ...(row.reason === 'record' && { taskPurpose: 'record' }) }));
       return { items, snapshot, nextCursor: rows.length > limit ? this.encode(identity.userId, { snapshot, last: items.at(-1)!.sequence }) : null };
     }, true);
   }
@@ -397,16 +404,26 @@ export class PointsService {
 
   /** Bounded durable recovery; lifecycle worker and integration tests share this entry. */
   async sweep() {
-    const events = process.env['ENGAGEMENT_CONSUMER_ENABLED'] === 'false' ? [] : await this.prisma.engagementEvent.findMany({ where: { processedAt: null, nextAttemptAt: { lte: new Date() } }, orderBy: { createdAt: 'asc' }, take: 50 });
+    const events = process.env['ENGAGEMENT_CONSUMER_ENABLED'] === 'false' ? []
+      : await this.prisma.engagementEvent.findMany({
+        where: { processedAt: null, nextAttemptAt: { lte: await databaseNow(this.prisma) } },
+        orderBy: { createdAt: 'asc' }, take: 50,
+      });
     for (const event of events) {
       try { await this.prisma.$transaction(async tx => {
         await tx.$queryRaw`SELECT id FROM users WHERE id = ${event.userId} FOR UPDATE`;
         const current = await tx.engagementEvent.findUnique({ where: { id: event.id } });
         if (!current || current.processedAt) return;
-        if (!['ledger', 'import'].includes(current.kind)) throw new ServiceUnavailableException('任务事件类型不兼容');
+        if (!['ledger', 'import', 'record'].includes(current.kind)) throw new ServiceUnavailableException('任务事件类型不兼容');
         if (current.rulesVersion !== RULES) throw new ServiceUnavailableException('积分规则暂不兼容');
         const { now } = await this.active(tx, true), account = await this.account(tx, event.userId);
         let rewardResult: Prisma.InputJsonObject | undefined;
+        if (current.kind === 'record') {
+          const day = dayText(current.businessDay);
+          await this.append(tx, account, 'record', day, `import:${day}`, REWARD, now);
+          await tx.engagementEvent.update({ where: { id: event.id }, data: { processedAt: now } });
+          return;
+        }
         if (current.kind === 'import') {
           const day = dayText(current.businessDay), rewardKey = `import:${day}`;
           const marker = current.rewardResult;
@@ -430,8 +447,10 @@ export class PointsService {
           : error instanceof HttpException ? `HTTP_${error.getStatus()}` : 'UNKNOWN';
         this.logger.warn(`ENGAGEMENT_EVENT_RETRY_PENDING reason=${reason}`);
         // A poison event must not starve other accounts or reservation recovery.
-        await this.prisma.engagementEvent.updateMany({ where: { id: event.id, processedAt: null },
-          data: { nextAttemptAt: new Date(Date.now() + 60000) } }).catch(() => { this.logger.warn('ENGAGEMENT_RETRY_SCHEDULE_FAILED'); });
+        await this.prisma.$executeRaw`
+          UPDATE engagement_events SET next_attempt_at = UTC_TIMESTAMP(3) + INTERVAL 60 SECOND
+          WHERE id = ${event.id} AND processed_at IS NULL
+        `.catch(() => { this.logger.warn('ENGAGEMENT_RETRY_SCHEDULE_FAILED'); });
       }
     }
     // Walk a stable total order across rounds, including failed rows. A corrupt

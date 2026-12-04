@@ -2,9 +2,9 @@ import { ApiError } from '../api/client';
 import { requestId } from '../auth/operations';
 import { businessToday } from '../subscriptions/due';
 import {
-  addYears, AiStream, cancelOperation, endForeground, getConsent, openConversation,
+  AiStream, cancelOperation, endForeground, getConsent, openConversation,
   readOperation, setConsent, startForeground, streamOperation,
-  type AiConsent, type AiOperation, type AiQuestion, type AiScope,
+  type AiConsent, type AiOperation, type AiQuestion, type AiScope, type BillRange,
 } from './aiApi';
 
 type PendingTurn = {
@@ -162,51 +162,32 @@ export class ChatSession {
   changeConsent = async (granted: boolean) => {
     const scope = this.scope();
     const previous = this.value.consent;
-    if (!scope || !previous || !this.active || this.value.busy || previous.granted === granted) return;
+    if (!scope || !previous || !this.active || this.value.busy || (granted ? previous.extendedGranted : !previous.granted)) return;
     const generation = ++this.generation;
     this.clearTurn();
     this.conversationId = undefined;
     this.patch({ ready: false, busy: true, message: '', completed: [], live: undefined });
     try {
       const next = await setConsent(scope, previous.revision, granted);
+      if (granted && !next.extendedGranted) throw new ApiError('INVALID_RESPONSE', '无法确认全部账单的授权');
       await this.prepare(scope, generation, next);
     } catch {
       if (!this.current(scope, generation)) return;
-      this.patch({ consent: undefined, message: '授权结果尚未确认，请检查开关状态。' });
+      this.patch({ consent: undefined, message: '授权结果尚未确认，请刷新状态。' });
       try {
         const latest = await getConsent(scope);
         if (this.current(scope, generation)) this.patch({ consent: latest });
-      } catch { /* Keep the switch unavailable until the user reloads it. */ }
+      } catch { /* Wait for the user to reload the authorization state. */ }
     } finally {
       if (this.current(scope, generation)) this.patch({ busy: false });
     }
   };
 
-  send = async (payload: AiQuestion, confirmedYears: number[] = []) => {
+  send = async (payload: AiQuestion) => {
     const scope = this.scope();
     const id = this.conversationId;
     const consent = this.value.consent;
     if (!scope || !id || !consent || !this.value.ready || this.value.busy || this.pending) return;
-    if (confirmedYears.length) {
-      const generation = this.generation;
-      this.patch({ busy: true, message: '' });
-      try {
-        const next = await addYears(scope, consent.foreground.revision, confirmedYears);
-        if (!this.current(scope, generation)) return;
-        if (!next.granted || !next.foreground.active) {
-          this.patch({ consent: next, ready: false, message: '会话授权已变化，请刷新后再提问。' });
-          return;
-        }
-        this.patch({ consent: next });
-      } catch {
-        if (this.current(scope, generation)) {
-          this.patch({ ready: false, message: '额外年份授权尚未确认，请刷新后重新选择。' });
-        }
-        return;
-      } finally {
-        if (this.current(scope, generation)) this.patch({ busy: false });
-      }
-    }
     let key: string;
     try { key = this.createId(); } catch {
       this.patch({ message: '无法创建本次提问，请使用原生 Android App 重试。' });
@@ -220,6 +201,7 @@ export class ChatSession {
     this.pending = turn;
     this.patch({ message: '', live: { question: payload.question, text: '', phase: 'streaming' } });
     this.stream(turn);
+    return true;
   };
 
   private live(turn: PendingTurn) {
@@ -327,23 +309,33 @@ function initialWithClearedState(): ChatSnapshot {
   return { ...initial, consent: undefined, live: undefined };
 }
 
-export function requiredYears(payload: AiQuestion, consent: AiConsent, today = businessToday()) {
-  const { currentYear, foreground } = consent;
-  const allowed = new Set([currentYear, ...foreground.additionalYears]);
-  const years = new Set<number>();
-  if (payload.dateRange) {
-    const first = Number(payload.dateRange.startOn.slice(0, 4));
-    const last = Number(payload.dateRange.endOn.slice(0, 4));
-    for (let year = first; year <= last; year++) years.add(year);
-  } else {
-    for (const match of payload.question.matchAll(/(?:^|[^\d])((?:19|20)\d{2})(?=\s*(?:年|[-/.]\d|至|到|和|、|与|$))/g)) {
-      years.add(Number(match[1]));
-    }
-    if (/去年|上年|上一年/.test(payload.question) ||
-        (today.slice(0, 7) === `${currentYear}-01` && /上个?月/.test(payload.question))) years.add(currentYear - 1);
-    if (/前年/.test(payload.question)) years.add(currentYear - 2);
+export function questionRange(question: string, currentYear: number, today = businessToday()): BillRange | undefined {
+  const dates = [...question.matchAll(/(?:^|[^\d])(\d{4}-\d{2}-\d{2})(?!\d)/g)].map(([, date]) => date).sort();
+  if (dates.length) return { startOn: dates[0], endOn: dates[dates.length - 1] };
+  const month = /(?:^|[^\d])((?:19|20)\d{2})\s*年\s*(1[0-2]|0?[1-9])\s*月/.exec(question);
+  if (month && !/对比|相比|至|和|与/.test(question)) {
+    const lastDay = new Date(Date.UTC(Number(month[1]), Number(month[2]), 0)).toISOString().slice(0, 10);
+    return { startOn: `${month[1]}-${month[2].padStart(2, '0')}-01`, endOn: lastDay };
   }
-  return [...years].filter(year => !allowed.has(year)).sort((left, right) => left - right);
+  const pastYear = /(?:过去|最近|近)(?:一|1)年|(?:过去|最近|近)\s*12\s*个月/.test(question);
+  if (pastYear) {
+    const start = new Date(`${today}T00:00:00Z`);
+    start.setUTCFullYear(start.getUTCFullYear() - 1);
+    return { startOn: start.toISOString().slice(0, 10), endOn: today };
+  }
+  const years = new Set<number>();
+  for (const match of question.matchAll(/(?:^|[^\d])((?:19|20)\d{2})(?=\s*(?:年|至|到|和|、|与|$))/g)) {
+    years.add(Number(match[1]));
+  }
+  if (/去年|上年|上一年/.test(question)) years.add(currentYear - 1);
+  if (/前年/.test(question)) years.add(currentYear - 2);
+  if (/明年|下一年/.test(question)) years.add(currentYear + 1);
+  if (!years.size && today.slice(0, 7) === `${currentYear}-01` && /上个?月/.test(question)) {
+    return { startOn: `${currentYear - 1}-12-01`, endOn: /比|对照|本月|这个月/.test(question) ? `${currentYear}-01-31` : `${currentYear - 1}-12-31` };
+  }
+  if (!years.size) return undefined;
+  if (/今年|本年度?|本月|这个月|(?:和|跟|与)(?:去年|上一年|前年)(?:比|对照)/.test(question)) years.add(currentYear);
+  return { startOn: `${Math.min(...years)}-01-01`, endOn: `${Math.max(...years)}-12-31` };
 }
 
 export function resultMessage(result: AiOperation) {
@@ -355,7 +347,7 @@ export function resultMessage(result: AiOperation) {
     case 'budget_limit': return '小禾已达到今日费用上限，请明天再试。';
     case 'capacity_limit': return '小禾当前繁忙，请稍后再试。';
     case 'input_too_large': return '账单或对话太长，请缩小账单日期范围或开启新会话。';
-    case 'years_required': return '请确认要读取的账单年份后再提问。';
+    case 'years_required': return '当前服务无法读取本轮所需的账单年份，请刷新状态。';
     case 'authorization_lost': return '授权已变化，请刷新小禾后再提问。';
     case 'deadline': return '本次问答超时，请稍后再试。';
     case 'outcome_unknown': return '模型服务未返回可确认的回答，本轮未扣积分。';

@@ -1,5 +1,5 @@
-import { useCallback, useState } from 'react';
-import { Alert, Text } from 'react-native';
+import { type ComponentRef, useCallback, useRef, useState } from 'react';
+import { type Pressable, Text } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSession } from '../../auth/context';
@@ -13,6 +13,7 @@ import {
   Panel,
   ui,
 } from '../../components/AccountUI';
+import { ConfirmationSheet } from '../../components/ConfirmationSheet';
 import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { PhoneOperationScreen } from '../auth/PhoneOperationScreen';
 import { useAction } from '../auth/useAction';
@@ -38,6 +39,8 @@ export function PhoneSecurityScreen({
   );
   const userId = state.userId;
   const receipt = userId ? manager.phoneReceipt(userId) : undefined;
+  const [confirmKey, setConfirmKey] = useState<string>();
+  const confirmOpener = useRef<ComponentRef<typeof Pressable>>(null);
 
   const readBinding = useCallback(
     async (current: () => boolean = () => true) => {
@@ -174,31 +177,23 @@ export function PhoneSecurityScreen({
               title="结束原操作确认"
               secondary
               disabled={action.busy}
-              onPress={() =>
-                Alert.alert(
-                  '结束原操作确认',
-                  '原操作结果仍可能未知。结束确认后，可由你重新发起一次操作。',
-                  [
-                    { text: '继续查询', style: 'cancel' },
-                    {
-                      text: '结束确认',
-                      onPress: () =>
-                        run(async () => {
-                          await manager.clearPhoneReceipt(
-                            receipt.userId,
-                            receipt.key,
-                          );
-                          return '已结束原操作确认';
-                        }),
-                    },
-                  ],
-                )
-              }
+              ref={confirmOpener}
+              onPress={() => setConfirmKey(receipt.key)}
             />
           </>
         ) : null}
         <Feedback text={action.message} error={action.failed} />
       </Panel>
+      {receipt && confirmKey === receipt.key ? <ConfirmationSheet title="结束原操作确认"
+        message="原操作结果仍可能未知。结束确认后，可由你重新发起一次操作。"
+        cancelLabel="继续查询" confirmLabel="结束确认" returnFocus={confirmOpener}
+        onCancel={() => setConfirmKey(undefined)} onConfirm={() => {
+          setConfirmKey(undefined);
+          run(async () => {
+            await manager.clearPhoneReceipt(receipt.userId, receipt.key);
+            return '已结束原操作确认';
+          });
+        }} /> : null}
     </Page>
   );
 }

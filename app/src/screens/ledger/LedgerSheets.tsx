@@ -1,5 +1,5 @@
 import { ComponentRef, RefObject, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Image, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ImageSourcePropType } from 'react-native';
+import { Image, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ImageSourcePropType } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { MotionPressable, useModalMotion } from '../../motion/primitives';
 import { useMotionReduced } from '../../motion/MotionProvider';
@@ -22,6 +22,7 @@ import { Segmented, Toast } from '../../components/HomeParts';
 import { Icon } from '../../components/Icon';
 import { PickerOption } from '../../components/PickerOption';
 import { Sheet } from '../../components/Sheet';
+import { ConfirmationSheet } from '../../components/ConfirmationSheet';
 import { useReminderGate } from '../../reminders/presentationGate';
 import { useSettingsAppearance, type SettingsPalette } from '../../theme/settingsAppearance';
 import { font, radius, spacing, typography } from '../../theme/tokens';
@@ -1194,8 +1195,10 @@ function InstallmentSheet({
   const [remark, setRemark] = useState(note);
   const [message, setMessage] = useState('');
   const [picker, setPicker] = useState<'date' | 'category'>();
+  const [confirmAbandon, setConfirmAbandon] = useState(false);
   const dateOpener = useRef<ComponentRef<typeof Pressable>>(null);
   const categoryOpener = useRef<ComponentRef<typeof Pressable>>(null);
+  const abandonOpener = useRef<ComponentRef<typeof Pressable>>(null);
   const locked = !operation.ready || operation.busy || Boolean(operation.pending);
   const original = operation.pending?.body;
   const closePicker = () => setPicker(undefined);
@@ -1219,15 +1222,6 @@ function InstallmentSheet({
     operation.run({ totalAmount: checked.amount, periodCount: checked.periodCount,
       firstOccurredOn: date, categoryId: category, note: remark.trim() || null }).catch(() => undefined);
   };
-  const abandon = () => Alert.alert(
-    '结束原分期确认',
-    '原分期可能已经入账。请先到账单核对，重新提交可能重复记账。',
-    [
-      { text: '继续保留', style: 'cancel' },
-      { text: '结束并核对', onPress: () => { operation.abandon().then(done => { if (done) onFinish(); }).catch(() => undefined); } },
-    ],
-  );
-
   return (
     <>
       <Sheet visible title={operation.result ? '分期已入账' : '分期记账'}
@@ -1279,7 +1273,8 @@ function InstallmentSheet({
               <>
                 {!operation.conflict ? <Button title="重试原操作" busy={operation.busy}
                   onPress={() => { operation.run().catch(() => undefined); }} /> : null}
-                <Button title="结束确认，到账单核对" secondary disabled={operation.busy} onPress={abandon} />
+                <Button title="结束确认，到账单核对" secondary disabled={operation.busy} ref={abandonOpener}
+                  onPress={() => setConfirmAbandon(true)} />
               </>
             ) : !operation.ready && operation.error ? (
               <Button title="重新检查本机请求" onPress={operation.reload} />
@@ -1289,6 +1284,13 @@ function InstallmentSheet({
           </>
         )}
       </Sheet>
+      {original && confirmAbandon ? <ConfirmationSheet title="结束原分期确认"
+        message="原分期可能已经入账。请先到账单核对，重新提交可能重复记账。"
+        cancelLabel="继续保留" confirmLabel="结束并核对" returnFocus={abandonOpener}
+        onCancel={() => setConfirmAbandon(false)} onConfirm={() => {
+          setConfirmAbandon(false);
+          operation.abandon().then(done => { if (done) onFinish(); }).catch(() => undefined);
+        }} /> : null}
       {picker === 'date' ? (
         <DatePickerSheet visible title="选择首期日期" value={date} onClose={closePicker} returnFocus={dateOpener}
           onPick={value => { if (value) setDate(value); }} />

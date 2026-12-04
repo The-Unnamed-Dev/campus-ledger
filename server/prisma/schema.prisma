@@ -361,6 +361,7 @@ model AiConsent {
   userId    String   @id @map("user_id") @db.Char(32)
   granted   Boolean
   revision  String   @db.Char(64)
+  extendedRevision String? @map("extended_revision") @db.Char(64)
   updatedAt DateTime @map("updated_at") @db.DateTime(3)
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
