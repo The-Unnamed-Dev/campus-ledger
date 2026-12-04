@@ -114,7 +114,7 @@ export function LoginScreen({ navigation, route }: Props<'Login'>) {
         </View>
       </Panel>
       <Image source={loginKeyHop} resizeMode="contain" style={styles.loginArt}
-        accessible={false} importantForAccessibility="no" />
+        accessibilityIgnoresInvertColors accessible={false} importantForAccessibility="no" />
       {state.pending ? (
         <Button
           title="重试撤销上次会话"

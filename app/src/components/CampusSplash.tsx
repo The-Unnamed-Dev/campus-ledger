@@ -5,9 +5,10 @@ import { lightHomeColors } from '../theme/homeColors';
 export function CampusSplash() {
   return (
     <View style={[StyleSheet.absoluteFill, styles.screen]} accessible
-      accessibilityRole="progressbar" accessibilityState={{ busy: true }} accessibilityLabel="正在打开首页">
+      accessibilityRole="progressbar" accessibilityState={{ busy: true }} accessibilityLabel="正在打开首页"
+      accessibilityHint="请等待首页内容加载完成">
       <Image source={campusTile} resizeMode="cover" style={styles.image}
-        accessible={false} importantForAccessibility="no" />
+        accessibilityIgnoresInvertColors accessible={false} importantForAccessibility="no" />
     </View>
   );
 }

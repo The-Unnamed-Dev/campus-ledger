@@ -680,7 +680,7 @@ function ImportPage({ navigation }: Props) {
                 {choosingFile ? (
                   <View style={styles.filePicker}>
                     <Image source={receiptTug} resizeMode="contain" style={styles.filePickerArt}
-                      accessible={false} importantForAccessibility="no" />
+                      accessibilityIgnoresInvertColors accessible={false} importantForAccessibility="no" />
                     <Button
                       title="选择微信账单"
                       onPress={flow.choose}

@@ -82,11 +82,11 @@ export function ReportExport() {
   }, [close, state.status]);
 
   const show = () => {
-    const today = localDate();
-    const [year, month] = today.split('-').map(Number);
+    const dateOnOpen = localDate();
+    const [year, month] = dateOnOpen.split('-').map(Number);
     // 默认本月：月初到今天，跟原来「月度」的直觉一致，用户可以直接改起止日。
     setFrom(`${year}-${String(month).padStart(2, '0')}-01`);
-    setTo(today);
+    setTo(dateOnOpen);
     setFormat('');
     setFeedback(undefined);
     setPhase('form');
@@ -167,7 +167,7 @@ export function ReportExport() {
         accessibilityHint="选择日期区间和文件格式" onPress={show}
         style={({ pressed }) => [styles.iconButton, pressed && styles.iconPressed]}>
         <Image source={exportButton} resizeMode="contain" style={styles.exportArt}
-          accessible={false} importantForAccessibility="no" />
+          accessibilityIgnoresInvertColors accessible={false} importantForAccessibility="no" />
       </Pressable>
       {open ? (
         <Sheet visible title="导出统计报表" onClose={close} closable={!destinationBusy} returnFocus={trigger}>

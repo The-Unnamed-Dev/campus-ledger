@@ -107,7 +107,8 @@ export function RootNavigator() {
   if (state.status === 'restoring' || (state.status === 'guest' && !appearanceReady)) {
     return (
       <View style={[ui.flex, { backgroundColor: settingsHeader.headerStyle.backgroundColor }]} accessible
-        accessibilityRole="progressbar" accessibilityState={{ busy: true }} accessibilityLabel="正在恢复账户" />
+        accessibilityRole="progressbar" accessibilityState={{ busy: true }} accessibilityLabel="正在恢复账户"
+        accessibilityHint="请等待读取登录状态和主题设置" />
     );
   }
   // 密码操作结果未知时保留原表单内存及请求身份；普通业务仍由 session 门禁阻断。
