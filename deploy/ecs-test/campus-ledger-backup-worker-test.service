@@ -1,0 +1,20 @@
+[Unit]
+Description=Restricted Campus Ledger Backup Worker (test)
+After=local-fs.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0027
+EnvironmentFile=/etc/campus-ledger-backup/backup-worker-test.env
+ExecStart=/usr/local/bin/node /opt/campus-ledger-backup/backup-worker.mjs
+ExecStopPost=/usr/local/bin/node /opt/campus-ledger-backup/backup-worker.mjs --recover
+PrivateTmp=true
+KillMode=mixed
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=150s
+
+[Install]
+WantedBy=multi-user.target

@@ -135,7 +135,21 @@ sudo ./deploy/ecs-test/grant-runtime.sh campus_ledger_test campus_ledger_runtime
 
 补齐后应确认 `GET /admin/backup-export/capabilities` 返回 200 且 `accountExport=true`。
 
-## 8. 已知限制（执行前必读）
+## 8. 受控备份与账户导出的三个环境前提
+
+按 `deploy/ecs-test/` 下的模板配置后，仍有三处容易漏掉，且失败现象都指向「功能未配置」，实际原因完全不同：
+
+| 现象 | 真实原因 | 处理 |
+| --- | --- | --- |
+| 接口 503，审计表 `reason=audit_unavailable` | 主单元 `ProtectSystem=strict`，只允许写 `avatars`；导出/发布/审计目录在只读区 | 加 `20-backup-paths.conf` drop-in，把三个目录加入 `ReadWritePaths` |
+| worker 反复 `BACKUP_SOURCE_RECOVERY_FAILED` | `/opt/campus-ledger-backup/backup.sh` 是旧版，不支持 `--worker` / `--recover-worker` | 用与本仓库 `deploy/db-backup/backup.sh` 同版本的副本，单独命名，避免影响生产定时任务 |
+| 服务启动即失败：`启用受控备份 worker 时必须同时配置 BACKUP_WORKER_URL、BACKUP_WORKER_TOKEN 和 BACKUP_PUBLISH_DIR` | 配置校验要求三者同时出现 | 要么三者齐全，要么都不配（只开账户导出时不要设 `BACKUP_PUBLISH_DIR`） |
+
+另外 `backup.sh` 会**先停应用单元再导**（`LEDGER_BACKUP_APP`），因此触发备份期间测试 API 会短暂不可用，属预期行为，不是缺陷。
+
+验收证据：备份产物应为 tar 包，内含 `database.sql.gpg`、`avatars.tar.gpg` 与 `manifest`（含 `environment`、`schema`、`source_uuid`、`revision`）；账户导出文件以 `CLAE1` 魔数开头。
+
+## 9. 已知限制（执行前必读）
 
 1. **短信只有一个白名单号码**。每个新账号消耗一条真实短信，双账号场景需两次收码。非白名单号码会被服务端拒绝，这是设计而非缺陷。
 2. **直连注册已关闭**，无法用 `dev-registration` 造账号；所有账号必须走短信注册。
