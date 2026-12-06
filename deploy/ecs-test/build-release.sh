@@ -15,9 +15,14 @@ stage=$2
 git cat-file -e "${commit}^{commit}"
 git merge-base --is-ancestor "$commit" origin/main
 mkdir -- "$stage"
-git archive "$commit" server | tar -xf - -C "$stage"
+git archive "$commit" server admin | tar -xf - -C "$stage"
 cd -- "$stage/server"
 npm ci --include=dev --engine-strict --registry=https://registry.npmjs.org
 npm run build
 test -f dist/main.js
+# 管理端 SPA 与后端同源托管在 /manage/：只产出静态文件，不引入服务端依赖。
+cd -- "$stage/admin"
+npm ci --engine-strict --registry=https://registry.npmjs.org
+npm run build
+test -f dist/index.html
 printf '%s\n' "$commit" > ../REVISION

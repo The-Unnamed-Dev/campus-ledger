@@ -1,0 +1,10 @@
+# 放到 /etc/systemd/system/campus-ledger-test.service.d/20-backup-paths.conf
+#
+# 主单元是 ProtectSystem=strict + ReadWritePaths=/var/lib/campus-ledger-test/avatars，
+# 除显式列出的路径外整个文件系统只读。启用受控备份与账户导出后，导出产物、
+# 发布目录与下载审计都需要落盘；不放开的表现是接口 503，而审计表里
+# `backup_export_audits.reason = audit_unavailable`，很容易被误判成配置缺失。
+#
+# 路径列表在 drop-in 中追加，不会覆盖主单元已有的 avatars。
+[Service]
+ReadWritePaths=/var/lib/campus-ledger-test/account-exports /var/lib/campus-ledger-test/published-backups /var/lib/campus-ledger-test/backup-audit

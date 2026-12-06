@@ -181,10 +181,16 @@ android {
         }
         def resetUri = resetUrl ? new URI(resetUrl) : null
         manifestPlaceholders = [resetLinkHost: resetUri?.host ?: "unconfigured.invalid", resetLinkPath: resetUri?.path ?: "/disabled-reset"]
-        applicationId "com.campusledger"
+        // 验收包可用 ACCEPTANCE_APPLICATION_ID 换成独立包名，与正式版并存安装；
+        // 不设置时保持 com.campusledger，生产构建行为不变。
+        def acceptanceId = System.getenv("ACCEPTANCE_APPLICATION_ID")?.trim()
+        applicationId acceptanceId ?: "com.campusledger"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode appVersionCode.toInteger()
+        // 验收包可能与正式版或历史验收包并存安装，需要更高的 versionCode 才能覆盖；
+        // 不设置时仍用 app/version.json 的值，生产构建行为不变。
+        def acceptanceVersionCode = System.getenv("ACCEPTANCE_VERSION_CODE")?.trim()
+        versionCode(acceptanceVersionCode ? acceptanceVersionCode.toInteger() : appVersionCode.toInteger())
         versionName appVersionName
     }
     signingConfigs {

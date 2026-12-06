@@ -1,0 +1,7 @@
+# 放在 /etc/systemd/system/campus-ledger-test-sms-proxy.service.d/10-allowed-hosts.conf。
+# 中转只放行这里列出的上游，默认仅短信；启用小禾 AI 时必须追加 api.modelarts-maas.com，
+# 否则 API 单元的请求会被中转拒绝（curl 表现为连不上，日志无上游记录）。
+# 改完执行：systemctl daemon-reload && systemctl restart campus-ledger-test-sms-proxy
+[Service]
+Environment=PNVS_RELAY_PORT=18082
+Environment=RELAY_ALLOWED_HOSTS=dypnsapi.aliyuncs.com,api.modelarts-maas.com

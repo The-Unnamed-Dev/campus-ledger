@@ -1,0 +1,12 @@
+# 放到 /etc/systemd/system/campus-ledger-test.service.d/10-sms-outbound.conf
+#
+# API 单元默认 IPAddressDeny=any / IPAddressAllow=localhost，自身不能出网。
+# 真实短信通过本机受限中转（只放行 dypnsapi.aliyuncs.com:443）发出，
+# 因此这里只注入代理变量，不放开整机出站。
+#
+# 配套：deploy/ecs-test/campus-ledger-test-sms-proxy.service（中转，端口 18082）
+#      /etc/campus-ledger-test/pnvs.env（阿里云凭据，root 0600）
+[Service]
+EnvironmentFile=/etc/campus-ledger-test/pnvs.env
+Environment="NODE_USE_ENV_PROXY=1"
+Environment="HTTPS_PROXY=http://127.0.0.1:18082"
