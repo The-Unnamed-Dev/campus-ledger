@@ -4,8 +4,8 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AiCredentialCrypto, credentialEnvironment, credentialFingerprint } from './ai-credential-crypto.js';
 
-export const AI_PROVIDER = 'tongji-agi';
-export const AI_MODEL = 'DeepSeek-V4.1-Flash';
+export const AI_PROVIDER = 'huawei-maas';
+export const AI_MODEL = 'deepseek-v4.1-flash-1017';
 
 export interface AiModelCredential {
   readonly provider: typeof AI_PROVIDER;
@@ -48,7 +48,7 @@ export class ManagedAiModelCredentials extends AiModelCredentials {
   }
 
   rejected(): void {
-    this.logger.warn('同济 AGI 拒绝小禾模型凭据');
+    this.logger.warn('华为云 MaaS 拒绝小禾模型凭据');
   }
 }
 

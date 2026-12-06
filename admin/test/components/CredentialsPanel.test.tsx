@@ -7,7 +7,7 @@ import { createEndpoints } from '../../src/api/endpoints';
 import type { CredentialAudit, CredentialChange, CredentialPool, CredentialReceipt, PendingCredentialChange } from '../../src/api/credentials';
 import type { AdminSession } from '../../src/session/useSession';
 
-const pool: CredentialPool = { environment: 'test', model: 'DeepSeek-V4.1-Flash', revision: 0, paused: false, enabledCount: 0, items: [] };
+const pool: CredentialPool = { environment: 'test', model: 'deepseek-v4.1-flash-1017', revision: 0, paused: false, enabledCount: 0, items: [] };
 const receipt = (change: CredentialChange, key: string, state: CredentialReceipt['state'] = 'applied'): CredentialReceipt => ({
   operationKey: key, actorId: 'admin-a', action: change.action, slot: 'slot' in change ? change.slot : 1,
   state, reason: null, revision: 1, createdAt: '2026-11-30T00:00:00Z', finishedAt: '2026-11-30T00:00:01Z',

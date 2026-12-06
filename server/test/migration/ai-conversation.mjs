@@ -11,7 +11,7 @@ import { migrate } from '../../scripts/db/command.mjs';
 
 const fixtureKeys = ['fixture-model-key-first', 'fixture-model-key-second', 'fixture-model-key-third'];
 const keyNames = fixtureKeys.map((_, index) => `AI_MODEL_DEFAULT_KEY_${index + 1}`);
-const model = 'DeepSeek-V4.1-Flash';
+const model = 'deepseek-v4.1-flash-1017';
 const id = () => randomBytes(16).toString('hex');
 
 function gate() {
@@ -115,7 +115,7 @@ export async function aiConversationChecks({ root, instance, check }) {
           const key = process.env[name], slot = index + 1;
           if (!key || seen.has(key) || (active !== undefined && active !== String(slot))) return [];
           seen.add(key);
-          return [{ provider: 'tongji-agi', model, slot, key, version: `${process.env.AI_MODEL_CONFIG_VERSION}:${slot}` }];
+          return [{ provider: 'huawei-maas', model, slot, key, version: `${process.env.AI_MODEL_CONFIG_VERSION}:${slot}` }];
         });
       },
       rejected: () => {},
@@ -299,7 +299,7 @@ export async function aiConversationChecks({ root, instance, check }) {
       assert.ok(timedFact.sendClaimedAt);
       assert.equal(timedFact.businessMonth, '2026-11');
       assert.deepEqual(timedFact.authorizedYears, [2026]);
-      assert.equal(timedFact.providerId, 'tongji-agi');
+      assert.equal(timedFact.providerId, 'huawei-maas');
       assert.equal(timedFact.modelName, model);
       assert.equal(timedFact.inputTokens, null);
       const timedCall = await usageStore.forOperation(timedFact.id);

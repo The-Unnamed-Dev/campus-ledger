@@ -62,7 +62,7 @@
 
 - 先部署 #138 迁移，再升级服务。逐表授权环境给 `ai_conversations`、`ai_question_operations` 增加 `SELECT`、`INSERT`、`UPDATE`。迁移与旧服务兼容，失败后按 [数据库迁移手册](../runbooks/数据库迁移.md)核对并向前恢复。
 - 当前凭据来源和切换接口见 [#108 托管池交接](issue-108-ai-credentials.md)；旧环境默认池及固定槽位设置不再生效。按[运行手册](../runbooks/小禾托管密钥.md)准备隔离环境，生产启用继续遵守 Spec 11。
-- 验证到 `agi.tongji.edu.cn:443` 的 TLS 出站。现有 ECS 服务仅允许回环时，使用只放行该目的地的回环 HTTPS CONNECT 代理。保留 TLS 校验，通过 `NODE_USE_ENV_PROXY=1` 和所在环境的 `HTTPS_PROXY` 接入。
+- 验证到 `api.modelarts-maas.com:443` 的 TLS 出站。现有 ECS 服务仅允许回环时，使用只放行该目的地的回环 HTTPS CONNECT 代理。保留 TLS 校验，通过 `NODE_USE_ENV_PROXY=1` 和所在环境的 `HTTPS_PROXY` 接入。
 - 暂停时停用各实例的 `AI_MODEL_ENABLED`，排空已接手请求。原会话、原操作和调用事实保留在数据库。回退、到期查询和恢复使用原操作，不重发结果未知的请求。
 - 调用记录保留供应商、模型、非秘密配置版本、发送资格时间、授权范围以及报告的输入和输出 token。发送资格已持久化但传输结果不明时属于可能调用。缺失用量保持空值。#139 可依原操作核对这些事实。在 [answer 保存事务](../../server/src/ai/ai-conversation.store.ts)内用服务端生成的内部问答 ID 作为可信身份。#140 接入结果事务和积分预留后再开启完整业务能力，#141 负责 App 与目标环境验收。
 

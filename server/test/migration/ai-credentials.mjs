@@ -13,7 +13,7 @@ import { assertFailedHistoryBlocksDeploy, waitForMigrationLocks } from './failed
 
 const migration = '20261130120000_ai_managed_credentials';
 const id = () => randomBytes(16).toString('hex');
-const model = 'DeepSeek-V4.1-Flash';
+const model = 'deepseek-v4.1-flash-1017';
 const fixtureKeys = Array.from({ length: 5 }, (_, index) => `fixture-managed-key-number-${index + 1}`);
 function gate() { let release; const ready = new Promise(resolve => { release = resolve; }); return { ready, release }; }
 async function bounded(promise) {

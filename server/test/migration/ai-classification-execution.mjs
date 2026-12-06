@@ -48,7 +48,7 @@ export async function classificationExecutionChecks({ root, instance, check }) {
   const apps = [], executors = [];
   const upstream = { calls: [], respond: async data => response(data) };
   function response(data, usage = { input_tokens: 100, input_tokens_details: { cached_tokens: 0 }, output_tokens: 0 }, text) {
-    return globalThis.Response.json({ model: 'DeepSeek-V4.1-Flash', status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text',
+    return globalThis.Response.json({ model: 'deepseek-v4.1-flash-1017', status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text',
       text: text ?? JSON.stringify(data.entries.map(entry => ({ entryIndex: entry.entryIndex, categoryIndex: null }))) }] }], ...(usage && { usage }) });
   }
   const auth = { mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) };

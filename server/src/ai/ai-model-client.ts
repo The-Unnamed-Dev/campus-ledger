@@ -4,9 +4,10 @@ import type { AiLedgerModelInput } from './ai-ledger-input.service.js';
 import { AI_MODEL, type AiModelCredential } from './ai-model-credentials.js';
 import { AI_API_KEY_MIN_LENGTH, containsAiApiKey } from './ai-redaction.js';
 import { parseUniqueJson } from './ai-json.js';
+import { HUAWEI_CHAT_ENDPOINT } from './ai-huawei-fetch.js';
 
 export const AI_FETCH = Symbol('AI_FETCH');
-export const AI_ENDPOINT = 'https://agi.tongji.edu.cn/v1/responses';
+export const AI_ENDPOINT = HUAWEI_CHAT_ENDPOINT;
 export const AI_REQUEST_BYTES = 512 * 1024;
 export const AI_MAX_OUTPUT_TOKENS = 4096;
 export const AI_MAX_INPUT_TOKENS = 1024 * 1024;
