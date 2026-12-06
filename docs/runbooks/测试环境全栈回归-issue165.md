@@ -191,22 +191,52 @@ REVOKE UPDATE, DELETE ON `campus_ledger_test`.`point_entries` FROM 'campus_ledge
 | `AI_CLASSIFICATION_ENABLED=true` | 自动分类开关（另需 `LEDGER_MUTATIONS_ENABLED=1`） | 分类任务直接 `service_paused` |
 | `AI_MODEL_DAILY_BUDGET_YUAN` | 可选，按元计价的日预算 | 不配则不做预算拦截 |
 
-**② 凭据**：provider 与模型在代码里写死（`tongji-agi` / `DeepSeek-V4.1-Flash`，端点 `https://agi.tongji.edu.cn/v1/responses`），不接受环境变量覆盖。凭据只能由管理员在管理端「小禾密钥管理」录入，服务端会先发一次「仅回复 OK」的校验请求，通过才入库；不通过返回 `state: rejected, reason: credentials_rejected`，不会留下半截凭据。
+**② 凭据**：上游是华为云 MaaS，provider 与模型在代码里写死（`huawei-maas` / `deepseek-v4.1-flash-1017`，端点 `https://api.modelarts-maas.com/openai/v1/chat/completions`），不接受环境变量覆盖。凭据只能由管理员在管理端「小禾密钥管理」录入，服务端会先发一次「仅回复 OK」的校验请求，通过才入库；不通过返回 `state: rejected, reason: credentials_rejected`，不会留下半截凭据。
 
-**③ 出站与来源 IP**：API 单元以 `IPAddressDeny=any` 运行，必须把 `agi.tongji.edu.cn` 写进中转的 `RELAY_ALLOWED_HOSTS`，否则请求根本出不去。但**放行出站不等于网关放行**：同济 AGI 按来源 IP 限制，云主机公网 IP 未加白时返回
+> 2026-12 之前上游是同济 AGI（`tongji-agi` / `DeepSeek-V4.1-Flash` / `https://agi.tongji.edu.cn/v1/responses`），该网关按来源 IP 限制，云主机调用返回 `403 当前网络环境不支持`，现已整体切换到华为云 MaaS，不再需要 IP 白名单。若部署的是 `01bc2e4` 及更早的版本，仍会打同济端点。
 
+**③ 出站**：API 单元以 `IPAddressDeny=any` 运行，只能经本机中转出网，因此要把 `api.modelarts-maas.com` 加进中转的 `RELAY_ALLOWED_HOSTS`：
+
+```ini
+# /etc/systemd/system/campus-ledger-test-sms-proxy.service.d/10-allowed-hosts.conf
+Environment=RELAY_ALLOWED_HOSTS=dypnsapi.aliyuncs.com,api.modelarts-maas.com
 ```
-HTTP 403 {"error":{"code":403,"message":"当前网络环境不支持"}}
-```
 
-注意区分三种响应：`404 page not found` 是没带凭据；`403 当前网络环境不支持` 是来源 IP 被拦；`401`/`invalid api key` 才是凭据本身无效。校内网络解析该域名会得到内网地址，云主机解析到公网入口，因此同一条命令在两类机器上结论可能相反。
+华为云 MaaS 是公网服务，不需要来源 IP 白名单，也不需要上游隧道。加完 `daemon-reload` 并重启中转，用 `curl -x http://127.0.0.1:18082` 打一次带凭据的请求确认返回 200。
 
 **积分门槛**：一次问答会按最大 token 预留约 213 积分（`AI_MAX_INPUT_TOKENS` × 最高输入单价 + `AI_MAX_OUTPUT_TOKENS` × 输出单价），余额不足时任务直接 `failed / points_insufficient`，不会调用模型。新账号靠签到和记账攒不够，验收前需要先补余额（测试环境可直接写一条 `point_entries` 流水并同步 `points_accounts`，正式环境应走真实发放）。
+
+### 10.1 排查 `ModelArts.81003`
+
+```
+HTTP 401 {"error":{"code":"ModelArts.81003","message":"Failed to parse the authentication
+information in the request header. ..."}}
+```
+
+81003 的语义是**网关解析不出鉴权信息**，发生在验签之前，所以它既不等于「密钥无效」，也不等于「网络不通」。实测可复现的成因只有三类：
+
+1. **token 串被改动**（最常见）。从截图、聊天记录或 OCR 转录长 Key 时，`I`/`l`、`u`/`v`、`w`/`v`、`K`/`k` 这类字符几乎无法用肉眼区分，且**长度往往仍是 86 位**（86 字符正好是 base64url 编码 64 字节），靠长度校验查不出来。判断方法是逐字符 diff 两版串，或直接与控制台队列里的 Key 比对。
+2. **Key 与端点区域不匹配**。同一把 Key 打到区域专属接入点（如 `api-ap-southeast-1.modelarts-maas.com`）会返回 81003，打到全局端点 `api.modelarts-maas.com` 才 200。代码里写死的是全局端点。
+3. **代理改写了 `Authorization` 头**。若本机或链路上有 TLS 中间人代理，头部可能被改写。
+
+区分方法：直连（`--noproxy '*'` 并清空 `*_PROXY`）与走代理各打一次，若两者返回**完全相同**的错误码，说明代理只是 CONNECT 隧道、没有改头，问题回到第 1、2 类。
+
+对照用的最小验证命令（控制台示例，注意 `chat_template_kwargs.thinking=false` 是必须的）：
+
+```bash
+curl -X POST 'https://api.modelarts-maas.com/openai/v1/chat/completions' \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $MAAS_API_KEY" \
+  -d '{"model":"deepseek-v4.1-flash-1017","messages":[{"role":"user","content":"只回复：连通"}],
+       "stream":false,"max_tokens":16,"chat_template_kwargs":{"thinking":false}}'
+```
+
+返回 `choices[0].message.content` 为「连通」即凭据与端点都正确。凭据录入时服务端会自己发一次「仅回复 OK」的校验请求，结果直接体现为管理端的 `state: applied` 或 `state: rejected`。
 
 ## 11. 已知限制（执行前必读）
 
 1. **短信只有一个白名单号码**。每个新账号消耗一条真实短信，双账号场景需两次收码。非白名单号码会被服务端拒绝，这是设计而非缺陷。
 2. **直连注册默认关闭**，正常情况无法用 `dev-registration` 造账号，所有账号必须走短信注册。若验收需要第二个普通账号（S2-902-04 越权、S2-506-04 双账号隔离）而白名单号码不在手上，可临时开启：把 `AUTH_PHONE_MODE` 改为 `disabled`、`AUTH_DIRECT_REGISTRATION` 改为 `enabled`、注释掉 `AUTH_PHONE_TEST_RECIPIENT`（`phoneMode` 非 `aliyun` 时保留该变量会触发配置校验失败），重启后 `POST /auth/dev-registration` 传 `{account,password}`。**验完必须立刻还原并重启**，否则短信链路在无人察觉的情况下被绕过。配置校验要求 `directRegistration` 与 `legacyPhoneWritesDisabled` 互斥，所以两步必须同时改。
-3. **AI 与受控备份在测试环境尚未配置**（`runtime.env` 无 `AI_*`、`BACKUP_*`），S2-506-01、S2-902-02 在配置完成前记为「阻塞」，不得记为「通过」。
+3. **AI 相关用例依赖已录入的模型凭据**。2026-12-06 起测试环境已配置 `AI_*` 与华为云 MaaS 凭据（见 §10），S2-506-01/02/03 可正常执行；重建库或清空 `ai_managed_credentials` 后会退回「无凭据」状态，需由管理员重新录入。凭据录入前的结论只能记「阻塞」，不得记「通过」。
 4. **管理端路径是 `/admin-console/`**，不是 `/admin/`：后者是接口前缀。用 `/admin` 进入会 302 跳转，属正常行为。
 5. **测试环境与生产同机**。任何操作都不得改动 `/opt/campus-ledger-prod`、`/etc/campus-ledger-prod`、生产库 `campus_ledger_prod` 与 443 站点配置。
