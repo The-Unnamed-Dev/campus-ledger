@@ -122,7 +122,20 @@ Node：22.23.4 / MySQL：8.4.11
 
 日志与截图须脱敏：不含令牌、验证码、真实用户数据。
 
-## 7. 已知限制（执行前必读）
+## 7. 重建库或新增迁移后必须补授权
+
+运行时账号 `campus_ledger_runtime` 按最小权限逐表授权。重建库（`DROP DATABASE`）或新增迁移后，新表没有任何授权，表现是接口返回 **503**，日志里是 `code=P2039, driver=1142`（MySQL `command denied`），很容易被误判成功能未配置。
+
+补齐方式（以 root 在目标主机执行，可重复运行）：
+
+```bash
+sudo ./deploy/ecs-test/grant-runtime.sh campus_ledger_test campus_ledger_runtime \
+  /run/campus-ledger-test-mysql/mysql.sock
+```
+
+补齐后应确认 `GET /admin/backup-export/capabilities` 返回 200 且 `accountExport=true`。
+
+## 8. 已知限制（执行前必读）
 
 1. **短信只有一个白名单号码**。每个新账号消耗一条真实短信，双账号场景需两次收码。非白名单号码会被服务端拒绝，这是设计而非缺陷。
 2. **直连注册已关闭**，无法用 `dev-registration` 造账号；所有账号必须走短信注册。
