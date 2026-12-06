@@ -149,10 +149,64 @@ sudo ./deploy/ecs-test/grant-runtime.sh campus_ledger_test campus_ledger_runtime
 
 验收证据：备份产物应为 tar 包，内含 `database.sql.gpg`、`avatars.tar.gpg` 与 `manifest`（含 `environment`、`schema`、`source_uuid`、`revision`）；账户导出文件以 `CLAE1` 魔数开头。
 
-## 9. 已知限制（执行前必读）
+## 9. 启用签到积分（S2-801 前置，三处都要满足）
+
+`/engagement/*` 任一接口返回 **503 `SERVICE_UNAVAILABLE`**，而 `/game/campus` 正常，多半不是数据库故障，而是 `PointsService.active()` 的三道前置检查之一没过。三道检查的报错在日志里都是同一句 `ServiceUnavailableException: Service Unavailable`，只能逐项排除。
+
+| 检查 | 不满足时的现象 | 处理 |
+| --- | --- | --- |
+| `ENGAGEMENT_ENABLED === 'true'` | 全部 503 | 在 `runtime.env` 加 `ENGAGEMENT_ENABLED=true`，重启单元 |
+| `engagement_control.started_at` 非空且不晚于当前时刻 | 全部 503 | 见下方「用 UTC 写入」 |
+| `point_entries` 只有 `SELECT, INSERT` | 全部 503（自定义文案「积分流水权限未就绪」） | 多余的 `UPDATE`/`DELETE` 必须回收 |
+
+**用 UTC 写入启用时刻。** 服务端时钟取自 `SELECT UTC_TIMESTAMP(3)`，而 MySQL 的 `NOW()` 是会话时区（本机 +08）。用 `NOW()` 写入会让 `started_at` 比服务端时间晚 8 小时，`now < startedAt` 恒成立，接口一直 503：
+
+```sql
+-- 正确
+UPDATE engagement_control SET started_at = UTC_TIMESTAMP(3) WHERE id = 1;
+-- 错误：会晚 8 小时
+UPDATE engagement_control SET started_at = NOW(3) WHERE id = 1;
+```
+
+**授权必须恰好是追加权限。** 自检把 `point_entries` 上任何 `SELECT`/`INSERT`/`USAGE` 以外的权限（含 `GRANT OPTION`）都判为越权，宁可拒绝服务也不假装配置正确：
+
+```sql
+REVOKE UPDATE, DELETE ON `campus_ledger_test`.`point_entries` FROM 'campus_ledger_runtime'@'127.0.0.1';
+```
+
+`grant-runtime.sh` 只补「完全没有表级授权」的表，**不会**收窄已有的过宽授权，所以重建库后若发现积分 503，要先看 `SHOW GRANTS` 再决定是补还是收。
+
+启用后应能观察到：签到首日 `granted=true, reward=20`，同日再次签到 `granted=false, reward=0` 且 `checkInId` 不变；积分流水合计等于 `account.balance`。连续天数（`streak`）只统计记账与导入的活动日，签到本身不计入，启用前的账目也不追溯。
+
+## 10. 启用小禾 AI（凭据、出站与积分门槛）
+
+小禾（US-506）和 AI 自动分类（US-506/#156）需要三样东西同时成立，缺任一样都表现为「不可用」，但原因完全不同。
+
+**① 运行配置**（`runtime.env`，改完重启单元）：
+
+| 变量 | 作用 | 缺省表现 |
+| --- | --- | --- |
+| `AI_CREDENTIAL_ENCRYPTION_KEY` | 凭据入库的加密主密钥，32 字节 base64url | 无法保存凭据 |
+| `AI_MODEL_ENABLED=true` | 模型调用总开关 | `/admin/ai-credentials` 返回 `paused: true` |
+| `AI_CLASSIFICATION_ENABLED=true` | 自动分类开关（另需 `LEDGER_MUTATIONS_ENABLED=1`） | 分类任务直接 `service_paused` |
+| `AI_MODEL_DAILY_BUDGET_YUAN` | 可选，按元计价的日预算 | 不配则不做预算拦截 |
+
+**② 凭据**：provider 与模型在代码里写死（`tongji-agi` / `DeepSeek-V4.1-Flash`，端点 `https://agi.tongji.edu.cn/v1/responses`），不接受环境变量覆盖。凭据只能由管理员在管理端「小禾密钥管理」录入，服务端会先发一次「仅回复 OK」的校验请求，通过才入库；不通过返回 `state: rejected, reason: credentials_rejected`，不会留下半截凭据。
+
+**③ 出站与来源 IP**：API 单元以 `IPAddressDeny=any` 运行，必须把 `agi.tongji.edu.cn` 写进中转的 `RELAY_ALLOWED_HOSTS`，否则请求根本出不去。但**放行出站不等于网关放行**：同济 AGI 按来源 IP 限制，云主机公网 IP 未加白时返回
+
+```
+HTTP 403 {"error":{"code":403,"message":"当前网络环境不支持"}}
+```
+
+注意区分三种响应：`404 page not found` 是没带凭据；`403 当前网络环境不支持` 是来源 IP 被拦；`401`/`invalid api key` 才是凭据本身无效。校内网络解析该域名会得到内网地址，云主机解析到公网入口，因此同一条命令在两类机器上结论可能相反。
+
+**积分门槛**：一次问答会按最大 token 预留约 213 积分（`AI_MAX_INPUT_TOKENS` × 最高输入单价 + `AI_MAX_OUTPUT_TOKENS` × 输出单价），余额不足时任务直接 `failed / points_insufficient`，不会调用模型。新账号靠签到和记账攒不够，验收前需要先补余额（测试环境可直接写一条 `point_entries` 流水并同步 `points_accounts`，正式环境应走真实发放）。
+
+## 11. 已知限制（执行前必读）
 
 1. **短信只有一个白名单号码**。每个新账号消耗一条真实短信，双账号场景需两次收码。非白名单号码会被服务端拒绝，这是设计而非缺陷。
-2. **直连注册已关闭**，无法用 `dev-registration` 造账号；所有账号必须走短信注册。
+2. **直连注册默认关闭**，正常情况无法用 `dev-registration` 造账号，所有账号必须走短信注册。若验收需要第二个普通账号（S2-902-04 越权、S2-506-04 双账号隔离）而白名单号码不在手上，可临时开启：把 `AUTH_PHONE_MODE` 改为 `disabled`、`AUTH_DIRECT_REGISTRATION` 改为 `enabled`、注释掉 `AUTH_PHONE_TEST_RECIPIENT`（`phoneMode` 非 `aliyun` 时保留该变量会触发配置校验失败），重启后 `POST /auth/dev-registration` 传 `{account,password}`。**验完必须立刻还原并重启**，否则短信链路在无人察觉的情况下被绕过。配置校验要求 `directRegistration` 与 `legacyPhoneWritesDisabled` 互斥，所以两步必须同时改。
 3. **AI 与受控备份在测试环境尚未配置**（`runtime.env` 无 `AI_*`、`BACKUP_*`），S2-506-01、S2-902-02 在配置完成前记为「阻塞」，不得记为「通过」。
 4. **管理端路径是 `/admin-console/`**，不是 `/admin/`：后者是接口前缀。用 `/admin` 进入会 302 跳转，属正常行为。
 5. **测试环境与生产同机**。任何操作都不得改动 `/opt/campus-ledger-prod`、`/etc/campus-ledger-prod`、生产库 `campus_ledger_prod` 与 443 站点配置。
