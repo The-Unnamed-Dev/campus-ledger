@@ -10,6 +10,7 @@ import { AiConversationController } from './ai-conversation.controller.js';
 import { AiConversationService } from './ai-conversation.service.js';
 import { AiConversationStore } from './ai-conversation.store.js';
 import { AI_FETCH, AiModelClient } from './ai-model-client.js';
+import { createHuaweiFetch } from './ai-huawei-fetch.js';
 import { AiModelCredentials, ManagedAiModelCredentials } from './ai-model-credentials.js';
 import { AiCredentialCrypto } from './ai-credential-crypto.js';
 import { AiCredentialService } from './ai-credential.service.js';
@@ -32,7 +33,7 @@ import { AiClassificationService } from './ai-classification.service.js';
     { provide: AI_CLASSIFICATION_CLOCK, useValue: databaseNow },
     { provide: AI_CLASSIFICATION_EXECUTOR_READY, useValue: true },
     { provide: AiModelCredentials, useClass: ManagedAiModelCredentials },
-    { provide: AI_FETCH, useValue: globalThis.fetch },
+    { provide: AI_FETCH, useValue: createHuaweiFetch() },
     { provide: AI_CLOCK, useValue: (): Date => new Date() }],
   exports: [AiLedgerInputService, AiModelUsageStore],
 })

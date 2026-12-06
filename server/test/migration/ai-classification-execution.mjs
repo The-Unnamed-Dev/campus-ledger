@@ -33,6 +33,7 @@ export async function classificationExecutionChecks({ root, instance, check }) {
   const { EngagementWorker } = await load('engagement/engagement.module.js');
   const { AI_FETCH } = await load('ai/ai-model-client.js');
   const { AiCredentialCrypto, credentialFingerprint } = await load('ai/ai-credential-crypto.js');
+  const { currentCredentialVersion } = await load('ai/ai-model-credentials.js');
   const db = await instance.createDatabase();
   assert.equal((await migrate({ root, env: { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) } })).code, 0);
   await instance.query(db, "UPDATE engagement_control SET started_at='2026-11-01' WHERE id=1");
@@ -48,7 +49,7 @@ export async function classificationExecutionChecks({ root, instance, check }) {
   const apps = [], executors = [];
   const upstream = { calls: [], respond: async data => response(data) };
   function response(data, usage = { input_tokens: 100, input_tokens_details: { cached_tokens: 0 }, output_tokens: 0 }, text) {
-    return globalThis.Response.json({ model: 'DeepSeek-V4.1-Flash', status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text',
+    return globalThis.Response.json({ model: 'deepseek-v4.1-flash-1017', status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text',
       text: text ?? JSON.stringify(data.entries.map(entry => ({ entryIndex: entry.entryIndex, categoryIndex: null }))) }] }], ...(usage && { usage }) });
   }
   const auth = { mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) };
@@ -71,7 +72,7 @@ export async function classificationExecutionChecks({ root, instance, check }) {
     const crypto = app.get(AiCredentialCrypto), fixtureKey = 'fixture-classification-key-one';
     await prisma.aiCredentialPool.create({ data: { environment: 'test', revision: 1 } });
     await prisma.aiManagedCredential.create({ data: { environment: 'test', slot: 1, ciphertext: crypto.seal(fixtureKey, 'test'),
-      fingerprint: credentialFingerprint(fixtureKey), enabled: true, version: 'classification-fixture:1', verifiedAt: clock.now } });
+      fingerprint: credentialFingerprint(fixtureKey), enabled: true, version: currentCredentialVersion(1, 1), verifiedAt: clock.now } });
     const execute = app.get(AiClassificationService), peerExecute = peer.get(AiClassificationService), store = app.get(AiClassificationStore);
     const client = request(app.getHttpServer());
     async function actor(points = 70n, count = 1) {

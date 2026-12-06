@@ -24,3 +24,26 @@ export function parseUniqueJson(text: string): unknown {
   }
   return value;
 }
+
+export const AI_RESPONSE_BYTES = 256 * 1024;
+export class ModelResponseLimit extends Error {}
+
+export async function readModelJson(response: Response): Promise<unknown> {
+  if (!response.body) return;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > AI_RESPONSE_BYTES) throw new ModelResponseLimit();
+      chunks.push(value);
+    }
+    return parseUniqueJson(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}

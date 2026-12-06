@@ -3,16 +3,15 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { AiLedgerModelInput } from './ai-ledger-input.service.js';
 import { AI_MODEL, type AiModelCredential } from './ai-model-credentials.js';
 import { AI_API_KEY_MIN_LENGTH, containsAiApiKey } from './ai-redaction.js';
-import { parseUniqueJson } from './ai-json.js';
+import { AI_RESPONSE_BYTES, ModelResponseLimit, parseUniqueJson, readModelJson } from './ai-json.js';
+import { HUAWEI_CHAT_ENDPOINT } from './ai-huawei-fetch.js';
 
 export const AI_FETCH = Symbol('AI_FETCH');
-export const AI_ENDPOINT = 'https://agi.tongji.edu.cn/v1/responses';
+export const AI_ENDPOINT = HUAWEI_CHAT_ENDPOINT;
 export const AI_REQUEST_BYTES = 512 * 1024;
 export const AI_MAX_OUTPUT_TOKENS = 4096;
 export const AI_MAX_INPUT_TOKENS = 1024 * 1024;
-const RESPONSE_BYTES = 256 * 1024;
 const MODEL_TIMEOUT_MS = 60_000;
-class ModelResponseLimit extends Error {}
 
 export interface AiModelUsage {
   inputTokens?: number;
@@ -94,23 +93,10 @@ function failure(reason: AiModelFailure, usage?: AiModelUsage, responded?: true)
 }
 
 async function boundedJson(response: Response): Promise<Record<string, unknown> | undefined> {
-  if (!response.body) return;
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
   try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > RESPONSE_BYTES) throw new Error('Response exceeds configured limit');
-      chunks.push(value);
-    }
-    return object(parseUniqueJson(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))));
+    return object(await readModelJson(response));
   } catch {
-    void reader.cancel().catch(() => {});
-  } finally {
-    reader.releaseLock();
+    return undefined;
   }
 }
 
@@ -206,7 +192,7 @@ async function readModelStream(response: Response, credential: AiModelCredential
         return { unsafe };
       }
       size += value.byteLength;
-      if (size > RESPONSE_BYTES) throw new ModelResponseLimit();
+      if (size > AI_RESPONSE_BYTES) throw new ModelResponseLimit();
       buffer += decoder.decode(value, { stream: true });
       const frames = buffer.split(/\r?\n\r?\n/);
       buffer = frames.pop() ?? '';

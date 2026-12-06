@@ -4,8 +4,17 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AiCredentialCrypto, credentialEnvironment, credentialFingerprint } from './ai-credential-crypto.js';
 
-export const AI_PROVIDER = 'tongji-agi';
-export const AI_MODEL = 'DeepSeek-V4.1-Flash';
+export const AI_PROVIDER = 'huawei-maas';
+export const AI_MODEL = 'deepseek-v4.1-flash-1017';
+const PROVIDER_VERSION_PREFIX = `${AI_PROVIDER}:`;
+
+export function isCurrentCredentialVersion(version: string): boolean {
+  return version.startsWith(PROVIDER_VERSION_PREFIX);
+}
+
+export function currentCredentialVersion(revision: number, slot: number): string {
+  return `${PROVIDER_VERSION_PREFIX}pool-${revision}:${slot}`;
+}
 
 export interface AiModelCredential {
   readonly provider: typeof AI_PROVIDER;
@@ -40,7 +49,7 @@ export class ManagedAiModelCredentials extends AiModelCredentials {
     // send admission cannot straddle a committed disable/replace on another backend instance.
     await lockCredentialEnvironment(tx, environment);
     const rows = await tx.aiManagedCredential.findMany({ where: { environment, enabled: true }, orderBy: { slot: 'asc' } });
-    return rows.map(row => {
+    return rows.filter(row => isCurrentCredentialVersion(row.version)).map(row => {
       const key = this.crypto.open(row.ciphertext, environment);
       if (credentialFingerprint(key) !== row.fingerprint) throw new ServiceUnavailableException();
       return { provider: AI_PROVIDER, model: AI_MODEL, slot: row.slot, key, version: row.version };
@@ -48,7 +57,7 @@ export class ManagedAiModelCredentials extends AiModelCredentials {
   }
 
   rejected(): void {
-    this.logger.warn('同济 AGI 拒绝小禾模型凭据');
+    this.logger.warn('华为云 MaaS 拒绝小禾模型凭据');
   }
 }
 

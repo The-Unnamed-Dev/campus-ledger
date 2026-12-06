@@ -7,13 +7,13 @@ import { createEndpoints } from '../../src/api/endpoints';
 import type { CredentialAudit, CredentialChange, CredentialPool, CredentialReceipt, PendingCredentialChange } from '../../src/api/credentials';
 import type { AdminSession } from '../../src/session/useSession';
 
-const pool: CredentialPool = { environment: 'test', model: 'DeepSeek-V4.1-Flash', revision: 0, paused: false, enabledCount: 0, items: [] };
+const pool: CredentialPool = { environment: 'test', model: 'deepseek-v4.1-flash-1017', revision: 0, paused: false, enabledCount: 0, items: [] };
 const receipt = (change: CredentialChange, key: string, state: CredentialReceipt['state'] = 'applied'): CredentialReceipt => ({
   operationKey: key, actorId: 'admin-a', action: change.action, slot: 'slot' in change ? change.slot : 1,
   state, reason: null, revision: 1, createdAt: '2026-11-30T00:00:00Z', finishedAt: '2026-11-30T00:00:01Z',
 });
 
-function setup(options: { mutate?: (change: CredentialChange, key: string) => Promise<CredentialReceipt>;
+function setup(options: { pool?: CredentialPool; mutate?: (change: CredentialChange, key: string) => Promise<CredentialReceipt>;
   query?: () => Promise<CredentialReceipt | null>; audit?: (before: string | null) => Promise<CredentialAudit>; status?: number } = {}, pending = new Map<string, PendingCredentialChange>()) {
   const calls: Array<{ url: string; change?: CredentialChange; key: string | null }> = [];
   const fetchImpl: typeof fetch = async (input, init) => {
@@ -23,7 +23,7 @@ function setup(options: { mutate?: (change: CredentialChange, key: string) => Pr
     if (options.status) return Response.json({ error: { code: 'ADMIN_REQUIRED', message: '需要管理员权限' } }, { status: options.status });
     const data = change ? await (options.mutate?.(change, key!) ?? receipt(change, key!)) :
       url.includes('/operations/') ? await (options.query?.() ?? null) :
-        url.includes('/audit') ? await (options.audit?.(new URL(url, 'http://fixture').searchParams.get('before')) ?? { items: [], nextBefore: null }) : pool;
+        url.includes('/audit') ? await (options.audit?.(new URL(url, 'http://fixture').searchParams.get('before')) ?? { items: [], nextBefore: null }) : options.pool ?? pool;
     return Response.json({ data });
   };
   const signOut = vi.fn();
@@ -41,6 +41,17 @@ async function add(user: ReturnType<typeof userEvent.setup>, secret = 'fixture-c
 }
 
 describe('托管密钥管理页面', () => {
+  it('旧上游槽位提供替换操作，且不允许直接重新启用', async () => {
+    const { user } = setup({ pool: { ...pool, items: [{ slot: 1, version: 'pool-1:1', enabled: false,
+      verifiedAt: '2026-11-30T00:00:00Z', requiresReplacement: true }] } });
+    const replace = await screen.findByRole('button', { name: '替换槽位 1' });
+    expect(screen.getByText('需替换为华为云密钥')).toBeVisible();
+    expect(screen.queryByRole('button', { name: '验证并启用槽位 1' })).not.toBeInTheDocument();
+    await user.click(replace);
+    const dialog = await screen.findByRole('dialog', { name: '替换槽位 1' });
+    expect(within(dialog).getByLabelText('候选密钥')).toBeEnabled();
+  });
+
   it('呈现空池，验证添加使用幂等键，成功后清除秘密输入', async () => {
     const { user, calls, pending } = setup();
     await add(user);

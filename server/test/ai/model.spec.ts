@@ -2,7 +2,7 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import { conversationCursorOf, operationCursorOf, parseConversationOpen, parseQuestion } from '../../src/ai/ai-conversation-input.js';
 import { AI_ENDPOINT, AiModelClient, serializeModelRequest } from '../../src/ai/ai-model-client.js';
-import { AI_MODEL, AI_PROVIDER, ManagedAiModelCredentials } from '../../src/ai/ai-model-credentials.js';
+import { AI_MODEL, AI_PROVIDER, ManagedAiModelCredentials, currentCredentialVersion } from '../../src/ai/ai-model-credentials.js';
 import { AiCredentialCrypto, credentialFingerprint } from '../../src/ai/ai-credential-crypto.js';
 import type { Prisma } from '../../src/generated/prisma/client.js';
 import type { PrismaService } from '../../src/prisma/prisma.service.js';
@@ -291,14 +291,15 @@ describe('服务端唯一托管凭据配置', () => {
     try {
       Object.assign(process.env, sourceEnv);
       const crypto = new AiCredentialCrypto();
-      let rows = [1, 2, 3, 4, 5].map(slot => ({ slot, version: `pool-1:${slot}`,
+      let rows = [1, 2, 3, 4, 5].map(slot => ({ slot, version: currentCredentialVersion(1, slot),
         ciphertext: crypto.seal(`fixture-managed-key-${slot}`, 'test'), fingerprint: credentialFingerprint(`fixture-managed-key-${slot}`) }));
+      rows.push({ slot: 6, version: 'pool-1:6', ciphertext: 'must-not-decrypt', fingerprint: 'unused' });
       const read = jest.fn<() => Promise<typeof rows>>().mockImplementation(async () => rows);
       const execute = jest.fn<() => Promise<number>>().mockResolvedValue(1);
       const tx = { $executeRaw: execute, aiManagedCredential: { findMany: read } } as unknown as Prisma.TransactionClient;
       const source = new ManagedAiModelCredentials({} as PrismaService, crypto);
       const [first] = await source.candidates(tx);
-      expect(first?.version).toBe('pool-1:1');
+      expect(first?.version).toBe('huawei-maas:pool-1:1');
       expect((await source.candidates(tx)).map(key => key.slot)).toEqual([1, 2, 3, 4, 5]);
       process.env.AI_MODEL_ACTIVE_SLOT = '2';
       rows = rows.slice(1);

@@ -3,6 +3,7 @@ export interface CredentialSlot {
   enabled: boolean;
   version: string;
   verifiedAt: string;
+  requiresReplacement?: true;
 }
 
 export interface CredentialPool {
@@ -52,6 +53,7 @@ export const credentialReasonLabels: Record<string, string> = {
   configuration_conflict: '配置已变更，请刷新后重新操作。',
   duplicate_credential: '该密钥已经存在，请使用原槽位。',
   credentials_rejected: '模型平台拒绝该密钥，当前配置已保留。',
+  credential_provider_changed: '此槽位需要替换为华为云 MaaS 密钥。',
   provider_limit: '模型平台限流，请稍后明确发起新验证。',
   provider_rejected: '模型平台拒绝验证，当前配置已保留。',
   invalid_answer: '模型验证未返回有效答案，当前配置已保留。',

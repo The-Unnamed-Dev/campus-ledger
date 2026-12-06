@@ -135,13 +135,14 @@ export function CredentialsPanel({ session, pending }: {
       <List dataSource={pool.items} rowKey="slot" renderItem={slot => <List.Item>
         <Space direction="vertical">
           <Space wrap><Typography.Text strong>槽位 {slot.slot}</Typography.Text>
-            <Tag>{slot.enabled ? '已启用' : '已停用'}</Tag><Typography.Text>{slot.version}</Typography.Text></Space>
+            <Tag>{slot.requiresReplacement ? '需替换为华为云密钥' : slot.enabled ? '已启用' : '已停用'}</Tag>
+            <Typography.Text>{slot.version}</Typography.Text></Space>
           <Typography.Text>验证时间：{new Date(slot.verifiedAt).toLocaleString()}</Typography.Text>
           <Space wrap>
             <Button disabled={disabled} onClick={() => { setCandidate(''); setEditor({ action: 'replace', slot: slot.slot }); }}>替换槽位 {slot.slot}</Button>
-            <Button disabled={disabled} danger={slot.enabled} onClick={() => void run({
+            {!slot.requiresReplacement && <Button disabled={disabled} danger={slot.enabled} onClick={() => void run({
               action: slot.enabled ? 'disable' : 'enable', revision: pool.revision, slot: slot.slot,
-            })}>{slot.enabled ? '停用' : '验证并启用'}槽位 {slot.slot}</Button>
+            })}>{slot.enabled ? '停用' : '验证并启用'}槽位 {slot.slot}</Button>}
           </Space>
         </Space>
       </List.Item>} />

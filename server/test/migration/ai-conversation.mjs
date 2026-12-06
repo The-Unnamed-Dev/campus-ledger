@@ -11,7 +11,7 @@ import { migrate } from '../../scripts/db/command.mjs';
 
 const fixtureKeys = ['fixture-model-key-first', 'fixture-model-key-second', 'fixture-model-key-third'];
 const keyNames = fixtureKeys.map((_, index) => `AI_MODEL_DEFAULT_KEY_${index + 1}`);
-const model = 'DeepSeek-V4.1-Flash';
+const model = 'deepseek-v4.1-flash-1017';
 const id = () => randomBytes(16).toString('hex');
 
 function gate() {
@@ -115,7 +115,7 @@ export async function aiConversationChecks({ root, instance, check }) {
           const key = process.env[name], slot = index + 1;
           if (!key || seen.has(key) || (active !== undefined && active !== String(slot))) return [];
           seen.add(key);
-          return [{ provider: 'tongji-agi', model, slot, key, version: `${process.env.AI_MODEL_CONFIG_VERSION}:${slot}` }];
+          return [{ provider: 'huawei-maas', model, slot, key, version: `${process.env.AI_MODEL_CONFIG_VERSION}:${slot}` }];
         });
       },
       rejected: () => {},
@@ -299,7 +299,7 @@ export async function aiConversationChecks({ root, instance, check }) {
       assert.ok(timedFact.sendClaimedAt);
       assert.equal(timedFact.businessMonth, '2026-11');
       assert.deepEqual(timedFact.authorizedYears, [2026]);
-      assert.equal(timedFact.providerId, 'tongji-agi');
+      assert.equal(timedFact.providerId, 'huawei-maas');
       assert.equal(timedFact.modelName, model);
       assert.equal(timedFact.inputTokens, null);
       const timedCall = await usageStore.forOperation(timedFact.id);
@@ -882,7 +882,7 @@ export async function aiConversationChecks({ root, instance, check }) {
     });
 
     if (runLive) {
-      await check('真实同济 AGI 使用三把配置密钥完成合成首问、追问与原操作查询', async () => {
+      await check('真实华为云 MaaS 使用三把配置密钥完成合成首问、追问与原操作查询', async () => {
         for (const name of keyNames) {
           if (!previous[name]) throw new Error('缺少受保护的模型测试凭据');
           process.env[name] = previous[name];
@@ -891,9 +891,11 @@ export async function aiConversationChecks({ root, instance, check }) {
         delete process.env.AI_MODEL_ACTIVE_SLOT;
         clock.now = new Date('2026-12-07T04:23:00Z');
         await prisma.aiModelBudget.update({ where: { environment: 'test' }, data: { lastSlot: 0 } });
+        const { createHuaweiFetch } = await load('ai/ai-huawei-fetch.js');
+        const fetchHuawei = createHuaweiFetch();
         const live = await open((url, options) => {
           calls.push(keyNames.findIndex(name => options.headers.Authorization === `Bearer ${process.env[name]}`) + 1);
-          return globalThis.fetch(url, options);
+          return fetchHuawei(url, options);
         });
         const liveClient = request(live.getHttpServer());
         const historyRevision = await foreground(owner, liveClient);
