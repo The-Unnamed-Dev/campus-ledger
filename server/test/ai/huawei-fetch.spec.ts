@@ -2,6 +2,7 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import { HUAWEI_CHAT_ENDPOINT, createHuaweiFetch } from '../../src/ai/ai-huawei-fetch.js';
 import { AI_MODEL } from '../../src/ai/ai-model-credentials.js';
+import { AI_RESPONSE_BYTES, ModelResponseLimit } from '../../src/ai/ai-json.js';
 
 const request = (stream: boolean) => JSON.stringify({
   model: AI_MODEL,
@@ -85,5 +86,37 @@ describe('华为云 MaaS 协议翻译', () => {
     const response = await createHuaweiFetch(send)('https://ignored', { method: 'POST', body: request(false) });
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toEqual({ error: { code: 'ModelArts.81004', message: 'not enabled' } });
+  });
+
+  it.each([false, true])('在翻译前限制原始上游响应字节数（stream=%s）', async (stream) => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new Uint8Array(AI_RESPONSE_BYTES + 1)); },
+    });
+    const send = jest.fn<typeof fetch>().mockResolvedValue(new Response(body, {
+      headers: { 'content-type': stream ? 'text/event-stream' : 'application/json' },
+    }));
+    const response = createHuaweiFetch(send)(HUAWEI_CHAT_ENDPOINT, { body: request(stream) });
+    await expect(response.then(result => result.text())).rejects.toBeInstanceOf(ModelResponseLimit);
+  });
+
+  it('流中断时保留结果未知语义，即使已收到 stop', async () => {
+    const stream = `data: ${JSON.stringify({ model: AI_MODEL, choices: [{ delta: { content: '本月' }, finish_reason: 'stop' }] })}\n\n`;
+    const send = jest.fn<typeof fetch>().mockResolvedValue(new Response(stream, {
+      headers: { 'content-type': 'text/event-stream' },
+    }));
+    const response = await createHuaweiFetch(send)(HUAWEI_CHAT_ENDPOINT, { body: request(true) });
+    await expect(response.text()).rejects.toThrow('MaaS stream ended before completion');
+  });
+
+  it('交给调用方校验实际模型和原始用量类型', async () => {
+    const send = jest.fn<typeof fetch>().mockResolvedValue(Response.json({
+      choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: '5' },
+    }));
+    const response = await createHuaweiFetch(send)(HUAWEI_CHAT_ENDPOINT, { body: request(false) });
+    await expect(response.json()).resolves.toEqual({
+      status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }],
+      usage: { input_tokens: 10, output_tokens: '5' },
+    });
   });
 });

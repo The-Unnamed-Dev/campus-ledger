@@ -1,4 +1,4 @@
-import { Logger } from '@nestjs/common';
+import { AI_RESPONSE_BYTES, ModelResponseLimit, parseUniqueJson, readModelJson } from './ai-json.js';
 
 export const HUAWEI_CHAT_ENDPOINT = 'https://api.modelarts-maas.com/openai/v1/chat/completions';
 
@@ -52,24 +52,21 @@ function chatRequest(body: Json): Json {
   };
 }
 
-function chatUsage(value: unknown): Json | undefined {
+function chatUsage(value: unknown): unknown {
   const usage = record(value);
-  if (!usage) return;
-  const input = count(usage.prompt_tokens);
-  const output = count(usage.completion_tokens);
-  const total = count(usage.total_tokens);
-  const cached = count(record(usage.prompt_tokens_details)?.cached_tokens);
-  const reasoning = count(record(usage.completion_tokens_details)?.reasoning_tokens);
+  if (!usage) return value;
+  const input = record(usage.prompt_tokens_details);
+  const output = record(usage.completion_tokens_details);
   return {
-    ...(input !== undefined && { input_tokens: input }),
-    ...(output !== undefined && { output_tokens: output }),
-    ...(total !== undefined && { total_tokens: total }),
-    ...(cached !== undefined && { input_tokens_details: { cached_tokens: cached } }),
-    ...(reasoning !== undefined && { output_tokens_details: { reasoning_tokens: reasoning } }),
+    input_tokens: usage.prompt_tokens,
+    output_tokens: usage.completion_tokens,
+    total_tokens: usage.total_tokens,
+    input_tokens_details: input ? { cached_tokens: input.cached_tokens } : usage.prompt_tokens_details,
+    output_tokens_details: output ? { reasoning_tokens: output.reasoning_tokens } : usage.completion_tokens_details,
   };
 }
 
-function responsesBody(model: string, status: string, content: string, usage?: Json): Json {
+function responsesBody(model: string | undefined, status: string, content: string, usage: unknown): Json {
   const output = status === 'failed' && !content ? [] : [{
     type: 'message', role: 'assistant', content: [{ type: 'output_text', text: content }],
   }];
@@ -77,34 +74,30 @@ function responsesBody(model: string, status: string, content: string, usage?: J
     model, status,
     ...(status === 'incomplete' && { incomplete_details: { reason: 'max_output_tokens' } }),
     output,
-    ...(usage && { usage }),
+    usage: chatUsage(usage),
   };
 }
 
-async function chatJson(response: Response, requested: string): Promise<Response> {
-  let payload: Json | undefined;
-  try {
-    payload = record(await response.json());
-  } catch {
-    return response;
-  }
-  if (!payload) return response;
+async function chatJson(response: Response): Promise<Response> {
+  const payload = record(await readModelJson(response));
+  if (!payload) throw new Error('Invalid MaaS JSON response');
   const choice = record(array(payload.choices)[0]) ?? {};
   const message = record(choice.message) ?? {};
   const content = text(message.content) ?? '';
   const finish = text(choice.finish_reason);
   const status = finish === 'stop' ? 'completed' : finish === 'length' ? 'incomplete' : 'failed';
-  const body = responsesBody(text(payload.model) ?? requested, status, content, chatUsage(payload.usage));
+  const body = responsesBody(text(payload.model), status, content, payload.usage);
   return Response.json(body, { status: 200, headers: { 'content-type': 'application/json' } });
 }
 
-function chatStream(response: Response, requested: string): Response {
+function chatStream(response: Response): Response {
   if (!response.body) return response;
   const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
-  const usage = { value: undefined as Json | undefined };
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let usage: unknown;
+  let size = 0;
   let buffer = '';
-  let model = requested;
+  let model: string | undefined;
   let created = false;
   let content = '';
   let finish: string | undefined;
@@ -124,19 +117,16 @@ function chatStream(response: Response, requested: string): Response {
   const frame = (controller: TransformStreamDefaultController<Uint8Array>, value: string) => {
     const data = value.split(/\r?\n/).filter(line => line.startsWith('data:'))
       .map(line => line.slice(5).trimStart()).join('\n');
-    if (!data) return;
+    if (!data || done) return;
     if (data === '[DONE]') {
       done = true;
       return;
     }
-    let event: Json | undefined;
-    try {
-      event = record(JSON.parse(data));
-    } catch {
-      return;
-    }
-    if (!event) return;
-    model = text(event.model) ?? model;
+    const event = record(parseUniqueJson(data));
+    if (!event || event.error != null) throw new Error('Invalid MaaS stream event');
+    const eventModel = text(event.model);
+    if (eventModel && model && eventModel !== model) throw new Error('MaaS model changed midstream');
+    model ??= eventModel;
     begin(controller);
     const choice = record(array(event.choices)[0]);
     const delta = record(choice?.delta);
@@ -148,21 +138,24 @@ function chatStream(response: Response, requested: string): Response {
       emit(controller, { type: 'response.output_text.delta', item_id: 'msg_huawei', delta: piece });
     }
     finish = text(choice?.finish_reason) ?? finish;
-    usage.value = record(event.usage) ?? usage.value;
+    usage = event.usage ?? usage;
   };
 
   const transform = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
+      size += chunk.byteLength;
+      if (size > AI_RESPONSE_BYTES) throw new ModelResponseLimit();
       buffer += decoder.decode(chunk, { stream: true });
       const frames = buffer.split(/\r?\n\r?\n/);
       buffer = frames.pop() ?? '';
       for (const value of frames) frame(controller, value);
     },
     flush(controller) {
+      buffer += decoder.decode();
       if (buffer) frame(controller, buffer);
-      begin(controller);
-      const status = done && finish === 'stop' ? 'completed' : done && finish === 'length' ? 'incomplete' : 'failed';
-      const body = responsesBody(model, status, content, usage.value ? chatUsage(usage.value) : undefined);
+      if (!done || !finish) throw new Error('MaaS stream ended before completion');
+      const status = finish === 'stop' ? 'completed' : finish === 'length' ? 'incomplete' : 'failed';
+      const body = responsesBody(model, status, content, usage);
       emit(controller, { type: status === 'completed' ? 'response.completed'
         : status === 'incomplete' ? 'response.incomplete' : 'response.failed', response: body });
     },
@@ -174,20 +167,11 @@ function chatStream(response: Response, requested: string): Response {
 }
 
 export function createHuaweiFetch(upstream: typeof fetch = globalThis.fetch): typeof fetch {
-  const logger = new Logger('HuaweiAiFetch');
-  return async (input, init) => {
-    const raw = typeof init?.body === 'string' ? init.body : undefined;
-    if (!raw) return upstream(input, init);
-    let request: Json | undefined;
-    try {
-      request = record(JSON.parse(raw));
-    } catch {
-      logger.warn('AI_UPSTREAM_REQUEST_INVALID');
-      return upstream(input, init);
-    }
-    if (!request) return upstream(input, init);
+  return async (_input, init) => {
+    if (typeof init?.body !== 'string') throw new Error('Missing MaaS request body');
+    const request = record(parseUniqueJson(init.body));
+    if (!request) throw new Error('Invalid MaaS request body');
     const chat = chatRequest(request);
-    const requested = text(chat.model) ?? '';
     const headers = new Headers(init?.headers);
     headers.set('content-type', 'application/json');
     const response = await upstream(HUAWEI_CHAT_ENDPOINT, {
@@ -200,6 +184,6 @@ export function createHuaweiFetch(upstream: typeof fetch = globalThis.fetch): ty
     if (!response.ok) return response;
     const streaming = chat.stream === true &&
       response.headers.get('content-type')?.split(';')[0] === 'text/event-stream';
-    return streaming ? chatStream(response, requested) : chatJson(response, requested);
+    return streaming ? chatStream(response) : chatJson(response);
   };
 }

@@ -9,7 +9,8 @@ import { AiCredentialCrypto, credentialEnvironment, credentialFingerprint } from
 import { type CredentialChange, invalidCredentialRequest } from './ai-credential-input.js';
 import { AiDecision } from './ai-input.js';
 import { AiModelClient } from './ai-model-client.js';
-import { AI_MODEL, AI_PROVIDER, AiModelCredentials, lockCredentialEnvironment, type AiModelCredential } from './ai-model-credentials.js';
+import { AI_MODEL, AI_PROVIDER, AiModelCredentials, currentCredentialVersion, isCurrentCredentialVersion,
+  lockCredentialEnvironment, type AiModelCredential } from './ai-model-credentials.js';
 import { AiModelUsageStore } from './ai-model-usage.store.js';
 import { projectCostRates, projectDailyBudget } from './ai-token-pricing.js';
 
@@ -45,9 +46,11 @@ export class AiCredentialService {
       const pool = await tx.aiCredentialPool.findUnique({ where: { environment } });
       const rows = await tx.aiManagedCredential.findMany({ where: { environment }, orderBy: { slot: 'asc' },
         select: { slot: true, enabled: true, version: true, verifiedAt: true } });
+      const items = rows.map(row => ({ ...row, verifiedAt: row.verifiedAt.toISOString(),
+        ...(!isCurrentCredentialVersion(row.version) && { enabled: false, requiresReplacement: true }),
+      }));
       return { environment, model: AI_MODEL, revision: pool?.revision ?? 0, paused: !this.credentials.enabled(),
-        enabledCount: rows.filter(row => row.enabled).length,
-        items: rows.map(row => ({ ...row, verifiedAt: row.verifiedAt.toISOString() })) };
+        enabledCount: items.filter(row => row.enabled).length, items };
     });
   }
 
@@ -98,10 +101,13 @@ export class AiCredentialService {
       if (pool.revision !== change.revision) return reject('configuration_conflict');
       const target = change.slot ? await tx.aiManagedCredential.findUnique({ where: { environment_slot: { environment, slot: change.slot } } }) : null;
       if (change.slot && !target) return reject('slot_not_found');
+      if (change.action === 'enable' && !isCurrentCredentialVersion(target!.version)) return reject('credential_provider_changed');
       if (change.action === 'disable') {
         const revision = pool.revision + 1;
         await tx.aiManagedCredential.update({ where: { environment_slot: { environment, slot: change.slot! } },
-          data: { enabled: false, version: `pool-${revision}:${change.slot}` } });
+          data: { enabled: false, ...(isCurrentCredentialVersion(target!.version) && {
+            version: currentCredentialVersion(revision, target!.slot),
+          }) } });
         await tx.aiCredentialPool.update({ where: { environment }, data: { revision } });
         return { operation: await tx.aiCredentialOperation.update({ where: { id: operation.id },
           data: { state: 'applied', revision, finishedAt: now } }) };
@@ -171,11 +177,11 @@ export class AiCredentialService {
       let revision = pool.revision;
       if (!reason && change.action !== 'verify') {
         revision++;
+        const slot = operation.slot!;
+        const saved = { ciphertext: this.crypto.seal(credential.key, environment), fingerprint: credentialFingerprint(credential.key),
+          enabled: true, version: currentCredentialVersion(revision, slot), verifiedAt: now };
         await tx.aiManagedCredential.upsert({ where: { environment_slot: { environment, slot: operation.slot! } },
-          create: { environment, slot: operation.slot!, ciphertext: this.crypto.seal(credential.key, environment),
-            fingerprint: credentialFingerprint(credential.key), enabled: true, version: `pool-${revision}:${operation.slot}`, verifiedAt: now },
-          update: { ciphertext: this.crypto.seal(credential.key, environment), fingerprint: credentialFingerprint(credential.key),
-            enabled: true, version: `pool-${revision}:${operation.slot}`, verifiedAt: now } });
+          create: { environment, slot, ...saved }, update: saved });
         await tx.aiCredentialPool.update({ where: { environment }, data: { revision } });
       }
       const result = await tx.aiCredentialOperation.update({ where: { id: operationId }, data: {

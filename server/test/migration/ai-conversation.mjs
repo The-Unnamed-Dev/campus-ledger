@@ -882,7 +882,7 @@ export async function aiConversationChecks({ root, instance, check }) {
     });
 
     if (runLive) {
-      await check('真实同济 AGI 使用三把配置密钥完成合成首问、追问与原操作查询', async () => {
+      await check('真实华为云 MaaS 使用三把配置密钥完成合成首问、追问与原操作查询', async () => {
         for (const name of keyNames) {
           if (!previous[name]) throw new Error('缺少受保护的模型测试凭据');
           process.env[name] = previous[name];
@@ -891,9 +891,11 @@ export async function aiConversationChecks({ root, instance, check }) {
         delete process.env.AI_MODEL_ACTIVE_SLOT;
         clock.now = new Date('2026-12-07T04:23:00Z');
         await prisma.aiModelBudget.update({ where: { environment: 'test' }, data: { lastSlot: 0 } });
+        const { createHuaweiFetch } = await load('ai/ai-huawei-fetch.js');
+        const fetchHuawei = createHuaweiFetch();
         const live = await open((url, options) => {
           calls.push(keyNames.findIndex(name => options.headers.Authorization === `Bearer ${process.env[name]}`) + 1);
-          return globalThis.fetch(url, options);
+          return fetchHuawei(url, options);
         });
         const liveClient = request(live.getHttpServer());
         const historyRevision = await foreground(owner, liveClient);

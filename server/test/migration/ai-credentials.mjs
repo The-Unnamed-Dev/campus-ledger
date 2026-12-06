@@ -412,12 +412,38 @@ export async function credentialChecks({ root, instance, check }) {
       assert.throws(() => crypto.open(stored.ciphertext, 'development'));
     });
 
+    await check('旧上游密钥不可读取或启用，替换后由当前上游验证并生效', async () => {
+      const oldSlot = 40;
+      const initial = await list();
+      await prisma.aiManagedCredential.create({ data: { environment: 'test', slot: oldSlot, enabled: true,
+        version: 'pool-1:40', ciphertext: '旧密文不应解密', fingerprint: credentialFingerprint('legacy-fixture'), verifiedAt: clock.now } });
+      const before = await list();
+      assert.equal(before.enabledCount, initial.enabledCount);
+      assert.deepEqual(before.items.find(item => item.slot === oldSlot), {
+        slot: oldSlot, enabled: false, version: 'pool-1:40', verifiedAt: clock.now.toISOString(), requiresReplacement: true,
+      });
+      const sent = upstream.calls.length;
+      const denied = await mutate('enable', { slot: oldSlot });
+      assert.equal(denied.body.data.reason, 'credential_provider_changed');
+      assert.equal(upstream.calls.length, sent);
+      assert.equal(await prisma.aiModelCall.count({ where: { scope: 'credential_validation', credentialLeaseKey: credentialFingerprint('legacy-fixture') } }), 0);
+      upstream.respond = async () => answer();
+      const replaced = await mutate('replace', { slot: oldSlot, key: 'fixture-huawei-replacement' });
+      assert.equal(replaced.body.data.state, 'applied');
+      const after = await list();
+      assert.equal(after.enabledCount, initial.enabledCount + 1);
+      assert.equal(after.items.find(item => item.slot === oldSlot).requiresReplacement, undefined);
+      assert.equal(upstream.calls.length, sent + 1);
+    });
+
     if (process.env.CAMPUS_LEDGER_AI_LIVE_KEYS_FILE) {
-      await check('真实同济 AGI：管理员录入三把密钥、新问答轮换、生效版本和原操作恢复', async () => {
+      await check('真实华为云 MaaS：管理员录入三把密钥、新问答轮换、生效版本和原操作恢复', async () => {
         const raw = JSON.parse(await readFile(process.env.CAMPUS_LEDGER_AI_LIVE_KEYS_FILE, 'utf8'));
         assert.equal(raw.keys?.length, 3, '需要三把受保护测试密钥');
         const liveSlots = [], observed = [];
-        const live = await open((url, options) => { observed.push(createHash('sha256').update(options.headers.Authorization).digest('hex')); return globalThis.fetch(url, options); });
+        const { createHuaweiFetch } = await load('ai/ai-huawei-fetch.js');
+        const fetchHuawei = createHuaweiFetch();
+        const live = await open((url, options) => { observed.push(createHash('sha256').update(options.headers.Authorization).digest('hex')); return fetchHuawei(url, options); });
         const liveHttp = request(live.getHttpServer());
         for (const slot of (await list()).items) if (slot.enabled) await mutate('disable', { slot: slot.slot });
         for (const key of raw.keys) {
