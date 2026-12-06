@@ -10,11 +10,11 @@ server {
     if ($host != ledger-test.example.invalid) { return 421; }
 
     # 管理端 SPA 与 API 同源。管理端调用的接口前缀是 /admin/，所以静态站点不能占用
-    # /admin/，改挂 /manage/；两者共用同一张证书和同一个 443 站点。
-    location = /manage { return 301 /manage/; }
-    location /manage/ {
+    # /admin/，改挂 /admin-console/；两者共用同一张证书和同一个 443 站点。
+    location = /admin-console { return 301 /admin-console/; }
+    location /admin-console/ {
         alias /opt/campus-ledger-test/current/admin/dist/;
-        try_files $uri $uri/ /manage/index.html;
+        try_files $uri $uri/ /admin-console/index.html;
         add_header Cache-Control "no-store";
     }
 

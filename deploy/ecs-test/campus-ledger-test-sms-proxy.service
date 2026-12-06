@@ -1,0 +1,21 @@
+[Unit]
+Description=Restricted Aliyun PNVS HTTPS relay for Campus Ledger test
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+Environment=PNVS_RELAY_PORT=18082
+ExecStart=/usr/local/bin/node /opt/campus-ledger-test/pnvs/relay.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

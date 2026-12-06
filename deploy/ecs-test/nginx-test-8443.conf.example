@@ -1,0 +1,39 @@
+# 测试环境独立 HTTPS 入口。
+#
+# 背景：同一台 ECS 上 443 可能已经属于生产（`/opt/campus-ledger-prod`，反代 18080），
+# 测试环境不能抢占 443。这里用 8443 复用同一张 IP 证书：TLS 不关心端口，
+# 客户端把基址写成 `https://<IP>:8443` 即可。
+#
+# 前置：云厂商安全组需放行入方向 TCP 8443；`deploy/ecs-test/firewall.nft.example`
+# 只保护 8080/3306/33060，不会挡住 8443。
+server {
+    listen 8443 ssl;
+    server_name ledger-test.example.invalid;
+
+    ssl_certificate /etc/campus-ledger-test/tls/fullchain.pem;
+    ssl_certificate_key /etc/campus-ledger-test/tls/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 11m;
+
+    if ($host != ledger-test.example.invalid) { return 421; }
+
+    # 管理端 SPA 与 API 同源。管理端调用的接口前缀是 /admin/，所以静态站点不能占用
+    # /admin/，改挂 /admin-console/；`GET /admin` 由后端 302 跳到 ADMIN_CONSOLE_URL。
+    location = /admin-console { return 301 /admin-console/; }
+    location /admin-console/ {
+        alias /opt/campus-ledger-test/current/admin/dist/;
+        try_files $uri $uri/ /admin-console/index.html;
+        add_header Cache-Control "no-store";
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-For "";
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 65s;
+    }
+}
