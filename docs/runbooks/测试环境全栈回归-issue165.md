@@ -189,7 +189,7 @@ REVOKE UPDATE, DELETE ON `campus_ledger_test`.`point_entries` FROM 'campus_ledge
 | `AI_CREDENTIAL_ENCRYPTION_KEY` | 凭据入库的加密主密钥，32 字节 base64url | 无法保存凭据 |
 | `AI_MODEL_ENABLED=true` | 模型调用总开关 | `/admin/ai-credentials` 返回 `paused: true` |
 | `AI_CLASSIFICATION_ENABLED=true` | 自动分类开关（另需 `LEDGER_MUTATIONS_ENABLED=1`） | 分类任务直接 `service_paused` |
-| `AI_MODEL_DAILY_BUDGET_YUAN` | 可选，按元计价的日预算 | 不配则不做预算拦截 |
+| `AI_MODEL_DAILY_BUDGET_YUAN` | 项目侧日预算上限，按元计价 | 不配则模型调用直接 `unavailable`；每次调用按最大 token 保守占用约 ¥2.13，当日剩余额度不足时 `budget_limit` |
 
 **② 凭据**：上游是华为云 MaaS，provider 与模型在代码里写死（`huawei-maas` / `deepseek-v4.1-flash-1017`，端点 `https://api.modelarts-maas.com/openai/v1/chat/completions`），不接受环境变量覆盖。凭据只能由管理员在管理端「小禾密钥管理」录入，服务端会先发一次「仅回复 OK」的校验请求，通过才入库；不通过返回 `state: rejected, reason: credentials_rejected`，不会留下半截凭据。
 
@@ -204,7 +204,11 @@ Environment=RELAY_ALLOWED_HOSTS=dypnsapi.aliyuncs.com,api.modelarts-maas.com
 
 华为云 MaaS 是公网服务，不需要来源 IP 白名单，也不需要上游隧道。加完 `daemon-reload` 并重启中转，用 `curl -x http://127.0.0.1:18082` 打一次带凭据的请求确认返回 200。
 
-**积分门槛**：一次问答会按最大 token 预留约 213 积分（`AI_MAX_INPUT_TOKENS` × 最高输入单价 + `AI_MAX_OUTPUT_TOKENS` × 输出单价），余额不足时任务直接 `failed / points_insufficient`，不会调用模型。新账号靠签到和记账攒不够，验收前需要先补余额（测试环境可直接写一条 `point_entries` 流水并同步 `points_accounts`，正式环境应走真实发放）。
+**两道独立门槛（项目预算 ≠ 用户积分）**：
+
+- 项目侧预算：每次取得模型发送资格时，按 `AI_MAX_INPUT_TOKENS × 最高输入单价 + AI_MAX_OUTPUT_TOKENS × 输出单价` 保守占用一笔日预算，默认估价下约 ¥2.13（`2_129_920_000` 纳元，`AI_MODEL_PROJECT_COST_NANOS` 可覆盖）。当日剩余额度不足一次占用时任务直接 `failed / budget_limit`，不会调用模型。这占用的是项目成本预算，不是用户积分，也不是每次实际扣费。
+- 用户侧积分：发起门槛仍是 30 可用积分（`balance - reserved >= 30`）。实际预留按本次请求序列化后的 UTF-8 字节数动态估算（每 4 字节约 1 个输入 token，按冻结价表中较贵的输入单价向上取整），短问题通常只预留 1 分；结算按真实用量报价，未用预留释放，差额由平台承担。可用积分不足 30 或不足本轮估算时任务直接 `failed / points_insufficient`，同样不会调用模型。
+- 新账号初始 0 分，当天签到 20 分 + 手工记一笔账 20 分，待事件消费完成即可达到 30 分门槛（旧任务为导入 20 分，以服务端 `ENGAGEMENT_RECORD_TASK_START_DAY` 是否切换为准）。若验收场景需要更大用量，按真实任务获取积分或走受控发放；不要以「按最大 token 预留 213 分」为由直接写 `point_entries` 补余额。
 
 ### 10.1 排查 `ModelArts.81003`
 
