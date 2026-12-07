@@ -33,6 +33,7 @@ import {
 } from '../../components/AccountUI';
 import { errorMessage, useAction } from './useAction';
 import { AuthFormPage } from './AuthFormPage';
+import { VerificationCodeField } from './VerificationCodeField';
 import { useSettingsAppearance } from '../../theme/settingsAppearance';
 
 type Purpose = 'registration' | 'password-reset' | PhoneReceiptPurpose;
@@ -399,6 +400,27 @@ export function PhoneOperationScreen({
 
   const keyboardLocked = action.busy || unknown || confirmed || !!receipt;
   const primaryChallenge = rebind ? newChallenge : challenge;
+  const passwordFields = needsNewPassword ? (
+    <>
+      <Field
+        label={purpose === 'registration' ? '密码' : '新密码'}
+        autoComplete="new-password"
+        value={password}
+        onChangeText={purpose === 'registration' ? updateBoundField(setPassword) : setPassword}
+        editable={!keyboardLocked}
+        secret
+        hint={PASSWORD_HINT}
+      />
+      <Field
+        label={purpose === 'registration' ? '确认密码' : '确认新密码'}
+        autoComplete="new-password"
+        value={confirmation}
+        onChangeText={setConfirmation}
+        editable={!keyboardLocked}
+        secret
+      />
+    </>
+  ) : null;
   const form = (
     <>
         {maskedPhone ? (
@@ -456,72 +478,22 @@ export function PhoneOperationScreen({
             editable={!keyboardLocked && !newDeliveryUnconfirmed}
           />
         ) : null}
-        {needsNewPassword ? (
-          <>
-            <Field
-              label={purpose === 'registration' ? '密码' : '新密码'}
-              autoComplete="new-password"
-              value={password}
-              onChangeText={
-                purpose === 'registration'
-                  ? updateBoundField(setPassword)
-                  : setPassword
-              }
-              editable={!keyboardLocked}
-              secret
-              hint={PASSWORD_HINT}
-            />
-            <Field
-              label={purpose === 'registration' ? '确认密码' : '确认新密码'}
-              autoComplete="new-password"
-              value={confirmation}
-              onChangeText={setConfirmation}
-              editable={!keyboardLocked}
-              secret
-            />
-          </>
-        ) : null}
+        {purpose !== 'password-reset' ? passwordFields : null}
         {rebind ? (
-          <>
-            <Field
+            <VerificationCodeField
               label="旧号验证码"
-              autoComplete="sms-otp"
               value={oldCode}
               onChangeText={setOldCode}
-              keyboardType="number-pad"
-              maxLength={6}
               editable={!keyboardLocked && !newDeliveryUnconfirmed}
-              action={
-                <FieldAction
-                  title={retrySeconds > 0 ? retryLabel(retrySeconds) : '发送'}
-                  accessibilityLabel={
-                    retrySeconds > 0 ? retryAria(retrySeconds) : '发送旧号验证码'
-                  }
-                  accessibilityHint="向当前绑定的手机号发送六位验证码"
-                  busy={action.busy}
-                  disabled={
-                    unknown || confirmed || !!receipt || retrySeconds > 0
-                  }
-                  onPress={send}
-                />
-              }
+              send={{
+                title: retrySeconds > 0 ? retryLabel(retrySeconds) : '发送',
+                accessibilityLabel: retrySeconds > 0 ? retryAria(retrySeconds) : '发送旧号验证码',
+                accessibilityHint: '向当前绑定的手机号发送六位验证码',
+                busy: action.busy,
+                disabled: keyboardLocked || retrySeconds > 0,
+                onPress: send,
+              }}
             />
-            {challenge && !newChallenge ? (
-              <Button
-                title={
-                  newDeliveryUnconfirmed
-                    ? '确认新号发码结果'
-                    : '验证旧号并向新号发码'
-                }
-                secondary
-                busy={action.busy}
-                disabled={
-                  !!receipt || (!newDeliveryUnconfirmed && newRetrySeconds > 0)
-                }
-                onPress={sendToNewPhone}
-              />
-            ) : null}
-          </>
         ) : null}
         {rebind && (newChallenge || newDeliveryUnconfirmed) ? (
           <Button
@@ -544,33 +516,31 @@ export function PhoneOperationScreen({
             }}
           />
         ) : null}
-        {!rebind || primaryChallenge ? (
-          <Field
+        {!rebind || challenge ? (
+          <VerificationCodeField
             label={rebind ? '新号验证码' : '验证码'}
-            autoComplete="sms-otp"
             value={code}
             onChangeText={setCode}
-            keyboardType="number-pad"
-            maxLength={6}
-            editable={!keyboardLocked}
-            action={
-              rebind ? undefined : (
-                <FieldAction
-                  title={retrySeconds > 0 ? retryLabel(retrySeconds) : '发送'}
-                  accessibilityLabel={
-                    retrySeconds > 0 ? retryAria(retrySeconds) : '发送验证码'
-                  }
-                  accessibilityHint="向填写的手机号发送六位验证码"
-                  busy={action.busy}
-                  disabled={
-                    unknown || confirmed || !!receipt || retrySeconds > 0
-                  }
-                  onPress={send}
-                />
-              )
-            }
+            editable={!keyboardLocked && (!rebind || !!newChallenge)}
+            send={rebind ? {
+              title: newChallenge ? '已发送' : newDeliveryUnconfirmed ? '核对' : '发送',
+              accessibilityLabel: newChallenge ? '新号验证码已发送' : newDeliveryUnconfirmed
+                ? '确认新号发码结果' : '验证旧号并向新号发码',
+              accessibilityHint: '验证旧号验证码后向新手机号发送短信',
+              busy: action.busy,
+              disabled: keyboardLocked || !!newChallenge || (!newDeliveryUnconfirmed && newRetrySeconds > 0),
+              onPress: sendToNewPhone,
+            } : {
+              title: retrySeconds > 0 ? retryLabel(retrySeconds) : '发送',
+              accessibilityLabel: retrySeconds > 0 ? retryAria(retrySeconds) : '发送验证码',
+              accessibilityHint: '向填写的手机号发送六位验证码',
+              busy: action.busy,
+              disabled: keyboardLocked || retrySeconds > 0,
+              onPress: send,
+            }}
           />
         ) : null}
+        {purpose === 'password-reset' ? passwordFields : null}
         {unknown ? (
           <Feedback
             error

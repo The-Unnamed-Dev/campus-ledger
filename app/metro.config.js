@@ -19,6 +19,10 @@ function loadDotEnv(file) {
 
 loadDotEnv('.env');
 
+// 新包默认走第三期短信认证，并显示分期入口。验收旧环境时仍可显式关闭。
+process.env.AUTH_PHONE_SMS ??= 'enabled';
+process.env.LEDGER_INSTALLMENTS ??= 'enabled';
+
 /**
  * Metro configuration
  * https://reactnative.dev/docs/metro

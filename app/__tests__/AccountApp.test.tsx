@@ -101,17 +101,17 @@ test('密码可切换显示，未填写表单不发登录请求', async () => {
   await fireEvent.press(view.getByRole('button', { name: '登录' }));
   await waitFor(() => expect(view.getAllByRole('alert').length).toBe(2));
 });
-test('注册页可切换联系方式并返回登录', async () => {
+test('注册页仅显示手机验证并可返回登录', async () => {
   const view = await render(<App />);
   await waitFor(() =>
     expect(view.getByRole('button', { name: '注册新账号' })).toBeTruthy(),
   );
   await fireEvent.press(view.getByRole('button', { name: '注册新账号' }));
   await waitFor(() => expect(view.getByLabelText('确认密码')).toBeTruthy());
-  await fireEvent.press(
-    view.getByRole('button', { name: '验证方式：邮箱（切换为手机）' }),
-  );
   expect(view.getByLabelText('手机号')).toBeTruthy();
+  expect(view.getByLabelText('验证码')).toBeTruthy();
+  expect(view.getByRole('button', { name: '发送验证码' })).toBeTruthy();
+  expect(view.queryByLabelText('邮箱')).toBeNull();
   await fireEvent.press(view.getByRole('button', { name: '返回登录' }));
   await waitFor(() =>
     expect(view.getByRole('button', { name: '登录' })).toBeTruthy(),
@@ -128,6 +128,9 @@ test('找回密码按新版 PRD 展示验证码界面且占位不发请求', asy
     expect(view.getByRole('button', { name: '重置密码' })).toBeTruthy(),
   );
   expect(view.getByLabelText('验证码')).toBeTruthy();
+  expect(view.getByLabelText('注册手机号')).toBeTruthy();
+  expect(view.getByRole('button', { name: '发送验证码' })).toBeTruthy();
+  expect(view.queryByLabelText('注册邮箱')).toBeNull();
   expect(view.getByLabelText('新密码')).toBeTruthy();
   await fireEvent.press(view.getByRole('button', { name: '重置密码' }));
   await waitFor(() => expect(view.getByText('找回密码暂未接入')).toBeTruthy());
@@ -192,8 +195,8 @@ test.each(['issue', 'confirm'])(
         view.getByLabelText('确认密码'),
         'password123',
       );
-      await fireEvent.changeText(view.getByLabelText('邮箱'), 's@example.com');
-      await fireEvent.press(view.getByRole('button', { name: '获取验证码' }));
+      await fireEvent.changeText(view.getByLabelText('手机号'), '13800138000');
+      await fireEvent.press(view.getByRole('button', { name: '发送验证码' }));
       if (phase === 'confirm') {
         await waitFor(() => expect(view.getByLabelText('验证码')).toBeTruthy());
         await fireEvent.changeText(view.getByLabelText('验证码'), '123456');
@@ -214,7 +217,7 @@ test.each(['issue', 'confirm'])(
           await new Promise<void>(resolve => setTimeout(resolve, 1100));
         });
       }
-      const submit = phase === 'issue' ? '获取验证码' : '验证并注册';
+      const submit = phase === 'issue' ? '发送验证码' : '验证并注册';
       await fireEvent.press(view.getByRole('button', { name: submit }));
       await waitFor(() => expect(keys).toHaveLength(2));
       expect(keys[0]).toBe(keys[1]);
@@ -239,7 +242,7 @@ test.each(['issue', 'confirm'])(
         expect(
           view.getByText(
             phase === 'issue'
-              ? '验证码已受理，请查看你的联系方式'
+              ? '验证码已受理，请查收短信。'
               : '注册成功，请返回登录',
           ),
         ).toBeTruthy(),

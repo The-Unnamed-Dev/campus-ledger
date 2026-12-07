@@ -3,7 +3,6 @@ import { ComponentProps, PropsWithChildren, ReactNode, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   type StyleProp,
@@ -81,7 +80,7 @@ export function Page({
   const content = (
     <SafeAreaView edges={topInset ? ['top', 'bottom', 'left', 'right'] : ['bottom', 'left', 'right']} style={ui.flex}>
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior="padding"
         style={ui.flex}
       >
         <ScrollView

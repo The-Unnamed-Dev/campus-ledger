@@ -10,5 +10,6 @@ global.__apiConfigIntegration = {
   resetLinkUrl,
   directRegistration: directRegistrationEnabled(),
   phoneAuth: phoneAuthEnabled(),
+  ledgerInstallments: process.env.LEDGER_INSTALLMENTS === 'enabled',
   injectedDirectRegistration: process.env.AUTH_DIRECT_REGISTRATION,
 };

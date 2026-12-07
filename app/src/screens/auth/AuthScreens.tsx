@@ -27,6 +27,8 @@ import { directRegistrationEnabled } from '../../auth/registrationMode';
 import { ApiError } from '../../api/client';
 import { useSettingsAppearance } from '../../theme/settingsAppearance';
 import { AuthFormPage } from './AuthFormPage';
+import { VerificationCodeField } from './VerificationCodeField';
+import { retryAria, retryLabel } from '../../auth/phoneAuth';
 
 type Props<T extends keyof RootStackParamList> = NativeStackScreenProps<
   RootStackParamList,
@@ -123,7 +125,6 @@ export function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
   const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
-  const [kind, setKind] = useState<'phone' | 'email'>('email');
   const [contact, setContact] = useState('');
   const [code, setCode] = useState('');
   const [challenge, setChallenge] = useState<{
@@ -151,7 +152,7 @@ export function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
   const body = {
     account: accountValue(account),
     password,
-    contactType: kind,
+    contactType: 'phone',
     contact: contact.trim(),
   };
   const validate = () => {
@@ -160,11 +161,29 @@ export function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
       password: passwordError(password),
       confirmation:
         password === confirmation ? undefined : '两次密码输入不一致',
-      contact: contactError(kind, contact),
+      contact: contactError('phone', contact),
     };
     setErrors(next);
     return !Object.values(next).some(Boolean);
   };
+  const retrySeconds = Math.max(0, Math.ceil((retryAt - now) / 1000));
+  const sendCode = () => action.run(async () => {
+    if (!validate()) return;
+    setRetryAt(Date.now() + 60_000);
+    const result = await manager.publicClient().post<{
+      challengeId: string;
+      expiresAt: string;
+      retryAfterSeconds: number;
+    }>('/auth/registration-challenges', body, {
+      headers: { 'Idempotency-Key': issue.for(body) },
+    });
+    setChallenge(result);
+    setRetryAt(Date.now() + result.retryAfterSeconds * 1000);
+    setCode('');
+    issue.clear();
+    confirm.clear();
+    return '验证码已受理，请查收短信。';
+  });
   return (
     <AuthFormPage title="注册" onBack={() => navigation.popTo('Login')}>
         <Field
@@ -193,79 +212,34 @@ export function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
           editable={!challenge && !action.busy}
           autoComplete="new-password"
         />
-        <Button
-          title={
-            kind === 'email'
-              ? '验证方式：邮箱（切换为手机）'
-              : '验证方式：手机（切换为邮箱）'
-          }
-          secondary
-          solid={light}
-          disabled={!!challenge || action.busy}
-          onPress={() => setKind(kind === 'email' ? 'phone' : 'email')}
-        />
         <Field
-          label={kind === 'email' ? '邮箱' : '手机号'}
+          label="手机号"
           value={contact}
           onChangeText={setContact}
           error={errors.contact}
-          keyboardType={kind === 'email' ? 'email-address' : 'phone-pad'}
+          keyboardType="phone-pad"
+          autoComplete="tel"
+          placeholder="请输入手机号"
           editable={!challenge && !action.busy}
         />
-        {challenge ? (
-          <>
-            <Field
-              label="验证码"
-              value={code}
-              onChangeText={setCode}
-              keyboardType="number-pad"
-              autoComplete="sms-otp"
-              maxLength={6}
-              editable={!action.busy}
-              error={errors.code}
-            />
-            <Text style={[ui.caption, { color: palette.textSecondary }]}>
-              {Date.parse(challenge.expiresAt) > now
-                ? '请填写收到的 6 位验证码'
-                : '验证码已过期，请重新获取'}
-            </Text>
-          </>
+        <VerificationCodeField
+          value={code}
+          onChangeText={setCode}
+          editable={!!challenge && !action.busy}
+          error={errors.code}
+          send={{
+            title: retrySeconds > 0 ? retryLabel(retrySeconds) : '发送',
+            accessibilityLabel: retrySeconds > 0 ? retryAria(retrySeconds) : '发送验证码',
+            accessibilityHint: '向填写的手机号发送六位验证码',
+            busy: action.busy,
+            disabled: retrySeconds > 0,
+            onPress: sendCode,
+          }}
+        />
+        {challenge && Date.parse(challenge.expiresAt) <= now ? (
+          <Text style={[ui.caption, { color: palette.textSecondary }]}>验证码已过期，请重新获取</Text>
         ) : null}
         <Feedback text={action.message} error={action.failed} />
-        <Button
-          title={
-            retryAt > now
-              ? `${Math.ceil((retryAt - now) / 1000)} 秒后可重新获取`
-              : challenge
-              ? '重新获取验证码'
-              : '获取验证码'
-          }
-          secondary={!!challenge}
-          solid={light}
-          busy={action.busy}
-          disabled={retryAt > now}
-          onPress={() =>
-            action.run(async () => {
-              if (!validate()) {
-                return;
-              }
-              setRetryAt(Date.now() + 60000);
-              const result = await manager.publicClient().post<{
-                challengeId: string;
-                expiresAt: string;
-                retryAfterSeconds: number;
-              }>('/auth/registration-challenges', body, {
-                headers: { 'Idempotency-Key': issue.for(body) },
-              });
-              setChallenge(result);
-              setRetryAt(Date.now() + result.retryAfterSeconds * 1000);
-              setCode('');
-              issue.clear();
-              confirm.clear();
-              return '验证码已受理，请查看你的联系方式';
-            })
-          }
-        />
         {challenge ? (
           <>
             <Button
@@ -323,7 +297,7 @@ export function ChallengeRegisterScreen({ navigation }: Props<'Register'>) {
                 setChallenge(undefined);
                 setCode('');
                 action.setFailed(false);
-                action.setMessage('请点击获取验证码发起新申请');
+                action.setMessage('请点击发送验证码发起新申请');
               }}
             />
             {challenge ? (
@@ -478,88 +452,6 @@ export function DirectRegisterScreen({ navigation }: Pick<Props<'Register'>, 'na
         ) : null}
       </Panel>
       <Link title="返回登录" onPress={() => navigation.navigate('Login')} />
-    </Page>
-  );
-}
-
-export function ForgotScreen() {
-  const { manager } = useSession();
-  const [account, setAccount] = useState('');
-  const [contact, setContact] = useState('');
-  const [kind, setKind] = useState<'email' | 'phone'>('email');
-  const [errors, setErrors] = useState<Errors>({});
-  const operation = useRef(new FormOperation()).current;
-  const action = useAction();
-  const [retryAt, setRetryAt] = useState(0);
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  return (
-    <Page title="找回密码">
-      <Panel>
-        <Field
-          label="账号"
-          value={account}
-          onChangeText={setAccount}
-          editable={!action.busy}
-          error={errors.account}
-        />
-        <Button
-          title={
-            kind === 'email'
-              ? '验证方式：邮箱（切换为手机）'
-              : '验证方式：手机（切换为邮箱）'
-          }
-          secondary
-          disabled={action.busy}
-          onPress={() => setKind(kind === 'email' ? 'phone' : 'email')}
-        />
-        <Field
-          label={kind === 'email' ? '注册邮箱' : '注册手机号'}
-          value={contact}
-          onChangeText={setContact}
-          editable={!action.busy}
-          keyboardType={kind === 'email' ? 'email-address' : 'phone-pad'}
-          error={errors.contact}
-        />
-        <Feedback text={action.message} error={action.failed} />
-        <Button
-          title={
-            retryAt > now
-              ? `${Math.ceil((retryAt - now) / 1000)} 秒后可重新申请`
-              : '申请重置链接'
-          }
-          busy={action.busy}
-          disabled={retryAt > now}
-          onPress={() =>
-            action.run(async () => {
-              const next = {
-                account: accountError(account),
-                contact: contactError(kind, contact),
-              };
-              setErrors(next);
-              if (Object.values(next).some(Boolean)) {
-                return;
-              }
-              const body = {
-                account: accountValue(account),
-                contactType: kind,
-                contact: contact.trim(),
-              };
-              await manager
-                .publicClient()
-                .post('/auth/password-reset-requests', body, {
-                  headers: { 'Idempotency-Key': operation.for(body) },
-                });
-              operation.clear();
-              setRetryAt(Date.now() + 60000);
-              return '申请已受理。如信息匹配且通道可用，你将收到重置链接。请使用此 App 打开链接。';
-            })
-          }
-        />
-      </Panel>
     </Page>
   );
 }

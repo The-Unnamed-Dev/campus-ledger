@@ -11,7 +11,7 @@ import {
   Panel,
   ui,
 } from '../../components/AccountUI';
-import { Brand, Segmented } from '../../components/HomeParts';
+import { Brand } from '../../components/HomeParts';
 import loginKeyHop from '../../assets/login-b-key-hop.png';
 import { useSession } from '../../auth/context';
 import {
@@ -31,6 +31,7 @@ import { errorMessage, useAction } from './useAction';
 import { ChallengeRegisterScreen } from './AuthScreens';
 import { phoneAuthEnabled } from '../../auth/phoneAuth';
 import { PhoneOperationScreen } from './PhoneOperationScreen';
+import { VerificationCodeField } from './VerificationCodeField';
 
 type Props<T extends keyof RootStackParamList> = NativeStackScreenProps<
   RootStackParamList,
@@ -154,7 +155,6 @@ export function PrdRegisterScreen({
   const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
-  const [kind, setKind] = useState<'phone' | 'email'>('phone');
   const [contact, setContact] = useState('');
   const [code, setCode] = useState('');
   const [errors, setErrors] = useState<Errors>({});
@@ -261,46 +261,29 @@ export function PrdRegisterScreen({
           autoComplete="new-password"
           editable={!action.busy}
         />
-        <Text style={ui.caption}>联系方式</Text>
-        <Segmented
-          label="注册联系方式"
-          options={[
-            { value: 'phone', label: '手机号' },
-            { value: 'email', label: '邮箱' },
-          ]}
-          value={kind}
-          onChange={setKind}
-        />
         <Field
-          label={kind === 'phone' ? '手机号' : '邮箱'}
+          label="手机号"
           value={contact}
           onChangeText={setContact}
-          keyboardType={kind === 'phone' ? 'phone-pad' : 'email-address'}
-          maxLength={kind === 'phone' ? 11 : 254}
-          placeholder={kind === 'phone' ? '请输入手机号' : '请输入邮箱'}
-          prefix={kind === 'phone' ? '+86' : undefined}
+          keyboardType="phone-pad"
+          autoComplete="tel"
+          maxLength={11}
+          prefix="+86"
+          placeholder="请输入手机号"
           editable={!action.busy}
         />
-        <Field
-          label="验证码"
+        <VerificationCodeField
           value={code}
           onChangeText={setCode}
-          keyboardType="number-pad"
-          maxLength={6}
-          placeholder="6 位验证码"
           editable={!action.busy}
-          action={
-            <FieldAction
-              title="发送"
-              accessibilityLabel="发送验证码"
-              accessibilityHint="验证码通道暂未接入"
-              disabled={action.busy}
-              onPress={() => {
-                action.setFailed(false);
-                action.setMessage('验证码通道暂未接入');
-              }}
-            />
-          }
+          send={{
+            accessibilityHint: '验证码通道暂未接入',
+            disabled: action.busy,
+            onPress: () => {
+              action.setFailed(false);
+              action.setMessage('验证码通道暂未接入');
+            },
+          }}
         />
         <Feedback text={action.message} error={action.failed} />
         <Button
@@ -359,9 +342,8 @@ export function ForgotScreen(props: Props<'Forgot'>) {
 }
 
 function LegacyForgotScreen({ navigation }: Props<'Forgot'>) {
-  const { appearance, palette } = useSettingsAppearance();
+  const { appearance } = useSettingsAppearance();
   const [account, setAccount] = useState('');
-  const [kind, setKind] = useState<'phone' | 'email'>('phone');
   const [contact, setContact] = useState('');
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
@@ -376,42 +358,18 @@ function LegacyForgotScreen({ navigation }: Props<'Forgot'>) {
   return (
     <AuthFormPage title="找回密码" onBack={() => navigation.popTo('Login')}>
         <Field label="账号" value={account} onChangeText={setAccount} />
-        <Text style={[ui.caption, { color: palette.textSecondary }]}>验证方式</Text>
-        <Segmented
-          label="找回验证方式"
-          options={[
-            { value: 'phone', label: '手机号' },
-            { value: 'email', label: '邮箱' },
-          ]}
-          value={kind}
-          onChange={setKind}
-        />
         <Field
-          label={kind === 'phone' ? '注册手机号' : '注册邮箱'}
+          label="注册手机号"
           value={contact}
           onChangeText={setContact}
-          keyboardType={kind === 'phone' ? 'phone-pad' : 'email-address'}
-          placeholder={
-            kind === 'phone'
-              ? '请输入注册时绑定的手机号'
-              : '请输入注册时绑定的邮箱'
-          }
+          keyboardType="phone-pad"
+          autoComplete="tel"
+          placeholder="请输入注册时绑定的手机号"
         />
-        <Field
-          label="验证码"
+        <VerificationCodeField
           value={code}
           onChangeText={setCode}
-          keyboardType="number-pad"
-          maxLength={6}
-          placeholder="6 位验证码"
-          action={
-            <FieldAction
-              title="发送"
-              accessibilityLabel="发送验证码"
-              accessibilityHint="找回密码的验证码通道暂未接入"
-              onPress={pending}
-            />
-          }
+          send={{ accessibilityHint: '找回密码的验证码通道暂未接入', onPress: pending }}
         />
         <Field
           label="新密码"

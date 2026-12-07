@@ -174,11 +174,9 @@ test('服务端未启用开关时只提示核对配置，不显示结果未知�
 test('开关关闭时注册页保持原两步验证码流程', async () => {
   (directRegistrationEnabled as jest.Mock).mockReturnValue(false);
   const view = await render(<RegisterScreen {...screenProps} />);
-  expect(view.getByRole('button', { name: '获取验证码' })).toBeTruthy();
-  expect(
-    view.getByRole('button', { name: '验证方式：邮箱（切换为手机）' }),
-  ).toBeTruthy();
-  expect(view.getByLabelText('邮箱')).toBeTruthy();
+  expect(view.getByRole('button', { name: '发送验证码' })).toBeTruthy();
+  expect(view.getByLabelText('手机号')).toBeTruthy();
+  expect(view.queryByLabelText('邮箱')).toBeNull();
   expect(view.queryByRole('button', { name: '注册' })).toBeNull();
   expect(view.queryByText('开发/测试免验证码注册模式')).toBeNull();
 });

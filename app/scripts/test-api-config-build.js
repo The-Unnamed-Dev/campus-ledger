@@ -11,7 +11,12 @@ const outputDir = fs.mkdtempSync(
   path.join(os.tmpdir(), 'campus-ledger-config-'),
 );
 
-function build(baseUrl, name, resetLinkUrl, directRegistration, nodeEnv = 'production', dev = 'false', phoneSms = 'disabled') {
+function build(baseUrl, name, resetLinkUrl, directRegistration, {
+  nodeEnv = 'production',
+  dev = 'false',
+  phoneSms = 'disabled',
+  installments = 'disabled',
+} = {}) {
   const bundlePath = path.join(outputDir, `${name}.bundle`);
   execFileSync(
     process.execPath,
@@ -40,6 +45,7 @@ function build(baseUrl, name, resetLinkUrl, directRegistration, nodeEnv = 'produ
         AUTH_DIRECT_REGISTRATION: directRegistration,
         NODE_ENV: nodeEnv,
         AUTH_PHONE_SMS: phoneSms,
+        LEDGER_INSTALLMENTS: installments,
       },
       stdio: 'pipe',
       timeout: 120000,
@@ -68,18 +74,18 @@ try {
   assert.equal(firstResult.injectedDirectRegistration, 'enabled');
   assert.equal(firstResult.directRegistration, false);
   assert.equal(firstResult.phoneAuth, false);
+  assert.equal(firstResult.ledgerInstallments, false);
   const result = build(
     second,
     'second',
     'https://second.example.com/password/reset',
     'disabled',
-    'production',
-    'false',
-    'enabled',
+    { phoneSms: 'enabled', installments: 'enabled' },
   );
   assert.equal(result.baseUrl, second);
   assert.equal(result.production, true);
   assert.equal(result.phoneAuth, true);
+  assert.equal(result.ledgerInstallments, true);
   assert.equal(result.injectedDirectRegistration, 'disabled');
   assert.equal(result.directRegistration, false);
   assert.equal(
@@ -92,16 +98,16 @@ try {
     'third',
     'https://second.example.com/password/reset',
     'enabled',
-    'development',
-    'true',
+    { nodeEnv: 'development', dev: 'true' },
   );
   assert.equal(development.baseUrl, second);
   assert.equal(development.production, false);
   assert.equal(development.phoneAuth, false);
+  assert.equal(development.ledgerInstallments, false);
   assert.equal(development.injectedDirectRegistration, 'enabled');
   assert.equal(development.directRegistration, true);
   console.log(
-    'API、重置链接、免验证开关与短信认证开关连续三次真实 bundle 验证通过（复用 Metro 缓存）',
+    'API、重置链接、免验证、短信认证和分期入口连续三次真实 bundle 验证通过（复用 Metro 缓存）',
   );
 } finally {
   assert.equal(
