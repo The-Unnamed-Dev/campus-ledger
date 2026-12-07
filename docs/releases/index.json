@@ -10,6 +10,17 @@
       "signingSha256": "13bcfe7dcd0de97936c42a3d7007dd36bcb16781f439f4e63c12a89d2f2d9e03",
       "apiBaseUrl": "https://124.71.191.34",
       "channel": "internal"
+    },
+    {
+      "versionName": "1.1.0",
+      "versionCode": 6,
+      "commit": "75fe3a2ad0fcc636e689eb374597a557f9aa7163",
+      "builtAt": "2026-12-07 00:04:55",
+      "builder": "夏鑫",
+      "apkSha256": "cbf39f133c979cd4211b383eba3fbb0da6ffa6479a455cf7d0590a52041c76e3",
+      "signingSha256": "13bcfe7dcd0de97936c42a3d7007dd36bcb16781f439f4e63c12a89d2f2d9e03",
+      "apiBaseUrl": "https://124.71.191.34",
+      "channel": "internal"
     }
   ]
 }
