@@ -135,6 +135,8 @@ react {
 tasks.withType(com.facebook.react.tasks.BundleHermesCTask).configureEach {
     inputs.property("apiBaseUrl", providers.environmentVariable("API_BASE_URL").orElse(""))
     inputs.property("resetLinkUrl", providers.environmentVariable("AUTH_RESET_LINK_URL").orElse(""))
+    inputs.property("phoneSms", providers.environmentVariable("AUTH_PHONE_SMS").orElse(""))
+    inputs.property("ledgerInstallments", providers.environmentVariable("LEDGER_INSTALLMENTS").orElse(""))
     inputs.files(rootProject.file("../.env")).optional().withPropertyName("apiDotEnv")
 }
 

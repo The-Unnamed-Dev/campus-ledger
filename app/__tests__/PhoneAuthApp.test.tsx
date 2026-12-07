@@ -266,13 +266,12 @@ test('the settings flow verifies the current phone before sending to the new pho
     );
     expect(view.queryByLabelText('新号验证码')).toBeNull();
     await fireEvent.press(view.getByRole('button', { name: '发送旧号验证码' }));
-    await waitFor(() => expect(view.getByLabelText('旧号验证码')).toBeTruthy());
-    expect(view.queryByLabelText('新号验证码')).toBeNull();
+    expect((await view.findByLabelText('新号验证码')).props.editable).toBe(false);
     await fireEvent.changeText(view.getByLabelText('旧号验证码'), '002345');
     await fireEvent.press(
       view.getByRole('button', { name: '验证旧号并向新号发码' }),
     );
-    await waitFor(() => expect(view.getByLabelText('新号验证码')).toBeTruthy());
+    await waitFor(() => expect(view.getByLabelText('新号验证码').props.editable).toBe(true));
     await fireEvent.changeText(view.getByLabelText('新号验证码'), '003456');
     await fireEvent.press(view.getByRole('button', { name: '确认换绑' }));
     await waitFor(() =>
