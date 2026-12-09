@@ -1,11 +1,12 @@
 import { Body, Controller, Get, Headers, HttpCode, MethodNotAllowedException, Param, Post, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common';
-import { pipeline } from 'node:stream';
+import { once } from 'node:events';
+import { finished, pipeline } from 'node:stream/promises';
 import { unavailable } from '../auth/auth-error.js';
 import { requestKey } from '../auth/registration.dto.js';
 import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import type { Identity } from '../auth/session.service.js';
 import { markRawResponse, type RawResponseMarker } from '../common/http/raw-response.js';
-import { BackupExportService, type BinaryStreamArtifact } from './backup-export.service.js';
+import { BackupExportService, type BinaryStreamArtifact, type DownloadTransferFailure } from './backup-export.service.js';
 import { BeforeCursorQuery, CreateAccountExportDto, JobIdParam, TriggerBackupDto } from './backup-export.types.js';
 
 interface StreamResponse extends RawResponseMarker, NodeJS.WritableStream {
@@ -26,10 +27,13 @@ function actor(request: AuthenticatedRequest): Identity {
   return request.identity;
 }
 
-function sendBinaryStream(response: StreamResponse, artifact: BinaryStreamArtifact): Promise<boolean> {
+export async function sendBinaryStream(
+  response: StreamResponse,
+  artifact: BinaryStreamArtifact,
+): Promise<DownloadTransferFailure | null> {
   if (response.writableEnded || response.destroyed) {
     artifact.stream.destroy();
-    return Promise.resolve(false);
+    return 'transfer_aborted';
   }
   markRawResponse(response);
   response.statusCode = 200;
@@ -39,11 +43,38 @@ function sendBinaryStream(response: StreamResponse, artifact: BinaryStreamArtifa
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('X-Content-Type-Options', 'nosniff');
 
-  return new Promise<boolean>((resolve) => {
-    pipeline(artifact.stream, response, (error) => {
-      resolve(!error);
-    });
-  });
+  const client = new AbortController();
+  const completed = finished(response, { cleanup: true }).then(
+    () => true,
+    () => {
+      client.abort();
+      return false;
+    },
+  );
+  try {
+    await pipeline(artifact.stream, async (source: AsyncIterable<Buffer>) => {
+      let tail: Buffer | undefined;
+      let bytes = 0;
+      for await (const chunk of source) {
+        bytes += chunk.length;
+        if (bytes > artifact.bytes) throw new Error('artifact length exceeded');
+        if (tail && !response.write(tail)) await once(response, 'drain', { signal: client.signal });
+        tail = chunk;
+      }
+      if (bytes !== artifact.bytes) throw new Error('artifact length mismatch');
+
+      // Keep the final bytes until EOF, then send them and finish the response together.
+      if (tail) response.end(tail);
+      else response.end();
+      await completed;
+    }, { signal: client.signal });
+    return await completed ? null : 'transfer_aborted';
+  } catch {
+    return client.signal.aborted ? 'transfer_aborted' : 'artifact_corrupted';
+  } finally {
+    if (!response.writableFinished) response.destroy();
+    await completed;
+  }
 }
 
 @Controller('admin')

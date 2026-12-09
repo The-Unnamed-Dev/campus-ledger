@@ -121,4 +121,6 @@ npm --prefix server run admin:backup-perm -- revoke <账号> <backup_read|backup
 
 启用下载前按[验证与恢复手册](../runbooks/受控备份与账户导出验证.md)配置持久审计目录。审计回执无法预留时，下载在发出文件前返回 `503 SERVICE_UNAVAILABLE`。校验或传输的最终结果在数据库短暂不可用时由后台补记。
 
+备份和账户导出下载在产物流完整结束、字节数与 `Content-Length` 一致且服务端 HTTP 响应完成后记录成功。传输中连接提前关闭记 `transfer_aborted`，产物流读取失败或长度不符记 `artifact_corrupted`。已开始发送的响应遇到这两类失败时中断连接。下载权限、路径、响应头和预发送校验失败的错误码保持原有契约，前端无需变更。
+
 本次迁移仅新增 `admin_backup_permissions`、`backup_jobs`、`account_export_jobs`、`backup_export_audits` 四张表，不修改既有业务表或约束，旧服务可继续运行。回退时停用后台 worker、清理配置并下线对应管理端页签，既有定时备份与审计历史继续保留。
