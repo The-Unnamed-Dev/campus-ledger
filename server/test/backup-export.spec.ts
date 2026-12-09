@@ -1154,7 +1154,7 @@ describe('受控备份与账户导出 HTTP 契约', () => {
       let bytes = 0;
       for await (const chunk of stream) bytes += Buffer.byteLength(chunk);
       expect(bytes).toBeGreaterThan(0);
-      return true;
+      return null;
     });
     const outcomes = () => audits.filter((a) => a.action === 'export_download').map((a) => a.outcome);
     expect(outcomes()).toEqual(['started']);

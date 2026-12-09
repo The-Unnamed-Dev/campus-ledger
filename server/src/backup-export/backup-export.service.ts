@@ -131,6 +131,8 @@ function limitExceeded(message: string): HttpException {
   return new HttpException({ code: ErrorCode.EXPORT_LIMIT_EXCEEDED, message }, 422);
 }
 
+export type DownloadTransferFailure = 'transfer_aborted' | 'artifact_corrupted';
+
 export interface BinaryStreamArtifact {
   filename: string;
   contentType: string;
@@ -615,7 +617,7 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
   async downloadBackupArtifact(
     actor: Identity,
     id: string,
-    deliver: (artifact: BinaryStreamArtifact) => Promise<boolean>,
+    deliver: (artifact: BinaryStreamArtifact) => Promise<DownloadTransferFailure | null>,
   ): Promise<void> {
     await this.store.transaction((tx) => this.authorizeAdmin(tx, actor, 'read', 'backup_read'));
     await this.reconcileRunningBackupJobs();
@@ -674,7 +676,7 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
     authorize: (tx: AuthTransaction) => Promise<unknown>,
     open: () => Promise<BinaryStreamArtifact>,
     expiresAt: Date | null,
-    deliver: (artifact: BinaryStreamArtifact) => Promise<boolean>,
+    deliver: (artifact: BinaryStreamArtifact) => Promise<DownloadTransferFailure | null>,
   ): Promise<void> {
     const attempt = await this.downloadAudits.begin(entry, authorize).catch((error: unknown) => {
       if (error instanceof AuthProblem) throw error;
@@ -691,7 +693,7 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
         throw new AuthProblem('NOT_FOUND');
       }
       reason = 'transfer_aborted';
-      if (await deliver(artifact)) reason = null;
+      reason = await deliver(artifact);
     } catch (error) {
       artifact?.stream.destroy();
       if (error instanceof ArtifactIntegrityError) {
@@ -1035,7 +1037,7 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
   async downloadAccountExport(
     actor: Identity,
     id: string,
-    deliver: (artifact: BinaryStreamArtifact) => Promise<boolean>,
+    deliver: (artifact: BinaryStreamArtifact) => Promise<DownloadTransferFailure | null>,
   ): Promise<void> {
     const now = this.clock();
     const job = await this.store.transaction(async (tx) => {
