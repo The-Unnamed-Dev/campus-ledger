@@ -27,6 +27,7 @@ const unavailableResult: AuthOutcome = { status: 503, problem: 'SERVICE_UNAVAILA
 const wrongPassword: AuthOutcome = { status: 409, problem: 'CURRENT_PASSWORD_INVALID' };
 const cannotBind: AuthOutcome = { status: 409, problem: 'PHONE_BINDING_UNAVAILABLE' };
 const notBound: AuthOutcome = { status: 409, problem: 'PHONE_BINDING_REQUIRED' };
+const resetMismatch: AuthOutcome = { status: 400, problem: 'PHONE_RESET_MISMATCH' };
 const registrationConflict: AuthOutcome = { status: 409, problem: 'REGISTRATION_UNAVAILABLE' };
 const protectedReceipts = {
   phone_change: { changed: true },
@@ -128,6 +129,11 @@ export class PhoneAuthService {
     return normalizeMainlandPhone(historic?.contact);
   }
 
+  private async lockUserByAccount(tx: AuthTransaction, account: string) {
+    await tx.$queryRaw`SELECT id FROM users WHERE account = ${account} FOR UPDATE`;
+    return tx.user.findUnique({ where: { account } });
+  }
+
   private async canBind(tx: AuthTransaction, phone: string, userId?: string): Promise<boolean> {
     const binding = await tx.phoneAuthBinding.findUnique({ where: { phone } });
     const historic = await tx.userContact.findUnique({ where: { type_contact: { type: 'phone', contact: phone } } });
@@ -190,8 +196,9 @@ export class PhoneAuthService {
     } finally { release(); }
   }
 
-  async issueReset(input: PhoneResetDto, key: string) {
+  async issueReset(input: PhoneResetDto, key: string, reportMismatch: boolean) {
     const release = this.reserveDelivery();
+    let scheduled = false;
     try {
       const accepted = await this.store.transaction(async (tx) => {
         const now = this.clock();
@@ -199,27 +206,28 @@ export class PhoneAuthService {
         if ('replay' in claim) return claim;
         const account = await this.rates.lockAccount(tx, input.account);
         await this.rates.send(tx, account, now);
+        const user = reportMismatch ? await this.lockUserByAccount(tx, input.account) : null;
         const targets = await this.lockPhones(tx, [input.phone]);
         await this.rates.send(tx, targets.get(input.phone)!, now);
+        if (reportMismatch && (!user?.enabled || await this.getBinding(tx, user.id) !== input.phone)) {
+          await this.requests.finish(tx, claim.owned, resetMismatch);
+          return { replay: resetMismatch };
+        }
         const id = authId();
         const response = this.accepted(id, this.deadline(now));
         await tx.authRequest.update({ where: { id: claim.owned.row.id }, data: { challengeId: id, result: response.data } });
         return { ...claim, id, now, response };
       });
-      if ('replay' in accepted) {
-        const response = publicResult(accepted.replay);
-        release();
-        return response;
-      }
+      if ('replay' in accepted) return publicResult(accepted.replay);
       setImmediate(() => {
         void this.prepareResetDelivery(input, accepted.owned, accepted.id, accepted.now, accepted.response)
           .catch(() => this.logger.warn('手机号找回投递状态未确认'))
           .finally(release);
       });
+      scheduled = true;
       return publicResult(accepted.response);
-    } catch (error) {
-      release();
-      throw error;
+    } finally {
+      if (!scheduled) release();
     }
   }
 
@@ -227,8 +235,7 @@ export class PhoneAuthService {
     const prepared = await this.store.transaction(async (tx) => {
       const receipt = await this.requests.lock(tx, owned);
       if (receipt.leaseUntil <= this.clock()) return null;
-      await tx.$queryRaw`SELECT id FROM users WHERE account = ${input.account} FOR UPDATE`;
-      const user = await tx.user.findUnique({ where: { account: input.account } });
+      const user = await this.lockUserByAccount(tx, input.account);
       if (!user?.enabled || await this.getBinding(tx, user.id) !== input.phone) {
         await this.requests.finish(tx, owned, response);
         return null;
@@ -285,11 +292,7 @@ export class PhoneAuthService {
       const result = await this.store.transaction(async (tx) => {
         await this.requests.lock(tx, prepared.owned);
         const now = this.clock();
-        let user: User | null = null;
-        if (!register) {
-          await tx.$queryRaw`SELECT id FROM users WHERE account = ${input.account} FOR UPDATE`;
-          user = await tx.user.findUnique({ where: { account: input.account } });
-        }
+        let user: User | null = register ? null : await this.lockUserByAccount(tx, input.account);
         const targets = await this.lockPhones(tx, [input.phone]);
         await this.rates.verify(tx, targets.get(input.phone)!, now);
         const fail = async (outcome: AuthOutcome): Promise<AuthOutcome> => {

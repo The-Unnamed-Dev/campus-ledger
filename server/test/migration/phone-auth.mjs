@@ -60,7 +60,9 @@ export async function phoneAuthChecks({ root, instance, check }) {
     };
     const timeAdvance = (seconds) => { now += seconds * 1000; };
     const issue = async (route, body, token, purpose) => {
-      const result = await post('phone/' + route, body, token).expect(202);
+      const send = post('phone/' + route, body, token);
+      if (purpose === 'password-reset') send.set('X-Phone-Reset-Feedback', 'binding-v1');
+      const result = await send.expect(202);
       const challengeId = result.body.data.challengeId;
       for (let i = 0; i < 100; i += 1) {
         const row = await db.phoneAuthChallenge.findUnique({ where: { id: challengeId } });
@@ -120,6 +122,19 @@ export async function phoneAuthChecks({ root, instance, check }) {
       assert.equal(sent.has(fake.body.data.challengeId), false);
       await post('phone/password-reset/confirm', { account, phone, challengeId: old.body.data.challengeId, code: oldCode,
         newPassword: thirdPassword }).expect(400);
+      timeAdvance(61);
+      const mismatchKey = key();
+      const checkedReset = (data, requestKey = key()) => post('phone/password-reset/challenges', data, undefined, requestKey)
+        .set('X-Phone-Reset-Feedback', 'binding-v1');
+      const sentBeforeMismatch = sent.size;
+      const mismatch = await checkedReset({ account, phone }, mismatchKey).expect(400);
+      const mismatchReplay = await checkedReset({ account, phone }, mismatchKey).expect(400);
+      const unknown = await checkedReset(unknownBody).expect(400);
+      assert.equal(mismatch.body.error.code, 'PHONE_RESET_MISMATCH');
+      assert.deepEqual(mismatchReplay.body.error, mismatch.body.error);
+      assert.deepEqual(unknown.body.error, mismatch.body.error);
+      assert.equal(sent.size, sentBeforeMismatch);
+      await checkedReset({ account, phone }).expect(429);
       timeAdvance(61);
       const reset = { account, phone: next };
       const resetProof = await issue('password-reset/challenges', reset, undefined, 'password-reset');

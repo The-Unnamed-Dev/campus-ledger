@@ -38,6 +38,7 @@ export function errorMessage(error: unknown): string {
       SERVICE_UNAVAILABLE: '服务暂时不可用，请稍后重试',
       PHONE_BINDING_REQUIRED: '请先绑定手机号，再操作',
       PHONE_BINDING_UNAVAILABLE: '无法绑定该手机号，请检查填写的信息',
+      PHONE_RESET_MISMATCH: '账号或手机号输入有误，请核对后重试',
       REGISTRATION_UNAVAILABLE: '无法完成注册，请检查信息或尝试登录',
       VALIDATION_ERROR: '填写的信息未通过校验，请检查后重试',
       CHALLENGE_INVALID: '验证码或重置链接无效或已过期，请重新获取',
@@ -64,18 +65,24 @@ export function useAction() {
       mounted.current = false;
     };
   }, []);
-  const run = useCallback(async (action: () => Promise<string | void>) => {
+  const run = useCallback(async (
+    action: () => Promise<string | void>,
+    { retainFeedback = false }: { retainFeedback?: boolean } = {},
+  ) => {
     if (locked.current) {
       return;
     }
     locked.current = true;
     setBusy(true);
-    setMessage('');
-    setFailed(false);
+    if (!retainFeedback) {
+      setMessage('');
+      setFailed(false);
+    }
     try {
       const text = await action();
-      if (mounted.current && text) {
-        setMessage(text);
+      if (mounted.current) {
+        if (text || retainFeedback) setMessage(text || '');
+        if (retainFeedback) setFailed(false);
       }
     } catch (error) {
       if (mounted.current) {

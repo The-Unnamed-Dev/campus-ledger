@@ -105,7 +105,18 @@ describe('手机号认证 HTTP 边界', () => {
       ...('phone' in body ? { phone: '+8613800138000' } : {}),
       ...('newPhone' in body ? { newPhone: '+8613800138000' } : {}),
     };
-    expect(service[method]).toHaveBeenCalledWith(...(protectedRoute ? [identity] : []), expect.objectContaining(normalized), key);
+    expect(service[method]).toHaveBeenCalledWith(...(protectedRoute ? [identity] : []), expect.objectContaining(normalized),
+      key, ...(method === 'issueReset' ? [false] : []));
+    expect(rates.source).toHaveBeenCalledTimes(1);
+  });
+
+  it('新版找回调用可接收统一的账号手机号不匹配错误', async () => {
+    service.issueReset.mockRejectedValueOnce(new AuthProblem('PHONE_RESET_MISMATCH'));
+    const response = await request(app.getHttpServer()).post('/auth/phone/password-reset/challenges')
+      .set('Idempotency-Key', key).set('X-Phone-Reset-Feedback', 'binding-v1').send(reset);
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe('PHONE_RESET_MISMATCH');
+    expect(service.issueReset).toHaveBeenCalledWith({ account: 'student_7', phone: '+8613800138000' }, key, true);
     expect(rates.source).toHaveBeenCalledTimes(1);
   });
 

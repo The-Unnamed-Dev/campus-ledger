@@ -15,6 +15,7 @@ export const AUTH_PROBLEMS = {
   CURRENT_PASSWORD_INVALID: [409, '当前密码不正确'],
   PHONE_BINDING_REQUIRED: [409, '请先验证并绑定手机号'],
   PHONE_BINDING_UNAVAILABLE: [409, '无法绑定此手机号，请检查后重试'],
+  PHONE_RESET_MISMATCH: [400, '账号或手机号输入有误，请核对后重试'],
   RATE_LIMITED: [429, '请求过于频繁，请稍后重试'],
   SERVICE_UNAVAILABLE: [503, '服务暂时不可用'],
 } as const;

@@ -58,8 +58,12 @@ export class PhoneAuthController {
   @Public()
   @Post('password-reset/challenges')
   @HttpCode(202)
-  issueReset(@Body() body: PhoneResetDto, @Headers('idempotency-key') key: unknown) {
-    return this.phones.issueReset(body, requestKey(key));
+  issueReset(
+    @Body() body: PhoneResetDto,
+    @Headers('idempotency-key') key: unknown,
+    @Headers('x-phone-reset-feedback') feedback: unknown,
+  ) {
+    return this.phones.issueReset(body, requestKey(key), feedback === 'binding-v1');
   }
 
   @Public()
