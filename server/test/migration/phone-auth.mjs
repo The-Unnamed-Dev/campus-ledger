@@ -146,6 +146,62 @@ export async function phoneAuthChecks({ root, instance, check }) {
       await login(account, thirdPassword);
     });
 
+    await check('找回发码的反馈模式纳入幂等语义，跨模式重放不建挑战不重复投递', async () => {
+      const account = 'phone_mode_user';
+      const phone = '+8613700000031';
+      const wrong = '+8613700000032';
+      const userId = id();
+      const salt = randomBytes(16);
+      const passwordHash = ['scrypt', '1', '131072', '8', '1', salt.toString('hex'),
+        (await fixtureEngine(Buffer.from(oldPassword), salt)).toString('hex')].join('$');
+      await db.user.create({ data: { id: userId, account, passwordHash,
+        phoneBinding: { create: { phone, verifiedAt: new Date(now) } } } });
+      const checked = (data, requestKey) => post('phone/password-reset/challenges', data, undefined, requestKey)
+        .set('X-Phone-Reset-Feedback', 'binding-v1');
+      const challengesBefore = await db.phoneAuthChallenge.count({ where: { account } });
+      const sentBefore = sent.size;
+
+      // 方向一：先按新版记录 400，再按默认模式重放同一标识，必须按内容不同拒绝。
+      const mismatchKey = key();
+      await checked({ account, phone: wrong }, mismatchKey).expect(400);
+      const crossToDefault = await post('phone/password-reset/challenges', { account, phone: wrong }, undefined, mismatchKey);
+      assert.equal(crossToDefault.status, 409);
+      assert.equal(crossToDefault.body.error.code, 'IDEMPOTENCY_CONFLICT');
+      timeAdvance(61);
+
+      // 方向二：先按默认模式受理 202，再按新版重放同一标识，同样拒绝且不改变原回执。
+      const acceptedKey = key();
+      const accepted = await post('phone/password-reset/challenges', { account, phone }, undefined, acceptedKey).expect(202);
+      const crossToFeedback = await checked({ account, phone }, acceptedKey);
+      assert.equal(crossToFeedback.status, 409);
+      assert.equal(crossToFeedback.body.error.code, 'IDEMPOTENCY_CONFLICT');
+      // 默认模式已受理，原回执保持可重放。
+      const defaultReplay = await post('phone/password-reset/challenges', { account, phone }, undefined, acceptedKey).expect(202);
+      assert.deepEqual(defaultReplay.body.data, accepted.body.data);
+      // 同模式重放新版 400 仍还原原结果。
+      const feedbackReplay = await checked({ account, phone: wrong }, mismatchKey).expect(400);
+      assert.equal(feedbackReplay.body.error.code, 'PHONE_RESET_MISMATCH');
+
+      // 跨模式重放不得创建挑战、不得重复投递。
+      assert.equal(await db.phoneAuthChallenge.count({ where: { account } }), challengesBefore + 1);
+      assert.equal(sent.size, sentBefore + 1);
+      assert.equal(sent.has(accepted.body.data.challengeId), true);
+
+      // 不匹配回执按成功形态落库：旧版本读回执时得到同形 202，不会因未知结果码抛 503。
+      const receipt = await db.authRequest.findUnique({ where: { keyHash: createHash('sha256').update(mismatchKey).digest('hex') } });
+      assert.equal(receipt.state, 'succeeded');
+      assert.equal(receipt.resultCode, 'PHONE_RESET_MISMATCH');
+      const stored = receipt.result;
+      assert.equal(typeof stored.challengeId, 'string');
+      assert.match(stored.challengeId, /^[a-f0-9]{32}$/);
+      assert.ok(Number.isFinite(Date.parse(stored.expiresAt)));
+      assert.equal(stored.variant, 'binding-v1');
+      // 假挑战不持有真实授权，确认时按统一失败语义处理。
+      await post('phone/password-reset/confirm', { account, phone: wrong, challengeId: stored.challengeId,
+        code: '000000', newPassword: thirdPassword }).expect(400);
+      assert.equal(await db.phoneAuthChallenge.count({ where: { account } }), challengesBefore + 1);
+    });
+
     await check('首次绑定、关闭短信后保持账号登录、旧写路由关闭及短信故障降级', async () => {
       const account = 'legacy_phone_user';
       const userId = id();
