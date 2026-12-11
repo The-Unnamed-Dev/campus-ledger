@@ -13,6 +13,7 @@ test('SMS retry renews the key after confirmed unavailability and reuses it afte
   let clock = now;
   const date = jest.spyOn(Date, 'now').mockImplementation(() => clock);
   const requestKeys: Array<string | null> = [];
+  let finishRetry: (() => void) | undefined;
   globalThis.fetch = jest.fn(async (url: string, init: RequestInit) => {
     expect(new URL(url).pathname).toBe('/auth/phone/registration/challenges');
     requestKeys.push((init.headers as Headers).get('Idempotency-Key'));
@@ -23,6 +24,7 @@ test('SMS retry renews the key after confirmed unavailability and reuses it afte
       );
     }
     if (requestKeys.length === 2) {
+      await new Promise<void>(resolve => { finishRetry = resolve; });
       throw new Error('connection closed');
     }
     return new Response(
@@ -54,7 +56,16 @@ test('SMS retry renews the key after confirmed unavailability and reuses it afte
     expect(view.getByLabelText('验证码')).toBeTruthy();
     clock = now + 61_000;
     await waitFor(() => expect(requestCode()).toBeEnabled(), { timeout: 2500 });
-    await fireEvent.press(requestCode());
+    const retry = fireEvent.press(requestCode());
+    try {
+      await waitFor(() => {
+        expect(requestCode()).toHaveProp('accessibilityState', expect.objectContaining({ busy: true }));
+        expect(view.getByText('服务暂时不可用，请稍后重试')).toBeOnTheScreen();
+      });
+    } finally {
+      finishRetry?.();
+      await retry;
+    }
     await waitFor(() => expect(view.getByText(/网络中断/)).toBeTruthy());
     await fireEvent.press(requestCode());
     await waitFor(() => expect(view.getByLabelText('验证码')).toBeTruthy());
@@ -77,15 +88,20 @@ test('production phone recovery resubmits the same complete request after losing
   const writes: Array<{ path: string; body: unknown; key: string | null }> = [];
   globalThis.fetch = jest.fn(async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname;
+    const body = JSON.parse(init.body as string);
     writes.push({
       path,
-      body: JSON.parse(init.body as string),
+      body,
       key: (init.headers as Headers).get('Idempotency-Key'),
     });
-    if (writes.length === 2) {
-      throw new Error('connection closed');
-    }
     if (path.endsWith('/challenges')) {
+      expect((init.headers as Headers).get('X-Phone-Reset-Feedback')).toBe('binding-v1');
+      if (body.phone === '+8613900000000') {
+        return new Response(
+          JSON.stringify({ error: { code: 'PHONE_RESET_MISMATCH', message: 'safe' } }),
+          { status: 400 },
+        );
+      }
       return new Response(
         JSON.stringify({
           data: {
@@ -96,6 +112,9 @@ test('production phone recovery resubmits the same complete request after losing
         }),
         { status: 202 },
       );
+    }
+    if (writes.filter(write => write.path.endsWith('/confirm')).length === 1) {
+      throw new Error('connection closed');
     }
     return new Response(JSON.stringify({ data: { reset: true } }), {
       status: 200,
@@ -109,12 +128,21 @@ test('production phone recovery resubmits the same complete request after losing
     expect(view.getByPlaceholderText('请输入注册时填写的账号')).toBeTruthy();
     await fireEvent.press(view.getByRole('button', { name: '忘记密码？' }));
     await fireEvent.changeText(view.getByLabelText('账号'), 'Person');
+    await fireEvent.changeText(view.getByLabelText('已绑定手机号'), '123');
+    await fireEvent.press(view.getByRole('button', { name: '发送验证码' }));
+    expect(await view.findByText('请输入中国大陆手机号，可加 +86')).toBeTruthy();
+    expect(writes).toHaveLength(0);
+    await fireEvent.changeText(view.getByLabelText('已绑定手机号'), '13900000000');
+    await fireEvent.press(view.getByRole('button', { name: '发送验证码' }));
+    expect(await view.findByText('账号或手机号输入有误，请核对后重试')).toBeTruthy();
+    expect(view.getByRole('button', { name: '发送验证码' })).toBeEnabled();
     await fireEvent.changeText(
       view.getByLabelText('已绑定手机号'),
       '13800000000',
     );
     await fireEvent.press(view.getByRole('button', { name: '发送验证码' }));
-    await waitFor(() => expect(view.getByLabelText('验证码')).toBeTruthy());
+    expect(await view.findByRole('button', { name: '60 秒后可重发' })).toBeDisabled();
+    expect(view.queryByText(/若未收到短信/)).toBeNull();
     await fireEvent.changeText(view.getByLabelText('验证码'), '001234');
     await fireEvent.changeText(view.getByLabelText('新密码'), 'new-password');
     await fireEvent.changeText(
@@ -129,12 +157,12 @@ test('production phone recovery resubmits the same complete request after losing
     await waitFor(() =>
       expect(view.getByRole('button', { name: '登录' })).toBeTruthy(),
     );
-    expect(writes[0]).toMatchObject({
+    expect(writes[1]).toMatchObject({
       path: '/auth/phone/password-reset/challenges',
       body: { account: 'person', phone: '+8613800000000' },
     });
-    expect(writes[1]).toEqual(writes[2]);
-    expect(writes[1]).toMatchObject({
+    expect(writes[2]).toEqual(writes[3]);
+    expect(writes[2]).toMatchObject({
       path: '/auth/phone/password-reset/confirm',
       body: {
         account: 'person',
@@ -144,7 +172,7 @@ test('production phone recovery resubmits the same complete request after losing
         newPassword: 'new-password',
       },
     });
-    expect(writes[1].key).not.toBe(writes[0].key);
+    expect(writes[2].key).not.toBe(writes[1].key);
   } finally {
     mode.mockRestore();
     globalThis.fetch = originalFetch;

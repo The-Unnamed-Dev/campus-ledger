@@ -118,6 +118,10 @@ export function PhoneOperationScreen({
     (setter: (value: string) => void) => (value: string) => {
       setter(value);
       clearProof();
+      if (isPublic) {
+        action.setMessage('');
+        action.setFailed(false);
+      }
     };
 
   const validBase = () => {
@@ -217,6 +221,9 @@ export function PhoneOperationScreen({
           scope?.signal,
         );
       } catch (error) {
+        if (active() && error instanceof ApiError && error.code === 'PHONE_RESET_MISMATCH') {
+          clearProof();
+        }
         if (
           active() &&
           error instanceof ApiError &&
@@ -242,12 +249,11 @@ export function PhoneOperationScreen({
       clearProof();
       setChallenge(data);
       setCooldown(data.retryAfterSeconds, false);
-      return purpose === 'password-reset'
-        ? '已受理申请。若信息匹配，请查收短信。'
-        : rebind
+      if (purpose === 'password-reset') return;
+      return rebind
         ? '请查收当前手机号的验证码。'
         : '请查收短信验证码。';
-    });
+    }, { retainFeedback: true });
 
   const sendToNewPhone = () =>
     action.run(async () => {
@@ -305,7 +311,7 @@ export function PhoneOperationScreen({
         }
         throw error;
       }
-    });
+    }, { retainFeedback: true });
 
   const confirm = () =>
     action.run(async () => {
@@ -540,7 +546,12 @@ export function PhoneOperationScreen({
             }}
           />
         ) : null}
-        {purpose === 'password-reset' ? passwordFields : null}
+        {purpose === 'password-reset' ? (
+          <>
+            <Feedback text={action.message} error={action.failed} />
+            {passwordFields}
+          </>
+        ) : null}
         {unknown ? (
           <Feedback
             error
@@ -553,7 +564,7 @@ export function PhoneOperationScreen({
             text="原操作结果尚未确认，请返回安全设置查询上次操作。"
           />
         ) : null}
-        <Feedback text={action.message} error={action.failed} />
+        {purpose !== 'password-reset' ? <Feedback text={action.message} error={action.failed} /> : null}
         <Button
           title={unknown ? '确认原操作结果' : copy[purpose].submit}
           solid={isPublic && appearance === 'light'}

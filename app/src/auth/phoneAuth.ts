@@ -91,7 +91,10 @@ export const phoneAuth = {
       ? '/rebind/' + purpose.split('/')[1] + '-challenges'
       : '/' + purpose + '/challenges';
     const data = await client.post<PhoneChallenge>(phoneRoot + path, body, {
-      headers: { 'Idempotency-Key': key },
+      headers: {
+        'Idempotency-Key': key,
+        ...(purpose === 'password-reset' ? { 'X-Phone-Reset-Feedback': 'binding-v1' } : {}),
+      },
       signal,
     });
     if (

@@ -19,6 +19,8 @@ import type {
 import type { PhoneVerificationDelivery, PhoneVerificationPurpose } from './pnvs-delivery.js';
 
 export const PHONE_DELIVERY = Symbol('PHONE_DELIVERY');
+// 新版找回发码的反馈模式标记。存进回执 result 而非指纹，旧版本读回执时会忽略该字段。
+export const RESET_FEEDBACK = 'binding-v1';
 const CODE_TTL = 300_000;
 const ACTIVATION_TTL = 10_000;
 const MAX_DELIVERIES = 16;
@@ -50,6 +52,7 @@ interface PendingChallenge {
   code: string;
   scope: ChallengeScope;
   publicOutcome?: AuthOutcome;
+  variant?: string;
 }
 
 type ProtectedPurpose = 'password-change' | 'binding' | 'rebind-old' | 'rebind-new';
@@ -128,6 +131,11 @@ export class PhoneAuthService {
     return normalizeMainlandPhone(historic?.contact);
   }
 
+  private async lockUserByAccount(tx: AuthTransaction, account: string) {
+    await tx.$queryRaw`SELECT id FROM users WHERE account = ${account} FOR UPDATE`;
+    return tx.user.findUnique({ where: { account } });
+  }
+
   private async canBind(tx: AuthTransaction, phone: string, userId?: string): Promise<boolean> {
     const binding = await tx.phoneAuthBinding.findUnique({ where: { phone } });
     const historic = await tx.userContact.findUnique({ where: { type_contact: { type: 'phone', contact: phone } } });
@@ -168,7 +176,7 @@ export class PhoneAuthService {
         await tx.phoneAuthChallenge.update({ where: { id }, data: { state: 'active' } });
       } else await tx.phoneAuthChallenge.updateMany({ where: { id, state: 'pending' }, data: { state: 'failed' } });
       const result = pending.publicOutcome ?? (active ? this.accepted(id, row.expiresAt) : unavailableResult);
-      await this.requests.finish(tx, owned, result, scope.sessionId ? scope.userId : undefined);
+      await this.requests.finish(tx, owned, result, scope.sessionId ? scope.userId : undefined, pending.variant);
       return result;
     });
   }
@@ -190,53 +198,66 @@ export class PhoneAuthService {
     } finally { release(); }
   }
 
-  async issueReset(input: PhoneResetDto, key: string) {
+  // 不匹配按兼容回执落库：state=succeeded + 同形假挑战，旧版本读成统一受理的 202，
+  // 新版据 resultCode 还原 400。假挑战不写入挑战表，确认时按统一失败语义处理。
+  private mismatchReceipt(now: Date): AuthOutcome {
+    const id = authId();
+    return { status: 400, problem: 'PHONE_RESET_MISMATCH', compatReceipt: true,
+      data: { challengeId: id, expiresAt: this.deadline(now).toISOString(), retryAfterSeconds: 60 } };
+  }
+
+  async issueReset(input: PhoneResetDto, key: string, reportMismatch: boolean) {
     const release = this.reserveDelivery();
+    const variant = reportMismatch ? RESET_FEEDBACK : undefined;
+    let scheduled = false;
     try {
       const accepted = await this.store.transaction(async (tx) => {
         const now = this.clock();
-        const claim = await this.requests.claim(tx, key, 'issue_phone_reset', [input.account, input.phone], now);
+        const claim = await this.requests.claim(tx, key, 'issue_phone_reset', [input.account, input.phone], now, variant);
         if ('replay' in claim) return claim;
         const account = await this.rates.lockAccount(tx, input.account);
         await this.rates.send(tx, account, now);
+        const user = reportMismatch ? await this.lockUserByAccount(tx, input.account) : null;
         const targets = await this.lockPhones(tx, [input.phone]);
         await this.rates.send(tx, targets.get(input.phone)!, now);
+        if (reportMismatch && (!user?.enabled || await this.getBinding(tx, user.id) !== input.phone)) {
+          const mismatch = this.mismatchReceipt(now);
+          await this.requests.finish(tx, claim.owned, mismatch, undefined, variant);
+          return { replay: mismatch };
+        }
         const id = authId();
         const response = this.accepted(id, this.deadline(now));
-        await tx.authRequest.update({ where: { id: claim.owned.row.id }, data: { challengeId: id, result: response.data } });
+        await tx.authRequest.update({ where: { id: claim.owned.row.id }, data: { challengeId: id,
+          result: variant === undefined ? response.data! : { ...response.data!, variant } } });
         return { ...claim, id, now, response };
       });
-      if ('replay' in accepted) {
-        const response = publicResult(accepted.replay);
-        release();
-        return response;
-      }
+      if ('replay' in accepted) return publicResult(accepted.replay);
       setImmediate(() => {
-        void this.prepareResetDelivery(input, accepted.owned, accepted.id, accepted.now, accepted.response)
+        void this.prepareResetDelivery(input, accepted.owned, accepted.id, accepted.now, accepted.response, variant)
           .catch(() => this.logger.warn('手机号找回投递状态未确认'))
           .finally(release);
       });
+      scheduled = true;
       return publicResult(accepted.response);
-    } catch (error) {
-      release();
-      throw error;
+    } finally {
+      if (!scheduled) release();
     }
   }
 
-  private async prepareResetDelivery(input: PhoneResetDto, owned: OwnedRequest, id: string, created: Date, response: AuthOutcome) {
+  private async prepareResetDelivery(input: PhoneResetDto, owned: OwnedRequest, id: string, created: Date,
+    response: AuthOutcome, variant?: string) {
     const prepared = await this.store.transaction(async (tx) => {
       const receipt = await this.requests.lock(tx, owned);
       if (receipt.leaseUntil <= this.clock()) return null;
-      await tx.$queryRaw`SELECT id FROM users WHERE account = ${input.account} FOR UPDATE`;
-      const user = await tx.user.findUnique({ where: { account: input.account } });
+      const user = await this.lockUserByAccount(tx, input.account);
       if (!user?.enabled || await this.getBinding(tx, user.id) !== input.phone) {
-        await this.requests.finish(tx, owned, response);
+        await this.requests.finish(tx, owned, response, undefined, variant);
         return null;
       }
       const scope: ChallengeScope = { purpose: 'password-reset', ...input, userId: user.id, securityVersion: user.securityVersion };
       await this.lockPhones(tx, [input.phone]);
       const pending = await this.makeChallenge(tx, scope, created, id);
-      return { ...pending, publicOutcome: response };
+      return { ...pending, publicOutcome: response, variant };
     });
     if (prepared) await this.issueDelivery(owned, prepared);
   }
@@ -285,11 +306,7 @@ export class PhoneAuthService {
       const result = await this.store.transaction(async (tx) => {
         await this.requests.lock(tx, prepared.owned);
         const now = this.clock();
-        let user: User | null = null;
-        if (!register) {
-          await tx.$queryRaw`SELECT id FROM users WHERE account = ${input.account} FOR UPDATE`;
-          user = await tx.user.findUnique({ where: { account: input.account } });
-        }
+        let user: User | null = register ? null : await this.lockUserByAccount(tx, input.account);
         const targets = await this.lockPhones(tx, [input.phone]);
         await this.rates.verify(tx, targets.get(input.phone)!, now);
         const fail = async (outcome: AuthOutcome): Promise<AuthOutcome> => {
