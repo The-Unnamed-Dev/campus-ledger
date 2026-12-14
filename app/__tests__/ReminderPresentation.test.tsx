@@ -104,7 +104,7 @@ test('全局月预算提醒随首页切换明暗主题', async () => {
       accessibilityHint="将首页和提醒改为暗色主题" onPress={() => selectAppearance('dark')} />;
   }
   mockGet.mockResolvedValue({ groups: [month] });
-  const screen = await render(<HomeAppearanceProvider loadPreference={false}>
+  const screen = await render(<HomeAppearanceProvider>
     <SwitchTheme />
     {view(true)}
   </HomeAppearanceProvider>);
