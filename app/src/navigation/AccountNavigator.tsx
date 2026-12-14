@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState } from 'react';
-import { Linking, StatusBar, View } from 'react-native';
+import { Linking, View } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { type CompositeScreenProps, type NavigationProp, type NavigatorScreenParams, type RouteProp } from '@react-navigation/native';
@@ -7,7 +7,7 @@ import { useSession } from '../auth/context';
 import { phoneAuthEnabled } from '../auth/phoneAuth';
 import type { PhoneReceiptPurpose } from '../auth/vault';
 import { parseResetLink, ResetSecret } from '../auth/resetLink';
-import { Button, Feedback, Page, Panel, ui } from '../components/AccountUI';
+import { Button, Feedback, ui } from '../components/AccountUI';
 import { CampusSplash } from '../components/CampusSplash';
 import {
   ForgotScreen,
@@ -15,6 +15,7 @@ import {
   RegisterScreen,
 } from '../screens/auth/PrdAuthScreens';
 import { ResetScreen } from '../screens/auth/AuthScreens';
+import { AuthFormPage } from '../screens/auth/AuthFormPage';
 import {
   AccountScreen,
   ChangePasswordScreen,
@@ -80,9 +81,10 @@ function SignedInTabs() {
 export function RootNavigator() {
   const { appearance, ready: appearanceReady } = useHomeAppearance();
   const lightHome = appearance === 'light';
+  const accountBackground = lightHome ? lightHomeColors.background : darkHomeColors.settingsBackground;
   const settingsHeader = {
     headerShown: true,
-    headerStyle: { backgroundColor: lightHome ? lightHomeColors.background : darkHomeColors.settingsBackground },
+    headerStyle: { backgroundColor: accountBackground },
     headerTintColor: lightHome ? lightHomeColors.text : colors.text,
   };
   const { manager, state } = useSession();
@@ -121,9 +123,9 @@ export function RootNavigator() {
       subscription.remove();
     };
   }, [phoneMode]);
-  if (state.status === 'restoring' || (state.status === 'guest' && !appearanceReady)) {
+  if (state.status === 'restoring' || !appearanceReady) {
     return (
-      <View style={[ui.flex, { backgroundColor: settingsHeader.headerStyle.backgroundColor }]} accessible
+      <View style={[ui.flex, { backgroundColor: accountBackground }]} accessible
         accessibilityRole="progressbar" accessibilityState={{ busy: true }} accessibilityLabel="正在恢复账户"
         accessibilityHint="请等待读取登录状态和主题设置" />
     );
@@ -131,25 +133,26 @@ export function RootNavigator() {
   // 密码操作结果未知时保留原表单内存及请求身份；普通业务仍由 session 门禁阻断。
   if (reset) {
     return (
-      <ResetScreen
-        key={reset.challengeId}
-        credentials={reset}
-        close={() => setReset(undefined)}
-      />
+      <SettingsAppearanceProvider>
+        <ResetScreen
+          key={reset.challengeId}
+          credentials={reset}
+          close={() => setReset(undefined)}
+        />
+      </SettingsAppearanceProvider>
     );
   }
   if (state.status === 'signingOut') {
     return (
       <View style={ui.flex}>
-        <StatusBar barStyle={lightHome ? 'dark-content' : 'light-content'} />
         <CampusSplash signingOut />
       </View>
     );
   }
   if (state.status === 'blocked') {
     return (
-      <Page title="确认登录状态">
-        <Panel>
+      <SettingsAppearanceProvider>
+        <AuthFormPage title="确认登录状态">
           <Feedback text={state.notice} error />
           <Button title="重新确认登录状态" onPress={() => manager.restore()} />
           <Button
@@ -157,21 +160,21 @@ export function RootNavigator() {
             secondary
             onPress={() => manager.logout()}
           />
-        </Panel>
-      </Page>
+        </AuthFormPage>
+      </SettingsAppearanceProvider>
     );
   }
   if (linkError) {
     return (
-      <Page title="链接无法使用">
-        <Panel>
+      <SettingsAppearanceProvider>
+        <AuthFormPage title="链接无法使用">
           <Feedback
             text="重置链接无效，请重新申请并从已验证的链接打开。"
             error
           />
           <Button title="返回账户入口" onPress={() => setLinkError(false)} />
-        </Panel>
-      </Page>
+        </AuthFormPage>
+      </SettingsAppearanceProvider>
     );
   }
   const stack = (
@@ -179,8 +182,8 @@ export function RootNavigator() {
       key={state.status === 'authenticated' ? state.userId : 'guest'}
       screenOptions={{
         headerShown: false,
-        contentStyle: { backgroundColor: colors.background },
-        statusBarStyle: 'light',
+        contentStyle: { backgroundColor: accountBackground },
+        statusBarStyle: lightHome ? 'dark' : 'light',
       }}
     >
       {state.status === 'authenticated' ? (
@@ -191,29 +194,16 @@ export function RootNavigator() {
             options={{
               title: '首页',
               animation: 'none',
-              statusBarStyle: lightHome ? 'dark' : 'light',
               contentStyle: {
                 backgroundColor: lightHome ? lightHomeColors.background : darkHomeColors.background,
               },
             }}
           />
-          <Stack.Group screenLayout={settingsScreenLayout} screenOptions={{
-            statusBarStyle: lightHome ? 'dark' : 'light',
-            contentStyle: { backgroundColor: settingsHeader.headerStyle.backgroundColor },
-          }}>
+          <Stack.Group screenLayout={settingsScreenLayout}>
             <Stack.Screen name="LedgerContext" component={LedgerScreen} options={{ title: '账单', animation: 'none' }} />
             <Stack.Screen name="DailyLedger" component={LedgerScreen} options={{ title: '当日账单' }} />
             <Stack.Screen name="Calendar" component={CalendarScreen} options={{ title: '账单日历', animation: 'none' }} />
-          </Stack.Group>
-          <Stack.Screen
-            name="Account"
-            component={AccountScreen}
-            options={{ title: '我的账户' }}
-          />
-          <Stack.Group screenOptions={{
-            statusBarStyle: lightHome ? 'dark' : 'light',
-            contentStyle: { backgroundColor: settingsHeader.headerStyle.backgroundColor },
-          }} screenLayout={settingsScreenLayout}>
+            <Stack.Screen name="Account" component={AccountScreen} options={{ title: '我的账户' }} />
             <Stack.Screen
               name="ReminderSettings"
               component={ReminderSettingsScreen}
@@ -248,8 +238,6 @@ export function RootNavigator() {
         <Stack.Group screenLayout={settingsScreenLayout} screenOptions={{
           animation: 'none',
           gestureEnabled: false,
-          statusBarStyle: lightHome ? 'dark' : 'light',
-          contentStyle: { backgroundColor: settingsHeader.headerStyle.backgroundColor },
         }}>
           <Stack.Screen
             name="Login"

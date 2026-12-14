@@ -903,7 +903,8 @@ export function AddEntrySheet({
                     style={[styles.recTypeTab,
                       selected && (value === 'expense' ? styles.recTypeExpense : styles.recTypeIncome)]}
                   >
-                    <Text style={[styles.recTypeText, selected && styles.recTypeTextSelected]}>
+                    <Text style={[styles.recTypeText,
+                      selected && (value === 'expense' ? styles.recTypeTextSelected : styles.recIncomeTextSelected)]}>
                       {value === 'expense' ? '支出' : '收入'}
                     </Text>
                   </MotionPressable>
@@ -1283,10 +1284,11 @@ const createStyles = (colors: SettingsPalette, light: boolean) => StyleSheet.cre
     alignItems: 'center',
     justifyContent: 'center',
   },
-  recTypeExpense: { backgroundColor: colors.dangerFill, borderColor: colors.danger },
-  recTypeIncome: { backgroundColor: colors.successFill, borderColor: colors.successHigh },
+  recTypeExpense: { backgroundColor: light ? colors.danger : colors.dangerLow, borderColor: colors.danger },
+  recTypeIncome: { backgroundColor: light ? colors.success : colors.successFill, borderColor: light ? colors.success : colors.successHigh },
   recTypeText: { color: colors.textSecondary, fontSize: 14.5, fontWeight: '600' },
   recTypeTextSelected: { color: colors.bubble },
+  recIncomeTextSelected: { color: light ? colors.bubble : colors.onPrimary },
   recorderAmount: { color: colors.text, fontSize: typography.big, fontWeight: '700', textAlign: 'center' },
   catGrid: {
     flexDirection: 'row',
@@ -1304,9 +1306,9 @@ const createStyles = (colors: SettingsPalette, light: boolean) => StyleSheet.cre
     borderColor: colors.transparent,
   },
   catCellSelected: { borderColor: colors.primary, backgroundColor: colors.primaryTint },
-  catName: { color: colors.paperInk, fontSize: typography.chip },
+  catName: { color: colors.text, fontSize: typography.chip },
   catScroll: {
-    backgroundColor: colors.paper,
+    backgroundColor: colors.surfaceHigh,
     borderRadius: radius.lg,
   },
   iconGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },

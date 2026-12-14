@@ -5,8 +5,11 @@ import * as Keychain from 'react-native-keychain';
 import { Linking } from 'react-native';
 import { API_BASE_URL } from '../src/api/config';
 import * as resetLinks from '../src/auth/resetLink';
+import { lightHomeColors } from '../src/theme/homeColors';
+import { colors } from '../src/theme/tokens';
 
 const sessionService = `campus-ledger:${encodeURIComponent(API_BASE_URL)}`;
+const appearanceService = 'campus-ledger:home-appearance';
 
 beforeAll(() => {
   (globalThis as typeof globalThis & { RN$Bridgeless: boolean }).RN$Bridgeless =
@@ -61,7 +64,9 @@ test('登录态重置 503 保留原表单和请求身份，显式重试成功后
   }) as unknown as typeof fetch;
   try {
     const view = await render(<App />);
-    await waitFor(() => expect(view.getByLabelText('新密码')).toBeTruthy());
+    await waitFor(() => expect(view.getByRole('header', { name: '设置新密码' })).toHaveStyle({
+      color: lightHomeColors.text,
+    }));
     await fireEvent.changeText(view.getByLabelText('新密码'), 'password123');
     await fireEvent.changeText(
       view.getByLabelText('确认新密码'),
@@ -148,6 +153,50 @@ test('密钥失效显示恢复与本机退出入口，不显示业务页面', as
   );
   expect(view.getByRole('button', { name: '退出本机账户' })).toBeTruthy();
   expect(view.queryByRole('button', { name: '编辑个人资料' })).toBeNull();
+});
+
+test.each([
+  { appearance: 'light', titleColor: lightHomeColors.text, errorColor: lightHomeColors.danger },
+  { appearance: 'dark', titleColor: colors.text, errorColor: colors.danger },
+])('冷启动断网时，确认登录状态沿用已保存的 $appearance 主题', async ({ appearance, titleColor, errorColor }) => {
+  let finishAppearanceRead!: () => void;
+  const appearanceRead = new Promise(resolve => {
+    finishAppearanceRead = () => resolve({ password: appearance });
+  });
+  const savedSession = {
+    password: JSON.stringify({
+      active: {
+        token: 'b'.repeat(43),
+        expiresAt: new Date(Date.now() + 600000).toISOString(),
+      },
+      changes: [],
+      revocations: [],
+    }),
+  };
+  (Keychain.getGenericPassword as jest.Mock).mockImplementation(async ({ service }: { service: string }) => {
+    if (service === sessionService) return savedSession;
+    if (service === appearanceService) return appearanceRead;
+    return false;
+  });
+  const original = globalThis.fetch;
+  const requests = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+    .mockRejectedValue(new TypeError('Network request failed'));
+  globalThis.fetch = requests;
+  try {
+    const view = await render(<App />);
+    await waitFor(() => expect(requests).toHaveBeenCalledWith(
+      expect.stringMatching(/\/auth\/me$/),
+      expect.objectContaining({ method: 'GET' }),
+    ));
+    expect(view.getByRole('progressbar', { name: '正在恢复账户' })).toBeTruthy();
+    expect(view.queryByRole('header', { name: '确认登录状态' })).toBeNull();
+    await act(async () => finishAppearanceRead());
+    expect(view.getByRole('header', { name: '确认登录状态' })).toHaveStyle({ color: titleColor });
+    expect(view.getByRole('alert')).toHaveStyle({ color: errorColor });
+    expect(view.getByRole('button', { name: '退出本机账户' })).toBeTruthy();
+  } finally {
+    globalThis.fetch = original;
+  }
 });
 
 test.each(['issue', 'confirm'])(

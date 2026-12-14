@@ -1202,7 +1202,7 @@ export function LedgerScreen({ navigation, route }: Props) {
                             <>
                               {cumArea ? <Path d={cumArea} fill="url(#gArea)" /> : null}
                               {cumPts ? (
-                                <TrendLine key={`${calendarMonth}-${trendPeriod}-${trendDirection}`} points={cumPts} />
+                                <TrendLine key={`${calendarMonth}-${trendPeriod}-${trendDirection}`} points={cumPts} color={colors.primary} />
                               ) : null}
                               <Circle cx={chartX(throughIndex)} cy={chartY(runCents)} r={4.5}
                                 fill={chartHighlight} stroke={colors.chartDotEdge} strokeWidth={2} />

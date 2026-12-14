@@ -151,7 +151,8 @@ export function PrdRegisterScreen({
   navigation,
 }: Pick<Props<'Register'>, 'navigation'>) {
   const { manager } = useSession();
-  const light = useSettingsAppearance().appearance === 'light';
+  const { appearance, palette } = useSettingsAppearance();
+  const light = appearance === 'light';
   const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
@@ -241,7 +242,7 @@ export function PrdRegisterScreen({
             />
           }
         />
-        <Text style={ui.caption}>以字母开头，4～32 位字母、数字或下划线</Text>
+        <Text style={[ui.caption, { color: palette.textSecondary }]}>以字母开头，4～32 位字母、数字或下划线</Text>
         <Field
           label="密码"
           value={password}

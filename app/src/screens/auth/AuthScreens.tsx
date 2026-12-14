@@ -325,6 +325,9 @@ type Failure = 'none' | 'validation' | 'conflict' | 'rateLimited' | 'disabled' |
 
 export function DirectRegisterScreen({ navigation }: Pick<Props<'Register'>, 'navigation'>) {
   const { manager } = useSession();
+  const { appearance, palette } = useSettingsAppearance();
+  const light = appearance === 'light';
+  const caption = [ui.caption, { color: palette.textSecondary }];
   const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
@@ -349,10 +352,10 @@ export function DirectRegisterScreen({ navigation }: Pick<Props<'Register'>, 'na
     return !Object.values(next).some(Boolean);
   };
   return (
-    <Page title="注册">
-      <Panel>
-        <Text style={ui.caption}>开发/测试免验证码注册模式</Text>
-        <Text style={ui.caption}>账号 4～32 位、字母开头，可含数字与半角下划线；密码 6～128 位，不能是常见弱口令或与账号相同。</Text>
+    <Page title="注册" solid={light} topInset>
+      <Panel solid={light}>
+        <Text style={caption}>开发/测试免验证码注册模式</Text>
+        <Text style={caption}>账号 4～32 位、字母开头，可含数字与半角下划线；密码 6～128 位，不能是常见弱口令或与账号相同。</Text>
         <Field
           label="账号"
           value={account}
@@ -464,6 +467,7 @@ export function ResetScreen({
   close: () => void;
 }) {
   const { manager } = useSession();
+  const light = useSettingsAppearance().appearance === 'light';
   const reset = useRef(new PasswordReset(manager)).current;
   useEffect(() => () => reset.cancel(), [reset]);
   const [password, setPassword] = useState('');
@@ -473,8 +477,8 @@ export function ResetScreen({
   const operation = useRef(new FormOperation()).current;
   const action = useAction();
   return (
-    <Page title="设置新密码">
-      <Panel>
+    <Page title="设置新密码" solid={light} topInset>
+      <Panel solid={light}>
         {!done ? (
           <>
             <Field

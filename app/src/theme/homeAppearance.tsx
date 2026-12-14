@@ -17,10 +17,7 @@ const HomeAppearanceContext = createContext<{
   saveFailed: false,
 });
 
-export function HomeAppearanceProvider({
-  children,
-  loadPreference = true,
-}: PropsWithChildren<{ loadPreference?: boolean }>) {
+export function HomeAppearanceProvider({ children }: PropsWithChildren) {
   const [appearance, setAppearance] = useState<HomeAppearance>(defaultAppearance);
   const [preferenceLoaded, setPreferenceLoaded] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
@@ -28,7 +25,6 @@ export function HomeAppearanceProvider({
   const writes = useRef(Promise.resolve());
 
   useEffect(() => {
-    if (!loadPreference || selection.current !== 0) return;
     let active = true;
     Keychain.getGenericPassword({ service }).then(saved => {
       if (active && selection.current === 0 && saved &&
@@ -39,7 +35,7 @@ export function HomeAppearanceProvider({
       if (active) setPreferenceLoaded(true);
     });
     return () => { active = false; };
-  }, [loadPreference]);
+  }, []);
 
   function selectAppearance(next: HomeAppearance) {
     const request = ++selection.current;
@@ -54,7 +50,7 @@ export function HomeAppearanceProvider({
   }
 
   return (
-    <HomeAppearanceContext.Provider value={{ appearance, ready: !loadPreference || preferenceLoaded, selectAppearance, saveFailed }}>
+    <HomeAppearanceContext.Provider value={{ appearance, ready: preferenceLoaded, selectAppearance, saveFailed }}>
       {children}
     </HomeAppearanceContext.Provider>
   );

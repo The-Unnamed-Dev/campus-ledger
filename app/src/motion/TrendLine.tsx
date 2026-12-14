@@ -1,13 +1,12 @@
 import { useEffect, useMemo } from 'react';
 import { Polyline } from 'react-native-svg';
 import Animated, { Easing, useAnimatedProps, useSharedValue, withTiming } from 'react-native-reanimated';
-import { colors } from '../theme/tokens';
 import { useMotionReduced } from './MotionProvider';
 import { motion } from './primitives';
 
 const AnimatedPolyline = Animated.createAnimatedComponent(Polyline);
 
-export function TrendLine({ points }: { points: string }) {
+export function TrendLine({ points, color }: { points: string; color: string }) {
   const reduced = useMotionReduced();
   const progress = useSharedValue(reduced ? 1 : 0);
   const length = useMemo(() => {
@@ -24,7 +23,7 @@ export function TrendLine({ points }: { points: string }) {
     <AnimatedPolyline
       points={points}
       fill="none"
-      stroke={colors.primary}
+      stroke={color}
       strokeWidth={2.4}
       strokeLinejoin="round"
       strokeLinecap="round"

@@ -73,7 +73,8 @@ const noBuildings: Building[] = [];
 export function HomeScreen({ navigation }: Props) {
   const focused = useIsFocused();
   const { appearance } = useHomeAppearance();
-  const homeColors = appearance === 'light' ? lightHomeColors : darkHomeColors;
+  const light = appearance === 'light';
+  const homeColors = light ? lightHomeColors : darkHomeColors;
   const { manager, state } = useSession();
   const { revision: ledgerRevision } = useLedgerChanges();
   const lastLedgerRevision = useRef(ledgerRevision);
@@ -517,14 +518,14 @@ export function HomeScreen({ navigation }: Props) {
               accessibilityLabel={`${dueSubscriptions} 条订阅需要处理${overdueSubscriptions > 0 ? `，其中 ${overdueSubscriptions} 条已逾期` : ''}，打开订阅管理`}
               accessibilityHint="进入订阅管理查看并确认"
               onPress={() => navigation.navigate('Subscriptions')}
-              style={styles.dueBanner}
+              style={[styles.dueBanner, light && styles.lightDueBanner]}
             >
-              <Text style={styles.dueBannerText}>
+              <Text style={[styles.dueBannerText, light && styles.lightDueText]}>
                 {overdueSubscriptions > 0
                   ? `${overdueSubscriptions} 条订阅已逾期，${dueSubscriptions - overdueSubscriptions} 条将在 ${DUE_SOON_DAYS} 天内到期`
                   : `${dueSubscriptions} 条订阅将在 ${DUE_SOON_DAYS} 天内到期`}
               </Text>
-              <Text style={styles.dueBannerAction}>去查看 ›</Text>
+              <Text style={[styles.dueBannerAction, light && styles.lightDueText]}>去查看 ›</Text>
             </Pressable>
           ) : null}
           <QuestList onRecord={() => { dismissBuildAdvice(); recorder.show(); }} onAi={() => navigation.navigate('AiChat')}
@@ -675,10 +676,12 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.sm,
     paddingHorizontal: spacing.md,
     borderRadius: 10,
-    backgroundColor: colors.primaryLow,
+    backgroundColor: colors.primary,
   },
-  dueBannerText: { color: colors.text, fontSize: 13, flexShrink: 1 },
-  dueBannerAction: { color: colors.text, fontSize: 13, fontWeight: '600' },
+  lightDueBanner: { backgroundColor: lightHomeColors.goldFill },
+  dueBannerText: { color: colors.onPrimary, fontSize: 13, flexShrink: 1 },
+  dueBannerAction: { color: colors.onPrimary, fontSize: 13, fontWeight: '600' },
+  lightDueText: { color: lightHomeColors.onGold },
   avatarPlaceholder: {
     width: 52,
     height: 52,
