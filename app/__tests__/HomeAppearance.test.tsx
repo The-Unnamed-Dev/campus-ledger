@@ -10,13 +10,13 @@ const service = 'campus-ledger:home-appearance';
 const storage = Keychain.STORAGE_TYPE.AES_GCM_NO_AUTH;
 
 function AppearanceControl() {
-  const { appearance, selectAppearance } = useHomeAppearance();
+  const { appearance, ready, selectAppearance } = useHomeAppearance();
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel="切换暗色"
       accessibilityHint="应用暗色首页外观"
-      accessibilityState={{ selected: appearance === 'dark' }}
+      accessibilityState={{ selected: appearance === 'dark', busy: !ready }}
       onPress={() => selectAppearance('dark')}
     >
       <Text>暗色</Text>
@@ -51,13 +51,11 @@ test('重新进入 App 时恢复已保存的暗色偏好', async () => {
   expect(Keychain.setGenericPassword).not.toHaveBeenCalled();
 });
 
-test('会话恢复期间延迟读取首页偏好', async () => {
-  const view = await render(
-    <HomeAppearanceProvider loadPreference={false}><AppearanceControl /></HomeAppearanceProvider>,
-  );
-  expect(Keychain.getGenericPassword).not.toHaveBeenCalled();
-  await view.rerender(<HomeAppearanceProvider><AppearanceControl /></HomeAppearanceProvider>);
-  await waitFor(() => expect(Keychain.getGenericPassword).toHaveBeenCalledWith({ service }));
+test('本机主题读取失败时使用默认亮色并结束等待', async () => {
+  jest.mocked(Keychain.getGenericPassword).mockRejectedValueOnce(new Error('keychain unavailable'));
+  const view = await render(<HomeAppearanceProvider><AppearanceControl /></HomeAppearanceProvider>);
+  const button = () => view.getByRole('button', { name: '切换暗色' });
+  await waitFor(() => expect(button().props.accessibilityState).toEqual({ selected: false, busy: false }));
 });
 
 test('小禾页的大头像和对话头像随首页外观使用金色或白色边框', async () => {

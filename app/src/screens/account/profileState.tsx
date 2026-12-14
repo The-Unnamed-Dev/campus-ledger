@@ -7,6 +7,8 @@ import { useSession } from '../../auth/context';
 import { Button, ui } from '../../components/AccountUI';
 import type { ScheduleFocusRefresh } from '../../navigation/afterTabPaint';
 import { useAction } from '../auth/useAction';
+import { useHomeAppearance } from '../../theme/homeAppearance';
+import { lightHomeColors } from '../../theme/homeColors';
 import { colors, radius } from '../../theme/tokens';
 
 export interface HomeProfile {
@@ -90,6 +92,8 @@ export function HomeAvatar({
   onRetry?: () => void;
 }) {
   const { manager } = useSession();
+  const { appearance } = useHomeAppearance();
+  const light = appearance === 'light';
   const path = profile.avatarUrl;
   const valid = path && /^\/users\/me\/avatar(?:\/[a-f0-9]{32})?$/.test(path);
   const cached = path ? avatarCache.get(profile.userId) : undefined;
@@ -145,7 +149,11 @@ export function HomeAvatar({
       scope.signal.removeEventListener('abort', abort);
     };
   }, [manager, path, valid, revision, attempt, profile.userId]);
-  const style = [ui.avatar, { width: size, height: size, borderRadius: radius.round, borderWidth: 0 }];
+  const style = [
+    ui.avatar,
+    { width: size, height: size, borderRadius: radius.round, borderWidth: 0 },
+    light && styles.lightAvatar,
+  ];
   return (
     <View>
       {previewUri || (uri && !failed) ? (
@@ -182,10 +190,11 @@ export function HomeAvatar({
       )}
       {failed && !previewUri ? (
         <>
-          <Text style={styles.caption}>头像暂时无法读取</Text>
+          <Text style={[styles.caption, light && styles.lightCaption]}>头像暂时无法读取</Text>
           <Button
             title="重试头像"
             secondary
+            colorScheme={appearance}
             onPress={() => {
               if (onRetry) {
                 onRetry();
@@ -202,4 +211,6 @@ export function HomeAvatar({
 
 const styles = StyleSheet.create({
   caption: { color: colors.textSecondary, fontSize: 12 },
+  lightCaption: { color: lightHomeColors.textSecondary },
+  lightAvatar: { backgroundColor: lightHomeColors.surfaceMuted },
 });

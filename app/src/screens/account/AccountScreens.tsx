@@ -25,6 +25,7 @@ import type { RootStackParamList } from '../../navigation/RootNavigator';
 import { useAction } from '../auth/useAction';
 import { changePassword } from '../../auth/passwordChange';
 import { useClearOnBlur } from '../../auth/useClearOnBlur';
+import { useSettingsAppearance } from '../../theme/settingsAppearance';
 import {
   clearPickerImages,
   clearPrivateImages,
@@ -86,6 +87,8 @@ function useProfile() {
 }
 function Avatar({ profile, revision }: { profile: Profile; revision: number }) {
   const { manager } = useSession();
+  const { palette } = useSettingsAppearance();
+  const surface = { borderColor: palette.primary, backgroundColor: palette.surfaceHigh };
   const [failed, setFailed] = useState(false);
   const [uri, setUri] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -139,19 +142,19 @@ function Avatar({ profile, revision }: { profile: Profile; revision: number }) {
           source={{
             uri,
           }}
-          style={ui.avatar}
+          style={[ui.avatar, surface]}
           onError={() => setFailed(true)}
         />
       ) : (
-        <View style={[ui.avatar, ui.avatarEmpty]}>
-          <Text style={ui.avatarText}>
+        <View style={[ui.avatar, ui.avatarEmpty, surface]}>
+          <Text style={[ui.avatarText, { color: palette.primary }]}>
             {profile.account.slice(0, 1).toUpperCase()}
           </Text>
         </View>
       )}
       {failed ? (
         <>
-          <Text style={ui.caption}>头像暂时无法读取</Text>
+          <Text style={[ui.caption, { color: palette.textSecondary }]}>头像暂时无法读取</Text>
           <Button
             title="重试头像"
             secondary
@@ -164,6 +167,7 @@ function Avatar({ profile, revision }: { profile: Profile; revision: number }) {
 }
 export function AccountScreen({ navigation }: Props<'Account'>) {
   const { manager, state } = useSession();
+  const { palette } = useSettingsAppearance();
   const { profile, load, action, revision, loadFailed } = useProfile();
   const phoneMode = phoneAuthEnabled();
   const receipt = profile && manager.changeReceipt(profile.account);
@@ -171,12 +175,12 @@ export function AccountScreen({ navigation }: Props<'Account'>) {
   const endChangeRef = useRef<ComponentRef<typeof Pressable>>(null);
   const logoutRef = useRef<ComponentRef<typeof Pressable>>(null);
   return (
-    <Page title="我的账户">
+    <Page title="我的账户" topInset>
       <Panel>
         {profile ? (
           <>
             <Avatar profile={profile} revision={revision} />
-            <Text accessibilityRole="header" style={ui.heading}>
+            <Text accessibilityRole="header" style={[ui.heading, { color: palette.text }]}>
               {profile.nickname?.trim() || profile.account}
             </Text>
             <Button
