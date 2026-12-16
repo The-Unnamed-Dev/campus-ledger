@@ -530,21 +530,22 @@ export function EntryDetailSheet({
 }
 
 export function DeleteConfirmSheet({
-  visible, entry, busy = false, error = '', onCancel, onConfirm,
+  visible, entry, categoryLabel, busy = false, error = '', onCancel, onConfirm,
 }: {
   visible: boolean;
-  entry: { amount: string; merchant: string | null; note: string | null; occurredOn: string; direction: Direction };
+  entry: { amount: string; occurredOn: string; direction: Direction };
+  categoryLabel?: string;
   busy?: boolean;
   error?: string;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
   const { styles } = useLedgerSheetTheme();
-  const object = entry.merchant?.trim() || entry.note?.trim() || '未填写对象';
+  const category = categoryLabel?.trim() || '未分类';
   return (
     <Sheet visible={visible} title="删除这笔账目？" onClose={onCancel} closable={!busy}>
       <Text style={styles.deleteAmount}>{entry.direction === 'expense' ? '−' : '+'}{formatYuan(entry.amount)}</Text>
-      <Text style={styles.deleteObject}>{object} · {dateTitle(entry.occurredOn)}</Text>
+      <Text style={styles.deleteObject}>{category} · {dateTitle(entry.occurredOn)}</Text>
       <Text style={styles.hint}>删除后将从账单、统计和预算中移除，且无法恢复。</Text>
       <Feedback text={error} error={Boolean(error)} />
       <View style={styles.rowButtons}>
@@ -1310,6 +1311,7 @@ const createStyles = (colors: SettingsPalette, light: boolean) => StyleSheet.cre
   catScroll: {
     backgroundColor: colors.surfaceHigh,
     borderRadius: radius.lg,
+    flexShrink: 0,
   },
   iconGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   iconCell: {

@@ -77,6 +77,25 @@ describe('记一笔面板', () => {
     expect(screen.getByLabelText('备注').props.value).toBe('样例');
     expect(screen.getByLabelText('保存')).toBeTruthy();
   });
+
+  it('第二行的自定义分类可以选择并保存', async () => {
+    const secondRowCategories: Category[] = ['生活', '出行', '学习', '娱乐', '其他', '奶茶']
+      .map((name, index) => ({
+        ...categories[0], id: String(index + 1).repeat(32), name,
+        isPreset: name !== '奶茶',
+      }));
+    const onSave = jest.fn();
+    const screen = await wrap(
+      <AddEntrySheet visible categories={[categories[0], ...secondRowCategories]}
+        onClose={jest.fn()} onSave={onSave} />,
+    );
+    await fireEvent.press(await screen.findByLabelText('奶茶'));
+    await fireEvent.press(screen.getByLabelText('1'));
+    await fireEvent.press(screen.getByLabelText('保存'));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      categoryId: secondRowCategories[5].id,
+    }));
+  });
 });
 
 describe('删除确认', () => {
@@ -85,19 +104,31 @@ describe('删除确认', () => {
     occurredOn: '2026-11-13', direction: 'expense' as const,
   };
 
-  it('显示金额、对象与日期，只有确认删除才回调', async () => {
+  it('显示金额、分类与日期，只有确认删除才回调', async () => {
     const onCancel = jest.fn();
     const onConfirm = jest.fn();
     const screen = await wrap(
-      <DeleteConfirmSheet visible entry={entry} onCancel={onCancel} onConfirm={onConfirm} />,
+      <DeleteConfirmSheet visible entry={entry} categoryLabel="餐饮" onCancel={onCancel} onConfirm={onConfirm} />,
     );
     await screen.findByText('删除这笔账目？');
     expect(screen.getByText('−¥18.00')).toBeTruthy();
-    expect(screen.getByText(/三食堂 · 2026年11月13日 周五/)).toBeTruthy();
+    expect(screen.getByText(/餐饮 · 2026年11月13日 周五/)).toBeTruthy();
+    expect(screen.queryByText(/三食堂/)).toBeNull();
     await fireEvent.press(await screen.findByLabelText('保留账目'));
     expect(onCancel).toHaveBeenCalled();
     expect(onConfirm).not.toHaveBeenCalled();
     await fireEvent.press(await screen.findByLabelText('确认删除'));
     expect(onConfirm).toHaveBeenCalled();
+  });
+
+  it('无商户、备注和分类时显示未分类，不显示未填写对象', async () => {
+    const withoutObject = { ...entry, merchant: null, note: null };
+    const screen = await wrap(
+      <DeleteConfirmSheet visible entry={withoutObject}
+        onCancel={jest.fn()} onConfirm={jest.fn()} />,
+    );
+    await screen.findByText('删除这笔账目？');
+    expect(screen.getByText(/未分类 · 2026年11月13日 周五/)).toBeTruthy();
+    expect(screen.queryByText(/未填写对象/)).toBeNull();
   });
 });

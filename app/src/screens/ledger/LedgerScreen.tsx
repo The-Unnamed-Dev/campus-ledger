@@ -1407,6 +1407,7 @@ export function LedgerScreen({ navigation, route }: Props) {
         <DeleteConfirmSheet
           visible={focused && deleteOpen}
           entry={selected}
+          categoryLabel={categories.find(category => category.id === selected.categoryId)?.name}
           busy={busy}
           error={deleteError}
           onCancel={() => { setDeleteOpen(false); setDeleteError(''); setDetailOpen(true); }}
