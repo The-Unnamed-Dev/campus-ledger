@@ -188,10 +188,11 @@ describe('管理台用户治理 HTTP', () => {
 
   function matchesAudit(row: FakeAudit, where: Record<string, unknown>): boolean {
     const check = (clause: Record<string, unknown>): boolean => {
-      if ('OR' in clause) return (clause.OR as Array<Record<string, unknown>>).some(check);
-      return Object.entries(clause).every(([key, value]) => {
+      const { OR, ...rest } = clause;
+      const fields = Object.entries(rest).every(([key, value]) => {
         if (value === undefined) return true;
         if (key === 'createdAt') {
+          if (value instanceof Date) return row.createdAt.getTime() === value.getTime();
           const range = value as { lt?: Date };
           if (range.lt && row.createdAt >= range.lt) return false;
           return true;
@@ -202,6 +203,8 @@ describe('管理台用户治理 HTTP', () => {
         }
         return (row as unknown as Record<string, unknown>)[key] === value;
       });
+      if (!fields) return false;
+      return OR === undefined || (OR as Array<Record<string, unknown>>).some(check);
     };
     return check(where);
   }
@@ -289,7 +292,8 @@ describe('管理台用户治理 HTTP', () => {
       await get(admin, '/admin/users?account=a').expect(200);
       for (const query of ['?id=abc', '?id=' + 'Z'.repeat(32), '?account=Alice', '?account=1abc',
         '?nickname=' + encodeURIComponent('x'.repeat(21)), '?from=2026-13-01', '?before=nope']) {
-        await get(admin, '/admin/users' + query).expect(400);
+        const invalid = await get(admin, '/admin/users' + query).expect(400);
+        expect(invalid.body.error.code).toBe('VALIDATION_ERROR');
       }
     });
 
@@ -307,7 +311,8 @@ describe('管理台用户治理 HTTP', () => {
       expect(lastMoment.body.data.items.map((row: FakeUser) => row.id)).toEqual([bob]);
       const beforeDay = await get(admin, '/admin/users?from=2026-11-05&to=2026-11-05').expect(200);
       expect(beforeDay.body.data.items.map((row: FakeUser) => row.id)).toEqual([alice]);
-      await get(admin, '/admin/users?from=2026-11-07&to=2026-11-06').expect(400);
+      const inverted = await get(admin, '/admin/users?from=2026-11-07&to=2026-11-06').expect(400);
+      expect(inverted.body.error.code).toBe('ADMIN_USER_INVALID');
     });
 
     it('分页按注册时间与 ID 倒序，游标无效时返回 400 而不是空页', async () => {
@@ -524,7 +529,12 @@ describe('管理台用户治理 HTTP', () => {
         fingerprint: 'f'.repeat(64), operation: 'status', changedFields: null,
         enabled: index % 2 === 0, version: index + 1, announcementId: null, createdAt: at,
       }));
-      audits = seeded;
+      // 同时间戳但属于其他目标的记录不得混入当前目标的游标分页结果。
+      audits = [...seeded, {
+        id: 'f'.repeat(32), actorId: admin, targetId: bob, keyHash: 'e'.repeat(64),
+        fingerprint: 'f'.repeat(64), operation: 'status', changedFields: null,
+        enabled: false, version: 99, announcementId: null, createdAt: at,
+      }];
       const first = await get(admin, `/admin/users/${alice}/audit`).expect(200);
       expect(first.body.data.items).toHaveLength(30);
       expect(first.body.data.nextBefore).toBe(first.body.data.items.at(-1).id);
@@ -542,9 +552,12 @@ describe('管理台用户治理 HTTP', () => {
       await patch(admin, `/admin/users/${bob}/status`, { enabled: false, version: 0 }, 'b'.repeat(32)).expect(200);
       const bobAudit = await get(admin, `/admin/users/${bob}/audit`).expect(200);
       const bobEntry = bobAudit.body.data.items[0];
-      await get(admin, `/admin/users/${alice}/audit?before=${missing}`).expect(400);
-      await get(admin, `/admin/users/${alice}/audit?before=${bobEntry.id}`).expect(400);
-      await get(admin, `/admin/users/${alice}/audit?before=not-a-cursor`).expect(400);
+      const absent = await get(admin, `/admin/users/${alice}/audit?before=${missing}`).expect(400);
+      expect(absent.body.error.code).toBe('ADMIN_USER_INVALID');
+      const foreign = await get(admin, `/admin/users/${alice}/audit?before=${bobEntry.id}`).expect(400);
+      expect(foreign.body.error.code).toBe('ADMIN_USER_INVALID');
+      const malformed = await get(admin, `/admin/users/${alice}/audit?before=not-a-cursor`).expect(400);
+      expect(malformed.body.error.code).toBe('VALIDATION_ERROR');
     });
 
     it('操作者账号缺失时保留 actorId 并返回空可读字段', async () => {

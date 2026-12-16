@@ -39,8 +39,8 @@
 
 - 按 `createdAt`、`id` 倒序，每页最多 30 条；`nextBefore` 为下一页游标，`null` 表示末页。
 - `actorAccount`、`actorNickname` 由服务端按当前账号资料解析；账号记录不存在时两者均为 `null`，`actorId` 始终保留。管理端优先显示「账号（昵称）」，无账号时回退显示 `actorId`。
-- 目标不存在返回 404 / `NOT_FOUND`；无操作返回 `{ items: [], nextBefore: null }`；游标格式非法、不存在或属于其他目标返回 400 / `ADMIN_USER_INVALID`；未授权仍返回 401/403。
-- 兼容性：响应形状由数组变为 `{ items, nextBefore }`，是管理接口的破坏性变更。唯一调用方是 `admin/` 管理端，已在本 MR 同步改为游标分页并接入「加载更多记录」；发布时服务端与管理端需同版部署。App 不调用该管理接口。
+- 目标不存在返回 404 / `NOT_FOUND`；无操作返回 `{ items: [], nextBefore: null }`；游标格式不符合 32 位小写十六进制（或日期格式非法）由 DTO 返回 400 / `VALIDATION_ERROR`；格式合法但游标不存在或属于其他目标返回 400 / `ADMIN_USER_INVALID`；未授权仍返回 401/403。
+- 兼容性：响应形状由数组变为 `{ items, nextBefore }`，是管理接口的破坏性变更。唯一调用方是 `admin/` 管理端，已在本 MR 同步改为游标分页并接入「加载更多记录」。新管理端同时依赖 `/auth/me` 新增的 `account`、`nickname` 字段：服务端与管理端应同版一并发布；若必须分批，先发布服务端再发布管理端（更新前旧管理端的用户操作记录弹窗无法解析新分页形状），回退时同版回退。App 不调用该管理接口。
 
 ## `GET /auth/me`：增加可读身份字段
 
