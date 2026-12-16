@@ -15,6 +15,7 @@ import { ProfilePatchDto } from './profile.dto.js';
 
 const MAX_VERSION = 2147483646;
 const PAGE_SIZE = 30;
+const DAY_MS = 86_400_000;
 
 class SearchUsers {
   /** 账号前缀。与 id、nickname 三者可同时给出，条件取交集。 */
@@ -42,6 +43,11 @@ class SearchUsers {
 class UserId {
   @Matches(/^[a-f0-9]{32}$/)
   id!: string;
+}
+
+class AuditQuery {
+  @IsOptional() @Matches(/^[a-f0-9]{32}$/)
+  before?: string;
 }
 
 class SetUserStatus {
@@ -115,12 +121,18 @@ export class AdminUsers {
       const start = query.from ? new Date(query.from) : undefined;
       const end = query.to ? new Date(query.to) : undefined;
       if ((start && start.getUTCFullYear() < 1000) || (end && end.getUTCFullYear() < 1000) ||
-        (start && end && start >= end)) throw new AuthProblem('ADMIN_USER_INVALID');
+        (start && end && start > end)) throw new AuthProblem('ADMIN_USER_INVALID');
+      // `to` 含当天：查询区间按 [from 00:00:00.000, to 次日 00:00:00.000) 处理（UTC）。
+      // 9999-12-31 的次日超出可表示的日期范围，改用当日最后一毫秒作为闭区间上界。
+      const endExclusive = end ? new Date(end.getTime() + DAY_MS) : undefined;
+      const endFilter = endExclusive === undefined ? undefined
+        : endExclusive.getUTCFullYear() <= 9999 ? { lt: endExclusive }
+          : { lte: new Date(end!.getTime() + DAY_MS - 1) };
       const match: Prisma.UserWhereInput = {
         account: query.account ? { startsWith: query.account } : undefined,
         id: query.id,
         profile: query.nickname ? { is: { nickname: { contains: query.nickname } } } : undefined,
-        createdAt: { gte: start, lt: end },
+        createdAt: { gte: start, ...endFilter },
       };
       const cursor = query.before ? await tx.user.findFirst({
         where: { ...match, id: query.before }, select: { id: true, createdAt: true },
@@ -142,14 +154,43 @@ export class AdminUsers {
     });
   }
 
-  audit(actor: Identity, targetId: string) {
+  audit(actor: Identity, targetId: string, before?: string) {
     return this.store.transaction(async (tx) => {
       await this.authorizeRead(tx, actor);
-      // 目标不存在与「目标没有任何操作」是两回事，不能都回空数组：调用方无法区分。
+      // 目标不存在与「目标没有任何操作」是两回事，不能都回空页：调用方无法区分。
       const target = await tx.user.findUnique({ where: { id: targetId }, select: { id: true } });
       if (!target) throw new AuthProblem('NOT_FOUND');
-      return tx.adminUserAudit.findMany({ where: { targetId }, select: auditFields,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: PAGE_SIZE });
+      const cursor = before ? await tx.adminUserAudit.findFirst({
+        where: { id: before, targetId }, select: { id: true, createdAt: true },
+      }) : null;
+      if (before && !cursor) throw new AuthProblem('ADMIN_USER_INVALID');
+      const rows = await tx.adminUserAudit.findMany({
+        where: { targetId, ...(cursor ? { OR: [
+          { createdAt: { lt: cursor.createdAt } },
+          { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+        ] } : {}) },
+        select: auditFields, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: PAGE_SIZE + 1,
+      });
+      const items = rows.slice(0, PAGE_SIZE);
+      const actors = new Map<string, { account: string; nickname: string | null }>();
+      const actorIds = [...new Set(items.map((row) => row.actorId))];
+      if (actorIds.length > 0) {
+        const users = await tx.user.findMany({
+          where: { id: { in: actorIds } },
+          select: { id: true, account: true, profile: { select: { nickname: true } } },
+        });
+        for (const user of users) {
+          actors.set(user.id, { account: user.account, nickname: user.profile?.nickname ?? null });
+        }
+      }
+      return {
+        items: items.map((row) => ({
+          ...row,
+          actorAccount: actors.get(row.actorId)?.account ?? null,
+          actorNickname: actors.get(row.actorId)?.nickname ?? null,
+        })),
+        nextBefore: rows.length > PAGE_SIZE ? items.at(-1)!.id : null,
+      };
     });
   }
 
@@ -240,8 +281,8 @@ class AdminUsersController {
   }
 
   @Get(':id/audit')
-  audit(@Req() req: AuthenticatedRequest, @Param() target: UserId) {
-    return this.users.audit(identity(req), target.id);
+  audit(@Req() req: AuthenticatedRequest, @Param() target: UserId, @Query() query: AuditQuery) {
+    return this.users.audit(identity(req), target.id, query.before);
   }
 
   @Patch(':id/status')

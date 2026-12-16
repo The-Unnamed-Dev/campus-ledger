@@ -537,7 +537,7 @@ export class PhoneAuthService {
   }
 
   async me(identity: Identity) {
-    const base = { userId: identity.userId };
+    const base = await this.sessions.me(identity);
     if (!this.enabled) return base;
     return this.store.transaction(async (tx) => {
       await this.sessions.authorizeRead(tx, identity);

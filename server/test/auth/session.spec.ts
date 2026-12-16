@@ -62,6 +62,19 @@ describe('持久会话鉴权', () => {
     await expect(f.service.authorizeWrite(f.db as unknown as AuthTransaction,
       { userId: f.user.id, sessionId: f.row.id })).rejects.toMatchObject({ code: 'AUTHENTICATION_FAILED' });
   });
+  it('当前身份返回可读账号与昵称，昵称缺失时为 null', async () => {
+    const f = fixture();
+    await expect(f.service.me({ userId: f.user.id, sessionId: f.row.id }))
+      .resolves.toEqual({ userId: f.user.id, account: 'student_7', nickname: null });
+    f.db.user.findUnique.mockResolvedValue({ ...f.user, profile: { nickname: '小七' } } as unknown as typeof f.user);
+    await expect(f.service.me({ userId: f.user.id, sessionId: f.row.id }))
+      .resolves.toEqual({ userId: f.user.id, account: 'student_7', nickname: '小七' });
+  });
+  it('当前身份读取仍校验会话有效性', async () => {
+    const f = fixture(); f.row.revokedAt = now;
+    await expect(f.service.me({ userId: f.user.id, sessionId: f.row.id }))
+      .rejects.toMatchObject({ code: 'AUTHENTICATION_FAILED' });
+  });
   it.each(['Bearer ', 'bearer ', 'BEARER ', 'bEaReR   '])('接受合法认证方案和空格且保留令牌原文：%s', (prefix) => {
     const mixedCaseToken = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 32)).toString('base64url');
     expect(bearer(`${prefix}${mixedCaseToken}`)).toBe(mixedCaseToken);

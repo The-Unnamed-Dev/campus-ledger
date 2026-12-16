@@ -27,7 +27,8 @@ function setup(options: { pool?: CredentialPool; mutate?: (change: CredentialCha
     return Response.json({ data });
   };
   const signOut = vi.fn();
-  const session: AdminSession = { id: 1, userId: 'admin-a', initialHistory: { items: [], nextBefore: null },
+  const session: AdminSession = { id: 1, userId: 'admin-a', account: 'admin_a', nickname: null,
+    initialHistory: { items: [], nextBefore: null },
     endpoints: createEndpoints(new ApiClient({ fetchImpl })), isCurrent: () => true, signOut };
   const view = render(<CredentialsPanel session={session} pending={pending} />);
   return { ...view, calls, pending, session, signOut, user: userEvent.setup() };

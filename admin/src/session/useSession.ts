@@ -6,6 +6,8 @@ import { PendingPublishes } from '../announcements/pending';
 export interface AdminSession {
   id: number;
   userId: string;
+  account: string;
+  nickname: string | null;
   endpoints: Endpoints;
   initialHistory: AnnouncementPage;
   isCurrent(): boolean;
@@ -39,8 +41,10 @@ export function useSession(options: SessionOptions = {}) {
       const { token } = await endpoints.login(account, password, newIdempotencyKey());
       client.setToken(token);
       try {
-        const { userId } = await endpoints.me();
-        if (typeof userId !== 'string' || userId === '') {
+        const { userId, account: selfAccount, nickname } = await endpoints.me();
+        if (typeof userId !== 'string' || userId === '' ||
+          typeof selfAccount !== 'string' || selfAccount === '' ||
+          (nickname !== null && typeof nickname !== 'string')) {
           throw new Error('无法确认管理员账号');
         }
 
@@ -52,6 +56,8 @@ export function useSession(options: SessionOptions = {}) {
         setSession({
           id,
           userId,
+          account: selfAccount,
+          nickname,
           endpoints,
           initialHistory,
           isCurrent,

@@ -8,7 +8,7 @@
  * 后端仍支持定向公告（供 #105 的系统自动写入），但那不是管理端界面该调用的能力。
  */
 import { type ApiClient } from './client';
-import type { AuditEntry, UserChange, UsersPage } from './users';
+import type { AuditPage, UserChange, UsersPage } from './users';
 import type { CredentialAudit, CredentialChange, CredentialPool, CredentialReceipt } from './credentials';
 import type {
   AccountExportJob,
@@ -28,6 +28,8 @@ export interface LoginResult {
 
 export interface Identity {
   userId: string;
+  account: string;
+  nickname: string | null;
 }
 
 /** 发布回执与发布记录项共用的审计字段。全员公告的目标字段为 null。 */
@@ -67,7 +69,7 @@ export interface Endpoints {
   publish(draft: AnnouncementDraft, idempotencyKey: string): Promise<AnnouncementReceipt>;
   history(before?: string): Promise<AnnouncementPage>;
   users(query: string): Promise<UsersPage>;
-  userAudit(id: string): Promise<AuditEntry[]>;
+  userAudit(id: string, before?: string): Promise<AuditPage>;
   changeUser(change: UserChange, idempotencyKey: string): Promise<unknown>;
   credentials(): Promise<CredentialPool>;
   credentialAudit(before?: string): Promise<CredentialAudit>;
@@ -134,7 +136,8 @@ export function createEndpoints(client: ApiClient): Endpoints {
         idempotencyKey,
       }),
     users: (query) => client.request<UsersPage>(query ? '/admin/users?' + query : '/admin/users'),
-    userAudit: (id) => client.request<AuditEntry[]>('/admin/users/' + encodeURIComponent(id) + '/audit'),
+    userAudit: (id, before) => client.request<AuditPage>('/admin/users/' + encodeURIComponent(id) + '/audit' +
+      (before ? '?before=' + encodeURIComponent(before) : '')),
     changeUser: (change, idempotencyKey) => client.request('/admin/users/' + encodeURIComponent(change.id) + '/' + change.kind, {
       method: 'PATCH',
       body: change.body,

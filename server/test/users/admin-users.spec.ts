@@ -112,9 +112,18 @@ describe('管理台用户治理 HTTP', () => {
           item.keyHash === where.actorId_keyHash.keyHash);
         return row ? project(row, select) : null;
       },
-      findMany: ({ where }: { where: { targetId: string } }) =>
-        audits.filter((row) => row.targetId === where.targetId)
-          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
+      findFirst: ({ where, select }: { where: { id?: string; targetId?: string };
+        select?: Record<string, boolean> }) => {
+        const row = audits.find((item) => (where.id === undefined || item.id === where.id) &&
+          (where.targetId === undefined || item.targetId === where.targetId));
+        return row ? project(row, select) : null;
+      },
+      findMany: ({ where, take, select }: { where: Record<string, unknown>; take?: number;
+        select?: Record<string, boolean> }) =>
+        audits.filter((row) => matchesAudit(row, where))
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1))
+          .slice(0, take ?? undefined)
+          .map((row) => project(row, select)),
       create: ({ data, select }: { data: Omit<FakeAudit, 'createdAt'> & { createdAt?: Date };
         select?: Record<string, boolean> }) => {
         // 真实 Prisma 会为 createdAt 的 @default(now()) 兜底，替身也必须补上，否则排序读到 undefined。
@@ -168,8 +177,34 @@ describe('管理台用户治理 HTTP', () => {
           const contains = (value as { is: { nickname: { contains: string } } }).is.nickname.contains;
           return (user.profile?.nickname ?? '').includes(contains);
         }
+        if (key === 'id' && typeof value === 'object' && value !== null && 'in' in value) {
+          return (value as { in: string[] }).in.includes(user.id);
+        }
         return (user as unknown as Record<string, unknown>)[key] === value;
       });
+    };
+    return check(where);
+  }
+
+  function matchesAudit(row: FakeAudit, where: Record<string, unknown>): boolean {
+    const check = (clause: Record<string, unknown>): boolean => {
+      const { OR, ...rest } = clause;
+      const fields = Object.entries(rest).every(([key, value]) => {
+        if (value === undefined) return true;
+        if (key === 'createdAt') {
+          if (value instanceof Date) return row.createdAt.getTime() === value.getTime();
+          const range = value as { lt?: Date };
+          if (range.lt && row.createdAt >= range.lt) return false;
+          return true;
+        }
+        if (typeof value === 'object' && value !== null && 'lt' in value) {
+          return String((row as unknown as Record<string, unknown>)[key]) <
+            String((value as { lt: unknown }).lt);
+        }
+        return (row as unknown as Record<string, unknown>)[key] === value;
+      });
+      if (!fields) return false;
+      return OR === undefined || (OR as Array<Record<string, unknown>>).some(check);
     };
     return check(where);
   }
@@ -257,18 +292,27 @@ describe('管理台用户治理 HTTP', () => {
       await get(admin, '/admin/users?account=a').expect(200);
       for (const query of ['?id=abc', '?id=' + 'Z'.repeat(32), '?account=Alice', '?account=1abc',
         '?nickname=' + encodeURIComponent('x'.repeat(21)), '?from=2026-13-01', '?before=nope']) {
-        await get(admin, '/admin/users' + query).expect(400);
+        const invalid = await get(admin, '/admin/users' + query).expect(400);
+        expect(invalid.body.error.code).toBe('VALIDATION_ERROR');
       }
     });
 
-    it('注册日期区间按含头不含尾解释，空区间与倒置区间被拒绝', async () => {
+    it('注册日期起止日均含当天：同日可查询，倒置区间被拒绝', async () => {
       users[2]!.createdAt = new Date('2026-11-05T00:00:00Z');
+      const sameDay = await get(admin, '/admin/users?from=2026-11-05&to=2026-11-05').expect(200);
+      expect(sameDay.body.data.items.map((row: FakeUser) => row.id)).toEqual([alice]);
       const hit = await get(admin, '/admin/users?from=2026-11-05&to=2026-11-06').expect(200);
       expect(hit.body.data.items.map((row: FakeUser) => row.id)).toEqual([alice]);
       const excluded = await get(admin, '/admin/users?from=2026-11-06&to=2026-11-07').expect(200);
       expect(excluded.body.data.items).toEqual([]);
-      await get(admin, '/admin/users?from=2026-11-06&to=2026-11-06').expect(400);
-      await get(admin, '/admin/users?from=2026-11-07&to=2026-11-06').expect(400);
+      // 截止日含当天：再晚一天注册的账号也必须在区间内，而越界的一天不在。
+      users[3]!.createdAt = new Date('2026-11-06T23:59:59.999Z');
+      const lastMoment = await get(admin, '/admin/users?from=2026-11-06&to=2026-11-06').expect(200);
+      expect(lastMoment.body.data.items.map((row: FakeUser) => row.id)).toEqual([bob]);
+      const beforeDay = await get(admin, '/admin/users?from=2026-11-05&to=2026-11-05').expect(200);
+      expect(beforeDay.body.data.items.map((row: FakeUser) => row.id)).toEqual([alice]);
+      const inverted = await get(admin, '/admin/users?from=2026-11-07&to=2026-11-06').expect(400);
+      expect(inverted.body.error.code).toBe('ADMIN_USER_INVALID');
     });
 
     it('分页按注册时间与 ID 倒序，游标无效时返回 400 而不是空页', async () => {
@@ -445,20 +489,27 @@ describe('管理台用户治理 HTTP', () => {
   });
 
   describe('操作记录', () => {
-    it('返回最近操作，含操作者、结果、所改字段与关联公告', async () => {
+    it('分页返回最近操作，含可读操作者、结果、所改字段与关联公告', async () => {
+      users[1]!.profile = { nickname: '二号管理员', school: null, grade: null, version: 0 };
       await patch(admin, `/admin/users/${alice}/status`, { enabled: false, version: 0 }, 'a'.repeat(32)).expect(200);
       await patch(admin2, `/admin/users/${alice}/profile`, { version: 0, nickname: '小红' }, 'b'.repeat(32)).expect(200);
       const audit = await get(admin, `/admin/users/${alice}/audit`).expect(200);
-      expect(audit.body.data).toHaveLength(2);
-      expect(audit.body.data[0]).toMatchObject({ actorId: admin2, operation: 'profile', changedFields: 'nickname' });
-      expect(audit.body.data[1]).toMatchObject({ actorId: admin, operation: 'status', enabled: false });
-      expect(audit.body.data[0].announcementId).toBeTruthy();
+      expect(audit.body.data.items).toHaveLength(2);
+      expect(audit.body.data.nextBefore).toBeNull();
+      expect(audit.body.data.items[0]).toMatchObject({
+        actorId: admin2, actorAccount: 'admin_two', actorNickname: '二号管理员',
+        operation: 'profile', changedFields: 'nickname',
+      });
+      expect(audit.body.data.items[1]).toMatchObject({
+        actorId: admin, actorAccount: 'admin_one', actorNickname: null, operation: 'status', enabled: false,
+      });
+      expect(audit.body.data.items[0].announcementId).toBeTruthy();
     });
 
-    it('目标不存在返回 404，与「没有操作记录」区分开', async () => {
+    it('目标不存在返回 404，与「没有操作记录」的空页区分开', async () => {
       await get(admin, `/admin/users/${missing}/audit`).expect(404);
       const empty = await get(admin, `/admin/users/${bob}/audit`).expect(200);
-      expect(empty.body.data).toEqual([]);
+      expect(empty.body.data).toEqual({ items: [], nextBefore: null });
     });
 
     it('操作记录不保存资料值与明文幂等键', async () => {
@@ -468,6 +519,56 @@ describe('管理台用户治理 HTTP', () => {
       const serialized = JSON.stringify(audit.body);
       expect(serialized).not.toContain('小红');
       expect(serialized).not.toContain(key);
+    });
+
+    it('每页 30 条，按游标继续读取直到末页，不重不漏', async () => {
+      const at = new Date('2026-11-10T00:00:00.000Z');
+      const seeded: FakeAudit[] = Array.from({ length: 31 }, (_, index) => ({
+        id: (index + 0x20).toString(16).padStart(2, '0').repeat(16),
+        actorId: admin, targetId: alice, keyHash: (index + 0x60).toString(16).padStart(2, '0').repeat(32),
+        fingerprint: 'f'.repeat(64), operation: 'status', changedFields: null,
+        enabled: index % 2 === 0, version: index + 1, announcementId: null, createdAt: at,
+      }));
+      // 同时间戳但属于其他目标的记录不得混入当前目标的游标分页结果。
+      audits = [...seeded, {
+        id: 'f'.repeat(32), actorId: admin, targetId: bob, keyHash: 'e'.repeat(64),
+        fingerprint: 'f'.repeat(64), operation: 'status', changedFields: null,
+        enabled: false, version: 99, announcementId: null, createdAt: at,
+      }];
+      const first = await get(admin, `/admin/users/${alice}/audit`).expect(200);
+      expect(first.body.data.items).toHaveLength(30);
+      expect(first.body.data.nextBefore).toBe(first.body.data.items.at(-1).id);
+      const second = await get(admin, `/admin/users/${alice}/audit?before=${first.body.data.nextBefore}`).expect(200);
+      expect(second.body.data.items).toHaveLength(1);
+      expect(second.body.data.nextBefore).toBeNull();
+      // 同一时间戳时按 ID 倒序打平，确保游标不会跳过或重复记录。
+      const seen = [...first.body.data.items, ...second.body.data.items].map((row: { id: string }) => row.id);
+      expect(seen).toEqual([...seeded].sort((a, b) => a.id < b.id ? 1 : -1).map((row) => row.id));
+      expect(new Set(seen).size).toBe(31);
+    });
+
+    it('非法或属于其他目标的游标返回 400，游标格式错误亦被 DTO 拒绝', async () => {
+      await patch(admin, `/admin/users/${alice}/status`, { enabled: false, version: 0 }, 'a'.repeat(32)).expect(200);
+      await patch(admin, `/admin/users/${bob}/status`, { enabled: false, version: 0 }, 'b'.repeat(32)).expect(200);
+      const bobAudit = await get(admin, `/admin/users/${bob}/audit`).expect(200);
+      const bobEntry = bobAudit.body.data.items[0];
+      const absent = await get(admin, `/admin/users/${alice}/audit?before=${missing}`).expect(400);
+      expect(absent.body.error.code).toBe('ADMIN_USER_INVALID');
+      const foreign = await get(admin, `/admin/users/${alice}/audit?before=${bobEntry.id}`).expect(400);
+      expect(foreign.body.error.code).toBe('ADMIN_USER_INVALID');
+      const malformed = await get(admin, `/admin/users/${alice}/audit?before=not-a-cursor`).expect(400);
+      expect(malformed.body.error.code).toBe('VALIDATION_ERROR');
+    });
+
+    it('操作者账号缺失时保留 actorId 并返回空可读字段', async () => {
+      const entry: FakeAudit = {
+        id: 'c'.repeat(32), actorId: missing, targetId: alice, keyHash: 'd'.repeat(64),
+        fingerprint: 'f'.repeat(64), operation: 'status', changedFields: null,
+        enabled: false, version: 1, announcementId: null, createdAt: new Date(),
+      };
+      audits = [entry];
+      const audit = await get(admin, `/admin/users/${alice}/audit`).expect(200);
+      expect(audit.body.data.items[0]).toMatchObject({ actorId: missing, actorAccount: null, actorNickname: null });
     });
   });
 });

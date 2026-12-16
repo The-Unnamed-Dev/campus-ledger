@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { AdminApp } from '../../src/components/AdminApp';
 
 const ADMIN_ID = 'a'.repeat(32);
+const ADMIN_ACCOUNT = 'admin_root';
 const ADMIN_TOKEN = 't'.repeat(43);
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -24,6 +25,7 @@ interface BackendOptions {
   /** 登录是否成功；false 时返回 401。 */
   loginOk?: boolean;
   users?: (call: Call) => Response;
+  credentials?: (call: Call) => Response;
   backupExport?: (call: Call) => Response;
   /**
    * 普通账号：`/auth/me` 仍返回 200（真实后端就是这样），
@@ -55,7 +57,9 @@ function backend(options: BackendOptions = {}) {
         ? jsonResponse({ error: { code: 'AUTHENTICATION_FAILED', message: '账号或密码不正确' } }, 401)
         : jsonResponse({ data: { token: ADMIN_TOKEN, expiresAt: '2026-11-24T00:00:00.000Z' } });
     }
-    if (url.endsWith('/auth/me')) return jsonResponse({ data: { userId: ADMIN_ID } });
+    if (url.endsWith('/auth/me')) {
+      return jsonResponse({ data: { userId: ADMIN_ID, account: ADMIN_ACCOUNT, nickname: null } });
+    }
     if (url.endsWith('/auth/logout')) return jsonResponse({ data: { loggedOut: true } });
 
     // 管理接口：普通账号一律 403，与真实后端的 requireAdmin 一致。
@@ -85,6 +89,7 @@ function backend(options: BackendOptions = {}) {
       );
     }
     if (url.includes('/admin/users') && options.users) return options.users(call);
+    if (url.includes('/admin/ai-credentials') && options.credentials) return options.credentials(call);
     if (
       (url.includes('/admin/backup-export/') ||
         url.includes('/admin/backups') ||
@@ -126,6 +131,56 @@ describe('AdminApp 登录', () => {
 
     expect(await screen.findByRole('heading', { name: /公告管理/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: buttonName('退出登录') })).toBeInTheDocument();
+    // J-06：页头展示可读的管理员账号，不再暴露 32 位用户 ID。
+    expect(screen.getByText('管理员 admin_root')).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(ADMIN_ID))).not.toBeInTheDocument();
+    // J-07：进入管理台后标题为当前页名称。
+    expect(document.title).toBe('公告管理 · 青禾记账');
+  });
+
+  it('切换导航时页面标题同步变化（含备份与导出）', async () => {
+    const user = userEvent.setup();
+    const { fetchImpl } = backend({
+      users: () => jsonResponse({ data: { items: [], nextBefore: null } }),
+      credentials: (call) => jsonResponse({
+        data: call.url.includes('/audit')
+          ? { items: [], nextBefore: null }
+          : { environment: 'test', model: 'fixture', revision: 0, paused: false, enabledCount: 0, items: [] },
+      }),
+      backupExport: (call) => jsonResponse({
+        data: call.url.endsWith('/capabilities')
+          ? {
+            permissions: { backupRead: true, backupTrigger: true, accountExport: true },
+            backupWorkerAvailable: true,
+            accountExportAvailable: true,
+          }
+          : { items: [], nextBefore: null },
+      }),
+    });
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+    await signIn(user);
+    await screen.findByRole('heading', { name: /公告管理/ });
+    expect(document.title).toBe('公告管理 · 青禾记账');
+
+    await user.click(screen.getByRole('menuitem', { name: '用户管理' }));
+    await waitFor(() => expect(document.title).toBe('用户管理 · 青禾记账'));
+    await user.click(screen.getByRole('menuitem', { name: '小禾密钥管理' }));
+    await waitFor(() => expect(document.title).toBe('小禾密钥管理 · 青禾记账'));
+    await user.click(screen.getByRole('menuitem', { name: '备份与导出' }));
+    await waitFor(() => expect(document.title).toBe('备份与导出 · 青禾记账'));
+    await user.click(screen.getByRole('menuitem', { name: '公告管理' }));
+    await waitFor(() => expect(document.title).toBe('公告管理 · 青禾记账'));
+  });
+
+  it('退出登录后标题恢复通用管理后台标题', async () => {
+    const user = userEvent.setup();
+    const { fetchImpl } = backend();
+    render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
+    await signIn(user);
+    await screen.findByText('暂无发布记录');
+    await user.click(screen.getByRole('button', { name: buttonName('退出登录') }));
+    await screen.findByRole('button', { name: buttonName('登录') });
+    expect(document.title).toBe('管理后台 · 青禾记账');
   });
 
   it('登录失败显示服务端文案且停留在登录页', async () => {
@@ -383,7 +438,9 @@ describe('AdminApp 发布记录', () => {
       if (url.endsWith('/auth/login')) {
         return jsonResponse({ data: { token: ADMIN_TOKEN, expiresAt: 'x' } });
       }
-      if (url.endsWith('/auth/me')) return jsonResponse({ data: { userId: ADMIN_ID } });
+      if (url.endsWith('/auth/me')) {
+        return jsonResponse({ data: { userId: ADMIN_ID, account: ADMIN_ACCOUNT, nickname: null } });
+      }
       if (url.endsWith('/auth/logout')) return jsonResponse({ data: { loggedOut: true } });
       return jsonResponse({ error: { code: 'SERVICE_UNAVAILABLE', message: '服务暂时不可用' } }, 503);
     };

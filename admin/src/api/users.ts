@@ -17,11 +17,18 @@ export interface UsersPage {
 export interface AuditEntry {
   id: string;
   actorId: string;
+  actorAccount: string | null;
+  actorNickname: string | null;
   operation: string;
   changedFields: string | null;
   enabled: boolean | null;
   announcementId: string | null;
   createdAt: string;
+}
+
+export interface AuditPage {
+  items: AuditEntry[];
+  nextBefore: string | null;
 }
 
 export type UserChange =

@@ -1,6 +1,6 @@
 import { Button, Layout, Space, Menu, Typography } from 'antd';
 import { LogoutOutlined } from '@ant-design/icons';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PendingUserChange } from '../api/users';
 import { UsersPanel } from './UsersPanel';
 import type { PendingPublishes } from '../announcements/pending';
@@ -15,11 +15,22 @@ import type { PendingCredentialChange } from '../api/credentials';
 import { BackupExportPanel } from './BackupExportPanel';
 import type { PendingBackupExportOp } from '../api/backupExport';
 
+const BASE_TITLE = '管理后台 · 青禾记账';
+const VIEW_TITLES: Record<string, string> = {
+  announcements: '公告管理',
+  users: '用户管理',
+  credentials: '小禾密钥管理',
+  'backup-export': '备份与导出',
+};
+
 export function AdminApp(options: SessionOptions): React.ReactElement {
   const { session, pending, signIn, notice } = useSession(options);
   const userChanges = useRef(new Map<string, PendingUserChange>());
   const credentialChanges = useRef(new Map<string, PendingCredentialChange>());
   const backupExportOps = useRef(new Map<string, PendingBackupExportOp>());
+  useEffect(() => {
+    if (session === null) document.title = BASE_TITLE;
+  }, [session]);
   if (session === null) {
     return <LoginScreen onSignIn={signIn} notice={notice} />;
   }
@@ -48,6 +59,9 @@ function AnnouncementConsole({ session, pending, userChanges, credentialChanges,
   const [usersVisited, setUsersVisited] = useState(false);
   const [credentialsVisited, setCredentialsVisited] = useState(false);
   const [backupVisited, setBackupVisited] = useState(false);
+  useEffect(() => {
+    document.title = `${VIEW_TITLES[view] ?? '管理页面'} · 青禾记账`;
+  }, [view]);
   const handleSessionInvalid = () => session.signOut('登录状态已失效，请重新登录');
   const history = useAnnouncementHistory(session.endpoints, {
     initialPage: session.initialHistory,
@@ -84,7 +98,9 @@ function AnnouncementConsole({ session, pending, userChanges, credentialChanges,
               { key: 'backup-export', label: '备份与导出' },
             ]} />
           <Space>
-            <Typography.Text className="admin-identity">管理员 {session.userId}</Typography.Text>
+            <Typography.Text className="admin-identity">
+              管理员 {session.account}{session.nickname ? `（${session.nickname}）` : ''}
+            </Typography.Text>
             <Button ghost icon={<LogoutOutlined aria-hidden="true" />} onClick={() => session.signOut('已退出登录')}>
               退出登录
             </Button>

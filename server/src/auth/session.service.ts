@@ -29,6 +29,12 @@ export function isSessionLive(user: {
 
 export interface Identity { userId: string; sessionId: string }
 
+export interface SelfProfile {
+  userId: string;
+  account: string;
+  nickname: string | null;
+}
+
 @Injectable()
 export class SessionService {
   constructor(private readonly store: AuthStore, private readonly keys: AuthKeys,
@@ -179,6 +185,22 @@ export class SessionService {
   /** 只读路径使用：校验撤销、过期与安全版本，但不取排他锁。 */
   async authorizeRead(tx: AuthTransaction, identity: Identity): Promise<void> {
     if (!await this.checkSnapshot(tx, identity)) throw invalid();
+  }
+
+  /**
+   * 当前会话对应的可读身份。
+   * 与 /users/me 的投影保持一致，供 App 与管理端展示账号/昵称，避免界面只能显示 32 位用户 ID。
+   */
+  async me(identity: Identity): Promise<SelfProfile> {
+    return this.store.transaction(async (tx) => {
+      await this.authorizeRead(tx, identity);
+      const user = await tx.user.findUnique({
+        where: { id: identity.userId },
+        select: { id: true, account: true, profile: { select: { nickname: true } } },
+      });
+      if (!user) throw invalid();
+      return { userId: user.id, account: user.account, nickname: user.profile?.nickname ?? null };
+    });
   }
 
   async logout(token: string): Promise<{ loggedOut: true }> {
