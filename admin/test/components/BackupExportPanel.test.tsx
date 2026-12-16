@@ -153,6 +153,8 @@ function setup(
   const session: AdminSession = {
     id: 1,
     userId: ADMIN_ID,
+    account: 'admin_root',
+    nickname: null,
     initialHistory: { items: [], nextBefore: null },
     endpoints: createEndpoints(new ApiClient({ fetchImpl })),
     isCurrent: () => true,

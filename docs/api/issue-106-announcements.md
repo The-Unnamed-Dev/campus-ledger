@@ -4,7 +4,7 @@
 
 > **管理端归属与范围（#121 更新）**：管理界面已迁移为独立前端 `admin/`（[ADR-03](../adr/ADR_03_管理后台形态.md)），`server/` 不再返回管理页 HTML。**管理端手动发布只面向全员**：界面不提供可见范围选择，发布请求固定 `audience: "all"`，不提交 `account`。后端保留定向公告能力，供 #105 的资料变更流程自动写入，该能力不经管理端界面调用。下面的接口契约本身未变更。
 
-- `GET /admin` 是管理端入口，响应与配置规则见 [ADR-03 §2.2](../adr/ADR_03_管理后台形态.md)。管理端登录使用现有的 `POST /auth/login`，通过 `GET /auth/me` 获取不可变用户 ID。管理数据接口要求当前用户角色为 `admin`。令牌、待确认公告和幂等键仅保留在当前页面内存。同一管理员在该页面重新登录后可恢复原公告、用原键重试。其他账号登录时不会恢复该公告。刷新或关闭页面会清除待确认状态，遇到这种情况须先查阅发布记录再决定是否重新发布。
+- `GET /admin` 是管理端入口，响应与配置规则见 [ADR-03 §2.2](../adr/ADR_03_管理后台形态.md)。管理端登录使用现有的 `POST /auth/login`，通过 `GET /auth/me` 获取不可变用户 ID 及可读的账号/昵称（见 [#176 交接](issue-176-admin-acceptance-fixes.md)）。管理数据接口要求当前用户角色为 `admin`。令牌、待确认公告和幂等键仅保留在当前页面内存。同一管理员在该页面重新登录后可恢复原公告、用原键重试。其他账号登录时不会恢复该公告。刷新或关闭页面会清除待确认状态，遇到这种情况须先查阅发布记录再决定是否重新发布。
 - `POST /admin/announcements` 要求 Bearer 与 `Idempotency-Key`（22–128 个 URL 安全字符）。JSON 示例为 `{"audience":"all","title":"维护通知","body":"周五 20:00 维护"}`。指定账号时使用 `"audience":"account","account":"alice"`。标题和正文去除首尾空白，分别最多 120、4000 个字符。
 - 成功返回 201，`data` 含 `id,title,body,publishedAt,publisherId,targetId,targetAccount`。全员公告的目标字段为 null。相同管理员及幂等键重试同一内容返回原回执。键与内容不符返回 409。网络中断或 503 时使用原键与原内容重试。
 - `GET /admin/announcements` 返回 `data: { items, nextBefore }`，含发布结果及其审计字段。`GET /announcements` 同格式，只返回全员及当前会话用户可见的定向公告，每项仅含 `id,title,body,publishedAt`。每页最多 50 条，倒序排列。将上一页的 `nextBefore` 作为下一页的 `before`，null 表示末页。客户端只在用户主动打开公告栏时调用读取接口。

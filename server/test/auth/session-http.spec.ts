@@ -14,10 +14,12 @@ describe('登录及受保护接口 HTTP 契约', () => {
   let app: INestApplication;
   const token = randomBytes(32).toString('base64url');
   const rates = { source: jest.fn(async () => {}) };
+  const meProfile = { userId: 'user-id', account: 'student_7', nickname: null };
   const sessions = {
     login: jest.fn<SessionService['login']>().mockResolvedValue({ token, expiresAt: '2026-11-09T00:00:00.000Z' }),
     authenticate: jest.fn<SessionService['authenticate']>().mockResolvedValue({ userId: 'user-id', sessionId: 'session-id' }),
     logout: jest.fn<SessionService['logout']>().mockResolvedValue({ loggedOut: true }),
+    me: jest.fn<SessionService['me']>().mockResolvedValue(meProfile),
   };
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
@@ -54,8 +56,9 @@ describe('登录及受保护接口 HTTP 契约', () => {
   });
   it.each(['Bearer ', 'bearer ', 'BEARER ', 'bEaReR   '])('保护接口和登出接受合法认证头且不改变令牌：%s', async (prefix) => {
     const me = await request(app.getHttpServer()).get('/auth/me').set('Authorization', `${prefix}${token}`);
-    expect(me.status).toBe(200); expect(me.body).toEqual({ data: { userId: 'user-id' } });
+    expect(me.status).toBe(200); expect(me.body).toEqual({ data: meProfile });
     expect(sessions.authenticate).toHaveBeenCalledWith(token);
+    expect(sessions.me).toHaveBeenCalledWith({ userId: 'user-id', sessionId: 'session-id' });
     expect(me.headers['www-authenticate']).toBeUndefined();
     const out = await request(app.getHttpServer()).post('/auth/logout').set('Authorization', `${prefix}${token}`);
     expect(out.status).toBe(200); expect(out.body).toEqual({ data: { loggedOut: true } });
@@ -78,7 +81,7 @@ describe('登录及受保护接口 HTTP 契约', () => {
     expect(failed.status).toBe(503); expect(failed.body.error.code).toBe('SERVICE_UNAVAILABLE');
     expect(failed.headers['www-authenticate']).toBeUndefined();
     const ok = await request(app.getHttpServer()).get('/auth/me').set('Authorization', `Bearer ${token}`);
-    expect(ok.body).toEqual({ data: { userId: 'user-id' } });
+    expect(ok.body).toEqual({ data: meProfile });
   });
   it('重复登出不经过会话有效性检查', async () => {
     for (let i = 0; i < 2; i++) {

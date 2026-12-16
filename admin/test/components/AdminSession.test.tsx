@@ -33,7 +33,9 @@ function setup() {
       const { account } = JSON.parse(String(init?.body)) as { account: string };
       return response({ token: account });
     }
-    if (url === '/auth/me') return response({ userId: token?.slice(7) });
+    if (url === '/auth/me') {
+      return response({ userId: token?.slice(7), account: token?.slice(7), nickname: null });
+    }
     if (url === '/auth/logout') {
       revoked.push(token);
       return response({ loggedOut: true });

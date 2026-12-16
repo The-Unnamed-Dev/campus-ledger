@@ -55,6 +55,6 @@ export class SessionController {
   @Get('me')
   me(@Req() request: AuthenticatedRequest) {
     if (!request.identity) throw unavailable();
-    return this.phones?.me(request.identity) ?? { userId: request.identity.userId };
+    return this.phones ? this.phones.me(request.identity) : this.sessions.me(request.identity);
   }
 }

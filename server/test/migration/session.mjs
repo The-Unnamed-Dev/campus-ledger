@@ -100,6 +100,16 @@ export async function sessionChecks({ root, instance, check }) {
       assert.deepEqual(list.body.data.items.map(({ id: found }) => found), [target.userId]);
       assert.ok(!('passwordHash' in list.body.data.items[0]));
       assert.deepEqual((await get('/admin/users?from=2020-01-01&to=2020-02-01')).body.data.items, []);
+      // 起止日为同一天按 UTC 整天匹配（含当天）；/auth/me 同时返回可读账号与昵称。
+      const created = await prisma.user.findUniqueOrThrow({ where: { id: target.userId }, select: { createdAt: true } });
+      const createdDay = created.createdAt.toISOString().slice(0, 10);
+      const sameDay = await get('/admin/users?account=' + target.account + '&from=' + createdDay + '&to=' + createdDay);
+      assert.equal(sameDay.status, 200);
+      assert.deepEqual(sameDay.body.data.items.map(({ id: found }) => found), [target.userId]);
+      const self = await me(adminToken);
+      assert.equal(self.status, 200);
+      assert.deepEqual({ userId: self.body.data.userId, account: self.body.data.account, nickname: self.body.data.nickname },
+        { userId: admin.userId, account: admin.account, nickname: null });
 
       // 三种检索条件：ID 精确、账号前缀、昵称子串；可组合且取交集。
       assert.deepEqual((await get('/admin/users?id=' + target.userId)).body.data.items.map(({ id }) => id),
@@ -170,8 +180,25 @@ export async function sessionChecks({ root, instance, check }) {
       assert.ok(!inbox.body.data.items[0].body.includes(profile.nickname));
       assert.deepEqual((await get('/announcements', outsideToken)).body.data.items, []);
       const audit = await get('/admin/users/' + target.userId + '/audit');
-      assert.equal(audit.body.data.length, 3);
-      assert.equal(audit.body.data[0].changedFields, 'nickname');
+      assert.equal(audit.body.data.items.length, 3);
+      assert.equal(audit.body.data.nextBefore, null);
+      assert.equal(audit.body.data.items[0].changedFields, 'nickname');
+      assert.equal(audit.body.data.items[0].actorAccount, admin.account);
+      // 补足超过一页的审计记录，验证真实 SQL 游标分页不会截断在 30 条。
+      await prisma.adminUserAudit.createMany({ data: Array.from({ length: 32 }, (_, index) => ({
+        id: id(), actorId: admin.userId, targetId: target.userId, keyHash: randomBytes(32).toString('hex'),
+        fingerprint: 'a'.repeat(64), operation: 'status', changedFields: null, enabled: false,
+        version: 100 + index, announcementId: null, createdAt: new Date(now - 1000 - index),
+      })) });
+      const firstAudit = await get('/admin/users/' + target.userId + '/audit');
+      assert.equal(firstAudit.body.data.items.length, 30);
+      const cursor = firstAudit.body.data.nextBefore;
+      assert.equal(cursor, firstAudit.body.data.items.at(-1).id);
+      const nextAudit = await get('/admin/users/' + target.userId + '/audit?before=' + cursor);
+      assert.equal(nextAudit.status, 200);
+      assert.equal(nextAudit.body.data.items.length, 5);
+      assert.equal(nextAudit.body.data.nextBefore, null);
+      assert.equal(new Set([...firstAudit.body.data.items, ...nextAudit.body.data.items].map(({ id: found }) => found)).size, 35);
     });
     await run('MySQL #105 管理员角色授予与收回写审计并撤销会话', async () => {
       const { changeRole } = await import('../../scripts/admin-account.mjs');
