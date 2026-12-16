@@ -90,6 +90,7 @@ export function Sheet({
       transparent
       animationType="none"
       statusBarTranslucent
+      navigationBarTranslucent
       onRequestClose={closable ? onClose : () => {}}
     >
       {/* edge-to-edge 下 adjustResize 不再缩小窗口，Android 也需按键盘高度整体上移弹层 */}
@@ -139,7 +140,7 @@ export function Sheet({
               {children}
             </ScrollView>
             {footer ? <View style={styles.footer}>{footer}</View> : null}
-            <SafeAreaView edges={['bottom']} />
+            <SafeAreaView edges={['bottom']} style={styles.bottomSafeArea} />
           </View>
         </Animated.View>
       </KeyboardAvoidingView>
@@ -191,4 +192,5 @@ const styles = StyleSheet.create({
   headerAction: { width: 44, height: 44, borderRadius: radius.round, alignItems: 'center', justifyContent: 'center' },
   actionDim: { opacity: 0.65 },
   footer: { paddingHorizontal: 18, paddingBottom: spacing.md },
+  bottomSafeArea: { minHeight: 48 },
 });

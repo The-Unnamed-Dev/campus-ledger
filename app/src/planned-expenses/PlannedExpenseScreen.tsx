@@ -5,6 +5,7 @@ import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
 import { Button, Feedback, Field, Page, Panel } from '../components/AccountUI';
 import { Sheet } from '../components/Sheet';
+import { DatePickerSheet } from '../screens/ledger/LedgerSheets';
 import { type SettingsPalette, useSettingsAppearance } from '../theme/settingsAppearance';
 import { radius, spacing, typography } from '../theme/tokens';
 import {
@@ -60,6 +61,7 @@ export function PlannedExpenseScreen() {
     mode: 'create' | 'edit'; form: FormState; version?: number; status?: PlannedExpenseStatus;
   }>();
   const [formError, setFormError] = useState('');
+  const [pickingDate, setPickingDate] = useState(false);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const running = useRef(false);
@@ -87,12 +89,14 @@ export function PlannedExpenseScreen() {
   }, [focused, load]);
 
   function openCreate() {
+    setPickingDate(false);
     setFormError('');
     setNotice('');
     setSheet({ mode: 'create', form: emptyForm(today) });
   }
 
   function openEdit(item: PlannedExpense) {
+    setPickingDate(false);
     setFormError('');
     setNotice('');
     setSheet({ mode: 'edit', form: formOf(item), version: item.version, status: item.status });
@@ -304,9 +308,9 @@ export function PlannedExpenseScreen() {
             <Field label="预计金额" value={sheet.form.amount} keyboardType="decimal-pad" prefix="¥"
               onChangeText={(amount) => setSheet({ ...sheet, form: { ...sheet.form, amount } })}
               placeholder="例如 299.00" />
-            <Field label="计划日期" value={sheet.form.plannedOn} maxLength={10}
-              onChangeText={(plannedOn) => setSheet({ ...sheet, form: { ...sheet.form, plannedOn } })}
-              hint="决定计入哪个月的预算" placeholder="YYYY-MM-DD" />
+            <Field label="计划日期" value={sheet.form.plannedOn} editable={false}
+              hint="决定计入哪个月的预算" />
+            <Button title="选择计划日期" secondary disabled={saving} onPress={() => setPickingDate(true)} />
             <Field label="备注" value={sheet.form.note} maxLength={120}
               onChangeText={(note) => setSheet({ ...sheet, form: { ...sheet.form, note } })}
               placeholder="选填" />
@@ -331,6 +335,16 @@ export function PlannedExpenseScreen() {
           </>
         ) : null}
       </Sheet>
+      <DatePickerSheet
+        visible={pickingDate && !!sheet}
+        title="计划日期"
+        value={sheet?.form.plannedOn}
+        onPick={date => {
+          if (date) setSheet(current => current
+            ? { ...current, form: { ...current.form, plannedOn: date } } : current);
+        }}
+        onClose={() => setPickingDate(false)}
+      />
     </Page>
   );
 }
