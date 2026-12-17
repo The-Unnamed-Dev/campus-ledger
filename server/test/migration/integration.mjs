@@ -9,7 +9,7 @@ import { lookup } from 'node:dns/promises';
 import mariadb from 'mariadb';
 import { startInstance } from '../../scripts/db/instance.mjs';
 import { migrate, command, sanitize, lockKey, modelCovered } from '../../scripts/db/command.mjs';
-import { httpStages, migrationStages, selectSuites } from './suites.mjs';
+import { httpStages, integrationTimeoutMs, migrationStages, selectSuites } from './suites.mjs';
 
 /**
  * 取「同一实例的另一个可达地址」，用于验证别名不能绕过影子库身份校验。
@@ -187,7 +187,8 @@ async function migrationChecks({ instance, check }, scratch) {
     const expected = [...schema.matchAll(/@@map\("([a-z_]+)"\)/g)].map((match) => match[1]);
     assert.ok(expected.length > 0); assert.match(schema, /model User\s*\{/);
     for (const table of expected) assert.ok(tables.some((row) => Object.values(row)[0] === table));
-    assert.equal((await modelCovered({ root, env: businessEnv, timeout: 60000 })).code, 0);
+    const diff = await modelCovered({ root, env: businessEnv });
+    assert.equal(diff.code, 0, diff.output);
     const history = () => instance.query(empty,
       'SELECT migration_name, checksum, finished_at, rolled_back_at FROM _prisma_migrations ORDER BY migration_name');
     const migrations = (await readdir(resolve(root, 'prisma/migrations'), { withFileTypes: true }))
@@ -465,6 +466,9 @@ async function removeScratch(scratch) {
 }
 
 async function runIntegration(selected) {
+  const timeoutMs = integrationTimeoutMs(process.env);
+  process.env.MIGRATION_TIMEOUT_MS = String(timeoutMs);
+  console.log(`[metric] migration_timeout_ms=${timeoutMs}`);
   let instance, scratch;
   let active = '初始化';
   let passed = 0;
@@ -474,7 +478,11 @@ async function runIntegration(selected) {
   async function check(name, fn) {
     active = name;
     const start = Date.now();
-    await fn();
+    try { await fn(); }
+    catch (error) {
+      console.error(`[metric] failed_check_elapsed_ms=${Date.now() - start}`);
+      throw error;
+    }
     passed += 1;
     console.log(`PASS ${name} (${Date.now() - start}ms)`);
   }

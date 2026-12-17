@@ -4,7 +4,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { oldLedgerMigrations } from './ledger-fixture.mjs';
-import { selectSuites } from './suites.mjs';
+import { integrationTimeoutMs, selectSuites } from './suites.mjs';
+
+test('隔离库重放默认允许 180 秒，保留显式短预算并拒绝非法配置', () => {
+  assert.equal(integrationTimeoutMs({}), 180000);
+  assert.equal(integrationTimeoutMs({ MIGRATION_TIMEOUT_MS: '1500' }), 1500);
+  assert.equal(integrationTimeoutMs({ MIGRATION_TIMEOUT_MS: '300000' }), 300000);
+  for (const value of ['', '0', '300001', 'NaN']) {
+    assert.throws(() => integrationTimeoutMs({ MIGRATION_TIMEOUT_MS: value }), /超时/);
+  }
+});
 
 test('轻量入口只选择基础迁移和外部实例清理', () => {
   assert.deepEqual(selectSuites(['--light']), new Set(['migration', 'lifecycle']));
