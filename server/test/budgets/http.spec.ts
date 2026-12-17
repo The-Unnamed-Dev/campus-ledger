@@ -23,7 +23,8 @@ describe('预算 HTTP 契约', () => {
       create: jest.fn<AsyncMock>(), updateMany: jest.fn<AsyncMock>(),
     },
     budgetOperation: {
-      findUnique: jest.fn<AsyncMock>(), aggregate: jest.fn<AsyncMock>(), create: jest.fn<AsyncMock>(),
+      findUnique: jest.fn<AsyncMock>(), findFirst: jest.fn<AsyncMock>(),
+      aggregate: jest.fn<AsyncMock>(), create: jest.fn<AsyncMock>(),
     },
     $queryRaw: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
   };
@@ -51,6 +52,7 @@ describe('预算 HTTP 契约', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     tx.budgetOperation.findUnique.mockResolvedValue(null);
+    tx.budgetOperation.findFirst.mockResolvedValue(null);
     tx.budgetOperation.aggregate.mockResolvedValue({ _max: { version: null } });
     tx.budgetOperation.create.mockImplementation(async (input: unknown) =>
       (input as { data: Record<string, unknown> }).data);
@@ -362,6 +364,20 @@ describe('预算 HTTP 契约', () => {
         expect(response.body.error.code).toBe('SERVICE_UNAVAILABLE');
         expect(response.text).not.toContain('private_driver_detail');
       } finally { log.mockRestore(); }
+    });
+
+    it.each([1, 3])('旧服务重建 v1，已清除到 v%i 时拒绝旧版本修改和删除', async (version) => {
+      tx.budgetOperation.findFirst.mockResolvedValue({ version });
+      tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 9500n, version: 1 });
+      const update = await put().set('Idempotency-Key', key).send({ ...body, amount: '12', expectedVersion: 1 });
+      const remove = await del(undefined, '1', 'd'.repeat(32));
+      for (const result of [update, remove]) {
+        expect(result.status).toBe(409);
+        expect(result.body.error.code).toBe('BUDGET_VERSION_CONFLICT');
+      }
+      expect(tx.budget.updateMany).not.toHaveBeenCalled();
+      expect(tx.budget.deleteMany).not.toHaveBeenCalled();
+      expect(tx.budgetOperation.create).not.toHaveBeenCalled();
     });
 
     it('清除后重新设置沿用该周期最大版本继续递增，首次设置仍从 1 开始', async () => {

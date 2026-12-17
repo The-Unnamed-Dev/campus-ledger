@@ -137,6 +137,7 @@ export class BudgetsService {
           await this.recordPut(tx, selector, keyHash, fingerprint, version, amountMinor);
           return present(cycle, { amountMinor, version });
         }
+        await this.checkVersionAfterDelete(tx, selector, expectedVersion);
         const version = await this.nextVersion(tx, selector, expectedVersion);
         const updated = await tx.budget.updateMany({ where: { ...selector, version: expectedVersion }, data: { amountMinor, version } });
         if (updated.count !== 1) throw versionConflict();
@@ -148,18 +149,23 @@ export class BudgetsService {
     }
   }
 
-  /**
-   * 下一版本号：至少比客户端读到的版本大 1，同时也不低于该周期历史最大版本 + 1。
-   *
-   * 正常路径（未发生回退）两者相等；回退到不认识 #175 的旧服务后重新设置预算会从 v1 重来，
-   * 恢复新服务后下一次保存仍会越过历史版本，重新保持单调，旧设备手里的旧版本号不会命中。
-   */
   private async nextVersion(tx: Prisma.TransactionClient, selector: ReturnType<typeof budgetPeriodKey>,
     expectedVersion: number): Promise<number> {
     const latest = await tx.budgetOperation.aggregate({ _max: { version: true }, where: selector });
     const version = Math.max(expectedVersion, latest._max.version ?? 0) + 1;
     if (version > MAX_BUDGET_VERSION) throw versionConflict();
     return version;
+  }
+
+  // 回退期间旧服务可能从 v1 重建预算。即使当前行匹配，也不能接受已清除的任一历史版本。
+  // 在账号写锁内、幂等重放之后检查；异常周期按预算恢复手册核对后再开放写入。
+  private async checkVersionAfterDelete(tx: Prisma.TransactionClient, selector: ReturnType<typeof budgetPeriodKey>,
+    expectedVersion: number) {
+    const cleared = await tx.budgetOperation.findFirst({
+      where: { ...selector, operation: 'delete', version: { gte: expectedVersion } },
+      select: { version: true },
+    });
+    if (cleared) throw versionConflict();
   }
 
   private async recordPut(tx: Prisma.TransactionClient, selector: ReturnType<typeof budgetPeriodKey>, keyHash: string,
@@ -201,6 +207,7 @@ export class BudgetsService {
         const current = await tx.budget.findUnique({ where });
         if (!current) throw new AuthProblem('NOT_FOUND');
         if (current.version !== expectedVersion) throw versionConflict();
+        await this.checkVersionAfterDelete(tx, selector, expectedVersion);
         const removed = await tx.budget.deleteMany({ where: { ...selector, version: expectedVersion } });
         if (removed.count !== 1) {
           const still = await tx.budget.findUnique({ where });

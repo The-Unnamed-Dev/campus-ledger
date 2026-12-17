@@ -750,6 +750,42 @@ export async function budgetChecks({ root, instance, check }) {
       assert.deepEqual((await get(clearedMonth).expect(200)).body.data.budget, { amount: '60.00', version: 2 });
     });
 
+    await check('预算回退：旧服务重建 v1 后拒绝旧版本写入，保留原键重放和修复后的正常写入', async () => {
+      for (const clearedVersion of [1, 2]) {
+        const cycle = { period: 'month', start: `2028-0${clearedVersion}-01` };
+        const selector = lookup(cycle);
+        const deleteKey = ledgerKey();
+        for (let expectedVersion = 0; expectedVersion < clearedVersion; expectedVersion++) {
+          await put({ ...cycle, amount: '10', expectedVersion }).expect(200);
+        }
+        const cleared = await remove(cycle, clearedVersion, deleteKey).expect(200);
+        // 模拟旧服务按 expectedVersion + 1 写入预算和回执，不指定 operation。
+        await prisma.$transaction(async (tx) => {
+          await tx.budget.create({ data: { ...selector, amountMinor: 9500n, version: 1 } });
+          await tx.budgetOperation.create({ data: {
+            ...selector, version: 1, source: 'api', createdAt: new Date(),
+            keyHash: randomBytes(32).toString('hex'), fingerprint: randomBytes(32).toString('hex'),
+            receiptAmountMinor: 9500n, receiptExpiresAt: new Date(Date.now() + 86400000),
+          } });
+        });
+        const count = () => prisma.budgetOperation.count({ where: selector });
+        const before = await count();
+        assert.deepEqual((await remove(cycle, clearedVersion, deleteKey).expect(200)).body, cleared.body);
+        const update = await put({ ...cycle, amount: '12', expectedVersion: 1 }).expect(409);
+        const deletion = await remove(cycle, 1, ledgerKey(), tokens[0], peer).expect(409);
+        for (const response of [update, deletion]) assert.equal(response.body.error.code, 'BUDGET_VERSION_CONFLICT');
+        assert.deepEqual((await get(cycle).expect(200)).body.data.budget, { amount: '95.00', version: 1 });
+        assert.equal(await count(), before);
+
+        // 模拟停写核对后仅抬升版本，不改变金额；重新读取后可以正常修改和清除。
+        const version = clearedVersion + 1;
+        await prisma.budget.update({ where: { userId_period_startOn: selector }, data: { version } });
+        const updated = await put({ ...cycle, amount: '96', expectedVersion: version }).expect(200);
+        assert.deepEqual(updated.body.data.budget, { amount: '96.00', version: version + 1 });
+        await remove(cycle, version + 1).expect(200);
+      }
+    });
+
     await check('预算清除：跨实例并发删除仅一方成功，与更新竞争不互相覆盖', async () => {
       const race = { period: 'week', start: '2026-09-14' };
       await put({ ...race, amount: '20.00', expectedVersion: 0 }).expect(200);

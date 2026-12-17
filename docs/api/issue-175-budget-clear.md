@@ -13,7 +13,7 @@ Idempotency-Key: <32–128 位 URL 安全字符，本次操作随机生成>
 x-budget-version: 3
 ```
 
-- `period`、`start` 与 `GET /budgets` 相同（UTC 业务日，`start` 必须是周周一或月一日）；只允许这两个查询参数，不允许请求体。
+- `period`、`start` 与 `GET /budgets` 相同（Asia/Shanghai 业务日，`start` 必须是周周一或月一日）；只允许这两个查询参数，不允许请求体。
 - `x-budget-version` 是用户当前读到的预算版本（十进制正整数，不接受前导零、符号或空白）；前端先 `GET /budgets` 取得 `budget.version`，再带该版本发起清除。
 - `Idempotency-Key` 缺失或格式非法返回 `400 / INVALID_IDEMPOTENCY_KEY`；键与原操作语义绑定，重试必须复用原键与原请求，新的逻辑操作必须换新键。
 
@@ -34,7 +34,7 @@ x-budget-version: 3
 | `400 / INVALID_IDEMPOTENCY_KEY` | 缺少或非法幂等键；修正请求，未知提交仍按原操作身份确认 |
 | `401 / AUTHENTICATION_FAILED` | 会话无效，按登录流程处理 |
 | `404 / NOT_FOUND` | 使用新键清除时该周期没有预算（未设置或已被清除）；读取当前预算确认，不能当作删除成功 |
-| `409 / BUDGET_VERSION_CONFLICT` | 版本已过期（例如另一设备已更新或已重新设置）；重新读取当前预算后由用户决定 |
+| `409 / BUDGET_VERSION_CONFLICT` | 重新读取当前预算后由用户决定；若版本不变且持续冲突，保留当前预算并提示稍后再试，不循环提交 |
 | `409 / IDEMPOTENCY_CONFLICT` | 同一幂等键被用于不同周期、版本或此前的 PUT；换新键发起新操作，不能把它解释为清除成功 |
 | `409 / REQUEST_IN_PROGRESS` | 原请求仍在处理；有界退避后按原键、原载荷重试 |
 | `503 / SERVICE_UNAVAILABLE` | 数据库异常或提交结果未知；保留原键与原载荷稍后重放确认，不伪报成功或失败 |
@@ -51,7 +51,7 @@ x-budget-version: 3
 
 - `GET /budgets`、`PUT /budgets` 的请求与成功响应形状不变；`DELETE /budgets` 是新增路由。旧客户端不会调用它。
 - 迁移 `20261217180000_budget_delete` 只做兼容结构变更：移除 `budget_operations → budgets` 外键（使预算行可删除而保留操作证据），为 `budget_operations` 增加带默认值 `'put'` 的 `operation` 列，并让 `budget_operations` 直接以外键关联 `users`。不重写既有行；旧服务在新 schema 上仍可启动、读写预算与清理回执（它不认识 DELETE，但默认列与外键都兼容）。
-- 回退到旧服务时 `DELETE /budgets` 返回 404（路由不存在），**不表示预算未设置或清除未提交**；客户端保持待确认，恢复支持清除的服务后用原键确认。若回退期间旧服务重新设置了预算，恢复新服务后下一次保存会越过历史版本，重新保持版本单调。
+- 回退期间暂停预算写入。旧服务未注册 DELETE 路由和新版没有预算均返回 `404 / NOT_FOUND`，客户端无法仅凭此响应区分。若之前提交结果未知，保持待确认，恢复支持清除的服务后用原键、原载荷确认，再刷新当前预算。联调和恢复步骤见[预算手册](../runbooks/周月预算验证与恢复.md)。
 - 真实 MySQL 验证覆盖带既有预算与操作证据升级、逐 DDL 中断后向前恢复、重复部署与模型一致；HTTP 与并发覆盖见 `server/test/budgets/http.spec.ts` 与 `server/test/migration/budgets.mjs`。
 
 ## 前端接入提示（后续交付）
