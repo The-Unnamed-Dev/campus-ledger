@@ -30,7 +30,7 @@ import {
 } from './ledgerFormat';
 import {
   axisTicks, chartMetrics, cumulativeCents, dailyCents, dayLabelIndices, isEmptyPeriod,
-  labelMode, lastDayIndex, lastMonthIndex, niceTicks, paceDiffCents, parseCents,
+  labelMode, lastDayIndex, lastMonthIndex, niceTicks, paceDiffCents, parseBalanceCents, parseCents,
   topLabelIndices,
 } from './trendSeries';
 import {
@@ -488,6 +488,19 @@ export function LedgerScreen({ navigation, route }: Props) {
     exitSelect();
   };
 
+  const hasFilters = range !== DEFAULT_LEDGER_FILTERS.range ||
+    direction !== DEFAULT_LEDGER_FILTERS.direction || detailCategoryId !== undefined;
+  const emptyLedger = (
+    <View style={styles.empty}>
+      <Text accessibilityRole="text" accessibilityLiveRegion="polite" style={styles.emptyTitle}>
+        {isDaily ? '当天暂无符合条件的账单' : hasFilters ? '没有符合筛选条件的账单' : '本月还没有记账'}
+      </Text>
+      {isDaily || hasFilters ? (
+        <Button title={isDaily ? '恢复当天全部收支' : '清除筛选'} secondary onPress={resetFilters} />
+      ) : null}
+    </View>
+  );
+
   const applyFilters = (next: LedgerFilters) => {
     setDrilldownCategoryId(undefined);
     saveFilters(next);
@@ -708,7 +721,7 @@ export function LedgerScreen({ navigation, route }: Props) {
   // 顶部三栏与趋势图取同一次响应，避免收入、支出、结余各自成数。
   const totalsIncome = overview ? parseCents(overview.totals.income) : null;
   const totalsExpense = overview ? parseCents(overview.totals.expense) : null;
-  const totalsBalance = overview ? parseCents(overview.totals.balance) : null;
+  const totalsBalance = overview ? parseBalanceCents(overview.totals.balance) : null;
   const spentCents = trendDirection === 'expense' ? totalsExpense : totalsIncome;
   const usagePercent = budgetCents !== null && budgetCents > 0 && spentCents !== null
     ? (spentCents / budgetCents) * 100 : null;
@@ -762,6 +775,10 @@ export function LedgerScreen({ navigation, route }: Props) {
   const activeCategory = detailCategoryId === null ? '未分类'
     : selectedCategory?.name ?? (detailCategoryId === undefined ? '全部分类' : '已选分类');
   const directionText = direction === 'all' ? '全部收支' : direction === 'income' ? '收入' : '支出';
+  const summary = [
+    direction !== 'all' && directionText,
+    detailCategoryId !== undefined && activeCategory,
+  ].filter(Boolean).join(' · ') || '全部';
   const rangeText = LEDGER_RANGE_OPTIONS.find(option => option.value === range)?.label ?? '本月';
   const bulkActionLabel = selectMode ? '取消批量删除' : '批量删除';
   const authenticated = state.status === 'authenticated';
@@ -875,12 +892,7 @@ export function LedgerScreen({ navigation, route }: Props) {
                   <Button title="重试" secondary onPress={() => load('reset')} />
                 </>
               ) : null}
-              {listStatus === 'ready' && items.length === 0 ? (
-                <View style={styles.empty}>
-                  <Text style={styles.emptyTitle}>{isDaily ? '当天暂无符合条件的账单' : '没有符合条件的账单'}</Text>
-                  <Button title={isDaily ? '恢复当天全部收支' : '清除筛选'} secondary onPress={resetFilters} />
-                </View>
-              ) : null}
+              {listStatus === 'ready' && items.length === 0 ? emptyLedger : null}
               {listStatus === 'ready' && items.length > 0 ? (
                 <View style={styles.bulkBar}>
                   <Pressable
@@ -974,7 +986,7 @@ export function LedgerScreen({ navigation, route }: Props) {
                       <Text style={styles.catsTotal}>{formatYuan(share.total)}</Text>
                     </View>
                     {share.categories.length === 0 ? (
-                      <Feedback text="没有符合筛选条件的账单" />
+                      emptyLedger
                     ) : (
                       <View style={styles.shareList}>
                         {share.categories.map(item => {
@@ -1362,7 +1374,7 @@ export function LedgerScreen({ navigation, route }: Props) {
           ) : null}
         </ScrollView>
         {!isDaily ? (
-          <FilterShortcut range={rangeText} direction={directionText} category={activeCategory}
+          <FilterShortcut range={rangeText} direction={directionText} category={activeCategory} summary={summary}
             hidden={!showContent || tab === 'trend'} disabled={filterDisabled} expanded={filterOpen}
             triggerRef={filterTrigger} onPress={() => setFilterOpen(true)} />
         ) : null}

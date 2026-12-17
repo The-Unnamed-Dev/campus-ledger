@@ -22,6 +22,14 @@ export function parseCents(amount: string): number | null {
   return Number(integer) * 100 + Number(fraction.padEnd(2, '0'));
 }
 
+/** 只有结余允许为负，收支仍按非负金额校验。 */
+export function parseBalanceCents(amount: unknown): number | null {
+  if (typeof amount !== 'string') return null;
+  if (!amount.startsWith('-')) return parseCents(amount);
+  const cents = parseCents(amount.slice(1));
+  return cents === null || cents === 0 ? cents : -cents;
+}
+
 /**
  * 该月趋势可画到的最后一天下标（0 起）。
  * 当月画到今天，历史月画到月末；未来月没有账目，返回 -1。
