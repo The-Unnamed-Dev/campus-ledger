@@ -3,5 +3,8 @@
 location ~* "^/auth/(?:registration-challenges|register|dev-registration|password-reset-requests|password-resets|password/change)/?$" {
     default_type application/json;
     add_header Cache-Control "no-store" always;
+    add_header X-Request-Id $request_id always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'" always;
     return 503 '{"success":false,"error":{"code":"PHONE_AUTH_UPGRADE_REQUIRED","message":"请升级至支持手机号验证码的版本"},"requestId":"$request_id"}';
 }

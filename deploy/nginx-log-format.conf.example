@@ -1,0 +1,6 @@
+# 安装至 /etc/nginx/conf.d/campus-ledger-log-format.conf（http 上下文加载）。
+# 追加 Nginx 内置 $request_id，使外部 X-Request-Id 响应头与访问日志一一对应检索。
+log_format campus_ledger_main '$remote_addr - $remote_user [$time_local] '
+                              '"$request" $status $body_bytes_sent '
+                              '"$http_referer" "$http_user_agent" '
+                              'request_id=$request_id rt=$request_time uct=$upstream_connect_time urt=$upstream_response_time';

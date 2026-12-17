@@ -3,6 +3,7 @@ import { ErrorCode, type ErrorResponseBody } from '../errors/error-codes.js';
 import { NotReadyException } from '../errors/not-ready.exception.js';
 import { describeException } from '../logging/exception-detail.js';
 import { redactSensitive } from '../logging/redact.js';
+import { getRequestId } from './request-id.js';
 
 interface HttpResponseLike {
   status(code: number): { json(body: unknown): void };
@@ -141,7 +142,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
   private readonly logger = new Logger(AllExceptionsFilter.name);
 
   catch(exception: unknown, host: ArgumentsHost): void {
-    const response = host.switchToHttp().getResponse<HttpResponseLike>();
+    const http = host.switchToHttp();
+    const requestId = getRequestId(http.getRequest());
+    const response = http.getResponse<HttpResponseLike>();
     const { status, body } = toErrorResponse(exception);
     if (status === 401 && body.error.code === ErrorCode.AUTHENTICATION_FAILED) {
       response.setHeader?.('WWW-Authenticate', 'Bearer');
@@ -155,14 +158,15 @@ export class AllExceptionsFilter implements ExceptionFilter {
     }
 
     if (status >= 500) {
+      const reqPrefix = requestId ? `[req=${requestId}] ` : '';
       if (exception instanceof NotReadyException) {
         // 就绪探针会被高频调用，堆栈会把日志刷满，也会淹没真正的服务端故障。
         // 判定只看异常类型：状态码为 503 不足以证明这是探针（其他依赖也可能 503）。
-        this.logger.warn(redactSensitive(`${status} ${body.error.code}：${body.error.message}`));
+        this.logger.warn(`${reqPrefix}${redactSensitive(`${status} ${body.error.code}：${body.error.message}`)}`);
       } else {
         // 展开 cause 链再脱敏：真实原因常在被包装的下一层，且往往才是带连接串的那层。
         this.logger.error(
-          `服务端异常，已返回 ${status}`,
+          `${reqPrefix}服务端异常，已返回 ${status}`,
           redactSensitive(describeException(exception)),
         );
       }

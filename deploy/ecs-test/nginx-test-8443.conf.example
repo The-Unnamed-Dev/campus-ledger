@@ -17,6 +17,16 @@ server {
 
     if ($host != ledger-test.example.invalid) { return 421; }
 
+    # 需配合 deploy/nginx-log-format.conf.example（安装到 /etc/nginx/conf.d/campus-ledger-log-format.conf）。
+    access_log /var/log/nginx/access.log campus_ledger_main;
+
+    # O-03 / J-09 / O-04：消除后端技术栈指纹，全站透传并输出唯一 X-Request-Id、HSTS 与默认 CSP。
+    proxy_hide_header X-Powered-By;
+    proxy_hide_header X-Request-Id;
+    add_header X-Request-Id $request_id always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'" always;
+
     # 静态资源压缩（兼容 Ubuntu 24.04 nginx 1.24.0；text/html 默认压缩，不重复列出）。
     # 不将 text/event-stream 加入 gzip_types（且配合后端 X-Accel-Buffering: no），避免影响小禾 SSE 流式响应。
     gzip on;
@@ -36,24 +46,31 @@ server {
     location = /admin-console { return 301 /admin-console/; }
 
     # Vite 带内容哈希的构建产物：缺失直接 404 不回退 index.html；命中 200 时长缓存。
-    # 不加 always，避免 404 等错误响应被缓存。
+    # Cache-Control 不加 always，避免 404 等错误响应被缓存；显式复写安全头防止 add_header 继承丢失。
     location ^~ /admin-console/assets/ {
         alias /opt/campus-ledger-test/current/admin/dist/assets/;
         try_files $uri =404;
         add_header Cache-Control "public, max-age=31536000, immutable";
+        add_header X-Request-Id $request_id always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'" always;
     }
 
-    # 入口 HTML 与 SPA 路由回退：禁止缓存，避免发版后旧入口页引用已删除的旧哈希脚本。
+    # 入口 HTML 与 SPA 路由回退：禁止缓存，并设置兼容 Ant Design 6 CSS-in-JS 与 Blob 下载的同源 CSP。
     location /admin-console/ {
         alias /opt/campus-ledger-test/current/admin/dist/;
         try_files $uri $uri/ /admin-console/index.html;
         add_header Cache-Control "no-store" always;
+        add_header X-Request-Id $request_id always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
     }
 
     location / {
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
+        proxy_set_header X-Request-Id $request_id;
         proxy_set_header Forwarded "";
         proxy_set_header X-Forwarded-For "";
         proxy_set_header X-Forwarded-Proto https;
