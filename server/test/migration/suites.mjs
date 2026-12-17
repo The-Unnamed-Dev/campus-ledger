@@ -1,5 +1,13 @@
+import { bounded } from '../../scripts/db/command.mjs';
+
 const integrationGroups = ['migration', 'accounts', 'ledger', 'budget', 'import', 'reminders', 'game', 'engagement', 'ai', 'backup'];
 const groups = [...integrationGroups, 'lifecycle'];
+
+// 每次建隔离库和核对影子库都可能重放完整迁移链。仅调整测试进程的缺省值，
+// 显式配置仍由迁移命令的同一套边界校验，故障注入传入的单次 timeout 仍优先。
+export function integrationTimeoutMs(env) {
+  return bounded(env.MIGRATION_TIMEOUT_MS, 180000);
+}
 
 export function selectSuites(args) {
   if (args.length === 0) return new Set(integrationGroups);

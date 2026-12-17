@@ -131,7 +131,7 @@ export async function plannedExpenseMigrationChecks({ root, base, instance, chec
 
           // 迁移链与 schema.prisma 必须一致，否则新列的默认值和可空性会和模型漂移。
           const shadow = await instance.createDatabase();
-          const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) }, timeout: 60000 });
+          const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) } });
           assert.equal(diff.code, 0, diff.output);
         } finally {
           assert.equal(dirname(dirname(candidate)), target);

@@ -56,7 +56,7 @@ export async function importTaskMigrationChecks({ root, base, instance, check })
           assert.equal((await instance.query(db, 'SELECT reward_result FROM engagement_events WHERE id=?', [eventId]))[0].reward_result, null);
           if (failure === 'none') {
             const shadow = await instance.createDatabase();
-            const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) }, timeout: 60000 });
+            const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) } });
             assert.equal(diff.code, 0, diff.output);
           }
         } finally {

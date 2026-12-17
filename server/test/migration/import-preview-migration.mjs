@@ -100,7 +100,7 @@ export async function importPreviewMigrationChecks({ root, base, instance, check
           }
           assert.deepEqual(upgradedLedger, ledger);
           const shadow = await instance.createDatabase();
-          const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) }, timeout: 60000 });
+          const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) } });
           assert.equal(diff.code, 0, diff.output);
           await assert.rejects(instance.query(db, "INSERT INTO import_batches (id,user_id,state,version,created_at,expires_at) VALUES (?,?,'preview_ready',0,NOW(3),NOW(3))", [ledgerId(), fixture.userId]), (error) => error.errno === 3819);
         } finally {

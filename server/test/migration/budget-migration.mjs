@@ -105,7 +105,7 @@ export async function budgetMigrationChecks({ root, base, instance, check }) {
           assert.equal(await snapshotLedgerHistory(instance, db), previous);
           assert.deepEqual(await instance.query(db, 'SELECT * FROM ledger_entries'), ledger);
           const shadow = await instance.createDatabase();
-          const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) }, timeout: 60000 });
+          const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) } });
           assert.equal(diff.code, 0, diff.output);
           await assert.rejects(instance.query(db, "INSERT INTO budgets VALUES (?,'month','2026-11-01',-1,1)", [fixture.userId]),
             (error) => error.errno === 3819);
@@ -200,7 +200,7 @@ export async function budgetMigrationChecks({ root, base, instance, check }) {
             assert.deepEqual(await instance.query(db, 'SELECT * FROM _prisma_migrations ORDER BY id'), migrationHistory);
             assert.deepEqual(await deleteShape(db), [0, 1, 1]);
             const shadow = await instance.createDatabase();
-            const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) }, timeout: 60000 });
+            const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) } });
             assert.equal(diff.code, 0, diff.output);
             // 新约束生效：预算行可以删除而证据保留；没有归属的用户不能写入证据。
             await instance.query(db, "DELETE FROM budgets WHERE user_id=? AND period='month'", [fixture.userId]);

@@ -55,7 +55,7 @@ export async function engagementMigrationChecks({ root, base, instance, check })
           assert.equal((await instance.query(db, 'SELECT COUNT(*) AS n FROM points_accounts'))[0].n, 0n);
           if (boundary === 0) {
             const shadow = await instance.createDatabase();
-            const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) }, timeout: 60000 });
+            const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) } });
             assert.equal(diff.code, 0, diff.output);
           }
         } finally {

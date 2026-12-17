@@ -114,7 +114,7 @@ export async function importReviewMigrationChecks({ root, base, instance, check 
           await instance.query(db, 'DELETE FROM ledger_entries WHERE id=?', [entryId]);
           assert.equal((await instance.query(db, 'SELECT COUNT(*) AS n FROM import_source_evidences'))[0].n, 2n);
           const shadow = await instance.createDatabase();
-          const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) }, timeout: 60000 });
+          const diff = await modelCovered({ root, env: { ...env, SHADOW_DATABASE_URL: instance.url(shadow) } });
           assert.equal(diff.code, 0, diff.output);
         } finally {
           assert.equal(dirname(dirname(candidate)), target);
