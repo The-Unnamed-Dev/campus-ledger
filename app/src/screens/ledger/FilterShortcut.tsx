@@ -5,17 +5,19 @@ import { useSettingsAppearance } from '../../theme/settingsAppearance';
 import { radius, spacing, typography } from '../../theme/tokens';
 
 const inset = spacing.sm;
-const bottomInset = spacing.lg;
+// 底栏中央的记一笔按钮向上突出，气泡停靠和拖动时都要留出间距。
+const bottomInset = spacing.xl + spacing.md;
 const dragThreshold = 6;
 const origin = { x: 0, y: 0 };
 type Point = typeof origin;
 type Size = { width: number; height: number };
 const emptySize = { width: 0, height: 0 };
 
-export function FilterShortcut({ range, direction, category, hidden, disabled, expanded, onPress, triggerRef }: {
+export function FilterShortcut({ range, direction, category, summary, hidden, disabled, expanded, onPress, triggerRef }: {
   range: string;
   direction: string;
   category: string;
+  summary: string;
   hidden: boolean;
   disabled: boolean;
   expanded: boolean;
@@ -65,8 +67,8 @@ export function FilterShortcut({ range, direction, category, hidden, disabled, e
           <Image source={xiaohe} resizeMode="contain" accessibilityIgnoresInvertColors
             accessible={false} importantForAccessibility="no" style={styles.avatar} />
           <View style={[styles.label, { backgroundColor: palette.surface, borderColor: palette.borderHigh }]}>
-            <Text style={[styles.labelText, { color: palette.text }]} accessibilityLiveRegion="polite">
-              {`${range} · ${direction} · ${category}`}
+            <Text style={[styles.labelText, { color: palette.text }]} accessibilityLiveRegion="polite" numberOfLines={1} ellipsizeMode="tail">
+              {`${range} · ${summary}`}
             </Text>
           </View>
         </Pressable>

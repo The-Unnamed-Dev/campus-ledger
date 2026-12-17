@@ -256,11 +256,44 @@ describe('账单明细', () => {
     expect(screen.queryByText('手工记账')).toBeNull();
   });
 
-  it('空结果显示空态和清除筛选', async () => {
+  it('本月未记账时隐藏清除按钮，精简气泡但保留完整读屏标签', async () => {
     const screen = await view([]);
-    await screen.findByText('没有符合条件的账单');
-    expect(screen.getByLabelText('清除筛选')).toBeTruthy();
+    await screen.findByText('本月还没有记账');
+    expect(screen.queryByRole('button', { name: '清除筛选' })).toBeNull();
     expect(screen.getByText('共 0 笔')).toBeTruthy();
+    expect(screen.getByText('本月 · 全部')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '筛选，时间段 本月，收支类型 全部收支，分类 全部分类' })).toBeTruthy();
+  });
+
+  it.each([
+    ['明细', '时间段：今天', '今天 · 全部'],
+    ['分类', '收支类型：收入', '本月 · 收入'],
+  ])('%s筛选无结果时可清除并恢复本月空态', async (tab, option, summary) => {
+    const screen = await view([]);
+    await screen.findByText('本月还没有记账');
+    if (tab === '分类') await fireEvent.press(screen.getByLabelText('账单视图：分类'));
+    await fireEvent.press(await screen.findByRole('button', { name: /^筛选，/ }));
+    await fireEvent.press(await screen.findByLabelText(option));
+    await fireEvent.press(screen.getByRole('button', { name: '应用筛选' }));
+    await screen.findByText('没有符合筛选条件的账单');
+    expect(screen.getByText(summary)).toBeTruthy();
+    await fireEvent.press(screen.getByRole('button', { name: '清除筛选' }));
+    await screen.findByText('本月还没有记账');
+    expect(screen.getByText('本月 · 全部')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '清除筛选' })).toBeNull();
+  });
+
+  it('仅选择分类时气泡省略全部收支，清除后恢复默认空态', async () => {
+    const screen = await view([], { categories: [learning] });
+    await fireEvent.press(await screen.findByRole('button', { name: /^筛选，/ }));
+    await fireEvent.press(await screen.findByRole('button', { name: '分类 全部分类' }));
+    await fireEvent.press(await screen.findByRole('button', { name: '学习' }));
+    await fireEvent.press(screen.getByRole('button', { name: '应用筛选' }));
+    await screen.findByText('没有符合筛选条件的账单');
+    expect(screen.getByText('本月 · 学习')).toBeTruthy();
+    await fireEvent.press(screen.getByRole('button', { name: '清除筛选' }));
+    await screen.findByText('本月还没有记账');
+    expect(screen.getByText('本月 · 全部')).toBeTruthy();
   });
 
   it('筛选变化后重置列表并重新请求第一页', async () => {
@@ -290,6 +323,7 @@ describe('账单明细', () => {
     await screen.findByText('共 1 笔');
     await fireEvent.press(await screen.findByLabelText('账单视图：趋势'));
     await screen.findByText('结余');
+    expect(screen.getByText('-¥18.00')).toBeTruthy();
     expect(screen.getByText('■ 每日支出')).toBeTruthy();
     // 当月未设置预算：不画日均线，也不给节奏结论。
     expect(screen.queryByText('■ 日均预算')).toBeNull();
@@ -404,7 +438,8 @@ describe('账单分类页签', () => {
   it('默认按本月全部收支统计，空结果显示提示', async () => {
     const screen = await view();
     await fireEvent.press(await screen.findByLabelText('账单视图：分类'));
-    expect(await screen.findByText('没有符合筛选条件的账单')).toBeTruthy();
+    expect((await screen.findByText('本月还没有记账')).props.accessibilityLiveRegion).toBe('polite');
+    expect(screen.queryByRole('button', { name: '清除筛选' })).toBeNull();
     for (const direction of ['expense', 'income']) {
       expect(screen.manager.get.mock.calls.some(([path]) =>
         path.startsWith('/statistics/categories?') && path.includes('period=month') && path.includes(`direction=${direction}`),
@@ -472,6 +507,7 @@ describe('账单分类页签', () => {
     expect(screen.queryByRole('button', { name: /未分类 ¥26\.00/ })).toBeNull();
     await fireEvent.press(screen.getByLabelText('账单视图：明细'));
     expect(screen.getByRole('button', { name: '筛选，时间段 今天，收支类型 收入，分类 退款' })).toBeTruthy();
+    expect(screen.getByText('今天 · 收入 · 退款')).toBeTruthy();
   });
 
   it('旧服务 404 隐藏分类入口，返回明细并提示不可用', async () => {

@@ -1,6 +1,6 @@
 import {
   axisTicks, chartMetrics, cumulativeCents, dailyCents, dayLabelIndices, isEmptyPeriod, labelMode,
-  lastDayIndex, lastMonthIndex, niceTicks, paceCents, paceDiffCents, parseCents,
+  lastDayIndex, lastMonthIndex, niceTicks, paceCents, paceDiffCents, parseBalanceCents, parseCents,
   topLabelIndices,
 } from '../src/screens/ledger/trendSeries';
 
@@ -9,6 +9,18 @@ const point = (bucket: string, income: string, expense: string) => ({
 });
 
 describe('趋势金额解析', () => {
+  it('结余允许负数，按整数分保留精度并归一化零值', () => {
+    expect(parseBalanceCents('-12.50')).toBe(-1250);
+    expect(parseBalanceCents('-0.01')).toBe(-1);
+    expect(parseBalanceCents('-9999999999999.99')).toBe(-999999999999999);
+    expect(parseBalanceCents('-0.00')).toBe(0);
+    expect(parseBalanceCents('0.00')).toBe(0);
+    expect(parseBalanceCents('12.5')).toBe(1250);
+    for (const value of [null, undefined, 12, '-', '--1', '+1', '-1.234', '-01.00', '-10000000000000.00', '']) {
+      expect(parseBalanceCents(value)).toBeNull();
+    }
+  });
+
   it('按整数分解析规范金额', () => {
     expect(parseCents('0.00')).toBe(0);
     expect(parseCents('18.00')).toBe(1800);
