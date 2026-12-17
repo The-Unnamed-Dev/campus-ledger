@@ -5,6 +5,7 @@ import { validationExceptionFactory } from './common/http/validation.js';
 import { installLedgerIngress } from './ledger/ledger-ingress.js';
 import { installReportIngress } from './reports/report-ingress.js';
 import { installAuthIngress } from './auth/auth-ingress.js';
+import { installRequestTracking } from './common/http/request-id.js';
 
 /**
  * 全局校验选项。单独导出，测试里断言「测试应用用的是同一套规则」。
@@ -26,6 +27,7 @@ export const VALIDATION_PIPE_OPTIONS: ValidationPipeOptions = {
  * 否则测试跑的是另一套没有校验和统一错误格式的应用，绿灯没有意义。
  */
 export function configureApp(app: INestApplication): void {
+  installRequestTracking(app);
   app.use((req: { url: string }, res: { setHeader(name: string, value: string): void }, next: () => void) => {
     // 先于 JSON 解析器设置，解析失败的 400 也带 no-store（Spec 10 §12 对 /game 同样要求）。
     if (/^\/(?:users|imports|subscriptions|planned-expenses|game|ai|admin\/(?:backups|account-exports|backup-export))(?:\/|\?|$)/i.test(req.url)) res.setHeader('Cache-Control', 'no-store');
