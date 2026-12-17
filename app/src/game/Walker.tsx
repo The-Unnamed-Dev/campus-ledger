@@ -6,13 +6,14 @@ import Animated, {
   cancelAnimation, Easing, runOnJS, SharedValue, useAnimatedStyle, useSharedValue, withRepeat, withTiming,
 } from 'react-native-reanimated';
 import Svg, { Circle, Ellipse, Path, Rect } from 'react-native-svg';
+import { UmbrellaArt } from './CampusWeather';
 import { ROAD_NODES } from './campusRoads';
 import {
   depthSteps, Facing, facing as facingOf, Kid, legMs, legTarget, nightColor, Occluder, pauseMs, pickDestination, route, walkerZ,
 } from './walkers';
 
-/** 同学图层在本地坐标里的范围（脚底中心为原点）。 */
-const BOX = { left: -26, top: -92, width: 52, height: 100 };
+/** 同学图层在本地坐标里的范围（脚底中心为原点；左右对称，朝左时按中心翻转；上方留出雨天的伞）。 */
+const BOX = { left: -46, top: -124, width: 92, height: 132 };
 const VIEWBOX = `${BOX.left} ${BOX.top} ${BOX.width} ${BOX.height}`;
 const STEP_MS = 640;   // 迈一步（两腿各摆一次）的时间
 const SKIN = '#ffd9b8', HAND = '#f6c6a0', SHOE = '#2e2d36', OUT = '#7a3f22', FACE = '#3b2a20', BLUSH = '#f49a9a', STRAP = '#c98a1e';
@@ -45,10 +46,12 @@ export interface WalkerProps {
   active: boolean;
   /** “移除动画”：同学站着不动。 */
   reduced: boolean;
+  /** 雨天打的伞的颜色；不下雨时不传。 */
+  umbrella?: string;
   testID?: string;
 }
 
-export const Walker = memo(function WalkerView({ kid, start, night, scale, occluders, active, reduced, testID }: WalkerProps) {
+export const Walker = memo(function WalkerView({ kid, start, night, scale, occluders, active, reduced, umbrella, testID }: WalkerProps) {
   const [x0, y0] = ROAD_NODES[start];
   const from = { x: useSharedValue(x0), y: useSharedValue(y0) };
   const to = { x: useSharedValue(x0), y: useSharedValue(y0) };
@@ -124,6 +127,7 @@ export const Walker = memo(function WalkerView({ kid, start, night, scale, occlu
     <Animated.View style={[styles.walker, size, { zIndex: z }, position]} pointerEvents="none" testID={testID}>
       <Layer><Ellipse cx={0} cy={1} rx={15} ry={4.5} fill="#3c2814" opacity={night ? 0.12 : 0.2} /></Layer>
       <Bob phase={phase} amp={amp} scale={scale}>
+        {umbrella ? <Layer testID="rain-umbrella"><UmbrellaArt color={night ? nightColor(umbrella) : umbrella} /></Layer> : null}
         {face === 'left' || face === 'right'
           ? <Side c={c} phase={phase} amp={amp} scale={scale} />
           : <Front c={c} back={face === 'back'} phase={phase} amp={amp} scale={scale} />}
@@ -132,9 +136,9 @@ export const Walker = memo(function WalkerView({ kid, start, night, scale, occlu
   );
 });
 
-function Layer({ children, style }: { children: ReactNode; style?: object }) {
+function Layer({ children, style, testID }: { children: ReactNode; style?: object; testID?: string }) {
   return (
-    <Animated.View style={[StyleSheet.absoluteFill, style]}>
+    <Animated.View style={[StyleSheet.absoluteFill, style]} testID={testID}>
       <Svg width="100%" height="100%" viewBox={VIEWBOX}>{children}</Svg>
     </Animated.View>
   );
