@@ -61,6 +61,7 @@ model User {
   ledgerTombstones  LedgerTombstone[]
   ledgerAudits      LedgerAudit[]
   budgets           Budget[]
+  budgetOperations  BudgetOperation[]
   importBatches     ImportBatch[]
   importEvidences   ImportSourceEvidence[]
   merchantAliases   ImportMerchantAlias[]
@@ -926,18 +927,21 @@ model Budget {
   amountMinor BigInt            @map("amount_minor") @db.BigInt
   version     Int
   user        User              @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  operations  BudgetOperation[]
 
   @@id([userId, period, startOn])
   @@map("budgets")
 }
 
-// Each row represents one committed budget PUT. Version 1 is a setting; later versions are edits.
+// Each row represents one committed budget PUT or DELETE (#175). PUT rows keep the amount/version
+// receipt; DELETE rows clear the budget setting and keep only the durable dedup/audit evidence.
+// Operation rows intentionally have no FK to budgets: the budget row may be deleted while the
+// durable evidence must remain. Ownership is enforced by the direct user FK instead.
 // The nullable receipt fields are temporary; all other fields are durable audit and dedup evidence.
 model BudgetOperation {
   userId             String       @map("user_id") @db.Char(32)
   keyHash            String       @map("key_hash") @db.Char(64)
   fingerprint        String       @db.Char(64)
+  operation          String       @default("put") @db.VarChar(16)
   period             BudgetPeriod
   startOn            DateTime     @map("start_on") @db.Date
   version            Int
@@ -945,7 +949,7 @@ model BudgetOperation {
   createdAt          DateTime     @map("created_at") @db.DateTime(3)
   receiptAmountMinor BigInt?      @map("receipt_amount_minor") @db.BigInt
   receiptExpiresAt   DateTime?    @map("receipt_expires_at") @db.DateTime(3)
-  budget             Budget       @relation(fields: [userId, period, startOn], references: [userId, period, startOn], onDelete: Restrict, onUpdate: Restrict, map: "budget_operations_budget_fkey")
+  user               User         @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "budget_operations_user_id_fkey")
 
   @@id([userId, keyHash])
   @@index([userId, period, startOn], map: "budget_operations_budget_idx")
