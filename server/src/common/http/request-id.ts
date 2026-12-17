@@ -7,10 +7,12 @@ export const REQUEST_ID_HEADER = 'X-Request-Id';
 const REQUEST_ID_SYMBOL = Symbol('campus-ledger.requestId');
 const REQUEST_TRACKING_INSTALLED = Symbol('campus-ledger.requestTrackingInstalled');
 const VALID_REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
+// 直连服务时防止把手机号用作追踪号。Nginx 的 32 位 hex 值即使以连续数字开头也须完整保留。
+const PHONE_SEGMENT = /(?:^|[._-])(?:86[._-]?)?1\d{10}(?:$|[._-])/;
 
 interface HttpRequestLike {
   method?: string;
-  url?: string;
+  route?: { path?: unknown };
   headers?: Record<string, string | readonly string[] | undefined>;
   [REQUEST_ID_SYMBOL]?: string;
 }
@@ -34,7 +36,7 @@ export function resolveRequestId(headerValue: string | readonly string[] | undef
         ? headerValue[0].trim()
         : '';
 
-  if (VALID_REQUEST_ID.test(candidate)) {
+  if (VALID_REQUEST_ID.test(candidate) && !PHONE_SEGMENT.test(candidate)) {
     return candidate;
   }
   return randomBytes(16).toString('hex');
@@ -46,22 +48,6 @@ export function getRequestId(request: unknown): string | undefined {
   }
   const value = (request as HttpRequestLike)[REQUEST_ID_SYMBOL];
   return typeof value === 'string' ? value : undefined;
-}
-
-function safePathname(rawUrl: string | undefined): string {
-  if (!rawUrl) {
-    return '/';
-  }
-  if (rawUrl.startsWith('//')) {
-    const queryOrHash = rawUrl.search(/[?#]/);
-    return queryOrHash === -1 ? rawUrl : rawUrl.slice(0, queryOrHash);
-  }
-  try {
-    return new URL(rawUrl, 'http://internal.invalid').pathname;
-  } catch {
-    const queryOrHash = rawUrl.search(/[?#]/);
-    return queryOrHash === -1 ? rawUrl : rawUrl.slice(0, queryOrHash) || '/';
-  }
 }
 
 /**
@@ -97,7 +83,8 @@ export function installRequestTracking(app: INestApplication): void {
       logged = true;
       const elapsedMs = Math.max(0, Date.now() - startedAt);
       const method = req.method ?? 'UNKNOWN';
-      const path = safePathname(req.url);
+      // 只记录服务端注册的路由模板，避免写入回执键。404 和路由匹配前的失败也不能回退到原始 URL。
+      const path = typeof req.route?.path === 'string' ? req.route.path : '<unmatched>';
       const outcome = aborted ? `aborted(${res.statusCode})` : String(res.statusCode);
       // requestId 已通过严格字母数字正则校验，置于 redactSensitive 之外避免前导 1+10 位数字被误当作手机号脱敏。
       logger.log(`[req=${requestId}] ${redactSensitive(`${method} ${path} ${outcome} ${elapsedMs}ms`)}`);

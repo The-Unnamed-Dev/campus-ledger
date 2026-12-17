@@ -7,12 +7,13 @@
 - **无业务请求或响应体变更**：本次不新增、删除或修改任何接口路径、DTO 或 `{ data }` / `{ error }` JSON 载荷结构；现有移动端与管理端接口契约保持完全向后兼容。
 - **响应头变化（全站 HTTP 响应）**：
   1. **移除 `X-Powered-By`（O-03）**：NestJS/Express 装配阶段调用 `disable('x-powered-by')`，Nginx 代理层同时配置 `proxy_hide_header X-Powered-By;` 兜底。
-  2. **新增 `X-Request-Id`（J-09）**：Nginx 入口生成 `$request_id` 并通过 `proxy_set_header X-Request-Id $request_id;` 透传给后端，对外统一由 Nginx 输出唯一 `X-Request-Id` 响应头，同时记录至 Nginx 访问日志（`campus_ledger_main` 格式 `request_id=...`）；服务端直连或单测场景下，若入站 `X-Request-Id` 满足 `^[A-Za-z0-9._-]{8,64}$` 则原样透传，否则自动生成 32 位十六进制随机 ID。服务端单行访问日志（`HttpRequest`）与 5xx 异常日志（`AllExceptionsFilter`）均以 `[req=<id>]` 前缀关联，且访问日志自动剥离 query 参数并经 `redactSensitive` 脱敏。
+  2. **新增 `X-Request-Id`（J-09）**。Nginx 生成 32 位小写十六进制 `$request_id`，透传给后端并向客户端返回单个同值响应头。直连后端时，仅透传单值、符合 `^[A-Za-z0-9._-]{8,64}$` 且不含独立手机号段的请求号，其余情况自动生成新号。请使用随机追踪号，勿携带账号或业务数据。
   3. **HSTS 与 CSP（O-04）**：HTTPS 站点统一输出 `Strict-Transport-Security: max-age=31536000`；仓库模板中的管理端 SPA 入口（`/admin-console/`）输出兼容 Ant Design 6 CSS-in-JS 与 Blob 导出的同源 CSP（`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`），API 路由与 `/admin-console/assets/` 输出 `default-src 'none'; frame-ancestors 'none'`。生产主机独有的静态下载页 `/download/` 按运维手册保留同源 CSP、HSTS 与 `X-Request-Id`。
 
 ## 前端与联调影响
 
-- 移动端与管理端无需调整请求构造或响应解析代码；排查线上问题时可直接读取响应头 `X-Request-Id`，在服务端日志（`[req=<id>]`）与 Nginx 访问日志（`request_id=<id>`）中一比一检索定位。
+- 移动端与管理端无需调整请求构造或响应解析代码。用响应头 `X-Request-Id` 检索 Nginx 访问日志中的 `request_id=<id>`。转发到应用的请求还可关联 `HttpRequest` 和 5xx 异常日志的 `[req=<id>]`。静态资源和代理直接返回的响应只查 Nginx。
+- Nginx 访问日志仅记录时间、方法、状态码、响应字节数、请求号与耗时。应用访问日志只记录匹配的路由模板，未匹配时使用 `<unmatched>`。两层访问日志均不记录原始 URL、动态参数、查询串和 Referer。
 
 ## 自测
 

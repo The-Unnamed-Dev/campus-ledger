@@ -7,6 +7,7 @@ if [[ $# -ne 1 || ! $1 =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]]; then
 fi
 
 base=$1
+declare -A seen_request_ids=()
 
 if ! curl --help http 2>/dev/null | grep -Fq -- '--http2'; then
   echo "curl does not support --http2 in this environment." >&2
@@ -128,10 +129,15 @@ check_endpoint() {
   rid_line=$(extract_headers "$hdr" "x-request-id")
   rid_count=${rid_line%%$'\t'*}
   rid_val=${rid_line#*$'\t'}
-  if (( rid_count != 1 )) || [[ ! $rid_val =~ ^[A-Za-z0-9._-]{8,64}$ ]]; then
-    printf 'FAIL [%s %s]: invalid X-Request-Id count=%s value="%s"\n' "$method" "$path" "$rid_count" "$rid_val" >&2
+  if (( rid_count != 1 )) || [[ ! $rid_val =~ ^[0-9a-f]{32}$ ]]; then
+    printf 'FAIL [%s %s]: expected one 32-digit lowercase hex X-Request-Id\n' "$method" "$path" >&2
     return 1
   fi
+  if [[ -n ${seen_request_ids[$rid_val]:-} ]]; then
+    printf 'FAIL [%s %s]: duplicate X-Request-Id (also used by %s)\n' "$method" "$path" "${seen_request_ids[$rid_val]}" >&2
+    return 1
+  fi
+  seen_request_ids[$rid_val]="$method $path"
 
   local hsts_line hsts_count hsts_val
   hsts_line=$(extract_headers "$hdr" "strict-transport-security")

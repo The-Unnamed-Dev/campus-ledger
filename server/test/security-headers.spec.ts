@@ -23,6 +23,11 @@ class TrackingTestController {
     // 无响应体场景
   }
 
+  @Get('receipts/:key')
+  receipt(): { ok: true } {
+    return { ok: true };
+  }
+
   @Get('boom')
   boom(): never {
     throw new Error('synthetic tracking failure');
@@ -130,7 +135,7 @@ describe('请求追踪与 Express 响应头安全边界 (#178)', () => {
   });
 
   it('前导为 1+10 位数字的合法 X-Request-Id 不会被日志脱敏规则误伤', async () => {
-    const hexLookingLikePhone = '1023456789abcdef0123456789abcdef';
+    const hexLookingLikePhone = '13800138000bcdef0123456789abcdef';
     await request(app.getHttpServer())
       .get('/__tracking/ok')
       .set('X-Request-Id', hexLookingLikePhone)
@@ -192,7 +197,36 @@ describe('请求追踪与 Express 响应头安全边界 (#178)', () => {
     expect(dup.headers['x-request-id']).toMatch(/^[0-9a-f]{32}$/);
   });
 
-  it('访问日志丢弃 query 参数、保留双斜杠前导且不记录敏感口令或手机号', async () => {
+  it('直连时手机号形式的请求号重新生成，访问日志和异常日志使用同一个新 ID', async () => {
+    for (const id of ['13800138000', '86-13800138000', 'trace.13800138000.end']) {
+      const response = await request(app.getHttpServer()).get('/__tracking/boom')
+        .set('X-Request-Id', id).expect(500);
+      const replacement = response.headers['x-request-id'];
+      expect(replacement).toMatch(/^[0-9a-f]{32}$/);
+      for (const spy of [logSpy, errorSpy]) {
+        const calls = JSON.stringify(spy.mock.calls);
+        expect(calls).toContain(`[req=${replacement}]`);
+        expect(calls).not.toContain('13800138000');
+      }
+    }
+  });
+
+  it('并发查询回执只记录路由模板，每个请求号恰好对应一条日志', async () => {
+    const key = 'synthetic-receipt-key-for-test';
+    const responses = await Promise.all(Array.from({ length: 8 }, (_, i) =>
+      request(app.getHttpServer()).get(`/__tracking/receipts/${key}-${i}`).expect(200),
+    ));
+    const ids = responses.map(response => response.headers['x-request-id']);
+    expect(new Set(ids).size).toBe(responses.length);
+    expect(logSpy).toHaveBeenCalledTimes(ids.length);
+    const logs = JSON.stringify(logSpy.mock.calls);
+    for (const id of ids) {
+      expect(logs).toContain(`[req=${id}] GET /__tracking/receipts/:key 200 `);
+    }
+    expect(logs).not.toContain(key);
+  });
+
+  it('正常请求、双斜杠 404 和路由匹配前的解析错误均不记录原始输入', async () => {
     const requestId = 'req-query-redaction-001';
     const response = await request(app.getHttpServer())
       .get('/__tracking/ok?token=SYNTHETIC_SECRET_TOKEN&phone=13800138000')
@@ -208,12 +242,20 @@ describe('请求追踪与 Express 响应头安全边界 (#178)', () => {
     logSpy.mockClear();
     const doubleSlashId = 'req-double-slash-001';
     await request(app.getHttpServer())
-      .get('//__tracking/ok?token=SYNTHETIC_SECRET_TOKEN')
+      .get('//__tracking/unknown-receipt-key?token=SYNTHETIC_SECRET_TOKEN')
       .set('X-Request-Id', doubleSlashId)
       .expect(404);
     const doubleLogs = JSON.stringify(logSpy.mock.calls);
-    expect(doubleLogs).toContain(`[req=${doubleSlashId}] GET //__tracking/ok 404 `);
+    expect(doubleLogs).toContain(`[req=${doubleSlashId}] GET <unmatched> 404 `);
+    expect(doubleLogs).not.toContain('unknown-receipt-key');
     expect(doubleLogs).not.toContain('SYNTHETIC_SECRET_TOKEN');
+
+    logSpy.mockClear();
+    const badJson = await request(app.getHttpServer()).post('/__tracking/early-receipt-key')
+      .type('json').send('{').expect(400);
+    const earlyLogs = JSON.stringify(logSpy.mock.calls);
+    expect(earlyLogs).toContain(`[req=${badJson.headers['x-request-id']}] POST <unmatched> 400 `);
+    expect(earlyLogs).not.toContain('early-receipt-key');
   });
 });
 

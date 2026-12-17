@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -112,12 +113,17 @@ function assertSecurityHeaders(block, contextName, expectedCspMode) {
   }
 }
 
-test('deploy/nginx-log-format.conf.example 定义带 request_id 的日志格式', () => {
+test('Nginx 访问日志只记录请求号与排障指标，不记录 URL、来源或其他用户输入', () => {
   const absPath = resolve(root, 'deploy/nginx-log-format.conf.example');
   assert.ok(existsSync(absPath), '缺少 deploy/nginx-log-format.conf.example');
   const conf = stripComments(readFileSync(absPath, 'utf8'));
   assert.match(conf, /log_format\s+campus_ledger_main\b/, '缺少 campus_ledger_main 日志格式定义');
   assert.match(conf, /request_id=\$request_id/, '日志格式必须包含 request_id=$request_id');
+  const fields = [...conf.matchAll(/\$\{?(\w+)/g)].map(([, name]) => name);
+  assert.deepEqual(new Set(fields), new Set([
+    'time_local', 'request_method', 'status', 'body_bytes_sent', 'request_id',
+    'request_time', 'upstream_connect_time', 'upstream_response_time',
+  ]));
 });
 
 test('deploy/phone-auth-legacy-gate.conf.example 保留 Cache-Control 的同时不丢失安全追踪响应头', () => {
@@ -126,6 +132,7 @@ test('deploy/phone-auth-legacy-gate.conf.example 保留 Cache-Control 的同时�
   const conf = stripComments(readFileSync(absPath, 'utf8'));
   assert.match(conf, /add_header\s+Cache-Control\s+"no-store"\s+always\s*;/);
   assertSecurityHeaders(conf, 'deploy/phone-auth-legacy-gate.conf.example', 'api');
+  assert.match(conf, /return\s+503\s+'[^']*PHONE_AUTH_UPGRADE_REQUIRED/, '旧写入口按 Spec 02 返回 503 和升级提示');
 });
 
 for (const tpl of NGINX_TEMPLATES) {
@@ -244,6 +251,56 @@ test('deploy/ecs-test/check-security-headers.sh 使用 LF 行尾且覆盖 J-09/O
   assert.match(text, /^#!\/usr\/bin\/env bash\nset -euo pipefail/, '脚本头部规范缺失');
   for (const needle of ['x-powered-by', 'x-request-id', 'strict-transport-security', 'content-security-policy', '/admin-console/', '/admin-console', '/admin/users', '/healthz']) {
     assert.ok(text.includes(needle), `安全头验收脚本缺少对 ${needle} 的检查`);
+  }
+});
+
+test('安全头巡检要求 8 个端点的 Nginx 请求号格式正确、互不重复', () => {
+  const bash = process.platform === 'win32'
+    ? resolve(spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim(), '../../../bin/bash.exe')
+    : 'bash';
+  // 在当前 shell 内替代 curl，真实执行巡检的响应解析、资产发现和跨请求检查。
+  const fixture = String.raw`
+    curl() {
+      if [[ $1 == --help ]]; then echo --http2; return; fi
+      local headers output url code=200 n csp="default-src 'none'; frame-ancestors 'none'"
+      while (( $# )); do
+        case "$1" in
+          -D) headers=$2; shift ;;
+          -o) output=$2; shift ;;
+          https://*) url=$1 ;;
+        esac
+        shift
+      done
+      case "$url" in
+        */healthz) n=1 ;;
+        */readyz) n=2 ;;
+        */admin) n=3; code=302 ;;
+        */admin-console) n=4; code=301 ;;
+        */admin-console/) n=5; csp="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'" ;;
+        */assets/app.js) n=6 ;;
+        */assets/nope-12345.js) n=7; code=404 ;;
+        */admin/users) n=8; code=401; if [[ $CASE == duplicate ]]; then n=1; fi ;;
+        *) return 2 ;;
+      esac
+      local id
+      printf -v id '%032x' "$n"
+      if [[ $CASE == malformed ]]; then id=invalid-id; fi
+      printf 'HTTP/2 %s\r\nX-Request-Id: %s\r\nStrict-Transport-Security: max-age=31536000\r\nContent-Security-Policy: %s\r\n\r\n' "$code" "$id" "$csp" > "$headers"
+      printf '<script src="./assets/app.js"></script>\n' > "$output"
+      printf '%s 2' "$code"
+    }
+    source deploy/ecs-test/check-security-headers.sh https://review.invalid
+  `;
+  const run = (scenario) => spawnSync(bash, ['-c', fixture], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, CASE: scenario },
+  });
+  const ok = run('unique');
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(ok.stdout.match(/^PASS /gm)?.length, 8);
+  for (const [scenario, message] of [['duplicate', /duplicate X-Request-Id/], ['malformed', /expected one 32-digit/]]) {
+    const result = run(scenario);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, message);
   }
 });
 
