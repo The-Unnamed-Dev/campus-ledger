@@ -1,5 +1,5 @@
 server {
-    listen 443 ssl default_server;
+    listen 443 ssl http2 default_server;
     server_name ledger-prod.example.invalid;
 
     ssl_certificate /etc/campus-ledger-prod/tls/fullchain.pem;
@@ -11,6 +11,41 @@ server {
 
     if ($host != ledger-prod.example.invalid) { return 421; }
 
+    # 静态资源压缩（兼容 Ubuntu 24.04 nginx 1.24.0；text/html 默认压缩，不重复列出）。
+    # 不将 text/event-stream 加入 gzip_types（且配合后端 X-Accel-Buffering: no），避免影响小禾 SSE 流式响应。
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 256;
+    gzip_comp_level 5;
+    gzip_types
+        text/plain
+        text/css
+        application/javascript
+        text/javascript
+        application/json
+        image/svg+xml;
+
+    # 管理端 SPA 与 API 同源。管理端调用的接口前缀是 /admin/，所以静态站点不能占用
+    # /admin/，改挂 /admin-console/；`GET /admin` 由后端 302 跳到 ADMIN_CONSOLE_URL。
+    location = /admin-console { return 301 /admin-console/; }
+
+    # Vite 带内容哈希的构建产物：缺失直接 404 不回退 index.html；命中 200 时长缓存。
+    # 不加 always，避免 404 等错误响应被缓存。
+    location ^~ /admin-console/assets/ {
+        alias /opt/campus-ledger-prod/current/admin/dist/assets/;
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    # 入口 HTML 与 SPA 路由回退：禁止缓存，避免发版后旧入口页引用已删除的旧哈希脚本。
+    location /admin-console/ {
+        alias /opt/campus-ledger-prod/current/admin/dist/;
+        try_files $uri $uri/ /admin-console/index.html;
+        add_header Cache-Control "no-store" always;
+    }
+
+    # 同机共址部署时（如 443 托管生产、8080 留给测试），server_name、证书路径及上游端口（如 18080）
+    # 以主机实际部署为准；HTTP/2、gzip 与 /admin-console/ 静态资源块须与本模板保持一致。
     location / {
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
