@@ -7,7 +7,7 @@
 import { memo, useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Animated, { SharedValue, useAnimatedStyle } from 'react-native-reanimated';
-import Svg, { Ellipse, Path, Rect } from 'react-native-svg';
+import Svg, { Ellipse, G, Path, Rect } from 'react-native-svg';
 import { WORLD } from './campusLayout';
 import {
   blinkAt, BUTTERFLIES, CLOUD_SHADES, cycle, FIREFLIES, FIREFLY_GROUPS, FIREFLY_MOTION, Flier, isRain, LAMP_FEET, LEAVES, loopAt,
@@ -261,16 +261,39 @@ function Leaf({ y, dip, period, delay, color, width, height, clock }: Clock & {
 }
 
 /** 雨天同学打的伞（画在身体后面：伞柄被身体挡住，伞面罩在头顶）。坐标与 Walker 本地坐标一致（脚底中心为原点）。 */
-export function UmbrellaArt({ color }: { color: string }) {
-  return <>
-    <Path d="M7 -30V-92" stroke="#3b3a44" strokeWidth={3} strokeLinecap="round" />
-    <Path d="M7 -30q0 7 -6 7" stroke="#3b3a44" strokeWidth={3} fill="none" strokeLinecap="round" />
-    <Path d="M-29 -77Q-27 -113 7 -115Q41 -113 43 -77Q35 -84 26 -77Q16 -84 7 -77Q-2 -84 -12 -77Q-21 -84 -29 -77Z"
-      fill={color} stroke="#2e2d36" strokeWidth={2.5} strokeLinejoin="round" />
-    <Path d="M7 -115Q-6 -101 -12 -77M7 -115Q20 -101 26 -77" stroke="#2e2d36" strokeWidth={1.6} fill="none" opacity={0.45} />
-    <Path d="M-18 -95Q-10 -107 2 -110" stroke="#fff" strokeWidth={3} fill="none" strokeLinecap="round" opacity={0.45} />
-    <Rect x={3.5} y={-121.5} width={7} height={7} rx={3.5} fill="#3b3a44" />
-  </>;
+/** 打伞的手在同学本地坐标里的位置与伞的倾角（度，负值往左倾）：正面 / 背面用身侧那只手，侧面用前伸的近侧手。 */
+export const UMBRELLA_GRIP = {
+  front: { x: 20, y: -38, tilt: -8 },
+  side: { x: 22, y: -40, tilt: -8 },
+} as const;
+export type UmbrellaPose = keyof typeof UMBRELLA_GRIP;
+
+function gripTransform(pose: UmbrellaPose) {
+  const g = UMBRELLA_GRIP[pose];
+  return `translate(${g.x} ${g.y}) rotate(${g.tilt})`;
+}
+
+/** 伞面（画在同学身后，头压在伞沿上）。造型以握伞的手为原点，伞柄竖直向上。 */
+export function UmbrellaCanopy({ color, pose }: { color: string; pose: UmbrellaPose }) {
+  return (
+    <G transform={gripTransform(pose)}>
+      <Path d="M-36 -39Q-34 -75 0 -77Q34 -75 36 -39Q28 -46 19 -39Q9 -46 0 -39Q-9 -46 -19 -39Q-28 -46 -36 -39Z"
+        fill={color} stroke="#2e2d36" strokeWidth={2.5} strokeLinejoin="round" />
+      <Path d="M0 -77Q-13 -63 -19 -39M0 -77Q13 -63 19 -39" stroke="#2e2d36" strokeWidth={1.6} fill="none" opacity={0.45} />
+      <Path d="M-25 -57Q-17 -69 -5 -72" stroke="#fff" strokeWidth={3} fill="none" strokeLinecap="round" opacity={0.45} />
+      <Rect x={-3.5} y={-83.5} width={7} height={7} rx={3.5} fill="#3b3a44" />
+    </G>
+  );
+}
+
+/** 伞柄与弯钩（画在身体前、头后面，从手里伸到伞沿）。 */
+export function UmbrellaShaft({ pose }: { pose: UmbrellaPose }) {
+  return (
+    <G transform={gripTransform(pose)}>
+      <Path d="M0 9V-41" stroke="#3b3a44" strokeWidth={3} strokeLinecap="round" />
+      <Path d="M0 9q0 6 -5 6" stroke="#3b3a44" strokeWidth={3} fill="none" strokeLinecap="round" />
+    </G>
+  );
 }
 
 const styles = StyleSheet.create({
