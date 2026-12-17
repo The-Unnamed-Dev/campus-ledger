@@ -4,6 +4,7 @@ import { Logger, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
+import { AuthProblem } from '../../src/auth/auth-error.js';
 import { SessionService } from '../../src/auth/session.service.js';
 import { configureApp } from '../../src/bootstrap.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
@@ -14,10 +15,20 @@ describe('预算 HTTP 契约', () => {
   let app: INestApplication;
   const identity = { userId: 'trusted-owner', sessionId: 'trusted-session' };
   const token = randomBytes(32).toString('base64url');
+  // findUnique 沿用原有同步 stub（Prisma 调用侧会 await 返回值）；其余异步替身返回 Promise<unknown>。
+  type AsyncMock = (...args: unknown[]) => Promise<unknown>;
   const tx = {
-    budget: { findUnique: jest.fn() },
+    budget: {
+      findUnique: jest.fn(), deleteMany: jest.fn<AsyncMock>(),
+      create: jest.fn<AsyncMock>(), updateMany: jest.fn<AsyncMock>(),
+    },
+    budgetOperation: {
+      findUnique: jest.fn<AsyncMock>(), aggregate: jest.fn<AsyncMock>(), create: jest.fn<AsyncMock>(),
+    },
     $queryRaw: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
   };
+  const createdData = (index = 0): { data: Record<string, unknown> } =>
+    (tx.budgetOperation.create.mock.calls[index] as unknown[])[0] as { data: Record<string, unknown> };
   const sessions = {
     authenticate: jest.fn(async () => identity),
     authorizeWrite: jest.fn(async () => {}),
@@ -39,6 +50,13 @@ describe('预算 HTTP 契约', () => {
   afterAll(async () => app?.close());
   beforeEach(() => {
     jest.clearAllMocks();
+    tx.budgetOperation.findUnique.mockResolvedValue(null);
+    tx.budgetOperation.aggregate.mockResolvedValue({ _max: { version: null } });
+    tx.budgetOperation.create.mockImplementation(async (input: unknown) =>
+      (input as { data: Record<string, unknown> }).data);
+    tx.budget.deleteMany.mockResolvedValue({ count: 1 });
+    tx.budget.create.mockImplementation(async (input: unknown) => (input as { data: Record<string, unknown> }).data);
+    tx.budget.updateMany.mockResolvedValue({ count: 1 });
     // 默认（不带 x-budget-include-planned）只聚合有效支出，不查计划表。
     tx.$queryRaw.mockImplementation(async (query: unknown) => {
       const text = typeof query === 'string' ? query : String((query as { sql?: string } | null)?.sql ?? '');
@@ -258,5 +276,114 @@ describe('预算 HTTP 契约', () => {
       await put().set('Idempotency-Key', key).send({ ...body, userId: 'victim' }).expect(400),
       await put('/budgets?userId=victim').set('Idempotency-Key', key).send(body).expect(400),
     ]) expect(response.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  describe('#175 清除预算 DELETE /budgets', () => {
+    const key = 'k'.repeat(32);
+    const del = (path = `/budgets?period=week&start=${start}`, version = '2', idempotencyKey = key) =>
+      request(app.getHttpServer()).delete(path).set('Authorization', `Bearer ${token}`)
+        .set('Idempotency-Key', idempotencyKey).set('x-budget-version', version);
+
+    it('删除预算行并返回未设置形状，保留操作证据与 no-store', async () => {
+      tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 10_000n, version: 2 });
+      const response = await del().expect(200);
+      expect(response.body).toEqual({ data: { period: 'week', start, end: '2027-01-04', budget: null } });
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(sessions.authorizeWrite).toHaveBeenCalledWith(tx, identity);
+      expect(tx.budget.deleteMany).toHaveBeenCalledWith({ where: { userId: identity.userId, period: 'week',
+        startOn: new Date('2026-12-28T00:00:00Z'), version: 2 } });
+      const created = (createdData() as { data: Record<string, unknown> }).data;
+      expect(created).toMatchObject({ userId: identity.userId, operation: 'delete', version: 2,
+        source: 'api', receiptAmountMinor: null, receiptExpiresAt: null });
+      expect(created.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+      expect(created.keyHash).not.toContain(key);
+    });
+
+    it('未设置预算返回 404，版本不一致返回 409，且都不写操作证据', async () => {
+      tx.budget.findUnique.mockReturnValueOnce(null);
+      expect((await del().expect(404)).body.error.code).toBe('NOT_FOUND');
+      tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 10_000n, version: 3 });
+      expect((await del().expect(409)).body.error.code).toBe('BUDGET_VERSION_CONFLICT');
+      expect(tx.budget.deleteMany).not.toHaveBeenCalled();
+      expect(tx.budgetOperation.create).not.toHaveBeenCalled();
+    });
+
+    it('同键同语义重放首次结果，不再次删除；同键异语义（含此前用于 PUT）返回 409', async () => {
+      // 首次删除写入一条 delete 证据，后续重放据此返回首次结果。
+      tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 10_000n, version: 2 });
+      const first = await del().expect(200);
+      const saved = (createdData() as { data: Record<string, unknown> }).data;
+      expect(saved.operation).toBe('delete');
+      tx.budgetOperation.findUnique.mockResolvedValueOnce(saved);
+      const replay = await del().expect(200);
+      expect(replay.body).toEqual(first.body);
+      expect(tx.budget.deleteMany).toHaveBeenCalledTimes(1);
+
+      tx.budgetOperation.findUnique.mockResolvedValueOnce({ ...saved, operation: 'put' });
+      expect((await del().expect(409)).body.error.code).toBe('IDEMPOTENCY_CONFLICT');
+      tx.budgetOperation.findUnique.mockResolvedValueOnce({ ...saved, fingerprint: 'f'.repeat(64) });
+      expect((await del().expect(409)).body.error.code).toBe('IDEMPOTENCY_CONFLICT');
+      expect(tx.budget.deleteMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('拒绝缺失或非法幂等键、非法周期与版本头、请求体', async () => {
+      for (const response of [
+        await request(app.getHttpServer()).delete(`/budgets?period=week&start=${start}`)
+          .set('Authorization', `Bearer ${token}`).set('x-budget-version', '1').expect(400),
+        await del(`/budgets?period=week&start=${start}`, '1', 'short').expect(400),
+      ]) expect(response.body.error.code).toBe('INVALID_IDEMPOTENCY_KEY');
+      for (const version of ['0', '-1', '01', '1.5', 'abc', '']) {
+        expect((await del(`/budgets?period=week&start=${start}`, version).expect(400)).body.error.code)
+          .toBe('VALIDATION_ERROR');
+      }
+      for (const path of [
+        `/budgets?period=week&start=2026-12-29`, `/budgets?period=week&start=${start}&ownerId=victim`,
+        `/budgets?period=week&start=${start}&period=month`, `/budgets?period=day&start=2026-11-01`, '/budgets',
+      ]) expect((await del(path).expect(400)).body.error.code).toBe('VALIDATION_ERROR');
+      expect((await del().send({ amount: '0' }).expect(400)).body.error.code).toBe('VALIDATION_ERROR');
+      expect(tx.budget.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('无效会话返回 401，不进入业务事务', async () => {
+      sessions.authenticate.mockRejectedValueOnce(new AuthProblem('AUTHENTICATION_FAILED'));
+      const response = await request(app.getHttpServer()).delete(`/budgets?period=week&start=${start}`)
+        .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).set('x-budget-version', '1').expect(401);
+      expect(response.body.error.code).toBe('AUTHENTICATION_FAILED');
+      expect(tx.budget.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('数据库故障返回 503，不伪报清除成功', async () => {
+      const log = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+      tx.budget.findUnique.mockImplementationOnce(() => {
+        throw new Prisma.PrismaClientKnownRequestError('private_driver_detail', { code: 'P2010', clientVersion: 'test' });
+      });
+      try {
+        const response = await del().expect(503);
+        expect(response.body.error.code).toBe('SERVICE_UNAVAILABLE');
+        expect(response.text).not.toContain('private_driver_detail');
+      } finally { log.mockRestore(); }
+    });
+
+    it('清除后重新设置沿用该周期最大版本继续递增，首次设置仍从 1 开始', async () => {
+      tx.budgetOperation.aggregate.mockResolvedValueOnce({ _max: { version: null } });
+      const first = await put().set('Idempotency-Key', key).send({ ...body, amount: '10.00' }).expect(200);
+      expect(first.body.data.budget).toEqual({ amount: '10.00', version: 1 });
+
+      // 清除 v1 后再次设置：最大历史版本为 1，新版本必须是 2。
+      tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 1000n, version: 1 });
+      await del(`/budgets?period=week&start=${start}`, '1', 'd'.repeat(32)).expect(200);
+      tx.budgetOperation.aggregate.mockResolvedValueOnce({ _max: { version: 1 } });
+      const again = await put().set('Idempotency-Key', 'n'.repeat(32))
+        .send({ ...body, amount: '20.00', expectedVersion: 0 }).expect(200);
+      expect(again.body.data.budget).toEqual({ amount: '20.00', version: 2 });
+      expect(tx.budget.create).toHaveBeenLastCalledWith({ data: expect.objectContaining({
+        userId: identity.userId, period: 'week', startOn: new Date('2026-12-28T00:00:00Z'),
+        amountMinor: 2000n, version: 2,
+      }) });
+      // 已清除的周期拿着旧版本清除会因无预算行返回 404，而不是删掉新预算。
+      tx.budget.findUnique.mockReturnValueOnce(null);
+      expect((await del(`/budgets?period=week&start=${start}`, '1', 'e'.repeat(32)).expect(404)).body.error.code)
+        .toBe('NOT_FOUND');
+    });
   });
 });

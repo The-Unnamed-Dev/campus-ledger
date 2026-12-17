@@ -1,6 +1,6 @@
 # 预算进度接口交接
 
-后端 [#59](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/59)；前端接入 #61。字段、周期、取值和失败语义以 [Spec 07](../specs/spec_07_预算进度查询契约.md) 为准，预算设置与幂等写入见 [Spec 04](../specs/spec_04_周月预算设置契约.md)。实现入口：[BudgetsController](../../server/src/budgets/budgets.controller.ts)、[BudgetsService](../../server/src/budgets/budgets.service.ts)。
+后端 [#59](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/59)；前端接入 #61。字段、周期、取值和失败语义以 [Spec 07](../specs/spec_07_预算进度查询契约.md) 为准，预算设置与幂等写入见 [Spec 04](../specs/spec_04_周月预算设置契约.md)，清除预算（#175）见 [#175 交接](issue-175-budget-clear.md)。实现入口：[BudgetsController](../../server/src/budgets/budgets.controller.ts)、[BudgetsService](../../server/src/budgets/budgets.service.ts)。
 
 ## 能力与请求
 

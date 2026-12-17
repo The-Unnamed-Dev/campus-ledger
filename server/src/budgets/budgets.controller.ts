@@ -1,8 +1,8 @@
-import { Body, Controller, Get, Headers, Put, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, HttpCode, Put, Req } from '@nestjs/common';
 import { AuthProblem } from '../auth/auth-error.js';
 import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import { ledgerIdempotencyKey } from '../ledger/create-entry.dto.js';
-import { invalidBudget, parseBudgetQuery, parseBudgetSetting } from './budget-input.js';
+import { invalidBudget, parseBudgetDeletion, parseBudgetQuery, parseBudgetSetting } from './budget-input.js';
 import { BudgetsService } from './budgets.service.js';
 
 interface BudgetRequest extends AuthenticatedRequest {
@@ -39,5 +39,17 @@ export class BudgetsController {
     if (!request.identity) throw new AuthProblem('AUTHENTICATION_FAILED');
     if (queryOf(request).size !== 0) throw invalidBudget();
     return this.budgets.put(request.identity, ledgerIdempotencyKey(key), parseBudgetSetting(body));
+  }
+
+  /** #175：清除该周期预算设置（删除预算行，而不是把金额写成 0）。 */
+  @Delete()
+  @HttpCode(200)
+  remove(@Req() request: BudgetRequest, @Headers('idempotency-key') key: unknown,
+    @Headers('x-budget-version') version: unknown) {
+    if (!request.identity) throw new AuthProblem('AUTHENTICATION_FAILED');
+    const length = request.headers['content-length'];
+    if (request.headers['transfer-encoding'] !== undefined || (length !== undefined && length !== '0')) throw invalidBudget();
+    return this.budgets.delete(request.identity, ledgerIdempotencyKey(key),
+      parseBudgetDeletion(queryOf(request), version));
   }
 }

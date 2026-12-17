@@ -18,6 +18,10 @@ export interface BudgetSetting {
   amountMinor: bigint;
   expectedVersion: number;
 }
+export interface BudgetDeletion {
+  cycle: BudgetCycle;
+  expectedVersion: number;
+}
 
 export const invalidBudget = () => new BadRequestException({
   code: ErrorCode.VALIDATION_ERROR, message: '预算请求参数无效',
@@ -60,6 +64,18 @@ export function parseBudgetQuery(query: URLSearchParams): BudgetCycle {
     fields.set(key, value);
   }
   return cycleOf(fields.get('period'), fields.get('start'));
+}
+
+/** #175：清除预算的版本头（十进制正整数，不接受前导零），与 X-Ledger-Version / x-subscription-version 同约定。 */
+export function parseBudgetVersion(value: unknown): number {
+  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) throw invalidBudget();
+  const version = parseInt(value, 10);
+  if (!Number.isInteger(version) || version > MAX_BUDGET_VERSION) throw invalidBudget();
+  return version;
+}
+
+export function parseBudgetDeletion(query: URLSearchParams, versionHeader: unknown): BudgetDeletion {
+  return { cycle: parseBudgetQuery(query), expectedVersion: parseBudgetVersion(versionHeader) };
 }
 
 export function parseBudgetSetting(value: unknown): BudgetSetting {
