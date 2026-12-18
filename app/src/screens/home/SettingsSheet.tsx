@@ -78,10 +78,7 @@ export function SettingsSheet({
         </View>
         <Button {...controlAppearance} title={budgetTitle} secondary disabled={!budgetReady} onPress={onAdjustBudget} />
         {onPhoneSecurity ? (
-          <>
-            <Button {...controlAppearance} title="手机号与安全" secondary onPress={onPhoneSecurity} />
-            <Text style={captionStyle}>绑定、更换手机号或修改密码</Text>
-          </>
+          <Button {...controlAppearance} title="手机号与安全" secondary onPress={onPhoneSecurity} />
         ) : (
           <Button {...controlAppearance} title="修改密码" secondary onPress={onChangePassword} />
         )}
@@ -92,7 +89,6 @@ export function SettingsSheet({
           text={chatState.busy ? '正在撤回授权…' : chatState.message || (chatState.consent?.granted === false ? '小禾账单授权已撤回' : '')} /> : null}
         <Button {...controlAppearance} title="订阅管理" secondary onPress={onSubscriptions} />
         <Button {...controlAppearance} title="计划支出" secondary onPress={onPlannedExpenses} />
-        <Text style={captionStyle}>登记未来要花的钱，计入对应月份预算</Text>
         {confirmLogout ? (
           <LogoutConfirm
             {...controlAppearance}

@@ -14,7 +14,7 @@ import {
 import Animated from 'react-native-reanimated';
 import { useModalMotion } from '../motion/primitives';
 import LinearGradient from 'react-native-linear-gradient';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useHomeAppearance } from '../theme/homeAppearance';
 import { darkHomeColors, lightHomeColors } from '../theme/homeColors';
 import { useSettingsAppearance } from '../theme/settingsAppearance';
@@ -54,6 +54,8 @@ export function Sheet({
   appearance?: 'homeSettings';
 }>) {
   const { appearance: homeAppearance } = useHomeAppearance();
+  const insets = useSafeAreaInsets();
+  const bottomInset = Math.max(0, insets?.bottom ?? 0);
   const { appearance: settingsAppearance } = useSettingsAppearance();
   const settings = appearance === 'homeSettings' || settingsAppearance !== undefined;
   const light = settings && (settingsAppearance ?? homeAppearance) === 'light';
@@ -140,7 +142,7 @@ export function Sheet({
               {children}
             </ScrollView>
             {footer ? <View style={styles.footer}>{footer}</View> : null}
-            <SafeAreaView edges={['bottom']} style={styles.bottomSafeArea} />
+            <SafeAreaView edges={['bottom']} testID="sheet-bottom-safe-area" style={{ minHeight: bottomInset }} />
           </View>
         </Animated.View>
       </KeyboardAvoidingView>
@@ -192,5 +194,4 @@ const styles = StyleSheet.create({
   headerAction: { width: 44, height: 44, borderRadius: radius.round, alignItems: 'center', justifyContent: 'center' },
   actionDim: { opacity: 0.65 },
   footer: { paddingHorizontal: 18, paddingBottom: spacing.md },
-  bottomSafeArea: { minHeight: 48 },
 });

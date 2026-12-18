@@ -277,7 +277,7 @@ test('the settings flow verifies the current phone before sending to the new pho
       expect(view.getByRole('button', { name: '设置' })).toBeTruthy(),
     );
     await fireEvent.press(view.getByRole('button', { name: '设置' }));
-    expect(view.getByText('绑定、更换手机号或修改密码')).toBeTruthy();
+    expect(view.queryByText('绑定、更换手机号或修改密码')).toBeNull();
     await fireEvent.press(view.getByRole('button', { name: '手机号与安全' }));
     await waitFor(() =>
       expect(view.getByRole('button', { name: '更换手机号' })).toBeTruthy(),
