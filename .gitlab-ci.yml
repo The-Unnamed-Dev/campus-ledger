@@ -178,7 +178,6 @@ app:toolchain-cold:
 .db:mysql:
   stage: verify
   image: $NODE_IMAGE
-  # 全量 DB 组要跑 5 个业务组 + 生命周期清理；本地实测 30 分钟不够。
   timeout: 90 minutes
   # 迁移集成测试要一台真实 MySQL 8.4.11。由 GitLab services 提供，
   # Runner 负责把它接入与 job 相同的网络，用别名 mysql 访问。
@@ -273,7 +272,9 @@ db:migration-verify:
 
 db:migration-full:
   extends: .db:mysql
-  # main 上所有非文档更新都跑全量；纯文档（docs/、*.md）不触发，避免空耗 90 分钟。
+  # 全量迁移、业务回归和生命周期清理在慢 Runner 上接近默认上限。
+  timeout: 120 minutes
+  # main 上所有非文档更新都跑全量；纯文档（docs/、*.md）不触发。
   rules:
     - if: *db_full_request
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
