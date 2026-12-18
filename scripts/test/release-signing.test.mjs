@@ -8,7 +8,29 @@ import {
   normalizeFingerprint,
   parseVersionMeta,
   validateProductionApiBaseUrl,
+  verifyReleaseApk,
 } from '../lib/release.mjs';
+
+const version = { versionName: '1.1.2', versionCode: 8 };
+const manifest = "package: name='com.campusledger' versionCode='8' versionName='1.1.2' compileSdkVersion='37'";
+const arm = "native-code: 'armeabi-v7a' 'arm64-v8a'";
+
+test('正式 APK 读取实际双 ARM 架构，兼容 Windows 换行和乱序', () => {
+  assert.deepEqual(verifyReleaseApk(`${manifest}\r\n${arm}\r\n`, version), ['arm64-v8a', 'armeabi-v7a']);
+});
+
+test('拒绝混入模拟器、缺少 ARM 架构或无法识别的 APK', () => {
+  for (const line of [`${arm} 'x86'`, `${arm} 'x86_64'`, "native-code: 'arm64-v8a'", '']) {
+    assert.throws(() => verifyReleaseApk(`${manifest}\n${line}`, version), /ABI/);
+  }
+});
+
+test('拒绝将旧版本或验收包登记为正式 APK', () => {
+  for (const pkg of [manifest.replace('1.1.2', '1.1.1'), manifest.replace("'8'", "'7'"),
+    manifest.replace('campusledger', 'campusledger.acceptance')]) {
+    assert.throws(() => verifyReleaseApk(`${pkg}\n${arm}`, version), /包名或版本/);
+  }
+});
 
 test('版本文件：合法内容解析出两个字段', () => {
   const meta = parseVersionMeta('{"versionName":"1.2.3","versionCode":7}');
@@ -105,13 +127,14 @@ test('构建信息包含可追溯要素', () => {
     builder: 'owner',
     apiBaseUrl: 'https://124.71.191.34',
     apkFile: 'CampusLedger-1.0.0-1.apk',
+    abis: ['arm64-v8a', 'armeabi-v7a'],
     apkSha256: 'a'.repeat(64),
     signingSubject: 'CN=Campus Ledger',
     signingSha256: '13:BC:FE:7D',
   });
   for (const expected of [
     '1.0.0', 'versionCode 1', 'abcdef1234567890', '2026-11-18 11:00:00',
-    'owner', 'https://124.71.191.34', 'a'.repeat(64), '13:BC:FE:7D',
+    'owner', 'https://124.71.191.34', 'a'.repeat(64), '13:BC:FE:7D', 'arm64-v8a, armeabi-v7a',
   ]) {
     assert.ok(text.includes(expected), `缺少 ${expected}`);
   }
