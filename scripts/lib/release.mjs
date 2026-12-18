@@ -5,6 +5,24 @@
  * 这些规则任何一条失效都会导致「以为签了正式包，其实发不出去」，所以必须有测试兜住。
  */
 
+export const RELEASE_ABIS = ['arm64-v8a', 'armeabi-v7a'];
+
+/** 从 aapt dump badging 核实实际产物，避免把旧包或模拟器包登记成正式版。 */
+export function verifyReleaseApk(badging, meta) {
+  const pkg = /^package: (.+)$/m.exec(badging)?.[1] ?? '';
+  if (!/(?:^| )name='com\.campusledger'(?: |$)/.test(pkg)
+    || /(?:^| )versionCode='(\d+)'/.exec(pkg)?.[1] !== String(meta.versionCode)
+    || /(?:^| )versionName='([^']+)'/.exec(pkg)?.[1] !== meta.versionName) {
+    throw new Error(`APK 包名或版本与 com.campusledger ${meta.versionName} (${meta.versionCode}) 不符`);
+  }
+  const nativeCode = /^native-code:\s*(.*)$/m.exec(badging)?.[1] ?? '';
+  const abis = Array.from(nativeCode.matchAll(/'([^']+)'/g), match => match[1]).sort();
+  if (abis.length !== RELEASE_ABIS.length || !RELEASE_ABIS.every(abi => abis.includes(abi))) {
+    throw new Error(`正式 APK 必须仅含 ${RELEASE_ABIS.join(', ')}，实际 ABI：${abis.join(', ') || '未识别'}`);
+  }
+  return abis;
+}
+
 /** 生产环境禁止出现在 API 地址里的内网 / 回环目标。 */
 const PRIVATE_HOST_PATTERNS = [
   /^https:\/\/localhost([:/]|$)/i,
@@ -120,6 +138,7 @@ export function buildInfoMarkdown(info) {
     `| 构建人 | ${info.builder} |`,
     `| API 地址 | ${info.apiBaseUrl} |`,
     `| APK 文件 | ${info.apkFile} |`,
+    `| APK ABI | ${info.abis.join(', ')} |`,
     `| APK SHA-256 | ${info.apkSha256} |`,
     `| 签名主体 | ${info.signingSubject} |`,
     `| 签名 SHA-256 | ${info.signingSha256} |`,

@@ -100,6 +100,8 @@ npm run release:android
 
 脚本按顺序做：来源检查 → 版本递增校验 → 签名与地址校验 → Gradle 构建（自动置 `CAMPUS_LEDGER_PRODUCTION=true`）→ `apksigner` 验签并比对登记指纹 → 计算 SHA-256 → 生成交付目录 → 写入发布记录。
 
+正式构建仅打包 `arm64-v8a` 和 `armeabi-v7a`。验签后使用同一版 Android Build Tools 的 `aapt dump badging` 核对包名、版本与 ABI，复核已有 APK 时也执行。ABI 随产物写入 BUILD-INFO 和发布记录。模拟器另按 [README](../../README.md) 的调试步骤构建，保留默认开发架构。
+
 ### 4.4 提交
 
 发布记录与版本文件要入库：

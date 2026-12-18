@@ -28,7 +28,9 @@ import {
   fingerprintsMatch,
   installGuideMarkdown,
   parseVersionMeta,
+  RELEASE_ABIS,
   validateProductionApiBaseUrl,
+  verifyReleaseApk,
 } from './lib/release.mjs';
 import { runGradle } from './run-gradle.mjs';
 
@@ -185,7 +187,9 @@ if (skipBuild) {
   const env = { ...process.env, CAMPUS_LEDGER_PRODUCTION: 'true' };
   console.log('构建正式签名 release APK（Gradle 已开启生产校验）…');
   const startedAt = Date.now();
-  const result = runGradle(wrapper, ['assembleRelease', '--no-daemon'], {
+  const result = runGradle(wrapper, [
+    'assembleRelease', '--no-daemon', `-PreactNativeArchitectures=${RELEASE_ABIS.join(',')}`,
+  ], {
     cwd: ANDROID_DIR,
     stdio: 'inherit',
     env,
@@ -219,6 +223,18 @@ if (!fingerprintsMatch(actualSha256, signingMeta.sha256)) {
   ]);
 }
 
+const aapt = resolve(apksignerJar, '../..', process.platform === 'win32' ? 'aapt.exe' : 'aapt');
+const badging = spawnSync(aapt, ['dump', 'badging', apkPath], { encoding: 'utf8' });
+if (badging.status !== 0) {
+  fail([`aapt 无法读取 APK：${badging.error?.message ?? badging.stderr.trim()}`]);
+}
+let abis;
+try {
+  abis = verifyReleaseApk(badging.stdout, meta);
+} catch (error) {
+  fail([error.message]);
+}
+
 // ---------------------------------------------------------------- 6. 交付物
 const apkSha256 = sha256(apkPath);
 const builtAt = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' });
@@ -238,6 +254,7 @@ const info = {
   builder,
   apiBaseUrl,
   apkFile,
+  abis,
   apkSha256,
   signingSubject: actualSubject,
   signingSha256: actualSha256,
@@ -274,6 +291,7 @@ if (arg('no-record', false) !== true) {
     `- 签名主体：${actualSubject}`,
     `- 签名 SHA-256：${actualSha256}`,
     `- APK SHA-256：${apkSha256}`,
+    `- APK ABI：${abis.join(', ')}`,
     `- 分发渠道：内测（生产分发由 #91 定稿后执行）`,
     '',
     '安装与升级步骤见交付目录的 INSTALL.md。',
@@ -288,6 +306,7 @@ if (arg('no-record', false) !== true) {
       commit,
       builtAt,
       builder,
+      abis,
       apkSha256,
       signingSha256: actualSha256,
       apiBaseUrl,

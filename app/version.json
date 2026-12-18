@@ -1,6 +1,6 @@
 {
-  "versionName": "1.1.0",
-  "versionCode": 6,
+  "versionName": "1.1.2",
+  "versionCode": 8,
   "minSupportedVersionCode": 1,
   "notes": "版本号唯一来源：Gradle 与发布脚本只读此文件；改版本走 scripts/bump-version.mjs。versionCode 必须单调递增，发布后不得回退。"
 }

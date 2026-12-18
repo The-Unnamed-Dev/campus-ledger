@@ -21,6 +21,17 @@
       "signingSha256": "13bcfe7dcd0de97936c42a3d7007dd36bcb16781f439f4e63c12a89d2f2d9e03",
       "apiBaseUrl": "https://124.71.191.34",
       "channel": "internal"
+    },
+    {
+      "versionName": "1.1.1",
+      "versionCode": 7,
+      "commit": "6b0a4b299bb5f6a95c73c83b29380f57aa68c90c",
+      "builtAt": "2026-12-07 23:22:23",
+      "builder": "ylx-927",
+      "apkSha256": "528afdc98651bb5d2ade136937f639d6e0d9b1b450181687673330c08a664153",
+      "signingSha256": "13bcfe7dcd0de97936c42a3d7007dd36bcb16781f439f4e63c12a89d2f2d9e03",
+      "apiBaseUrl": "https://124.71.191.34",
+      "channel": "internal"
     }
   ]
 }
