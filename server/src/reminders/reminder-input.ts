@@ -7,7 +7,7 @@ export const BUDGET_PRESETS = [80, 100] as const;
 export const MAX_CUSTOM_BUDGET_PERCENT = 10000;
 export const MAX_PLANNED_LEAD_DAYS = 30;
 export const MAX_SUBSCRIPTION_LEAD_DAYS = 30;
-const MAX_CONFIRMATION_ITEMS = 500;
+const MAX_EVENT_IDS = 500;
 const MAX_VERSION = 2147483647;
 
 export interface ReminderPreferences {
@@ -106,22 +106,35 @@ export function readReminderGroup(value: string): ReminderGroup {
   return group;
 }
 
-export function readConfirmation(body: unknown): string[] {
-  const { ids } = readObject(body, ['ids']);
-  if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_CONFIRMATION_ITEMS ||
+function readEventIds(ids: unknown): string[] {
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_EVENT_IDS ||
       ids.some((id: unknown) => typeof id !== 'string' || id.length !== 32 || !/^[a-f0-9]{32}$/.test(id)) ||
       new Set(ids).size !== ids.length) throw invalidReminder();
   return ids as string[];
 }
 
-export function readDeferralDay(body: unknown): string {
-  const { businessDay } = readObject(body, ['businessDay']);
+export function readConfirmation(body: unknown): string[] {
+  const { ids } = readObject(body, ['ids']);
+  return readEventIds(ids);
+}
+
+export interface ReminderDeferralInput {
+  businessDay: string;
+  ids?: string[];
+}
+
+export function readDeferral(body: unknown): ReminderDeferralInput {
+  const values = readObject(body, ['businessDay'], ['ids']);
+  const { businessDay } = values;
   if (typeof businessDay !== 'string' || businessDay.length !== 10) throw invalidReminder();
+  let parsedDay: string;
   try {
-    return parseBusinessDate(businessDay);
+    parsedDay = parseBusinessDate(businessDay);
   } catch {
     throw invalidReminder();
   }
+  if (!Object.hasOwn(values, 'ids')) return { businessDay: parsedDay };
+  return { businessDay: parsedDay, ids: readEventIds(values['ids']) };
 }
 
 export function enabledBudgetPercentages(

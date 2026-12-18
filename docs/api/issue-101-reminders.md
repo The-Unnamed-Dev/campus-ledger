@@ -10,13 +10,13 @@
 | `PUT /reminders/preferences` | 完整偏好及读取时取得的 `version` | 保存后的偏好 |
 | `GET /reminders/pending` | 无 | `{ groups: [{ group, items: [{ id, title, detail }] }] }` |
 | `PUT /reminders/groups/:group/confirmation` | `{ ids: string[] }`，每次最多提交本次浮层快照中的 500 个 ID | `{ confirmed: true }` |
-| `PUT /reminders/groups/:group/deferral` | `{ businessDay: "YYYY-MM-DD" }`，为点关闭时的北京时间日期 | `{ businessDay }` |
+| `PUT /reminders/groups/:group/deferral` | `{ businessDay: "YYYY-MM-DD", ids?: string[] }`，为点关闭/取消时的北京时间日期及可选本次快照 ID 列表 | `{ businessDay }` |
 
 偏好字段为 `dailyLedgerEnabled`、`budgetEnabled`、`subscriptionEnabled`、`plannedExpenseEnabled`、`customBudgetPercent` 和 `version`。初始每日记账关闭，三类 App 内提醒开启，版本为 0。可选自定义阈值为 1 到 10000 的整数百分比，留空发送 `null`。80 和 100 为预设，重复输入归并到预设。`subscriptionLeadDays`（0～30，默认 3）由 [#103](issue-103-subscriptions.md) 增加：读取时返回，保存时可省略——省略表示保持当前值，旧版客户端因此不受影响。
 
-分组值为 `week_budget`、`month_budget`、`subscription`、`planned_expense`。待确认接口省略空组、当前偏好关闭的组、当天推迟的组及不再生效的自定义预算阈值。App 先在当前设备关闭这一组，随后同步到同一账号。跨午夜重试旧关闭请求保持当天队列可见。一次点击确认按快照分批提交，每批原子确认、可安全重试。展示后新到的条目仍待确认。
+分组值为 `week_budget`、`month_budget`、`subscription`、`planned_expense`。待确认接口省略空组、当前偏好关闭的组、当天推迟的条目（或旧客户端整组推迟的组）及不再生效的自定义预算阈值。自 [#181](issue-181-reminder-deferral.md) 起，推迟接口支持传入本次浮层事件 `ids`（1～500），仅推迟当前展示条目而不再屏蔽同日同组新建或新触发的提醒；省略 `ids` 时仍按旧版整组推迟以保持兼容。App 先在当前设备记录推迟，随后同步到同一账号。跨午夜重试旧请求保持当天队列可见。一次点击确认按快照分批提交，每批原子确认、可安全重试。展示后新到的条目仍待确认。
 
-- `400 VALIDATION_ERROR` 表示字段、类型、日期、分组或确认列表有误。
+- `400 VALIDATION_ERROR` 表示字段、类型、日期、分组或确认、推迟的事件列表有误。
 - `401 AUTHENTICATION_FAILED` 按现有会话恢复流程处理。
 - `404 NOT_FOUND` 表示确认快照含当前组或账号以外的条目。整批状态保持原样。
 - `409 REMINDER_PREFERENCE_CONFLICT` 提示重新读取设置。同值的重试返回当前设置。

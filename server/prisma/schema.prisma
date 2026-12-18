@@ -152,6 +152,8 @@ model SubscriptionReminderEvent {
   periodOn       DateTime     @map("period_on") @db.Date
   title          String       @db.VarChar(120)
   detail         String       @db.VarChar(280)
+  // #181: 条目级当日推迟（北京业务日 YYYY-MM-DD），只影响当次事件，不屏蔽同组新增。
+  deferredDay    String?      @map("deferred_day") @db.Char(10)
   confirmedAt    DateTime?    @map("confirmed_at") @db.DateTime(3)
   createdAt      DateTime     @default(now()) @map("created_at") @db.DateTime(3)
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -189,6 +191,8 @@ model ReminderEvent {
   title         String        @db.VarChar(120)
   detail        String        @db.VarChar(280)
   budgetPercent Int?          @map("budget_percent") @db.UnsignedSmallInt
+  // #181: 条目级当日推迟（北京业务日 YYYY-MM-DD），只影响当次事件，不屏蔽同组新增。
+  deferredDay   String?       @map("deferred_day") @db.Char(10)
   createdAt     DateTime      @default(now()) @map("created_at") @db.DateTime(3)
   confirmedAt   DateTime?     @map("confirmed_at") @db.DateTime(3)
   user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -1313,6 +1317,8 @@ model PlannedExpenseReminderEvent {
   periodOn         DateTime       @map("period_on") @db.Date
   title            String         @db.VarChar(120)
   detail           String         @db.VarChar(280)
+  // #181: 条目级当日推迟（北京业务日 YYYY-MM-DD），只影响当次事件，不屏蔽同组新增。
+  deferredDay      String?        @map("deferred_day") @db.Char(10)
   confirmedAt      DateTime?      @map("confirmed_at") @db.DateTime(3)
   createdAt        DateTime       @default(now()) @map("created_at") @db.DateTime(3)
   user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
