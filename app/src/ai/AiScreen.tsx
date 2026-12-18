@@ -113,7 +113,9 @@ export function AiScreen({ navigation }: Props) {
       if (!confirmed) return;
       await chat.changeConsent(true);
     }
-    if (chat.snapshot().consent?.extendedGranted && await chat.send(payload)) {
+    if (!chat.snapshot().consent?.extendedGranted) return;
+    Keyboard.dismiss();
+    if (await chat.send(payload)) {
       setDraft(prior => prior === text ? '' : prior);
       setRange(undefined);
       setInputError('');

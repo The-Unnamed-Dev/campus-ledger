@@ -82,7 +82,7 @@ export function AutoClassificationSheet({ classification, onClose, returnFocus }
         {pending && !job ? <Text accessibilityLiveRegion="polite" style={[styles.body, { color: palette.text }]}>
           {busy ? '正在核对原分类请求…' : '本次分类尚待确认'}
         </Text> : null}
-        {!ready && !error && !pending && !job ? <Feedback text="正在查询最近的自动分类…" /> : null}
+        {!ready && !error && !pending && !job ? <Feedback text="正在检查自动分类状态…" /> : null}
         {editing ? (
           <>
             <View style={[styles.dates, stackDates && styles.datesStack]}>

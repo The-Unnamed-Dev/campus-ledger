@@ -1391,7 +1391,7 @@ export function LedgerScreen({ navigation, route }: Props) {
 
       {focused && classificationOpen ? <AutoClassificationSheet
         classification={classification} returnFocus={classificationTrigger}
-        onClose={() => setClassificationOpen(false)}
+        onClose={() => { classification.dismissCompleted(); setClassificationOpen(false); }}
       /> : null}
       {focused && filterOpen ? <LedgerFilterSheet
         filters={categoryDrilldown ? { ...filters, categoryId: detailCategoryId } : filters}

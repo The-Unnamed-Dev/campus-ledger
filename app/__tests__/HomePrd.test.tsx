@@ -8,6 +8,7 @@ import campusTile from '../src/assets/splash-c-campus-tile-v3.png';
 import { Sheet } from '../src/components/Sheet';
 import { SessionProvider } from '../src/auth/context';
 import { SessionManager } from '../src/auth/session';
+import * as phoneAuth from '../src/auth/phoneAuth';
 import { clearAvatarCache } from '../src/screens/account/profileState';
 import { RootNavigator } from '../src/navigation/RootNavigator';
 
@@ -649,4 +650,44 @@ it('从首页打开导入页时复用校园地图，返回仍能从任务入口�
   await fireEvent.press(view.getByRole('button', { name: '首页' }));
   await fireEvent.press(await view.findByRole('button', { name: '记一笔账' }));
   expect(view.getByRole('button', { name: '保存' })).toBeTruthy();
+});
+
+test('弹层底部安全区按 useSafeAreaInsets 动态取值，不再写死 48dp', async () => {
+  const renderWithBottom = (bottom: number) =>
+    render(
+      <SafeAreaProvider
+        initialMetrics={{
+          frame: { x: 0, y: 0, width: 390, height: 844 },
+          insets: { top: 44, bottom, left: 0, right: 0 },
+        }}
+      >
+        <Sheet visible title="安全区测试" onClose={jest.fn()}>
+          <Text>内容</Text>
+        </Sheet>
+      </SafeAreaProvider>,
+    );
+
+  const threeButton = await renderWithBottom(48);
+  expect(threeButton.getByTestId('sheet-bottom-safe-area')).toHaveStyle({ minHeight: 48 });
+
+  const gesture = await renderWithBottom(24);
+  expect(gesture.getByTestId('sheet-bottom-safe-area')).toHaveStyle({ minHeight: 24 });
+
+  const zero = await renderWithBottom(0);
+  expect(zero.getByTestId('sheet-bottom-safe-area')).toHaveStyle({ minHeight: 0 });
+});
+
+test('设置页删除两处不必要提示文案并保留对应功能入口', async () => {
+  const mode = jest.spyOn(phoneAuth, 'phoneAuthEnabled').mockReturnValue(true);
+  try {
+    const { view } = await setup();
+    await fireEvent.press(view.getByRole('button', { name: '设置' }));
+    await waitFor(() => expect(view.getByRole('header', { name: '设置' })).toBeTruthy());
+    expect(view.queryByText('绑定、更换手机号或修改密码')).toBeNull();
+    expect(view.queryByText('登记未来要花的钱，计入对应月份预算')).toBeNull();
+    expect(view.getByRole('button', { name: '手机号与安全' })).toBeTruthy();
+    expect(view.getByRole('button', { name: '计划支出' })).toBeTruthy();
+  } finally {
+    mode.mockRestore();
+  }
 });

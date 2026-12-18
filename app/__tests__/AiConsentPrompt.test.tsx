@@ -23,7 +23,7 @@ jest.mock('../src/screens/ledger/useAddEntry', () => ({ useAddEntry: () => ({ sh
 jest.mock('../src/screens/ledger/AddEntryModal', () => ({ AddEntryModal: () => null }));
 jest.mock('../src/ai/ChatProvider', () => ({
   useChat: () => ({
-    chat: { changeConsent: mockChangeConsent, send: mockSend },
+    chat: { changeConsent: mockChangeConsent, send: mockSend, snapshot: () => ({ consent: mockConsent }) },
     state: { consent: mockConsent, live: mockLive,
       ready: mockConsent.extendedGranted, busy: false, completed: [], message: '' },
   }),
@@ -34,6 +34,8 @@ afterEach(() => {
   mockIsFocused = true;
   mockConsent.extendedGranted = false;
   mockLive = undefined;
+  mockChangeConsent.mockClear();
+  mockSend.mockClear();
   jest.restoreAllMocks();
 });
 
@@ -103,4 +105,55 @@ test('已授权时，回答期间仍可编辑草稿，窗口收起键盘后立�
   await screen.rerender(androidChat(navigation));
   expect(screen.getByRole('button', { name: '首页' })).toBeEnabled();
   expect(await screen.findByDisplayValue('下一个问题')).toBeEnabled();
+});
+
+test('已授权发送问题后自动收起软键盘且保留输入框可继续提问；日期非法时不收起', async () => {
+  mockConsent.extendedGranted = true;
+  mockSend.mockResolvedValue(true);
+  const dismiss = jest.spyOn(Keyboard, 'dismiss').mockImplementation(() => {});
+  const screen = await render(androidChat());
+
+  const input = await screen.findByLabelText('向小禾提问');
+  await fireEvent.changeText(input, '2010年到2025年花了多少');
+  await fireEvent.press(screen.getByRole('button', { name: '发送' }));
+  expect(screen.getByText(/输入有效的开始与结束日期/)).toBeOnTheScreen();
+  expect(dismiss).not.toHaveBeenCalled();
+
+  await fireEvent.changeText(screen.getByLabelText('向小禾提问'), '这个月花了多少？');
+  await fireEvent.press(screen.getByRole('button', { name: '发送' }));
+  expect(dismiss).toHaveBeenCalledTimes(1);
+  expect(mockSend).toHaveBeenCalledWith({ question: '这个月花了多少？' });
+  const nextInput = await screen.findByLabelText('向小禾提问');
+  expect(nextInput).toBeOnTheScreen();
+  expect(nextInput).toBeEnabled();
+});
+
+test('未授权首次点击同意并发送时收起键盘并完成授权后发送；授权未生效时不发送', async () => {
+  mockConsent.extendedGranted = false;
+  mockSend.mockResolvedValue(true);
+  const dismiss = jest.spyOn(Keyboard, 'dismiss').mockImplementation(() => {});
+  const screen = await render(androidChat());
+
+  await fireEvent.changeText(await screen.findByLabelText('向小禾提问'), '帮我看看这个月支出');
+  await fireEvent.press(screen.getByRole('button', { name: '发送' }));
+  await screen.findByRole('header', { name: '允许小禾使用账单？' });
+  expect(dismiss).toHaveBeenCalledTimes(1);
+
+  // 授权未成功时，确认后不发送且保留草稿
+  mockChangeConsent.mockResolvedValueOnce(undefined);
+  await fireEvent.press(screen.getByRole('button', { name: '同意并发送' }));
+  expect(mockChangeConsent).toHaveBeenCalledWith(true);
+  expect(mockSend).not.toHaveBeenCalled();
+  expect(screen.getByDisplayValue('帮我看看这个月支出')).toBeEnabled();
+
+  // 重新触发并同意成功时，授权后收起键盘并发送，保留输入框
+  mockChangeConsent.mockImplementationOnce(async () => {
+    mockConsent.extendedGranted = true;
+  });
+  await fireEvent.press(screen.getByRole('button', { name: '发送' }));
+  await screen.findByRole('header', { name: '允许小禾使用账单？' });
+  await fireEvent.press(screen.getByRole('button', { name: '同意并发送' }));
+  expect(mockSend).toHaveBeenCalledWith({ question: '帮我看看这个月支出' });
+  expect(dismiss).toHaveBeenCalledTimes(3);
+  expect(await screen.findByLabelText('向小禾提问')).toBeEnabled();
 });

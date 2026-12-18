@@ -183,7 +183,7 @@ it('回到前台按原操作键刷新服务端进度，终态只触发一次账�
 });
 
 it('进度条提供可访问性数值，部分结束时播报成功数、实扣和剩余笔数', async () => {
-  const actions = { refresh: jest.fn(), retry: jest.fn(), start: jest.fn(), prepare: jest.fn() };
+  const actions = { refresh: jest.fn(), retry: jest.fn(), start: jest.fn(), prepare: jest.fn(), dismissCompleted: jest.fn() };
   const show = (job: ClassificationJob, active: boolean) => (
     <SafeAreaProvider>
       <AutoClassificationSheet classification={{ ...actions, job, active, busy: false, ready: true, error: '' }}
@@ -215,4 +215,75 @@ it('前一个账单页面的发起仍在途时，新页面可以手动重新查�
   await act(async () => second.result.current.refresh());
   expect(second.result.current.job).toEqual(waiting);
   expect(mockClient.put).toHaveBeenCalledTimes(1);
+});
+
+it('历史已完成任务打开时不回显，本次完成当下回显，关闭重开回到编辑态', async () => {
+  const finished: ClassificationJob = {
+    ...dates,
+    operationId: otherId,
+    status: 'completed',
+    reason: 'finished',
+    totalCount: 5,
+    processedCount: 5,
+    succeededCount: 5,
+    remainingCount: 0,
+    chargedPoints: '12',
+  };
+  mockClient.get.mockResolvedValue(finished);
+  const onTerminal = jest.fn();
+  const hook = await renderHook(
+    ({ visible }: { visible: boolean }) => useClassification(visible, onTerminal),
+    { initialProps: { visible: true } },
+  );
+  await waitFor(() => expect(hook.result.current.ready).toBe(true));
+  expect(hook.result.current.job).toBeNull();
+  expect(onTerminal).not.toHaveBeenCalled();
+
+  // 本次发起并立刻完成时，弹窗开着应回显本次结果
+  const startedFinished: ClassificationJob = { ...finished, operationId: id };
+  mockClient.put.mockResolvedValueOnce(startedFinished);
+  await act(async () => hook.result.current.start(dates));
+  expect(hook.result.current.job).toEqual(startedFinished);
+  expect(onTerminal).toHaveBeenCalledTimes(1);
+
+  // 关闭弹窗再重新打开，不再回显上次已完成结果，直接进编辑态
+  await hook.rerender({ visible: false });
+  expect(hook.result.current.job).toBeNull();
+  await hook.rerender({ visible: true });
+  await waitFor(() => expect(hook.result.current.ready).toBe(true));
+  expect(hook.result.current.job).toBeNull();
+});
+
+it('进行中任务关闭弹窗后再打开仍恢复进度；弹窗关闭后在后台完成时刷新账单但不残留结果', async () => {
+  let resume: ((next: 'active') => void) | undefined;
+  jest.mocked(AppState.addEventListener).mockImplementation((_event, listener) => {
+    resume = listener;
+    return { remove: jest.fn() };
+  });
+  mockClient.get.mockResolvedValueOnce(null).mockResolvedValueOnce(waiting).mockResolvedValue(partial);
+  const onTerminal = jest.fn();
+  const hook = await renderHook(
+    ({ visible }: { visible: boolean }) => useClassification(visible, onTerminal),
+    { initialProps: { visible: true } },
+  );
+  await waitFor(() => expect(hook.result.current.ready).toBe(true));
+
+  mockClient.put.mockResolvedValueOnce(waiting);
+  await act(async () => hook.result.current.start(dates));
+  expect(hook.result.current.active).toBe(true);
+
+  // 关闭弹窗时，进行中任务保留
+  await hook.rerender({ visible: false });
+  expect(hook.result.current.job).toEqual(waiting);
+  expect(hook.result.current.active).toBe(true);
+
+  // 重新打开时仍继续恢复进行中任务
+  await hook.rerender({ visible: true });
+  await waitFor(() => expect(hook.result.current.job).toEqual(waiting));
+
+  // 再次关闭弹窗后，后台轮询/前台恢复收到终态：触发账单刷新，但不把终态留给下次重开
+  await hook.rerender({ visible: false });
+  await act(async () => { resume?.('active'); });
+  await waitFor(() => expect(onTerminal).toHaveBeenCalledTimes(1));
+  expect(hook.result.current.job).toBeNull();
 });

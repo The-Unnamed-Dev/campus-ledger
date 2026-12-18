@@ -36,6 +36,8 @@ export function useClassification(visible: boolean, onTerminal: () => void) {
   const current = snapshot.owner === owner ? snapshot.value : initial;
   const onTerminalRef = useRef(onTerminal);
   onTerminalRef.current = onTerminal;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
 
   useEffect(() => {
     owner.mounted = true;
@@ -65,8 +67,10 @@ export function useClassification(visible: boolean, onTerminal: () => void) {
     const live = () => owner.mounted && scope?.current();
     const show = (job: ClassificationJob | null) => {
       if (!live()) return;
-      update({ job, ready: true });
-      if (job && !classificationActive(job) && !owner.refreshed.has(job.operationId)) {
+      const terminal = Boolean(job && !classificationActive(job));
+      // 仅在弹窗开着时回显本次完成结果；弹窗已关闭时只刷新账单，不保留终态供下次重开回显。
+      update({ job: terminal && !visibleRef.current ? null : job, ready: true });
+      if (job && terminal && !owner.refreshed.has(job.operationId)) {
         owner.refreshed.add(job.operationId);
         onTerminalRef.current();
       }
@@ -104,10 +108,13 @@ export function useClassification(visible: boolean, onTerminal: () => void) {
         }
       } else if (action !== 'start' || !dates || !validClassificationRange(dates)) {
         const job = owner.view.job;
-        const result = job && classificationActive(job)
-          ? await getClassification(scope.client, job.operationId, scope.signal)
-          : await latestClassification(scope.client, scope.signal);
-        show(result);
+        if (job && classificationActive(job)) {
+          show(await getClassification(scope.client, job.operationId, scope.signal));
+        } else {
+          const latest = await latestClassification(scope.client, scope.signal);
+          // 重开弹窗只恢复进行中任务；历史已结束任务不再回显，直接进编辑态。
+          show(latest && classificationActive(latest) ? latest : null);
+        }
         return;
       } else {
         request = { ...dates, operationId: requestId().slice(0, 32), noticeVersion: classificationNotice };
@@ -174,12 +181,25 @@ export function useClassification(visible: boolean, onTerminal: () => void) {
     return () => { subscription.remove(); clearInterval(timer); };
   }, [active, focused, owner, refresh, visible]);
 
+  const dismissCompleted = useCallback(() => {
+    if (owner.view.job && !classificationActive(owner.view.job) && !owner.view.pending) {
+      update({ job: null, error: '' });
+    }
+  }, [owner, update]);
+
+  useEffect(() => {
+    if (!visible) {
+      dismissCompleted();
+    }
+  }, [visible, dismissCompleted]);
+
   return {
     ...current,
     active,
     refresh,
     start: (dates: ClassificationRange) => execute('start', dates),
     retry: () => execute('retry'),
+    dismissCompleted,
     prepare: () => {
       if (owner.view.pending || activeRequests.has(owner.scopeKey)) return;
       update({ job: null, error: '', ready: true });
