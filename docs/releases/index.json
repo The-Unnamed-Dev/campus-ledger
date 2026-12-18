@@ -32,6 +32,21 @@
       "signingSha256": "13bcfe7dcd0de97936c42a3d7007dd36bcb16781f439f4e63c12a89d2f2d9e03",
       "apiBaseUrl": "https://124.71.191.34",
       "channel": "internal"
+    },
+    {
+      "versionName": "1.1.2",
+      "versionCode": 8,
+      "commit": "773afa0d5ac5d9d9766caed84a47fc363da024c2",
+      "builtAt": "2026-12-18 17:33:22",
+      "builder": "ylx-927",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a"
+      ],
+      "apkSha256": "7e957fa342a479933b60d124e8c2b9a0ebcc21a4d56a10ac97ea186a18fe10a3",
+      "signingSha256": "13bcfe7dcd0de97936c42a3d7007dd36bcb16781f439f4e63c12a89d2f2d9e03",
+      "apiBaseUrl": "https://124.71.191.34",
+      "channel": "internal"
     }
   ]
 }
