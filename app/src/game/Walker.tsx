@@ -6,13 +6,14 @@ import Animated, {
   cancelAnimation, Easing, runOnJS, SharedValue, useAnimatedStyle, useSharedValue, withRepeat, withTiming,
 } from 'react-native-reanimated';
 import Svg, { Circle, Ellipse, Path, Rect } from 'react-native-svg';
+import { UMBRELLA_GRIP, UmbrellaCanopy, UmbrellaShaft } from './CampusWeather';
 import { ROAD_NODES } from './campusRoads';
 import {
   depthSteps, Facing, facing as facingOf, Kid, legMs, legTarget, nightColor, Occluder, pauseMs, pickDestination, route, walkerZ,
 } from './walkers';
 
-/** 同学图层在本地坐标里的范围（脚底中心为原点）。 */
-const BOX = { left: -26, top: -92, width: 52, height: 100 };
+/** 同学图层在本地坐标里的范围（脚底中心为原点；左右对称，朝左时按中心翻转；上方留出雨天的伞）。 */
+const BOX = { left: -54, top: -128, width: 108, height: 136 };
 const VIEWBOX = `${BOX.left} ${BOX.top} ${BOX.width} ${BOX.height}`;
 const STEP_MS = 640;   // 迈一步（两腿各摆一次）的时间
 const SKIN = '#ffd9b8', HAND = '#f6c6a0', SHOE = '#2e2d36', OUT = '#7a3f22', FACE = '#3b2a20', BLUSH = '#f49a9a', STRAP = '#c98a1e';
@@ -45,10 +46,12 @@ export interface WalkerProps {
   active: boolean;
   /** “移除动画”：同学站着不动。 */
   reduced: boolean;
+  /** 雨天打的伞的颜色；不下雨时不传。 */
+  umbrella?: string;
   testID?: string;
 }
 
-export const Walker = memo(function WalkerView({ kid, start, night, scale, occluders, active, reduced, testID }: WalkerProps) {
+export const Walker = memo(function WalkerView({ kid, start, night, scale, occluders, active, reduced, umbrella, testID }: WalkerProps) {
   const [x0, y0] = ROAD_NODES[start];
   const from = { x: useSharedValue(x0), y: useSharedValue(y0) };
   const to = { x: useSharedValue(x0), y: useSharedValue(y0) };
@@ -119,22 +122,23 @@ export const Walker = memo(function WalkerView({ kid, start, night, scale, occlu
     ],
   }));
   const c = palette(kid, night);
+  const umb = umbrella && night ? nightColor(umbrella) : umbrella;
   const size = { width: BOX.width * scale, height: BOX.height * scale };
   return (
     <Animated.View style={[styles.walker, size, { zIndex: z }, position]} pointerEvents="none" testID={testID}>
       <Layer><Ellipse cx={0} cy={1} rx={15} ry={4.5} fill="#3c2814" opacity={night ? 0.12 : 0.2} /></Layer>
       <Bob phase={phase} amp={amp} scale={scale}>
         {face === 'left' || face === 'right'
-          ? <Side c={c} phase={phase} amp={amp} scale={scale} />
-          : <Front c={c} back={face === 'back'} phase={phase} amp={amp} scale={scale} />}
+          ? <Side c={c} umbrella={umb} phase={phase} amp={amp} scale={scale} />
+          : <Front c={c} umbrella={umb} back={face === 'back'} phase={phase} amp={amp} scale={scale} />}
       </Bob>
     </Animated.View>
   );
 });
 
-function Layer({ children, style }: { children: ReactNode; style?: object }) {
+function Layer({ children, style, testID }: { children: ReactNode; style?: object; testID?: string }) {
   return (
-    <Animated.View style={[StyleSheet.absoluteFill, style]}>
+    <Animated.View style={[StyleSheet.absoluteFill, style]} testID={testID}>
       <Svg width="100%" height="100%" viewBox={VIEWBOX}>{children}</Svg>
     </Animated.View>
   );
@@ -174,8 +178,26 @@ function Pump({ half, px, phase, amp, scale, children }: Motion & { half: number
   return <Layer style={[{ transformOrigin: [(px - BOX.left) * scale, (-45 - BOX.top) * scale, 0] }, style]}>{children}</Layer>;
 }
 
-/** 侧面（朝右；朝左时整体水平翻转）。 */
-function Side({ c, ...m }: Motion & { c: Palette }) {
+/** 打伞时握伞的那只手臂：肩 → （肘）→ 手，袖子用两层描边线画，手压在伞柄上。 */
+function HoldArm({ c, from }: { c: Palette; from: string }) {
+  return (
+    <>
+      <Path d={from} stroke={c.out} strokeWidth={9} fill="none" strokeLinecap="round" strokeLinejoin="round" />
+      <Path d={from} stroke={c.shirt} strokeWidth={5} fill="none" strokeLinecap="round" strokeLinejoin="round" />
+    </>
+  );
+}
+function GripHand({ c, pose }: { c: Palette; pose: keyof typeof UMBRELLA_GRIP }) {
+  const g = UMBRELLA_GRIP[pose];
+  return <Circle cx={g.x} cy={g.y} r={3.8} fill={c.hand} stroke={c.out} strokeWidth={1.5} />;
+}
+const FRONT_HOLD = `M12.5 -42L17 -31L${UMBRELLA_GRIP.front.x} ${UMBRELLA_GRIP.front.y}`;
+const SIDE_HOLD = `M0 -42L${UMBRELLA_GRIP.side.x} ${UMBRELLA_GRIP.side.y}`;
+
+type Dress = Motion & { c: Palette; umbrella?: string };
+
+/** 侧面（朝右；朝左时整体水平翻转）。打伞时近侧手前伸握伞，伞柄在头后面。 */
+function Side({ c, umbrella, ...m }: Dress) {
   const arm = (fill: string) => (
     <>
       <Rect x={-3.5} y={-45} width={7} height={19} rx={3.5} fill={fill} stroke={c.out} strokeWidth={2} />
@@ -190,6 +212,7 @@ function Side({ c, ...m }: Motion & { c: Palette }) {
   );
   return (
     <>
+      {umbrella ? <Layer testID="rain-umbrella"><UmbrellaCanopy color={umbrella} pose="side" /></Layer> : null}
       <Swing {...m} px={0} py={-45} deg={24} sign={-1}>{arm(c.shirtD)}</Swing>
       <Swing {...m} px={1.55} py={-21} deg={28} sign={1}>{leg(c.pantsD)}</Swing>
       <Swing {...m} px={1.55} py={-21} deg={28} sign={-1}>{leg(c.pants)}</Swing>
@@ -197,19 +220,21 @@ function Side({ c, ...m }: Motion & { c: Palette }) {
         <Rect x={-19} y={-45} width={10} height={21} rx={4} fill={c.bag} stroke={c.out} strokeWidth={2} />
         <Rect x={-11} y={-48} width={22} height={29} rx={8} fill={c.shirt} stroke={c.out} strokeWidth={2.5} />
         <Path d="M-8 -46L-5 -23" stroke={c.strap} strokeWidth={3} strokeLinecap="round" />
+        {umbrella ? <UmbrellaShaft pose="side" /> : null}
         <Circle cx={1} cy={-64} r={17} fill={c.skin} stroke={c.out} strokeWidth={2.5} />
         <Path d="M18.6 -67Q18 -81 3 -82.5Q-13 -84 -17 -69Q-19 -56 -11 -48.5Q-6 -52 -5 -58Q-3 -66 5 -70Q12 -72 18.6 -67Z" fill={c.hair} />
         <Ellipse cx={-2} cy={-59} rx={2.6} ry={3.4} fill={c.hand} />
         <Ellipse cx={10.5} cy={-63} rx={2.1} ry={2.7} fill={c.face} />
         <Ellipse cx={9} cy={-56.5} rx={3.4} ry={2} fill={c.blush} opacity={0.6} />
+        {umbrella ? <><HoldArm c={c} from={SIDE_HOLD} /><GripHand c={c} pose="side" /></> : null}
       </Layer>
-      <Swing {...m} px={0} py={-45} deg={24} sign={1}>{arm(c.shirt)}</Swing>
+      {umbrella ? null : <Swing {...m} px={0} py={-45} deg={24} sign={1}>{arm(c.shirt)}</Swing>}
     </>
   );
 }
 
-/** 正面（往下走、停下时）与背面（往上走）。 */
-function Front({ c, back, ...m }: Motion & { c: Palette; back: boolean }) {
+/** 正面（往下走、停下时）与背面（往上走）。打伞时画面右侧那只手抬到身侧握伞，伞柄贴着脸侧、在头后面。 */
+function Front({ c, back, umbrella, ...m }: Dress & { back: boolean }) {
   const leg = (x: number) => (
     <>
       <Rect x={x} y={-21} width={7} height={17} rx={3} fill={c.pants} />
@@ -224,16 +249,18 @@ function Front({ c, back, ...m }: Motion & { c: Palette; back: boolean }) {
   );
   return (
     <>
+      {umbrella ? <Layer testID="rain-umbrella"><UmbrellaCanopy color={umbrella} pose="front" /></Layer> : null}
       <Lift {...m} half={0}>{leg(-8)}</Lift>
       <Lift {...m} half={0.5}>{leg(1)}</Lift>
       <Pump {...m} half={0.5} px={-14}>{arm(-17.5)}</Pump>
-      <Pump {...m} half={0} px={14}>{arm(10.5)}</Pump>
+      {umbrella ? null : <Pump {...m} half={0} px={14}>{arm(10.5)}</Pump>}
       <Layer>
         <Rect x={-12} y={-48} width={24} height={29} rx={8} fill={c.shirt} stroke={c.out} strokeWidth={2.5} />
         {back ? (
           <>
             <Rect x={-10} y={-46} width={20} height={23} rx={5} fill={c.bag} stroke={c.out} strokeWidth={2} />
             <Rect x={-10} y={-46} width={20} height={8} rx={4} fill="#000" opacity={0.12} />
+            {umbrella ? <UmbrellaShaft pose="front" /> : null}
             <Ellipse cx={-17.5} cy={-61} rx={3} ry={4} fill={c.hand} stroke={c.out} strokeWidth={1.5} />
             <Ellipse cx={17.5} cy={-61} rx={3} ry={4} fill={c.hand} stroke={c.out} strokeWidth={1.5} />
             <Circle cx={0} cy={-64} r={18} fill={c.hair} stroke={c.out} strokeWidth={2.5} />
@@ -242,9 +269,11 @@ function Front({ c, back, ...m }: Motion & { c: Palette; back: boolean }) {
         ) : (
           <>
             <Path d="M-8 -47V-31M8 -47V-31" stroke={c.bag} strokeWidth={3} strokeLinecap="round" />
+            {umbrella ? <UmbrellaShaft pose="front" /> : null}
             <FrontFace c={c} />
           </>
         )}
+        {umbrella ? <><HoldArm c={c} from={FRONT_HOLD} /><GripHand c={c} pose="front" /></> : null}
       </Layer>
     </>
   );

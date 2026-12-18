@@ -24,6 +24,8 @@ import { CampusAlbum } from './CampusAlbum';
 import { CampusPeople, CampusPeopleControls, PEOPLE_TOOLBAR_MIN_HEIGHT } from './CampusPeopleControls';
 import { Walker } from './Walker';
 import { CAST, KIDS, citizenKid, objectZ, Occluder } from './walkers';
+import { WeatherAir, WeatherGround, WeatherScreen } from './CampusWeather';
+import { isRain, UMBRELLAS, weatherLook } from './campusWeatherScene';
 
 // 世界层按 BASE 缩小布局，避免创建 2172×2896 点的超大视图；镜头缩放再乘 zoom / BASE。
 const BASE = 0.25;
@@ -91,6 +93,8 @@ export const CampusMap = memo(function CampusMapView({
   const chromeIconColor = light ? lightHomeColors.text : colors.bubble;
   // 亮色首页配白天的校园，暗色首页配夜晚（亮窗、路灯）。
   const mode: Mode = light ? 'day' : 'night';
+  // 天气画面跟着服务端天气和亮暗外观走（#180）；没有天气数据时不画。
+  const look = weather ? weatherLook(weather.kind, mode) : null;
   const [size, setSize] = useState<Omit<Viewport, 'bottom'>>();
   const [toolbarHeight, setToolbarHeight] = useState(PEOPLE_TOOLBAR_MIN_HEIGHT);
   const cardBottom = people ? spacing.md + toolbarHeight + spacing.sm : spacing.md;
@@ -316,7 +320,7 @@ export const CampusMap = memo(function CampusMapView({
     moveTo(fitCamera(buildings, view), !reduced);
   };
 
-  const ambient = { active, clock, mode, occluders, reduced, residents, running };
+  const ambient = { active, clock, mode, occluders, reduced, residents, running, rain: !!look && isRain(look) };
 
   const map = (
     <View style={[styles.frame, light && styles.lightFrame, { height }]} testID="campus-map-frame">
@@ -331,6 +335,7 @@ export const CampusMap = memo(function CampusMapView({
             {/* 地面图里已含影子和永远在最后面的景物；其余东西按脚底 y 用 zIndex 排前后（靠下的在前）。 */}
             <Image source={GROUND[mode]} style={styles.background} fadeDuration={0} accessibilityIgnoresInvertColors testID={`campus-ground-${mode}`} />
             <Scenery mode={mode} />
+            {look ? <WeatherGround look={look} clock={clock} scale={BASE} zIndex={1} /> : null}
             {selected ? <Ring building={selected} tone={used?.id === selected.id ? 'mate' : 'selected'} reduced={reduced || !!used} light={light} /> : null}
             {mates.map(item => <Ring key={item.id} building={item} tone={kept?.id === item.id ? 'selected' : check?.kind === 'ok' ? 'mate' : 'muted'}
               reduced={reduced || used?.id === item.id} light={light} />)}
@@ -349,12 +354,14 @@ export const CampusMap = memo(function CampusMapView({
             ) : null}
             {scheduleMotion ? <FocusedCampusMotion {...ambient} schedule={scheduleMotion} /> : <CampusMotion {...ambient} />}
             {mode === 'night' ? <Glows /> : null}
+            {look ? <WeatherAir look={look} clock={clock} scale={BASE} zIndex={TOP_Z} /> : null}
             {kept && used ? <>
               <MergeMarker building={kept} label="原地升级" kept light={light} />
               <MergeMarker building={used} label="参与合成" light={light} />
             </> : null}
           </Animated.View>
         ) : null}
+        {view && look ? <WeatherScreen look={look} clock={clock} width={view.width} height={view.height} /> : null}
         {view ? arrivals.map((item, index) => (
           <Label key={item.building.id} built={item} order={index} camX={camX} camY={camY} zoom={zoom} reduced={reduced} viewWidth={view.width} />
         )) : null}
@@ -445,6 +452,8 @@ type CampusMotionProps = {
   reduced: boolean;
   residents: readonly Citizen[];
   running: SharedValue<boolean>;
+  /** 下雨时同学打伞。 */
+  rain: boolean;
 };
 
 function FocusedCampusMotion({ schedule, ...props }: CampusMotionProps & { schedule: ScheduleFocusRefresh }) {
@@ -467,7 +476,7 @@ function FocusedCampusMotion({ schedule, ...props }: CampusMotionProps & { sched
 }
 
 // 切页时只更新动效层。地图底图、楼和手势留在原来的组件树中。
-const CampusMotion = memo(function CampusMotionView({ active, clock, mode, occluders, reduced, residents, running }: CampusMotionProps) {
+const CampusMotion = memo(function CampusMotionView({ active, clock, mode, occluders, reduced, residents, running, rain }: CampusMotionProps) {
   const ticker = useFrameCallback(info => { clock.value += (info.timeSincePreviousFrame ?? 16) / 1000; }, false);
   useEffect(() => {
     running.value = active && !reduced;
@@ -480,7 +489,8 @@ const CampusMotion = memo(function CampusMotionView({ active, clock, mode, occlu
       const resident = residents[index];
       return <Walker key={resident?.id ?? index} kid={resident ? citizenKid(resident.templateKey) : KIDS[item.kid]}
         start={item.start} night={mode === 'night'} scale={BASE} occluders={occluders} active={active}
-        reduced={reduced} testID={resident ? `walker-resident-${resident.id}` : `walker-${index}`} />;
+        reduced={reduced} umbrella={rain ? UMBRELLAS[index % UMBRELLAS.length] : undefined}
+        testID={resident ? `walker-resident-${resident.id}` : `walker-${index}`} />;
     })}
     <Cloud active={active} reduced={reduced} />
   </>;
