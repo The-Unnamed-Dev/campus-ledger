@@ -30,6 +30,7 @@ export type OccurrenceRow = {
   periodOn: Date;
   title: string;
   detail: string;
+  deferredDay?: string | null;
   confirmedAt: Date | null;
   createdAt: Date;
 };
@@ -44,9 +45,32 @@ export type LegacyEventRow = {
   title: string;
   detail: string;
   budgetPercent: number | null;
+  deferredDay?: string | null;
   confirmedAt: Date | null;
   createdAt: Date;
 };
+
+type EventRow = Pick<LegacyEventRow, 'id' | 'userId' | 'deferredDay' | 'confirmedAt'>
+  & Partial<Pick<LegacyEventRow, 'group' | 'budgetPercent'>>;
+
+// #101 旧事件、订阅和计划期次共用相同的待确认与日期条件。
+export function matchesEvent(row: EventRow, where: Where): boolean {
+  if (where['userId'] !== undefined && row.userId !== where['userId']) return false;
+  if (where['confirmedAt'] === null && row.confirmedAt !== null) return false;
+  const ids = where['id'] as { in?: string[] } | undefined;
+  if (ids?.in && !ids.in.includes(row.id)) return false;
+  if (typeof where['group'] === 'string' && row.group !== where['group']) return false;
+  const percent = where['budgetPercent'] as { in: number[] } | null | undefined;
+  if (percent === null && row.budgetPercent !== null) return false;
+  if (percent && (row.budgetPercent == null || !percent.in.includes(row.budgetPercent))) return false;
+  const day = where['deferredDay'] as { lt: string } | null | undefined;
+  if (day === null && row.deferredDay != null) return false;
+  if (day && (row.deferredDay == null || row.deferredDay >= day.lt)) return false;
+  const and = where['AND'] as Where[] | undefined;
+  const or = where['OR'] as Where[] | undefined;
+  return (!and || and.every((clause) => matchesEvent(row, clause)))
+    && (!or || or.some((clause) => matchesEvent(row, clause)));
+}
 
 function samePeriod(row: OccurrenceRow, key: { userId: string; subscriptionId: string; periodOn: Date }): boolean {
   return row.userId === key.userId && row.subscriptionId === key.subscriptionId
@@ -69,8 +93,8 @@ export function createStore({
   preferences?: { subscriptionEnabled: boolean; subscriptionLeadDays: number };
 } = {}) {
   const subs = subscriptions.map((row) => ({ ...row }));
-  const occ = occurrences.map((row) => ({ ...row }));
-  const legacy = reminderEvents.map((row) => ({ ...row }));
+  const occ: OccurrenceRow[] = occurrences.map((row) => ({ deferredDay: null, ...row }));
+  const legacy: LegacyEventRow[] = reminderEvents.map((row) => ({ deferredDay: null, ...row }));
   const deferrals: Array<{ userId: string; group: string; businessDay: string }> = [];
   let failNextOccurrenceRead = false;
 
@@ -94,11 +118,8 @@ export function createStore({
   };
 
   const matchesOccurrence = (row: OccurrenceRow, where: Where): boolean => {
-    if (where['userId'] !== undefined && row.userId !== where['userId']) return false;
+    if (!matchesEvent(row, where)) return false;
     if (where['subscriptionId'] !== undefined && row.subscriptionId !== where['subscriptionId']) return false;
-    if (where['confirmedAt'] === null && row.confirmedAt !== null) return false;
-    const ids = where['id'] as { in?: string[] } | undefined;
-    if (ids?.in && !ids.in.includes(row.id)) return false;
     const subscription = where['subscription'] as { is?: Record<string, unknown> } | undefined;
     if (subscription?.is) {
       const parent = subs.find((candidate) => candidate.id === row.subscriptionId);
@@ -117,29 +138,32 @@ export function createStore({
 
   const tx = {
     reminderPreference: { findUnique: async () => preferences },
-    reminderDeferral: { findMany: async ({ where }: { where: Where }) =>
-      deferrals.filter((row) => row.userId === where['userId']) },
+    reminderDeferral: {
+      findMany: async ({ where }: { where: Where }) => {
+        const gte = (where['businessDay'] as { gte?: string } | undefined)?.gte;
+        return deferrals.filter((row) => row.userId === where['userId'] && (!gte || row.businessDay >= gte));
+      },
+      upsert: async ({ where, create, update }: {
+        where: { userId_group: { userId: string; group: string } };
+        create: { userId: string; group: string; businessDay: string };
+        update: { businessDay: string };
+      }) => {
+        const existing = deferrals.find(
+          (row) => row.userId === where.userId_group.userId && row.group === where.userId_group.group,
+        );
+        if (existing) {
+          existing.businessDay = update.businessDay;
+          return existing;
+        }
+        const created = { ...create };
+        deferrals.push(created);
+        return created;
+      },
+    },
     reminderEvent: {
-      findMany: async ({ where }: { where: Where }) => legacy.filter((row) => {
-        if (where['userId'] !== undefined && row.userId !== where['userId']) return false;
-        if (where['confirmedAt'] === null && row.confirmedAt !== null) return false;
-        const ids = where['id'] as { in?: string[] } | undefined;
-        if (ids?.in && !ids.in.includes(row.id)) return false;
-        const group = where['group'];
-        if (typeof group === 'string' && row.group !== group) return false;
-        const or = where['OR'] as Array<{ group?: string }> | undefined;
-        if (or && !or.some((clause) => clause.group === row.group)) return false;
-        return true;
-      }),
+      findMany: async ({ where }: { where: Where }) => legacy.filter((row) => matchesEvent(row, where)),
       updateMany: async ({ where, data }: { where: Where; data: Record<string, unknown> }) => {
-        const targets = legacy.filter((row) => {
-          if (where['userId'] !== undefined && row.userId !== where['userId']) return false;
-          if (where['confirmedAt'] === null && row.confirmedAt !== null) return false;
-          const ids = where['id'] as { in?: string[] } | undefined;
-          if (ids?.in && !ids.in.includes(row.id)) return false;
-          if (typeof where['group'] === 'string' && row.group !== where['group']) return false;
-          return true;
-        });
+        const targets = legacy.filter((row) => matchesEvent(row, where));
         for (const row of targets) Object.assign(row, data);
         return { count: targets.length };
       },
@@ -190,7 +214,7 @@ export function createStore({
           throw new Prisma.PrismaClientKnownRequestError('duplicate', { code: 'P2002', clientVersion: 'test' });
         }
         const row: OccurrenceRow = {
-          ...data, confirmedAt: null, createdAt: data.createdAt ?? new Date('2026-11-01T00:00:00.000Z'),
+          deferredDay: null, ...data, confirmedAt: null, createdAt: data.createdAt ?? new Date('2026-11-01T00:00:00.000Z'),
         };
         occ.push(row);
         return row;
@@ -226,6 +250,7 @@ export function createStore({
     subs,
     occ,
     legacy,
+    deferrals,
     /** Makes the next occurrence read fail, to prove other groups still render. */
     failOccurrenceRead: () => { failNextOccurrenceRead = true; },
   };

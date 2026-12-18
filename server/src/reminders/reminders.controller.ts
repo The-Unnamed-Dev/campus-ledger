@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, Param, Post, Put, Query, Req } from '@
 import { AuthProblem } from '../auth/auth-error.js';
 import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import {
-  invalidReminder, readConfirmation, readDeferralDay, readPreferences, readReminderGroup,
+  invalidReminder, readConfirmation, readDeferral, readPreferences, readReminderGroup,
 } from './reminder-input.js';
 import { RemindersService } from './reminders.service.js';
 
@@ -62,6 +62,9 @@ export class RemindersController {
 
   @Put('groups/:group/deferral')
   defer(@Req() request: AuthenticatedRequest, @Param('group') group: string, @Body() body: unknown) {
-    return this.reminders.defer(identityOf(request), readReminderGroup(group), readDeferralDay(body));
+    const identity = identityOf(request);
+    const reminderGroup = readReminderGroup(group);
+    const { businessDay, ids } = readDeferral(body);
+    return this.reminders.defer(identity, reminderGroup, businessDay, ids);
   }
 }

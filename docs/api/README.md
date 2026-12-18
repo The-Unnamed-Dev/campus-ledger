@@ -30,3 +30,7 @@
 ## 安全响应头与请求追踪
 
 [#178 安全响应头与请求追踪](issue-178-security-headers.md) 补齐全站 `X-Request-Id` 透传与日志关联、关闭 `X-Powered-By` 及生产 HSTS/CSP（不改变既有接口 JSON 载荷契约）。
+
+## 提醒条目级推迟
+
+[#181 提醒浮层条目级推迟](issue-181-reminder-deferral.md) 扩展 `PUT /reminders/groups/:group/deferral` 支持可选 `ids` 与条目级 `deferred_day` 过滤，避免关闭/取消浮层后屏蔽同日新建或新触发的同类提醒，并保持对旧客户端的组级兼容。

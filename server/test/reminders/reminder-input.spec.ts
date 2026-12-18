@@ -1,5 +1,5 @@
 import {
-  DEFAULT_REMINDER_PREFERENCES, enabledBudgetPercentages, readConfirmation, readDeferralDay,
+  DEFAULT_REMINDER_PREFERENCES, enabledBudgetPercentages, readConfirmation, readDeferral,
   readPreferences, readReminderGroup,
 } from '../../src/reminders/reminder-input.js';
 
@@ -41,9 +41,30 @@ describe('提醒参数校验', () => {
     expect(() => readConfirmation({ ids: largeGroup })).toThrow();
   });
 
-  test('关闭日期需要合法的完整自然日', () => {
-    expect(readDeferralDay({ businessDay: '2028-02-29' })).toBe('2028-02-29');
-    expect(() => readDeferralDay({ businessDay: '2026-02-29' })).toThrow();
-    expect(() => readDeferralDay({ businessDay: '2028-02-29\n' })).toThrow();
+  test('关闭日期需要合法的完整自然日，支持省略或校验条目 ID 列表', () => {
+    const legacy = readDeferral({ businessDay: '2028-02-29' });
+    expect(legacy).toEqual({ businessDay: '2028-02-29' });
+    expect('ids' in legacy).toBe(false);
+
+    const ids = ['a'.repeat(32), 'b'.repeat(32)];
+    expect(readDeferral({ businessDay: '2028-02-29', ids })).toEqual({ businessDay: '2028-02-29', ids });
+
+    const maxIds = Array.from({ length: 500 }, (_, index) => index.toString(16).padStart(32, '0'));
+    expect(readDeferral({ businessDay: '2028-02-29', ids: maxIds }).ids).toHaveLength(500);
+
+    const overIds = Array.from({ length: 501 }, (_, index) => index.toString(16).padStart(32, '0'));
+    expect(() => readDeferral({ ids })).toThrow();
+    expect(() => readDeferral({ businessDay: null, ids })).toThrow();
+    expect(() => readDeferral({ businessDay: '2026-02-29' })).toThrow();
+    expect(() => readDeferral({ businessDay: '2028-02-29\n' })).toThrow();
+    expect(() => readDeferral({ businessDay: '2028-02-29', ids: [] })).toThrow();
+    expect(() => readDeferral({ businessDay: '2028-02-29', ids: null })).toThrow();
+    expect(() => readDeferral({ businessDay: '2028-02-29', ids: [ids[0], ids[0]] })).toThrow();
+    expect(() => readDeferral({ businessDay: '2028-02-29', ids: ['invalid'] })).toThrow();
+    expect(() => readDeferral({ businessDay: '2028-02-29', ids: ['A'.repeat(32)] })).toThrow();
+    expect(() => readDeferral({ businessDay: '2028-02-29', ids: ['0'.repeat(33)] })).toThrow();
+    expect(() => readDeferral({ businessDay: '2028-02-29', ids: [1] })).toThrow();
+    expect(() => readDeferral({ businessDay: '2028-02-29', ids: overIds })).toThrow();
+    expect(() => readDeferral({ businessDay: '2028-02-29', ids, extra: true })).toThrow();
   });
 });

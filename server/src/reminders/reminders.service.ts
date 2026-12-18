@@ -193,12 +193,19 @@ export class RemindersService {
         enabled(group, preferences) && !deferred.some((deferral) => deferral.group === group));
       if (!groups.length) return { groups: [] };
 
+      const notDeferredToday = { OR: [{ deferredDay: null }, { deferredDay: { lt: day } }] };
+
       const events = await tx.reminderEvent.findMany({
         where: {
           userId, confirmedAt: null,
-          OR: groups.map((group) => isBudgetGroup(group)
-            ? { group, OR: [{ budgetPercent: null }, { budgetPercent: { in: enabledBudgetPercentages(preferences) } }] }
-            : { group }),
+          AND: [
+            notDeferredToday,
+            {
+              OR: groups.map((group) => isBudgetGroup(group)
+                ? { group, OR: [{ budgetPercent: null }, { budgetPercent: { in: enabledBudgetPercentages(preferences) } }] }
+                : { group }),
+            },
+          ],
         },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         select: { id: true, group: true, title: true, detail: true, createdAt: true },
@@ -210,7 +217,7 @@ export class RemindersService {
       if (groups.includes('subscription')) {
         try {
           const rows = await tx.subscriptionReminderEvent.findMany({
-            where: { userId, confirmedAt: null, subscription: { is: { enabled: true } } },
+            where: { userId, confirmedAt: null, ...notDeferredToday, subscription: { is: { enabled: true } } },
             select: {
               id: true, periodOn: true, createdAt: true,
               subscription: { select: { name: true, amountMinor: true } },
@@ -233,7 +240,7 @@ export class RemindersService {
       if (groups.includes('planned_expense')) {
         try {
           const rows = await tx.plannedExpenseReminderEvent.findMany({
-            where: { userId, confirmedAt: null, plannedExpense: { is: { status: 'planned' } } },
+            where: { userId, confirmedAt: null, ...notDeferredToday, plannedExpense: { is: { status: 'planned' } } },
             select: {
               id: true, title: true, detail: true, createdAt: true,
               plannedExpense: { select: { id: true, name: true, amountMinor: true, plannedOn: true } },
@@ -382,17 +389,35 @@ export class RemindersService {
     });
   }
 
-  defer(identity: Identity, group: ReminderGroup, businessDay: string) {
+  defer(identity: Identity, group: ReminderGroup, businessDay: string, ids?: string[]) {
     return this.authorized(identity, true, async (tx) => {
       const today = businessDateAt(this.now());
       if (businessDay > today) throw invalidReminder();
-      // A lost response retried after midnight must not suppress the group for a new day.
-      if (businessDay === today) {
-        const key = { userId: identity.userId, group };
+      // A lost response retried after midnight must not suppress reminders for a new day.
+      if (businessDay !== today) return { businessDay };
+      const userId = identity.userId;
+      if (ids === undefined) {
+        const key = { userId, group };
         await tx.reminderDeferral.upsert({
           where: { userId_group: key }, create: { ...key, businessDay }, update: { businessDay },
         });
+        return { businessDay };
       }
+      const data = { deferredDay: businessDay };
+      const legacy = { userId, group, id: { in: ids } };
+      if (group === 'subscription' || group === 'planned_expense') {
+        // 已确认或重复推迟的旧事件可能没有更新行。按归属识别旧 ID，纯旧批次不依赖期次表。
+        const rows = await tx.reminderEvent.findMany({ where: legacy, select: { id: true } });
+        const legacyIds = new Set(rows.map((row) => row.id));
+        const occurrenceIds = ids.filter((id) => !legacyIds.has(id));
+        if (occurrenceIds.length) {
+          const where = { userId, id: { in: occurrenceIds }, confirmedAt: null };
+          if (group === 'subscription') await tx.subscriptionReminderEvent.updateMany({ where, data });
+          else await tx.plannedExpenseReminderEvent.updateMany({ where, data });
+        }
+        if (!legacyIds.size) return { businessDay };
+      }
+      await tx.reminderEvent.updateMany({ where: { ...legacy, confirmedAt: null }, data });
       return { businessDay };
     });
   }

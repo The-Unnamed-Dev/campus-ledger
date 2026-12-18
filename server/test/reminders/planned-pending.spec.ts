@@ -2,6 +2,7 @@ import type { SessionService } from '../../src/auth/session.service.js';
 import type { BudgetReadPrismaService } from '../../src/budgets/budget-read-prisma.service.js';
 import type { PrismaService } from '../../src/prisma/prisma.service.js';
 import { RemindersService } from '../../src/reminders/reminders.service.js';
+import { createStore, matchesEvent, type LegacyEventRow } from '../subscriptions/fake-store.js';
 
 const userId = 'u'.repeat(32);
 const identity = { userId, sessionId: 's' };
@@ -17,53 +18,46 @@ const preferences = {
 
 interface PlannedEvent {
   id: string; userId: string; plannedExpenseId: string; periodOn: Date;
-  title: string; detail: string; confirmedAt: Date | null; createdAt: Date;
+  title: string; detail: string; deferredDay?: string | null; confirmedAt: Date | null; createdAt: Date;
   plannedExpense: { id: string; name: string; amountMinor: bigint; plannedOn: Date; status: string };
 }
 
-interface LegacyEvent {
-  id: string; userId: string; group: string; title: string; detail: string;
-  confirmedAt: Date | null; createdAt: Date;
+type LegacyEvent = Omit<LegacyEventRow, 'sourceKeyHash' | 'budgetPercent'>;
+type WhereClause = Record<string, unknown>;
+
+function matchesPlannedWhere(row: PlannedEvent, where: WhereClause): boolean {
+  const plan = where['plannedExpense'] as { is?: { status?: string } } | undefined;
+  if (plan?.is?.status && row.plannedExpense.status !== plan.is.status) return false;
+  return matchesEvent(row, where);
 }
 
 function harness({ planned = [], legacy = [], plannedReadable = true }: {
   planned?: PlannedEvent[]; legacy?: LegacyEvent[]; plannedReadable?: boolean;
 } = {}) {
-  const plannedRows = planned.map((row) => ({ ...row }));
-  const legacyRows = legacy.map((row) => ({ ...row }));
-
+  const plannedRows = planned.map((row) => ({ deferredDay: null, ...row }));
+  const { tx: shared, legacy: legacyRows } = createStore({
+    preferences,
+    reminderEvents: legacy.map((row) => ({ ...row, sourceKeyHash: row.id.repeat(2), budgetPercent: null })),
+  });
   const unavailable = () => { throw new Error('planned store unavailable'); };
 
   const tx = {
-    reminderPreference: { findUnique: async () => preferences },
-    reminderDeferral: { findMany: async () => [] },
-    reminderEvent: {
-      findMany: async ({ where }: { where: { id?: { in?: string[] } } }) => {
-        const ids = where.id?.in;
-        return legacyRows
-          .filter((row) => row.userId === userId && (ids === undefined || ids.includes(row.id)))
-          .map(({ id, confirmedAt }) => ({ id, confirmedAt }));
-      },
-      updateMany: async ({ where, data }: { where: { id: { in: string[] } }; data: { confirmedAt: Date } }) => {
-        const targets = legacyRows.filter((row) => where.id.in.includes(row.id) && row.confirmedAt === null);
-        for (const row of targets) row.confirmedAt = data.confirmedAt;
-        return { count: targets.length };
-      },
-    },
-    subscriptionReminderEvent: { findMany: async () => [] },
+    ...shared,
     plannedExpenseReminderEvent: {
-      findMany: async () => {
+      findMany: async ({ where }: { where: WhereClause }) => {
         if (!plannedReadable) unavailable();
         return plannedRows
-          .filter((row) => row.confirmedAt === null && row.plannedExpense.status === 'planned')
+          .filter((row) => matchesPlannedWhere(row, where))
           .map((row) => ({
             id: row.id, title: row.title, detail: row.detail, createdAt: row.createdAt,
             plannedExpense: row.plannedExpense,
           }));
       },
-      updateMany: async () => {
+      updateMany: async ({ where, data }: { where: WhereClause; data: Record<string, unknown> }) => {
         if (!plannedReadable) unavailable();
-        return { count: 0 };
+        const targets = plannedRows.filter((row) => matchesPlannedWhere(row, where));
+        for (const row of targets) Object.assign(row, data);
+        return { count: targets.length };
       },
     },
   };
@@ -137,5 +131,77 @@ describe('计划支出待确认队列', () => {
     });
     await expect(service.confirm(identity, 'planned_expense', [legacyId]))
       .resolves.toEqual({ confirmed: true });
+  });
+
+  test('条目级推迟：关闭计划 A 不影响同日新计划 B，次日北京时间午夜恢复 A', async () => {
+    const secondPlanId = 'f'.repeat(32);
+    const secondEventId = '1'.repeat(12) + '8' + '2'.repeat(19);
+    const { service, clock, plannedRows } = harness({
+      planned: [
+        plannedEvent(),
+        plannedEvent({
+          id: secondEventId,
+          plannedExpenseId: secondPlanId,
+          title: '「键盘」今天计划支出 ¥199.00',
+          createdAt: new Date('2026-11-28T01:00:00.000Z'),
+          plannedExpense: {
+            id: secondPlanId, name: '键盘', amountMinor: 19_900n,
+            plannedOn: new Date('2026-11-28T00:00:00.000Z'), status: 'planned',
+          },
+        }),
+      ],
+    });
+
+    await expect(service.defer(identity, 'planned_expense', '2026-11-28', [eventId]))
+      .resolves.toEqual({ businessDay: '2026-11-28' });
+    expect(plannedRows[0]!.deferredDay).toBe('2026-11-28');
+    expect(plannedRows[1]!.deferredDay).toBeNull();
+
+    const sameDay = await service.pending(identity);
+    const sameDayItems = sameDay.groups.find((group) => group.group === 'planned_expense')!.items;
+    expect(sameDayItems.map((item) => item.id)).toEqual([secondEventId]);
+
+    // 跨过北京时间午夜（11-28 16:00Z = 11-29 00:00+08:00）：未确认的 A 恢复显示。
+    clock.now = new Date('2026-11-28T16:00:00.000Z');
+    const nextDay = await service.pending(identity);
+    const nextDayItems = nextDay.groups.find((group) => group.group === 'planned_expense')!.items;
+    expect(nextDayItems.map((item) => item.id)).toEqual([eventId, secondEventId]);
+
+    // 跨午夜重放前一天的关闭请求不得压制新的一天。
+    await expect(service.defer(identity, 'planned_expense', '2026-11-28', [secondEventId]))
+      .resolves.toEqual({ businessDay: '2026-11-28' });
+    const afterStaleDefer = await service.pending(identity);
+    expect(afterStaleDefer.groups.find((group) => group.group === 'planned_expense')!.items.map((item) => item.id))
+      .toEqual([eventId, secondEventId]);
+  });
+
+  test('条目级推迟忽略已撤回/不存在或已确认 ID，纯旧 ID 批次在计划新表不可读时仍可推迟', async () => {
+    const confirmedAt = new Date('2026-11-28T01:00:00.000Z');
+    const { service, plannedRows } = harness({
+      planned: [plannedEvent({ confirmedAt })],
+    });
+    await expect(service.defer(identity, 'planned_expense', '2026-11-28', [eventId, '9'.repeat(32)]))
+      .resolves.toEqual({ businessDay: '2026-11-28' });
+    expect(plannedRows[0]!.deferredDay).toBeNull();
+    expect(plannedRows[0]!.confirmedAt).toEqual(confirmedAt);
+
+    const legacyHarness = harness({
+      plannedReadable: false,
+      legacy: [{
+        id: legacyId, userId, group: 'planned_expense', title: '旧格式提醒', detail: '旧',
+        confirmedAt: null, createdAt: new Date('2026-11-27T00:00:00.000Z'),
+      }],
+    });
+    await expect(legacyHarness.service.defer(identity, 'planned_expense', '2026-11-28', [legacyId]))
+      .resolves.toEqual({ businessDay: '2026-11-28' });
+    expect(legacyHarness.legacyRows[0]!.deferredDay).toBe('2026-11-28');
+    expect((await legacyHarness.service.pending(identity)).groups).toEqual([]);
+
+    // 另一设备已确认该旧事件。延迟送达的推迟不应写历史，也不应依赖期次表。
+    await legacyHarness.service.confirm(identity, 'planned_expense', [legacyId]);
+    legacyHarness.clock.now = new Date('2026-11-28T16:00:00.000Z');
+    await expect(legacyHarness.service.defer(identity, 'planned_expense', '2026-11-29', [legacyId]))
+      .resolves.toEqual({ businessDay: '2026-11-29' });
+    expect(legacyHarness.legacyRows[0]!.deferredDay).toBe('2026-11-28');
   });
 });
