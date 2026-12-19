@@ -66,11 +66,11 @@ describe('计划支出展示逻辑', () => {
     expect(plannedStatusLabel('canceled')).toBe('已取消');
   });
 
-  test('取消与转换都是终态：不再提供任何操作入口', () => {
-    expect(plannedExpenseActions('planned')).toEqual(['edit', 'convert', 'cancel']);
+  test('取消与转换都是终态，只能从列表移除，不能编辑、再转换或恢复', () => {
+    expect(plannedExpenseActions('planned')).toEqual(['edit', 'convert', 'cancel', 'remove']);
     // Spec 13 §5：取消是终态，本批不提供恢复；已转换撤销只能去账本删除那笔支出。
-    expect(plannedExpenseActions('canceled')).toEqual([]);
-    expect(plannedExpenseActions('converted')).toEqual([]);
+    expect(plannedExpenseActions('canceled')).toEqual(['remove']);
+    expect(plannedExpenseActions('converted')).toEqual(['remove']);
   });
 });
 

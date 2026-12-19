@@ -74,8 +74,11 @@ export function Page({
   title,
   solid = false,
   topInset = false,
+  scrollRef,
   children,
-}: PropsWithChildren<{ title?: string; solid?: boolean; topInset?: boolean }>) {
+}: PropsWithChildren<{
+  title?: string; solid?: boolean; topInset?: boolean; scrollRef?: ComponentProps<typeof ScrollView>['ref'];
+}>) {
   const { palette } = useSettingsAppearance();
   const content = (
     <SafeAreaView edges={topInset ? ['top', 'bottom', 'left', 'right'] : ['bottom', 'left', 'right']} style={ui.flex}>
@@ -84,6 +87,7 @@ export function Page({
         style={ui.flex}
       >
         <ScrollView
+          ref={scrollRef}
           contentContainerStyle={ui.page}
           keyboardShouldPersistTaps="handled"
         >

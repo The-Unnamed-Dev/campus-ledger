@@ -67,8 +67,19 @@ export function plannedBusinessToday(instant = new Date()): string {
   return new Date(instant.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
-export function listPlannedExpenses(client: ApiClient, signal: AbortSignal) {
-  return client.get<{ items: PlannedExpense[] }>('/planned-expenses', { signal });
+export async function listPlannedExpenses(client: ApiClient, signal: AbortSignal) {
+  // 翻页过程中计划日可能被其他设备改到下一页，同一计划只计入一次。
+  const rows = new Map<string, PlannedExpense>();
+  const seen = new Set<string>();
+  let path = '/planned-expenses';
+  for (;;) {
+    const page = await client.get<{ items: PlannedExpense[]; nextCursor: string | null }>(path, { signal });
+    for (const item of page.items) rows.set(item.id, item);
+    if (!page.nextCursor) return { items: [...rows.values()] };
+    if (seen.has(page.nextCursor)) throw new Error('计划支出分页游标重复');
+    seen.add(page.nextCursor);
+    path = `/planned-expenses?cursor=${encodeURIComponent(page.nextCursor)}`;
+  }
 }
 
 export function createPlannedExpense(client: ApiClient, draft: PlannedExpenseDraft, signal: AbortSignal) {
@@ -85,6 +96,12 @@ export function cancelPlannedExpense(client: ApiClient, id: string, version: num
   });
 }
 
+export function removePlannedExpense(client: ApiClient, item: PlannedExpense, signal: AbortSignal) {
+  return client.post<{ deleted: true; version: number }>(
+    `/planned-expenses/${encodeURIComponent(item.id)}/delete`, { version: item.version }, { signal, expectedStatus: 200 },
+  );
+}
+
 export function convertPlannedExpense(client: ApiClient, id: string, patch: PlannedExpenseConversion, signal: AbortSignal) {
   return client.post<{ planned: PlannedExpense; entry: ConvertedEntry | null }>(
     `/planned-expenses/${id}/convert`, patch, { signal },
@@ -98,14 +115,14 @@ export function evaluatePlannedExpenseReminders(client: ApiClient, signal: Abort
   );
 }
 
-export type PlannedExpenseAction = 'edit' | 'convert' | 'cancel';
+export type PlannedExpenseAction = 'edit' | 'convert' | 'cancel' | 'remove';
 
 /**
  * 每个状态允许的操作，界面据此决定按钮，避免点下去才被服务端拒绝。
  * 已取消与已转换都是终态（Spec 13 §5）；撤销已入账的支出去账本删除。
  */
 export function plannedExpenseActions(status: PlannedExpenseStatus): readonly PlannedExpenseAction[] {
-  return status === 'planned' ? ['edit', 'convert', 'cancel'] : [];
+  return status === 'planned' ? ['edit', 'convert', 'cancel', 'remove'] : ['remove'];
 }
 
 /** 列表展示用的到期状态：逾期、今天、N 天后。 */

@@ -32,6 +32,7 @@ export function Sheet({
   closable = true,
   returnFocus,
   contentKey,
+  headerAction,
   footer,
   height,
   back,
@@ -46,6 +47,7 @@ export function Sheet({
   closable?: boolean;
   returnFocus?: RefObject<ComponentRef<typeof Pressable> | null>;
   contentKey?: string;
+  headerAction?: ReactNode;
   footer?: ReactNode;
   height?: DimensionValue;
   back?: { title: string; onPress: () => void };
@@ -66,7 +68,7 @@ export function Sheet({
   const headerFill = light ? lightHomeColors.surfaceMuted : darkHomeColors.settingsSelected;
   const titleNode = (
     <Text accessibilityRole="header" style={[styles.title, light && styles.lightTitle,
-      (back || closeInHeader) && styles.titleWithActions]}>
+      (back || closeInHeader || !!headerAction) && styles.titleWithActions]}>
       {title}
     </Text>
   );
@@ -115,7 +117,7 @@ export function Sheet({
           />
           <View accessibilityViewIsModal style={[styles.content, height !== undefined && styles.fill]}>
             <View style={[styles.grab, light && styles.lightGrab]} />
-            {back || closeInHeader ? (
+            {back || closeInHeader || headerAction ? (
               <View style={styles.header}>
                 {back ? <Pressable accessibilityRole="button" accessibilityLabel={back.title} accessibilityHint="返回上一层"
                   accessibilityState={{ disabled: !closable }} disabled={!closable} onPress={back.onPress}
@@ -124,6 +126,7 @@ export function Sheet({
                   <Icon name="left" size={18} color={headerColor} />
                 </Pressable> : null}
                 {titleNode}
+                {headerAction}
                 {closeInHeader ? <Pressable accessibilityRole="button" accessibilityLabel="关闭弹层"
                   accessibilityHint="返回首页" onPress={onClose}
                   accessibilityState={{ disabled: !closable }} disabled={!closable}

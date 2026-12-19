@@ -1,11 +1,11 @@
 import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, type ScrollView, StyleSheet, Text, View } from 'react-native';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
 import { requestId } from '../auth/operations';
 import { Button, Feedback, Field, Page, Panel, ui } from '../components/AccountUI';
 import { ConfirmationSheet } from '../components/ConfirmationSheet';
-import { Sheet } from '../components/Sheet';
+import { ReminderDetailSheet } from '../reminders/ReminderDetailSheet';
 import { DatePickerSheet } from '../screens/ledger/LedgerSheets';
 import { type SettingsPalette, useSettingsAppearance } from '../theme/settingsAppearance';
 import { radius, spacing, typography } from '../theme/tokens';
@@ -60,6 +60,7 @@ export function SubscriptionScreen() {
   const [items, setItems] = useState<Subscription[]>();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [result, setResult] = useState<{ message: string; error: boolean }>();
   const [editing, setEditing] = useState<Editing>();
   const [form, setForm] = useState<Form>(emptyForm);
   const [formError, setFormError] = useState('');
@@ -71,6 +72,8 @@ export function SubscriptionScreen() {
   // response cannot turn one registration into two subscriptions.
   const createId = useRef<CreateAnchor>({ id: requestId().slice(0, 32), signature: '' });
   const running = useRef(false);
+  const page = useRef<ComponentRef<typeof ScrollView>>(null);
+  const loadSequence = useRef(0);
 
   const load = useCallback(async () => {
     let scope: ReturnType<typeof manager.scope>;
@@ -79,27 +82,33 @@ export function SubscriptionScreen() {
     } catch {
       return;
     }
+    const sequence = ++loadSequence.current;
+    const current = () => scope.current() && sequence === loadSequence.current;
     setLoading(true);
     setLoadError('');
     try {
       const { items: rows } = await listSubscriptions(scope.client, scope.signal);
-      if (!scope.current()) return;
+      if (!current()) return;
       setItems(rows);
     } catch {
-      if (scope.current()) setLoadError('暂时无法读取订阅，请重试。');
+      if (current()) setLoadError('暂时无法读取订阅，请重试。');
     } finally {
-      if (scope.current()) setLoading(false);
+      if (current()) setLoading(false);
     }
   }, [manager]);
   useEffect(() => { load(); }, [load]);
 
   function openNew() {
+    if (running.current) return;
+    setResult(undefined);
     setForm(emptyForm());
     setFormError('');
     setEditing({ mode: 'new' });
   }
 
   function openEdit(item: Subscription) {
+    if (running.current) return;
+    setResult(undefined);
     setForm(formOf(item));
     setFormError('');
     setEditing({ mode: 'edit', item });
@@ -229,8 +238,9 @@ export function SubscriptionScreen() {
   const due = dueSummary(items ?? [], today());
 
   return (
-    <Page solid>
+    <Page solid scrollRef={page}>
       {loading && !items ? <Feedback text="正在读取订阅…" /> : null}
+      <Feedback text={result?.message} error={result?.error} />
       {loadError ? <Feedback text={loadError} error /> : null}
       {loadError ? <Button title="重试" secondary solid onPress={() => { load().catch(() => undefined); }} /> : null}
       {items && items.length === 0 ? (
@@ -288,11 +298,20 @@ export function SubscriptionScreen() {
       {!loading && items ? <Button title="登记订阅" solid onPress={openNew} /> : null}
       {loading && items ? <Feedback text="正在刷新订阅…" /> : null}
 
-      <Sheet
+      <ReminderDetailSheet
         visible={editing !== undefined}
         title={editing?.mode === 'edit' ? '订阅详情' : '登记订阅'}
+        target={editing?.mode === 'edit' ? { kind: 'subscription', item: editing.item } : undefined}
+        running={running}
+        saving={saving}
         onClose={closeForm}
-        closable={!saving}
+        onResult={(removedId, message) => {
+          setEditing(undefined);
+          setResult({ message, error: !removedId });
+          if (removedId) setItems(rows => rows?.filter(row => row.id !== removedId));
+          else page.current?.scrollTo({ y: 0, animated: false });
+          load();
+        }}
         footer={(
           <View style={styles.footer}>
             {editing?.mode === 'edit' ? (editing.item.enabled ? (
@@ -334,7 +353,7 @@ export function SubscriptionScreen() {
         <Field label="备注（选填）" value={form.note} onChangeText={(value) => change({ note: value })}
           maxLength={120} editable={!saving} placeholder="例如 家庭版" />
         <Feedback text={formError} error />
-      </Sheet>
+      </ReminderDetailSheet>
       {confirmStop && editing?.mode === 'edit' ? <ConfirmationSheet title="停止提醒"
         message={`停止「${editing.item.name}」的续费提醒？已确认的历史仍会保留。`} confirmLabel="停止提醒" danger
         returnFocus={stopOpener} onCancel={() => setConfirmStop(false)} onConfirm={() => {
