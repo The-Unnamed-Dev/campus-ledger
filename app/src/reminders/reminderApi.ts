@@ -21,6 +21,7 @@ export const reminderGroupTitles = {
 } as const;
 export type ReminderGroup = keyof typeof reminderGroupTitles;
 export const MAX_CONFIRMATION_ITEMS = 500;
+export const MAX_DEFERRAL_ITEMS = 500;
 export interface PendingReminderGroup {
   group: ReminderGroup;
   items: { id: string; title: string; detail: string }[];
@@ -97,6 +98,18 @@ export async function confirmReminders(client: ApiClient, { group, items }: Pend
   }
 }
 
-export function deferReminders(client: ApiClient, group: ReminderGroup, day: string, signal: AbortSignal) {
-  return client.put(`/reminders/groups/${group}/deferral`, { businessDay: day }, { signal });
+export async function deferReminders(
+  client: ApiClient,
+  group: ReminderGroup,
+  day: string,
+  ids: readonly string[],
+  signal: AbortSignal,
+  onBatchSynced?: (batch: string[]) => void,
+): Promise<void> {
+  const unique = Array.from(new Set(ids.filter((id) => id.length > 0)));
+  for (let offset = 0; offset < unique.length; offset += MAX_DEFERRAL_ITEMS) {
+    const batch = unique.slice(offset, offset + MAX_DEFERRAL_ITEMS);
+    await client.put(`/reminders/groups/${group}/deferral`, { businessDay: day, ids: batch }, { signal });
+    onBatchSynced?.(batch);
+  }
 }
