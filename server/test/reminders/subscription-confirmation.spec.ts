@@ -19,7 +19,7 @@ function subscription(overrides: Partial<SubRow> = {}): SubRow {
   return {
     id: 'a'.repeat(32), userId, name: '网易云音乐', amountMinor: 1500n, cycle: 'monthly',
     nextRenewalOn: subscriptionDate('2026-11-29'), renewalDay: 29, leadDays: null, note: null,
-    enabled: true, version: 1, canceledAt: null, lastConfirmedOn: null, createRequestHash: null,
+    enabled: true, version: 1, canceledAt: null, deletedAt: null, lastConfirmedOn: null, createRequestHash: null,
     createSnapshot: null, lastWriteVersion: null, lastWriteHash: null,
     createdAt: new Date('2026-11-01T00:00:00.000Z'), updatedAt: new Date('2026-11-01T00:00:00.000Z'),
     ...overrides,
@@ -79,6 +79,18 @@ describe('待确认队列', () => {
 });
 
 describe('订阅确认', () => {
+  test('已删除订阅即使仍标记启用，也不展示、推迟或确认残留事件，已确认 ID 仍可重放', async () => {
+    const subs = [subscription({ deletedAt: new Date() })];
+    const { service, occ } = harness({ subs, occurrences: [occurrence()] });
+    expect((await service.pending(identity)).groups).toEqual([]);
+    await service.defer(identity, 'subscription', '2026-11-26', [occurrenceId]);
+    await expect(service.confirm(identity, 'subscription', [occurrenceId])).rejects.toMatchObject({ status: 404 });
+    expect(occ[0]).toMatchObject({ confirmedAt: null, deferredDay: null });
+    const confirmed = harness({ subs, occurrences: [occurrence({ confirmedAt: new Date() })] });
+    await expect(confirmed.service.confirm(identity, 'subscription', [occurrenceId])).resolves.toEqual({ confirmed: true });
+    expect(confirmed.subs[0]!.version).toBe(1);
+  });
+
   test('确认后推进一个周期并递增版本', async () => {
     const { service, subs, occ } = harness({ occurrences: [occurrence()] });
     await expect(service.confirm(identity, 'subscription', [occurrenceId])).resolves.toEqual({ confirmed: true });

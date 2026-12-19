@@ -5,7 +5,7 @@ import type { ServerResponse } from 'node:http';
 import { AuthProblem } from '../auth/auth-error.js';
 import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import {
-  invalidSubscription, readSubscriptionDraft, readSubscriptionPatch, readSubscriptionVersion,
+  invalidSubscription, readSubscriptionDeletion, readSubscriptionDraft, readSubscriptionPatch, readSubscriptionVersion,
 } from './subscription-input.js';
 import { SubscriptionsService } from './subscriptions.service.js';
 
@@ -70,6 +70,14 @@ export class SubscriptionsController {
     const identity = identityOf(request);
     rejectQuery(request);
     return this.subscriptions.update(identity, subscriptionId(id), readSubscriptionPatch(body));
+  }
+
+  @Post(':id/delete')
+  @HttpCode(HttpStatus.OK)
+  softDelete(@Req() request: SubscriptionRequest, @Param('id') id: string, @Body() body: unknown) {
+    const identity = identityOf(request);
+    rejectQuery(request);
+    return this.subscriptions.softDelete(identity, subscriptionId(id), readSubscriptionDeletion(body));
   }
 
   @Delete(':id')

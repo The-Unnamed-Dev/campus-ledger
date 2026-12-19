@@ -41,6 +41,7 @@ export const migrationStages = [
   ['ledger', '分期迁移恢复', async (ctx) => (await import('./ledger-installments.mjs')).installmentMigrationChecks(ctx)],
   ['reminders', '提醒迁移恢复', async (ctx) => (await import('./reminders.mjs')).reminderMigrationChecks(ctx)],
   ['reminders', '提醒条目级推迟迁移恢复', async (ctx) => (await import('./reminders.mjs')).reminderEventDeferralMigrationChecks(ctx)],
+  ['reminders', '订阅与计划支出软删除迁移恢复', async (ctx) => (await import('./reminder-soft-delete.mjs')).softDeleteMigrationChecks(ctx)],
   ['game', '青禾校园迁移恢复', async (ctx) => (await import('./game.mjs')).gameMigrationChecks(ctx)],
   ['game', '补建索引迁移恢复', async (ctx) => (await import('./game.mjs')).gameIndexMigrationChecks(ctx)],
 ];
@@ -72,6 +73,7 @@ export const httpStages = [
   ['ledger', '#51 PRD 展示字段与预置分类', async (ctx) => (await import('./issue51-prd-fields.mjs')).issue51PrdChecks(ctx)],
   ['ledger', '分期事务及账单', async (ctx) => (await import('./ledger-installments.mjs')).installmentChecks(ctx)],
   ['reminders', '提醒设置、分组和确认', async (ctx) => (await import('./reminders.mjs')).reminderChecks(ctx)],
+  ['reminders', '订阅与计划支出软删除', async (ctx) => (await import('./reminder-soft-delete-http.mjs')).softDeleteHttpChecks(ctx)],
   ['budget', '计划支出：版本、预算占用、转换与提醒', async (ctx) => (await import('./planned-expense-migration.mjs')).plannedExpenseHttpChecks(ctx)],
   ['game', '青禾校园存档与记账建造', async (ctx) => (await import('./game.mjs')).gameChecks(ctx)],
 ];

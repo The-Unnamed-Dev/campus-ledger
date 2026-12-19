@@ -16,6 +16,7 @@ import { REMINDER_CLOCK } from '../reminders/reminders.service.js';
 import {
   PLANNED_EXPENSE_DEFAULT_LEAD_DAYS, newPlannedExpenseEventId, plannedExpenseOccurrence, shiftBusinessDay,
 } from './planned-expense-reminders.js';
+import { MAX_PLANNED_EXPENSE_VERSION } from './planned-expense-input.js';
 import type {
   PlannedExpenseConversion, PlannedExpenseConversionField, PlannedExpenseDraft, PlannedExpensePatch,
   PlannedExpensePatchField,
@@ -229,7 +230,7 @@ export class PlannedExpensesService {
   }
 
   private async emit(tx: Prisma.TransactionClient, userId: string, row: Row, today: string) {
-    if (row.status !== 'planned') return 0;
+    if (row.deletedAt !== null || row.status !== 'planned') return 0;
     const { enabled, leadDays } = await this.preference(tx, userId);
     if (!enabled) return 0;
     const occurrence = plannedExpenseOccurrence({
@@ -258,7 +259,7 @@ export class PlannedExpensesService {
     return this.authorized(identity, false, async (tx) => {
       const rows = await tx.plannedExpense.findMany({
         where: {
-          userId: identity.userId,
+          userId: identity.userId, deletedAt: null,
           // 复合排序键的严格后继：先比计划日，再比创建时间，最后比 ID。
           ...(after === undefined ? {} : {
             OR: [
@@ -332,6 +333,7 @@ export class PlannedExpensesService {
     const hash = mutationHash(patch);
     return this.authorized(identity, true, async (tx) => {
       const row = await this.own(tx, userId, id);
+      if (row.deletedAt !== null) throw new AuthProblem('NOT_FOUND');
       // 终态（已取消、已转换）上的任何修改都是状态冲突（§2.2）。
       if (row.status !== 'planned') throw stateConflict();
 
@@ -357,7 +359,7 @@ export class PlannedExpensesService {
       }
       await this.assertCategory(tx, userId, next.categoryId);
       const updated = await tx.plannedExpense.updateMany({
-        where: { userId, id, version: patch.version, status: 'planned' },
+        where: { userId, id, version: patch.version, status: 'planned', deletedAt: null },
         data: {
           name: next.name,
           amountMinor: next.amountMinor,
@@ -381,6 +383,7 @@ export class PlannedExpensesService {
   cancel(identity: Identity, id: string, version: number) {
     return this.authorized(identity, true, async (tx) => {
       const row = await this.own(tx, identity.userId, id);
+      if (row.deletedAt !== null) throw new AuthProblem('NOT_FOUND');
       if (row.status === 'converted') throw stateConflict();
       // 取消是终态：已取消时合法版本请求直接返回当前取消结果（§5）。
       if (row.status === 'canceled') {
@@ -389,12 +392,36 @@ export class PlannedExpensesService {
       }
       if (version !== row.version) throw versionConflict();
       const updated = await tx.plannedExpense.updateMany({
-        where: { userId: identity.userId, id, version, status: 'planned' },
+        where: { userId: identity.userId, id, version, status: 'planned', deletedAt: null },
         data: { status: 'canceled', canceledAt: this.now(), version: version + 1 },
       });
       if (updated.count === 0) throw versionConflict();
       await this.withdraw(tx, identity.userId, id);
       return { canceled: true as const, version: version + 1 };
+    });
+  }
+
+  softDelete(identity: Identity, id: string, version: number) {
+    const userId = identity.userId;
+    return this.authorized(identity, true, async (tx) => {
+      const row = await this.own(tx, userId, id);
+      if (row.deletedAt !== null) {
+        if (version > row.version) throw versionConflict();
+        return { deleted: true, version: row.version };
+      }
+      if (version !== row.version || version === MAX_PLANNED_EXPENSE_VERSION) throw versionConflict();
+      const now = this.now();
+      const planned = row.status === 'planned';
+      const updated = await tx.plannedExpense.updateMany({
+        where: { userId, id, version, deletedAt: null },
+        data: {
+          deletedAt: now, version: version + 1,
+          ...(planned ? { status: 'canceled' as const, canceledAt: now } : {}),
+        },
+      });
+      if (updated.count !== 1) throw versionConflict();
+      if (planned) await this.withdraw(tx, userId, id);
+      return { deleted: true, version: version + 1 };
     });
   }
 
@@ -414,13 +441,15 @@ export class PlannedExpensesService {
     const fingerprint = conversionHash(id, conversion);
     return this.authorized(identity, true, async (tx) => {
       const row = await this.own(tx, userId, id);
+      if (row.deletedAt !== null && row.status !== 'converted') throw new AuthProblem('NOT_FOUND');
       if (row.status === 'canceled') throw stateConflict();
 
       if (row.status === 'converted') {
         if (row.convertRequestHash !== fingerprint) throw idempotencyConflict();
         // 计划部分由不可变的转换终态还原，账目部分由现有创建回执提供（§4.4）。
         const entry = await this.ledger.createIn(tx, identity, `planned:${id}`, ledgerPayload(row, conversion));
-        return { planned: present(row), entry: presentEntry(entry) };
+        // 指纹已核对原提交版本。删除递增的版本不属于首次转换回执。
+        return { planned: { ...present(row), version: conversion.version + 1 }, entry: presentEntry(entry) };
       }
 
       if (conversion.version !== row.version) throw versionConflict();
@@ -431,7 +460,7 @@ export class PlannedExpensesService {
 
       // 先抢占版本：与并发取消、并发修改互斥，同一行只能有一个转换在推进。
       const claimed = await tx.plannedExpense.updateMany({
-        where: { userId, id, version: conversion.version, status: 'planned' },
+        where: { userId, id, version: conversion.version, status: 'planned', deletedAt: null },
         data: { version: conversion.version + 1 },
       });
       if (claimed.count === 0) throw versionConflict();
@@ -439,7 +468,7 @@ export class PlannedExpensesService {
       const entry = await this.ledger.createIn(tx, identity, `planned:${id}`, dto);
 
       const converted = await tx.plannedExpense.updateMany({
-        where: { userId, id, version: conversion.version + 1, status: 'planned' },
+        where: { userId, id, version: conversion.version + 1, status: 'planned', deletedAt: null },
         data: {
           status: 'converted', convertedEntryId: entry.id, convertedAt: this.now(),
           convertRequestHash: fingerprint,
@@ -466,6 +495,7 @@ export class PlannedExpensesService {
         SELECT p.id AS id FROM planned_expenses p
         WHERE p.user_id = ${userId}
           AND p.status = 'planned'
+          AND p.deleted_at IS NULL
           AND p.planned_on <= ${limit}
           AND NOT EXISTS (
             SELECT 1 FROM planned_expense_reminder_events e
@@ -476,7 +506,7 @@ export class PlannedExpensesService {
         LIMIT ${EVALUATE_BATCH_LIMIT}`);
       const ids = candidates.map((row) => row.id);
       if (!ids.length) return { evaluated: true as const, created: 0 };
-      const rows = await tx.plannedExpense.findMany({ where: { userId, id: { in: ids } } });
+      const rows = await tx.plannedExpense.findMany({ where: { userId, id: { in: ids }, deletedAt: null } });
       const byId = new Map(rows.map((row) => [row.id, row]));
       let created = 0;
       for (const candidateId of ids) {

@@ -172,6 +172,21 @@ describe('预算 HTTP 契约', () => {
     });
   });
 
+  it('计划合计归零后释放预算占用，实际支出保持不变', async () => {
+    const budget = { amountMinor: 100_000n, version: 1 };
+    tx.budget.findUnique.mockReturnValueOnce(budget).mockReturnValueOnce(budget);
+    const read = () => getWithPlanned('period=month&start=2026-11-01').expect(200);
+    tx.$queryRaw.mockResolvedValueOnce([{ spentMinor: '18990' }]).mockResolvedValueOnce([{ plannedMinor: '29900' }])
+      .mockResolvedValueOnce([{ spentMinor: '18990' }]).mockResolvedValueOnce([{ plannedMinor: '0' }]);
+    const before = (await read()).body.data.progress;
+    const after = (await read()).body.data.progress;
+    expect(before.allocation.remaining).toBe('511.10');
+    expect(after).toEqual({ ...before, allocation: {
+      planned: '0.00', remaining: '810.10', ratioBps: 1899, overBudget: false,
+    } });
+    expect(after.spent).toBe('189.90');
+  });
+
   it('带请求头的月查询返回 allocation，顶层仍是实际支出口径', async () => {
     tx.budget.findUnique.mockReturnValueOnce({ amountMinor: 150_000n, version: 2 });
     tx.$queryRaw.mockResolvedValueOnce([{ spentMinor: '42050' }])

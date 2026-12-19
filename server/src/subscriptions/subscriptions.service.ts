@@ -111,7 +111,7 @@ export class SubscriptionsService {
   list(identity: Identity) {
     return this.authorized(identity, false, async (tx) => {
       const rows = await tx.subscription.findMany({
-        where: { userId: identity.userId },
+        where: { userId: identity.userId, deletedAt: null },
         orderBy: [{ nextRenewalOn: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
         select: rowSelect,
       });
@@ -158,7 +158,7 @@ export class SubscriptionsService {
     const requestHash = hashRequest(patchPayload(patch));
     return this.authorized(identity, true, async (tx) => {
       const current = await tx.subscription.findFirst({
-        where: { id, userId: identity.userId }, select: rowSelect,
+        where: { id, userId: identity.userId, deletedAt: null }, select: rowSelect,
       });
       if (!current) throw new AuthProblem('NOT_FOUND');
       // Replay means this exact request was the last write AND the subscription has not
@@ -216,7 +216,7 @@ export class SubscriptionsService {
       }
 
       const updated = await tx.subscription.updateMany({
-        where: { id, userId: identity.userId, version: patch.expectedVersion },
+        where: { id, userId: identity.userId, version: patch.expectedVersion, deletedAt: null },
         data: {
           ...next,
           canceledAt,
@@ -236,20 +236,43 @@ export class SubscriptionsService {
   async cancel(identity: Identity, id: string, expectedVersion: number) {
     return this.authorized(identity, true, async (tx) => {
       const current = await tx.subscription.findFirst({
-        where: { id, userId: identity.userId }, select: rowSelect,
+        where: { id, userId: identity.userId, deletedAt: null }, select: rowSelect,
       });
       if (!current) throw new AuthProblem('NOT_FOUND');
       // Cancelling twice is the same outcome; only a stale version on a live subscription conflicts.
       if (!current.enabled) return { canceled: true, version: current.version };
       if (current.version !== expectedVersion || current.version === MAX_SUBSCRIPTION_VERSION) throw versionConflict();
       const updated = await tx.subscription.updateMany({
-        where: { id, userId: identity.userId, version: expectedVersion },
+        where: { id, userId: identity.userId, version: expectedVersion, deletedAt: null },
         data: { enabled: false, canceledAt: this.now(), version: { increment: 1 } },
       });
       if (updated.count !== 1) throw versionConflict();
       await revokePendingOccurrence(tx, identity.userId, id);
       const row = await tx.subscription.findUniqueOrThrow({ where: { id }, select: rowSelect });
       return { canceled: true, version: row.version };
+    });
+  }
+
+  softDelete(identity: Identity, id: string, version: number) {
+    const userId = identity.userId;
+    return this.authorized(identity, true, async (tx) => {
+      const current = await tx.subscription.findFirst({
+        where: { id, userId }, select: { version: true, canceledAt: true, deletedAt: true },
+      });
+      if (!current) throw new AuthProblem('NOT_FOUND');
+      if (current.deletedAt !== null) {
+        if (version > current.version) throw versionConflict();
+        return { deleted: true, version: current.version };
+      }
+      if (version !== current.version || version === MAX_SUBSCRIPTION_VERSION) throw versionConflict();
+      const now = this.now();
+      const updated = await tx.subscription.updateMany({
+        where: { id, userId, version, deletedAt: null },
+        data: { deletedAt: now, enabled: false, canceledAt: current.canceledAt ?? now, version: { increment: 1 } },
+      });
+      if (updated.count !== 1) throw versionConflict();
+      await revokePendingOccurrence(tx, userId, id);
+      return { deleted: true, version: version + 1 };
     });
   }
 

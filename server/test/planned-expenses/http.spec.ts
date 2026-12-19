@@ -40,13 +40,14 @@ describe('计划支出 HTTP 契约', () => {
         const key = where.userId_id;
         return rows.find((r) => r['id'] === key.id && r['userId'] === key.userId);
       },
-      findMany: async ({ where }: { where?: { id?: { in?: string[] } } } = {}) => {
+      findMany: async ({ where }: { where?: { id?: { in?: string[] }; deletedAt?: null } } = {}) => {
         const list = where?.id?.in;
-        return list ? rows.filter((r) => list.includes(String(r['id']))) : rows;
+        return rows.filter((r) => (!list || list.includes(String(r['id'])))
+          && (where?.deletedAt !== null || r['deletedAt'] === null));
       },
       create: async ({ data }: { data: Record<string, unknown> }) => {
         const row = {
-          ...data, status: 'planned', convertedEntryId: null, convertedAt: null, canceledAt: null,
+          ...data, status: 'planned', convertedEntryId: null, convertedAt: null, canceledAt: null, deletedAt: null,
           createdAt: new Date(), updatedAt: new Date(),
         };
         rows.push(row);
@@ -201,6 +202,17 @@ describe('计划支出 HTTP 契约', () => {
 
     const stale = await patch(`/planned-expenses/${id}`).send({ version: 1, name: '改名' }).expect(409);
     expect(stale.body.error.code).toBe('PLANNED_EXPENSE_VERSION_CONFLICT');
+  });
+
+  test('删除接受 JSON 数字版本，移除后原取消入口不可操作', async () => {
+    await post('/planned-expenses').send(body).expect(201);
+    const url = `/planned-expenses/${id}/delete`;
+    await post(url + '?version=1').send({ version: 1 }).expect(400);
+    await post(url).send({ version: '1' }).expect(400);
+    const deleted = await post(url).send({ version: 1 }).expect(200);
+    expect(deleted.body.data).toEqual({ deleted: true, version: 2 });
+    expect((await get('/planned-expenses').expect(200)).body.data.items).toEqual([]);
+    await del(`/planned-expenses/${id}`).set('x-planned-expense-version', '2').expect(404);
   });
 
   test('取消要求版本头，缺头或伪造版本按参数错误拒绝', async () => {

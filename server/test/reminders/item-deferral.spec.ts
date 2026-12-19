@@ -28,7 +28,7 @@ function makeSubscription(id: string, name: string): SubRow {
   return {
     id, userId: ownerId, name, amountMinor: 1500n, cycle: 'monthly',
     nextRenewalOn: subscriptionDate('2026-12-03'), renewalDay: 3, leadDays: null, note: null,
-    enabled: true, version: 1, canceledAt: null, lastConfirmedOn: null, createRequestHash: null,
+    enabled: true, version: 1, canceledAt: null, deletedAt: null, lastConfirmedOn: null, createRequestHash: null,
     createSnapshot: null, lastWriteVersion: null, lastWriteHash: null,
     createdAt: new Date('2026-11-01T00:00:00.000Z'), updatedAt: new Date('2026-11-01T00:00:00.000Z'),
   };

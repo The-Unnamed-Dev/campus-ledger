@@ -6,10 +6,11 @@
 
 | 方法与路径 | 请求 | 成功响应的 `data` |
 | --- | --- | --- |
-| `GET /subscriptions` | 无 | `200`，`{ items: [订阅] }`，含已停用项，无分页，按续费日、创建时间、ID 升序 |
+| `GET /subscriptions` | 无 | `200`，`{ items: [订阅] }`，含已停用项，排除已删除项，无分页，按续费日、创建时间、ID 升序 |
 | `POST /subscriptions` | `{ id, name, amount, cycle, nextRenewalOn, leadDays?, note? }` | 首次 `201`，重放 `200`，均返回首次建立的订阅 |
 | `PATCH /subscriptions/:id` | `{ version, name?, amount?, cycle?, nextRenewalOn?, leadDays?, note?, enabled? }` | `200`，更新后的订阅 |
 | `DELETE /subscriptions/:id` | 无请求体，版本放 `x-subscription-version` 请求头 | `200`，`{ canceled: true, version }` |
+| [`POST /subscriptions/:id/delete`](issue-182-reminder-soft-delete.md) | `{ version }` | `200`，`{ deleted: true, version }`，删除后不可恢复提醒 |
 | `POST /reminders/subscription-reminders/evaluate` | 无 | `200`，`{ evaluated: true, created: n }`，`n` 为本次新入队的期次数 |
 
 字段约束见 [Spec 12 §2](../specs/spec_12_订阅与续费提醒契约.md#2-订阅实体)。`amount` 使用两位小数的人民币元字符串。新建时省略 `leadDays` 或 `note` 等同于 `null`，默认启用。修改时省略字段表示保留原值，显式 `null` 分别表示恢复账号默认提前量或清除备注。
@@ -43,7 +44,7 @@
 
 - `400 VALIDATION_ERROR` 表示请求字段、日期格式、金额、提前量或版本有误，含新建缺少 ID。
 - `401 AUTHENTICATION_FAILED` 按现有会话恢复流程处理。
-- `404 NOT_FOUND` 表示订阅不存在或不归属本账号，或确认快照中含无效事件 ID。确认走上面的刷新流程。
+- `404 NOT_FOUND` 表示订阅不存在、不归属本账号、修改或停用已删除的订阅，或确认快照中含无效事件 ID。确认走上面的刷新流程。
 - `409 IDEMPOTENCY_CONFLICT` 表示同一创建 ID 的请求不同。核对原请求后再重试。确需新建另一条订阅时使用新 ID。
 - `409 SUBSCRIPTION_VERSION_CONFLICT` 表示版本过期。重读订阅后请用户核对输入。
 - `409 SUBSCRIPTION_RENEWAL_DATE_CONFLICT` 表示续费日不晚于最近已确认的日期，或恢复时已无可表示期次。提示更正日期，保留原状态。

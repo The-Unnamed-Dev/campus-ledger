@@ -304,7 +304,7 @@ export async function plannedExpenseCompatibilityChecks({ root, instance, check 
  * 真实 MySQL 上的接口行为：并发、版本、预算联动、转换与提醒。
  * 单测里的 Prisma 是内存替身，证明不了事务边界与真实聚合，因此在这里再验一遍。
  */
-export async function plannedExpenseHttpChecks({ root, instance, check }) {
+export async function withPlannedExpenseApi({ root, instance }, run) {
   const code = (file) => import(pathToFileURL(resolve(root, 'dist', file)).href);
   const { AppModule } = await code('app.module.js');
   const { configureApp } = await code('bootstrap.js');
@@ -313,6 +313,7 @@ export async function plannedExpenseHttpChecks({ root, instance, check }) {
   const { PrismaService } = await code('prisma/prisma.service.js');
   const { LEDGER_CAPABILITY } = await code('ledger/ledger-capability.js');
   const { REMINDER_CLOCK } = await code('reminders/reminders.service.js');
+  const { SUBSCRIPTION_CLOCK } = await code('subscriptions/subscriptions.service.js');
 
   const db = await instance.createDatabase();
   const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: instance.url(db) };
@@ -334,6 +335,7 @@ export async function plannedExpenseHttpChecks({ root, instance, check }) {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(AUTH_CONFIG).useValue({ mode: 'disabled', activeKeyId: 'v1', keys: new Map([['v1', randomBytes(32)]]) })
       .overrideProvider(REMINDER_CLOCK).useValue(() => clock.now)
+      .overrideProvider(SUBSCRIPTION_CLOCK).useValue(() => clock.now)
       .overrideProvider(LEDGER_CAPABILITY).useValue({ mutationsEnabled: true, installmentsEnabled: true })
       .compile();
     app = module.createNestApplication();
@@ -351,6 +353,18 @@ export async function plannedExpenseHttpChecks({ root, instance, check }) {
       tokens.push(login.body.data.token);
     }
     const auth = (owner = 0) => ({ Authorization: `Bearer ${tokens[owner]}` });
+    await run({ api, auth, users, db, day });
+  } finally {
+    await app?.close();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+export async function plannedExpenseHttpChecks({ root, instance, check }) {
+  await withPlannedExpenseApi({ root, instance }, async ({ api, auth, users, db, day }) => {
     const newId = () => ledgerId();
     const create = (body, owner = 0) => api.post('/planned-expenses').set(auth(owner)).send(body);
     const list = async (owner = 0) => (await api.get('/planned-expenses').set(auth(owner)).expect(200)).body.data.items;
@@ -669,11 +683,5 @@ export async function plannedExpenseHttpChecks({ root, instance, check }) {
       assert.equal(seen.length, before.length, '分页必须覆盖全部计划，不能少也不能重复');
       assert.deepEqual(seen.map((item) => item.id), before.map((item) => item.id));
     });
-  } finally {
-    await app?.close();
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
+  });
 }

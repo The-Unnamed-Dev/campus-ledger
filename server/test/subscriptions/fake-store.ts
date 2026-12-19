@@ -14,6 +14,7 @@ export type SubRow = {
   enabled: boolean;
   version: number;
   canceledAt: Date | null;
+  deletedAt: Date | null;
   lastConfirmedOn: Date | null;
   createRequestHash: string | null;
   createSnapshot: string | null;
@@ -103,6 +104,7 @@ export function createStore({
     if (where['userId'] !== undefined && row.userId !== where['userId']) return false;
     if (where['version'] !== undefined && row.version !== where['version']) return false;
     if (where['enabled'] !== undefined && row.enabled !== where['enabled']) return false;
+    if (where['deletedAt'] === null && row.deletedAt !== null) return false;
     const renewal = where['nextRenewalOn'] as { lte?: Date } | undefined;
     if (renewal?.lte && row.nextRenewalOn.getTime() > renewal.lte.getTime()) return false;
     return true;
@@ -179,7 +181,7 @@ export function createStore({
       findMany: async ({ where }: { where: Where }) => subs.filter((row) => matchesSub(row, where)),
       create: async ({ data }: { data: Record<string, unknown> }) => {
         const row = {
-          ...data, canceledAt: null, lastConfirmedOn: null, createSnapshot: null,
+          ...data, canceledAt: null, deletedAt: null, lastConfirmedOn: null, createSnapshot: null,
           lastWriteVersion: null, lastWriteHash: null,
           createdAt: new Date('2026-11-01T00:00:00.000Z'), updatedAt: new Date('2026-11-01T00:00:00.000Z'),
         } as unknown as SubRow;
