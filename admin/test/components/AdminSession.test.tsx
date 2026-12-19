@@ -45,7 +45,7 @@ function setup() {
       publishStarted.resolve();
       return publishKeys.length === 1 ? pending.promise : response({ id: 'receipt-for-a' }, 201);
     }
-    if (url === '/admin/announcements') return response({ items: [], nextBefore: null });
+    if (url === '/admin/announcements?page=1') return response({ items: [], page: 1, total: 0 });
     throw new Error(`Unexpected route ${String(url)}`);
   };
   render(<AdminApp fetchImpl={fetchImpl} />);

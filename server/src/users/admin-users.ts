@@ -1,3 +1,4 @@
+import { AdminPageQuery, adminListPage } from '../common/admin-page.js';
 import { Body, Controller, Get, Headers, Injectable, Module, Param, Patch, Query, Req } from '@nestjs/common';
 import { IsBoolean, IsInt, IsISO8601, IsOptional, Matches, Max, Min } from 'class-validator';
 import { createHmac } from 'node:crypto';
@@ -17,7 +18,7 @@ const MAX_VERSION = 2147483646;
 const PAGE_SIZE = 30;
 const DAY_MS = 86_400_000;
 
-class SearchUsers {
+class SearchUsers extends AdminPageQuery {
   /** 账号前缀。与 id、nickname 三者可同时给出，条件取交集。 */
   @IsOptional() @Matches(/^[a-z][a-z0-9_]{0,31}$/)
   account?: string;
@@ -35,19 +36,11 @@ class SearchUsers {
 
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) @IsISO8601({ strict: true })
   to?: string;
-
-  @IsOptional() @Matches(/^[a-f0-9]{32}$/)
-  before?: string;
 }
 
 class UserId {
   @Matches(/^[a-f0-9]{32}$/)
   id!: string;
-}
-
-class AuditQuery {
-  @IsOptional() @Matches(/^[a-f0-9]{32}$/)
-  before?: string;
 }
 
 class SetUserStatus {
@@ -138,23 +131,25 @@ export class AdminUsers {
         where: { ...match, id: query.before }, select: { id: true, createdAt: true },
       }) : null;
       if (query.before && !cursor) throw new AuthProblem('ADMIN_USER_INVALID');
-      const rows = await tx.user.findMany({
-        where: { ...match, ...(cursor ? { OR: [
-          { createdAt: { lt: cursor.createdAt } },
-          { createdAt: cursor.createdAt, id: { lt: cursor.id } },
-        ] } : {}) },
-        select: publicUser, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: PAGE_SIZE + 1,
-      });
-      const items = rows.slice(0, PAGE_SIZE) as UserRow[];
+      const result = await adminListPage(query.page, PAGE_SIZE,
+        () => tx.user.count({ where: match }),
+        window => tx.user.findMany({
+          where: { ...match, ...(cursor ? { OR: [
+            { createdAt: { lt: cursor.createdAt } },
+            { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+          ] } : {}) },
+          select: publicUser, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...window,
+        }));
+      const items = result.items as UserRow[];
       const online = await onlineMap(tx, items, now);
       return {
+        ...result,
         items: items.map((user) => ({ ...user, online: online.get(user.id) ?? false })),
-        nextBefore: rows.length > PAGE_SIZE ? items.at(-1)!.id : null,
       };
-    });
+    }, query.page ? 'RepeatableRead' : 'ReadCommitted');
   }
 
-  audit(actor: Identity, targetId: string, before?: string) {
+  audit(actor: Identity, targetId: string, { before, page }: AdminPageQuery) {
     return this.store.transaction(async (tx) => {
       await this.authorizeRead(tx, actor);
       // 目标不存在与「目标没有任何操作」是两回事，不能都回空页：调用方无法区分。
@@ -164,14 +159,16 @@ export class AdminUsers {
         where: { id: before, targetId }, select: { id: true, createdAt: true },
       }) : null;
       if (before && !cursor) throw new AuthProblem('ADMIN_USER_INVALID');
-      const rows = await tx.adminUserAudit.findMany({
-        where: { targetId, ...(cursor ? { OR: [
-          { createdAt: { lt: cursor.createdAt } },
-          { createdAt: cursor.createdAt, id: { lt: cursor.id } },
-        ] } : {}) },
-        select: auditFields, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: PAGE_SIZE + 1,
-      });
-      const items = rows.slice(0, PAGE_SIZE);
+      const result = await adminListPage(page, PAGE_SIZE,
+        () => tx.adminUserAudit.count({ where: { targetId } }),
+        window => tx.adminUserAudit.findMany({
+          where: { targetId, ...(cursor ? { OR: [
+            { createdAt: { lt: cursor.createdAt } },
+            { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+          ] } : {}) },
+          select: auditFields, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...window,
+        }));
+      const items = result.items;
       const actors = new Map<string, { account: string; nickname: string | null }>();
       const actorIds = [...new Set(items.map((row) => row.actorId))];
       if (actorIds.length > 0) {
@@ -184,14 +181,14 @@ export class AdminUsers {
         }
       }
       return {
+        ...result,
         items: items.map((row) => ({
           ...row,
           actorAccount: actors.get(row.actorId)?.account ?? null,
           actorNickname: actors.get(row.actorId)?.nickname ?? null,
         })),
-        nextBefore: rows.length > PAGE_SIZE ? items.at(-1)!.id : null,
       };
-    });
+    }, page ? 'RepeatableRead' : 'ReadCommitted');
   }
 
   private async change(
@@ -281,8 +278,8 @@ class AdminUsersController {
   }
 
   @Get(':id/audit')
-  audit(@Req() req: AuthenticatedRequest, @Param() target: UserId, @Query() query: AuditQuery) {
-    return this.users.audit(identity(req), target.id, query.before);
+  audit(@Req() req: AuthenticatedRequest, @Param() target: UserId, @Query() query: AdminPageQuery) {
+    return this.users.audit(identity(req), target.id, query);
   }
 
   @Patch(':id/status')

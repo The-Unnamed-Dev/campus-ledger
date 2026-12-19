@@ -1,3 +1,4 @@
+import { type AdminPageQuery, adminListPage } from '../common/admin-page.js';
 import { HttpException, Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
@@ -434,24 +435,26 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async listBackups(actor: Identity, before?: string) {
+  async listBackups(actor: Identity, { before, page }: AdminPageQuery) {
     await this.store.transaction((tx) => this.authorizeAdmin(tx, actor, 'read', 'backup_read'));
     await this.reconcileRunningBackupJobs();
     return this.store.transaction(async (tx) => {
       await this.authorizeAdmin(tx, actor, 'read', 'backup_read');
       const cursor = before ? await tx.backupJob.findUnique({ where: { id: before }, select: { id: true, createdAt: true } }) : null;
       if (before && !cursor) throw new AuthProblem('NOT_FOUND');
-      const rows = await tx.backupJob.findMany({
-        where: cursor
-          ? { OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] }
-          : undefined,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        take: PAGE_SIZE + 1,
-      });
+      const result = await adminListPage(page, PAGE_SIZE,
+        () => tx.backupJob.count(),
+        window => tx.backupJob.findMany({
+          where: cursor
+            ? { OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] }
+            : undefined,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          ...window,
+        }));
       const now = this.clock();
-      const items = rows.slice(0, PAGE_SIZE).map((row) => toBackupJobView(row, now));
-      return { items, nextBefore: rows.length > PAGE_SIZE ? items.at(-1)!.id : null };
-    });
+      const items = result.items.map((row) => toBackupJobView(row, now));
+      return { ...result, items };
+    }, page ? 'RepeatableRead' : 'ReadCommitted');
   }
 
   async getBackup(actor: Identity, id: string): Promise<BackupJobView> {
@@ -712,7 +715,7 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async listAccountExports(actor: Identity, before?: string) {
+  async listAccountExports(actor: Identity, { before, page }: AdminPageQuery) {
     const now = this.clock();
     return this.store.transaction(async (tx) => {
       await this.authorizeAdmin(tx, actor, 'read', 'account_export');
@@ -723,17 +726,19 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
           })
         : null;
       if (before && !cursor) throw new AuthProblem('NOT_FOUND');
-      const rows = await tx.accountExportJob.findMany({
-        where: {
-          actorId: actor.userId,
-          ...(cursor ? { OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] } : {}),
-        },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        take: PAGE_SIZE + 1,
-      });
-      const items = rows.slice(0, PAGE_SIZE).map((row) => toAccountExportView(row, now));
-      return { items, nextBefore: rows.length > PAGE_SIZE ? items.at(-1)!.id : null };
-    });
+      const result = await adminListPage(page, PAGE_SIZE,
+        () => tx.accountExportJob.count({ where: { actorId: actor.userId } }),
+        window => tx.accountExportJob.findMany({
+          where: {
+            actorId: actor.userId,
+            ...(cursor ? { OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] } : {}),
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          ...window,
+        }));
+      const items = result.items.map((row) => toAccountExportView(row, now));
+      return { ...result, items };
+    }, page ? 'RepeatableRead' : 'ReadCommitted');
   }
 
   async getAccountExport(actor: Identity, id: string): Promise<AccountExportJobView> {
@@ -1242,7 +1247,7 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
     return cleaned;
   }
 
-  async listAudit(actor: Identity, before?: string) {
+  async listAudit(actor: Identity, { before, page }: AdminPageQuery) {
     return this.store.transaction(async (tx) => {
       const perms = await this.authorizeAdmin(tx, actor, 'read');
       if (!perms.backupRead && !perms.backupTrigger && !perms.accountExport) {
@@ -1267,20 +1272,22 @@ export class BackupExportService implements OnModuleInit, OnModuleDestroy {
         ? await tx.backupExportAudit.findFirst({ where: { id: before, ...whereScope }, select: { id: true, createdAt: true } })
         : null;
       if (before && !cursor) throw new AuthProblem('NOT_FOUND');
-      const rows = await tx.backupExportAudit.findMany({
-        where: cursor
-          ? {
-              AND: [
-                whereScope,
-                { OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] },
-              ],
-            }
-          : whereScope,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        take: AUDIT_PAGE_SIZE + 1,
-      });
-      const items = rows.slice(0, AUDIT_PAGE_SIZE).map(toAuditView);
-      return { items, nextBefore: rows.length > AUDIT_PAGE_SIZE ? items.at(-1)!.id : null };
-    });
+      const result = await adminListPage(page, AUDIT_PAGE_SIZE,
+        () => tx.backupExportAudit.count({ where: whereScope }),
+        window => tx.backupExportAudit.findMany({
+          where: cursor
+            ? {
+                AND: [
+                  whereScope,
+                  { OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] },
+                ],
+              }
+            : whereScope,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          ...window,
+        }));
+      const items = result.items.map(toAuditView);
+      return { ...result, items };
+    }, page ? 'RepeatableRead' : 'ReadCommitted');
   }
 }

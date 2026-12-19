@@ -1,3 +1,4 @@
+import { adminListPage } from '../common/admin-page.js';
 import { Inject, Injectable } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { requireAdmin } from '../auth/admin-role.js';
@@ -63,15 +64,19 @@ export class AiCredentialService {
     });
   }
 
-  audit(identity: Identity, before?: string) {
+  audit(identity: Identity, before?: string, page?: string) {
     return this.admin(identity, async (tx, environment) => {
       const cursor = before ? await tx.aiCredentialOperation.findFirst({ where: { id: before, environment } }) : null;
       if (before && !cursor) throw invalidCredentialRequest();
-      const rows = await tx.aiCredentialOperation.findMany({ where: { environment,
-        ...(cursor && { OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] }) },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 51 });
-      return { items: rows.slice(0, 50).map(row => credentialOperationView(row, this.now())),
-        nextBefore: rows.length > 50 ? rows[49]!.id : null };
+      const result = await adminListPage(page, 50,
+        () => tx.aiCredentialOperation.count({ where: { environment } }),
+        window => tx.aiCredentialOperation.findMany({
+          where: { environment, ...(cursor && { OR: [
+            { createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+          ] }) },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...window,
+        }));
+      return { ...result, items: result.items.map(row => credentialOperationView(row, this.now())) };
     });
   }
 

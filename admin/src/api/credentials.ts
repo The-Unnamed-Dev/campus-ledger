@@ -1,3 +1,5 @@
+import type { ListPage } from './page';
+
 export interface CredentialSlot {
   slot: number;
   enabled: boolean;
@@ -32,10 +34,7 @@ export interface CredentialReceipt {
   finishedAt: string | null;
 }
 
-export interface CredentialAudit {
-  items: CredentialReceipt[];
-  nextBefore: string | null;
-}
+export type CredentialAudit = ListPage<CredentialReceipt>;
 
 export interface PendingCredentialChange {
   key: string;

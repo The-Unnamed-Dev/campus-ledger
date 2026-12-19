@@ -1,3 +1,4 @@
+import { RecordList } from './RecordList';
 import { Alert, Button, Descriptions, Form, Input, List, Modal, Space, Typography } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { classifyFailure } from '../announcements/pending';
@@ -5,7 +6,6 @@ import { ApiError, isSessionInvalid, newIdempotencyKey } from '../api/client';
 import type { AuditEntry, AuditPage, ManagedUser, PendingUserChange, UserChange, UsersPage } from '../api/users';
 import type { AdminSession } from '../session/useSession';
 
-const EMPTY: UsersPage = { items: [], nextBefore: null };
 const filters = [['account', '账号前缀'], ['id', '用户 ID'], ['nickname', '昵称'], ['from', '注册起日'], ['to', '注册截止日（含）']] as const;
 
 function actorLabel(entry: AuditEntry): string {
@@ -18,20 +18,20 @@ export function UsersPanel({ session, pending }: {
   pending: Map<string, PendingUserChange>;
 }): React.ReactElement {
   const { endpoints, userId, isCurrent, signOut } = session;
-  const [page, setPage] = useState(EMPTY);
+  const [page, setPage] = useState<UsersPage | null>(null);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');
   const [notice, setNotice] = useState('');
   const [editor, setEditor] = useState<{ user: ManagedUser; kind: 'profile' | 'status' | 'audit' } | null>(null);
   const [audit, setAudit] = useState<AuditPage | null>(null);
-  const [auditMore, setAuditMore] = useState(false);
+  const [auditLoading, setAuditLoading] = useState(false);
   const [dialogError, setDialogError] = useState('');
   const [saving, setSaving] = useState(false);
   const sequences = useRef({ request: 0, details: 0 });
   const writing = useRef(false);
   const status = useRef<HTMLParagraphElement>(null);
-  const [focusNotice, setFocusNotice] = useState(false);
+  const focusNotice = useRef(false);
 
   const handleError = useCallback((error: unknown, report: (value: string) => void) => {
     if (!isCurrent()) return;
@@ -39,16 +39,14 @@ export function UsersPanel({ session, pending }: {
     else report(error instanceof Error ? error.message : '操作失败');
   }, [isCurrent, signOut]);
 
-  const load = useCallback(async (search: string, before?: string) => {
+  const load = useCallback(async (search: string, number = 1) => {
     const sequence = ++sequences.current.request;
-    const params = new URLSearchParams(search);
-    if (before !== undefined) params.set('before', before);
     setLoading(true);
     setMessage('');
     try {
-      const next = await endpoints.users(params.toString());
+      const next = await endpoints.users(search, number);
       if (sequences.current.request !== sequence || !isCurrent()) return;
-      setPage((previous) => before === undefined ? next : { ...next, items: [...previous.items, ...next.items] });
+      setPage(next);
     } catch (error) {
       if (sequences.current.request === sequence) handleError(error, setMessage);
     } finally {
@@ -63,41 +61,31 @@ export function UsersPanel({ session, pending }: {
   }, [load]);
 
   useEffect(() => {
-    if (focusNotice && !loading) status.current?.focus();
-  }, [focusNotice, loading]);
-
-  const open = async (user: ManagedUser, kind: 'profile' | 'status' | 'audit') => {
-    const sequence = ++sequences.current.details;
-    setEditor({ user, kind });
-    setDialogError('');
-    setAudit(null);
-    setAuditMore(false);
-    if (kind !== 'audit') return;
-    try {
-      const page = await endpoints.userAudit(user.id);
-      if (sequences.current.details === sequence && isCurrent()) setAudit(page);
-    } catch (error) {
-      if (sequences.current.details === sequence) handleError(error, setDialogError);
+    if (focusNotice.current && !saving && !loading) {
+      focusNotice.current = false;
+      status.current?.focus();
     }
-  };
+  }, [saving, loading]);
 
-  const loadMoreAudit = async (user: ManagedUser) => {
-    if (audit === null || audit.nextBefore === null || auditMore) return;
-    const sequence = sequences.current.details;
-    const before = audit.nextBefore;
-    setAuditMore(true);
+  const loadAudit = async (user: ManagedUser, number: number) => {
+    const sequence = ++sequences.current.details;
+    setAuditLoading(true);
     setDialogError('');
     try {
-      const next = await endpoints.userAudit(user.id, before);
-      if (sequences.current.details === sequence && isCurrent()) {
-        setAudit((previous) => previous === null ? next
-          : { ...next, items: [...previous.items, ...next.items] });
-      }
+      const next = await endpoints.userAudit(user.id, number);
+      if (sequences.current.details === sequence && isCurrent()) setAudit(next);
     } catch (error) {
       if (sequences.current.details === sequence) handleError(error, setDialogError);
     } finally {
-      if (sequences.current.details === sequence && isCurrent()) setAuditMore(false);
+      if (sequences.current.details === sequence && isCurrent()) setAuditLoading(false);
     }
+  };
+
+  const open = (user: ManagedUser, kind: 'profile' | 'status' | 'audit') => {
+    setEditor({ user, kind });
+    setDialogError('');
+    setAudit(null);
+    if (kind === 'audit') void loadAudit(user, 1);
   };
 
   const save = async (change: UserChange) => {
@@ -121,8 +109,8 @@ export function UsersPanel({ session, pending }: {
       if (!isCurrent()) return;
       setEditor(null);
       setNotice('已保存变更。');
-      setFocusNotice(true);
-      await load(query);
+      focusNotice.current = true;
+      await load(query, page?.page);
     } catch (error) {
       const decision = classifyFailure({ status: error instanceof ApiError ? error.status : 0 });
       if (decision === 'discard') pending.delete(userId);
@@ -150,7 +138,7 @@ export function UsersPanel({ session, pending }: {
         }
         const search = params.toString();
         setQuery(search);
-        setPage(EMPTY);
+        setPage(null);
         void load(search);
       }}>
         {filters.map(([name, label]) => (
@@ -158,43 +146,46 @@ export function UsersPanel({ session, pending }: {
             <Input id={'user-filter-' + name} type={name === 'from' || name === 'to' ? 'date' : 'text'} />
           </Form.Item>
         ))}
-        <Button type="primary" htmlType="submit" loading={loading}>搜索</Button>
+        <Button type="primary" htmlType="submit" loading={loading} disabled={saving}>搜索</Button>
       </Form>
       <p ref={status} tabIndex={-1} role="status">{notice}</p>
       {message && <Alert role="alert" type="error" message={message} />}
       {pendingChange && <Alert type="warning" message="有一笔用户操作待确认" action={
         <Button onClick={() => void save(pendingChange.change)} loading={saving}>以原内容重试</Button>
       } />}
-      <List rowKey="id" loading={loading} dataSource={page.items} locale={{ emptyText: '查无用户' }} renderItem={(user) => (
-        <List.Item>
-          <Space direction="vertical">
-            <Typography.Text strong>{user.account} · {user.profile?.nickname ?? '未设置昵称'}</Typography.Text>
-            <Typography.Text type="secondary">{user.id} · {user.role === 'admin' ? '管理员' : '普通用户'} · {user.enabled ? '已启用' : '已停用'} · {user.online ? '在线' : '离线'}</Typography.Text>
-            <Typography.Text type="secondary">注册于 {new Date(user.createdAt).toLocaleString()}</Typography.Text>
-            <Space wrap>
-              <Button onClick={() => void open(user, 'audit')}>操作记录</Button>
-              {user.role === 'user' && <>
-                <Button disabled={saving || pendingChange !== undefined} onClick={() => void open(user, 'profile')}>编辑资料</Button>
-                <Button danger={user.enabled} disabled={saving || pendingChange !== undefined} onClick={() => void open(user, 'status')}>{user.enabled ? '停用账号' : '启用账号'}</Button>
-              </>}
+      <RecordList title="用户列表" data={page} disabled={loading || saving} onChange={number => void load(query, number)}>
+        <List rowKey="id" loading={loading} dataSource={page?.items ?? []} locale={{ emptyText: page ? '查无用户' : null }} renderItem={(user) => (
+          <List.Item>
+            <Space direction="vertical">
+              <Typography.Text strong>{user.account} · {user.profile?.nickname ?? '未设置昵称'}</Typography.Text>
+              <Typography.Text type="secondary">{user.id} · {user.role === 'admin' ? '管理员' : '普通用户'} · {user.enabled ? '已启用' : '已停用'} · {user.online ? '在线' : '离线'}</Typography.Text>
+              <Typography.Text type="secondary">注册于 {new Date(user.createdAt).toLocaleString()}</Typography.Text>
+              <Space wrap>
+                <Button onClick={() => open(user, 'audit')}>操作记录</Button>
+                {user.role === 'user' && <>
+                  <Button disabled={saving || pendingChange !== undefined} onClick={() => open(user, 'profile')}>编辑资料</Button>
+                  <Button danger={user.enabled} disabled={saving || pendingChange !== undefined} onClick={() => open(user, 'status')}>{user.enabled ? '停用账号' : '启用账号'}</Button>
+                </>}
+              </Space>
             </Space>
-          </Space>
-        </List.Item>
-      )} />
-      {page.nextBefore !== null && <Button loading={loading} onClick={() => void load(query, page.nextBefore ?? undefined)}>加载更多</Button>}
+          </List.Item>
+        )} />
+      </RecordList>
       <Modal open={editor !== null} title={editor?.user.account} destroyOnHidden footer={null} closable={!saving} keyboard={!saving}
         onCancel={() => { if (!saving) { sequences.current.details++; setEditor(null); } }}>
         {dialogError && <Alert role="alert" type="error" message={dialogError} />}
         {editor?.kind === 'audit' && (audit === null ? (!dialogError && <p role="status">加载中…</p>) : <>
-          <List dataSource={audit.items} rowKey="id" locale={{ emptyText: '没有操作记录' }} renderItem={(entry) =>
-            <List.Item><Descriptions column={1} items={[
-              { key: 'action', label: '操作', children: entry.operation },
-              { key: 'actor', label: '操作者', children: actorLabel(entry) },
-              { key: 'date', label: '时间', children: new Date(entry.createdAt).toLocaleString() },
-              { key: 'change', label: '结果', children: entry.enabled === null ? (entry.changedFields ?? '—') : entry.enabled ? '已启用' : '已停用' },
-              { key: 'announcement', label: '关联公告', children: entry.announcementId ?? '—' },
-            ]} /></List.Item>} />
-          {audit.nextBefore !== null && <Button loading={auditMore} disabled={saving} onClick={() => void loadMoreAudit(editor.user)}>加载更多记录</Button>}
+          <RecordList title="用户操作记录" data={audit} disabled={auditLoading || saving}
+            onChange={number => void loadAudit(editor.user, number)}>
+            <List loading={auditLoading} dataSource={audit.items} rowKey="id" locale={{ emptyText: '没有操作记录' }} renderItem={(entry) =>
+              <List.Item><Descriptions column={1} items={[
+                { key: 'action', label: '操作', children: entry.operation },
+                { key: 'actor', label: '操作者', children: actorLabel(entry) },
+                { key: 'date', label: '时间', children: new Date(entry.createdAt).toLocaleString() },
+                { key: 'change', label: '结果', children: entry.enabled === null ? (entry.changedFields ?? '—') : entry.enabled ? '已启用' : '已停用' },
+                { key: 'announcement', label: '关联公告', children: entry.announcementId ?? '—' },
+              ]} /></List.Item>} />
+          </RecordList>
         </>)}
         {editor?.kind === 'status' && <>
           <p>确认{editor.user.enabled ? '停用' : '启用'}此账号？</p>

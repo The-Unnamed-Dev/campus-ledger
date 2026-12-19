@@ -14,7 +14,7 @@ const receipt = (change: CredentialChange, key: string, state: CredentialReceipt
 });
 
 function setup(options: { pool?: CredentialPool; mutate?: (change: CredentialChange, key: string) => Promise<CredentialReceipt>;
-  query?: () => Promise<CredentialReceipt | null>; audit?: (before: string | null) => Promise<CredentialAudit>; status?: number } = {}, pending = new Map<string, PendingCredentialChange>()) {
+  query?: () => Promise<CredentialReceipt | null>; audit?: (page: string | null) => Promise<CredentialAudit>; status?: number } = {}, pending = new Map<string, PendingCredentialChange>()) {
   const calls: Array<{ url: string; change?: CredentialChange; key: string | null }> = [];
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input), key = new Headers(init?.headers).get('Idempotency-Key');
@@ -23,12 +23,12 @@ function setup(options: { pool?: CredentialPool; mutate?: (change: CredentialCha
     if (options.status) return Response.json({ error: { code: 'ADMIN_REQUIRED', message: '需要管理员权限' } }, { status: options.status });
     const data = change ? await (options.mutate?.(change, key!) ?? receipt(change, key!)) :
       url.includes('/operations/') ? await (options.query?.() ?? null) :
-        url.includes('/audit') ? await (options.audit?.(new URL(url, 'http://fixture').searchParams.get('before')) ?? { items: [], nextBefore: null }) : options.pool ?? pool;
+        url.includes('/audit') ? await (options.audit?.(new URL(url, 'http://fixture').searchParams.get('page')) ?? { items: [], page: 1, total: 0 }) : options.pool ?? pool;
     return Response.json({ data });
   };
   const signOut = vi.fn();
   const session: AdminSession = { id: 1, userId: 'admin-a', account: 'admin_a', nickname: null,
-    initialHistory: { items: [], nextBefore: null },
+    initialHistory: { items: [], page: 1, total: 0 },
     endpoints: createEndpoints(new ApiClient({ fetchImpl })), isCurrent: () => true, signOut };
   const view = render(<CredentialsPanel session={session} pending={pending} />);
   return { ...view, calls, pending, session, signOut, user: userEvent.setup() };
@@ -129,19 +129,35 @@ describe('托管密钥管理页面', () => {
     expect(within(dialog).getByRole('alert')).toHaveTextContent('密钥池配置已变更');
   });
 
+  it('密钥槽位超过 20 条在本地分页，保留启用数且不重复请求配置', async () => {
+    const items = Array.from({ length: 21 }, (_, i) => ({
+      slot: i + 1, enabled: i === 0, version: 'v1', verifiedAt: '2026-12-01T00:00:00Z',
+    }));
+    const { user, calls } = setup({ pool: { ...pool, enabledCount: 1, items } });
+    expect(await screen.findByText('共21条')).toBeInTheDocument();
+    expect(screen.getByText('槽位 20')).toBeInTheDocument();
+    expect(screen.queryByText('槽位 21')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '第2页' }));
+    expect(await screen.findByText('槽位 21')).toBeInTheDocument();
+    expect(screen.queryByText('槽位 1')).not.toBeInTheDocument();
+    expect(screen.getByText('已启用密钥')).toBeInTheDocument();
+    expect(calls.filter(call => call.url === '/admin/ai-credentials')).toHaveLength(1);
+  });
+
   it('连续点击审计分页只发送一个请求且不重复追加记录', async () => {
     const change: CredentialChange = { action: 'add', revision: 0, key: 'fixture-private-key' };
     let release!: (value: CredentialAudit) => void;
     const next = new Promise<CredentialAudit>(resolve => { release = resolve; });
     let reads = 0;
-    const { user } = setup({ audit: async before => {
-      if (!before) return { items: [receipt(change, 'a'.repeat(32))], nextBefore: 'c'.repeat(32) };
+    const { user } = setup({ audit: async page => {
+      if (page === '1') return { items: [receipt(change, 'a'.repeat(32))], page: 1, total: 21 };
       reads++; return next;
     } });
-    const button = await screen.findByRole('button', { name: '载入更多记录' });
+    const button = await screen.findByRole('button', { name: '下一页' });
     await user.dblClick(button);
     expect(reads).toBe(1);
-    release({ items: [receipt(change, 'b'.repeat(32))], nextBefore: null });
-    await waitFor(() => expect(screen.getAllByText('添加密钥 · 已生效 · 配置 v1')).toHaveLength(2));
+    release({ items: [receipt(change, 'b'.repeat(32))], page: 2, total: 21 });
+    await waitFor(() => expect(screen.getByRole('button', { name: '第2页' })).toHaveAttribute('aria-current', 'page'));
+    expect(screen.getAllByText('添加密钥 · 已生效 · 配置 v1')).toHaveLength(1);
   });
 });

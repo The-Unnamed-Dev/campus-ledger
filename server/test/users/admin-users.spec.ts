@@ -69,11 +69,12 @@ describe('管理台用户治理 HTTP', () => {
         return user ? projectUser(user, select) : null;
       },
       findFirst: ({ where }: { where: Record<string, unknown> }) => users.find((user) => matches(user, where)) ?? null,
-      findMany: ({ where, take, select }: { where: Record<string, unknown>; take?: number;
+      count: ({ where }: { where: Record<string, unknown> }) => users.filter(row => matches(row, where)).length,
+      findMany: ({ where, take, skip = 0, select }: { where: Record<string, unknown>; take?: number; skip?: number;
         select?: Record<string, unknown> }) => {
         const rows = users.filter((user) => matches(user, where))
           .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1))
-          .slice(0, take ?? undefined);
+          .slice(skip, take === undefined ? undefined : skip + take);
         return rows.map((user) => projectUser(user, select));
       },
       update: ({ where, data }: { where: { id: string }; data: Partial<FakeUser> }) => {
@@ -118,11 +119,12 @@ describe('管理台用户治理 HTTP', () => {
           (where.targetId === undefined || item.targetId === where.targetId));
         return row ? project(row, select) : null;
       },
-      findMany: ({ where, take, select }: { where: Record<string, unknown>; take?: number;
+      count: ({ where }: { where: Record<string, unknown> }) => audits.filter(row => matchesAudit(row, where)).length,
+      findMany: ({ where, take, skip = 0, select }: { where: Record<string, unknown>; take?: number; skip?: number;
         select?: Record<string, boolean> }) =>
         audits.filter((row) => matchesAudit(row, where))
           .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1))
-          .slice(0, take ?? undefined)
+          .slice(skip, take === undefined ? undefined : skip + take)
           .map((row) => project(row, select)),
       create: ({ data, select }: { data: Omit<FakeAudit, 'createdAt'> & { createdAt?: Date };
         select?: Record<string, boolean> }) => {
@@ -320,6 +322,34 @@ describe('管理台用户治理 HTTP', () => {
       expect(page.body.data.items.map((row: FakeUser) => row.id)).toEqual([bob, alice, admin2, admin]);
       expect(page.body.data.nextBefore).toBeNull();
       await get(admin, `/admin/users?before=${missing}`).expect(400);
+    });
+
+    it('页码查询按筛选计数，相同注册时间按 ID 排序，末页和空页均可读取', async () => {
+      const batch = Array.from({ length: 21 }, (_, index) => makeUser(
+        (0x60 + index).toString(16).repeat(16), 'batch_' + index, { createdAt: NOW }));
+      users.push(...batch);
+      const url = '/admin/users?account=batch&page=';
+      const first = (await get(admin, url + '1').expect(200)).body.data;
+      const last = (await get(admin, url + '2').expect(200)).body.data;
+      expect(first).toMatchObject({ page: 1, total: 21 });
+      expect(first.items).toHaveLength(20);
+      expect(last).toMatchObject({ page: 2, total: 21 });
+      expect(last.items).toHaveLength(1);
+      expect([...first.items, ...last.items].map(row => row.id)).toEqual(batch.map(row => row.id).reverse());
+      expect((await get(admin, url + '999999999').expect(200)).body.data).toEqual(last);
+      users.pop();
+      expect((await get(admin, url + '2').expect(200)).body.data).toMatchObject({ page: 1, total: 20 });
+      expect((await get(admin, '/admin/users?account=missing&page=3').expect(200)).body.data)
+        .toEqual({ items: [], page: 1, total: 0 });
+    });
+
+    it('拒绝非法、重复和与游标混用的页码，页码不绕过角色授权', async () => {
+      for (const value of ['', '0', '01', '-1', '1.5', '1e3', '1000000000', '2&page=1', '1&before=' + alice]) {
+        const response = await get(admin, '/admin/users?page=' + value).expect(400);
+        expect(response.body.error.code).toBe('VALIDATION_ERROR');
+      }
+      await get(alice, '/admin/users?page=1').expect(403);
+      await get(admin, '/admin/users/' + missing + '/audit?page=1').expect(404);
     });
 
     it('每页 30 条：满页返回游标，用游标取到下一页且不重不漏', async () => {
@@ -545,6 +575,9 @@ describe('管理台用户治理 HTTP', () => {
       const seen = [...first.body.data.items, ...second.body.data.items].map((row: { id: string }) => row.id);
       expect(seen).toEqual([...seeded].sort((a, b) => a.id < b.id ? 1 : -1).map((row) => row.id));
       expect(new Set(seen).size).toBe(31);
+      const numbered = (await get(admin, '/admin/users/' + alice + '/audit?page=2').expect(200)).body.data;
+      expect(numbered).toMatchObject({ page: 2, total: 31 });
+      expect(numbered.items.map((row: FakeAudit) => row.id)).toEqual(seen.slice(20));
     });
 
     it('非法或属于其他目标的游标返回 400，游标格式错误亦被 DTO 拒绝', async () => {

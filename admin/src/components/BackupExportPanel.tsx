@@ -1,3 +1,4 @@
+import { RecordList } from './RecordList';
 import { Alert, Button, Card, Descriptions, Empty, Form, Input, List, Modal, Space, Spin, Tag, Typography } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { classifyFailure } from '../announcements/pending';
@@ -53,11 +54,11 @@ export function BackupExportPanel({
 }): React.ReactElement {
   const { endpoints, userId, isCurrent, signOut } = session;
   const [capabilities, setCapabilities] = useState<BackupCapabilities | null>(null);
-  const [backups, setBackups] = useState<BackupJobsPage>({ items: [], nextBefore: null });
-  const [exportsPage, setExportsPage] = useState<AccountExportJobsPage>({ items: [], nextBefore: null });
-  const [audit, setAudit] = useState<BackupExportAuditPage>({ items: [], nextBefore: null });
+  const [backups, setBackups] = useState<BackupJobsPage | null>(null);
+  const [exportsPage, setExportsPage] = useState<AccountExportJobsPage | null>(null);
+  const [audit, setAudit] = useState<BackupExportAuditPage | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState<'backup' | 'export' | 'audit' | null>(null);
+  const [paging, setPaging] = useState<'backup' | 'export' | 'audit' | null>(null);
   const [saving, setSaving] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -74,7 +75,7 @@ export function BackupExportPanel({
 
   const generation = useRef({ request: 0 });
   const writing = useRef(false);
-  const loadingMoreRef = useRef(false);
+  const pagingRef = useRef(false);
 
   const handleFailure = useCallback(
     (cause: unknown, fallback: string) => {
@@ -96,18 +97,16 @@ export function BackupExportPanel({
       const caps = await endpoints.backupCapabilities();
       if (!isCurrent() || generation.current.request !== sequence) return false;
       setCapabilities(caps);
-
+      // 权限可能已收窄，刷新时不能把上一批结果和计数留在新权限下。
+      setBackups(null);
+      setExportsPage(null);
+      setAudit(null);
       const { backupRead, backupTrigger, accountExport } = caps.permissions;
-      if (!backupRead && !backupTrigger && !accountExport) {
-        setBackups({ items: [], nextBefore: null });
-        setExportsPage({ items: [], nextBefore: null });
-        setAudit({ items: [], nextBefore: null });
-        return true;
-      }
+      if (!backupRead && !backupTrigger && !accountExport) return true;
 
       const [nextBackups, nextExports, nextAudit] = await Promise.all([
-        backupRead ? endpoints.backups() : Promise.resolve<BackupJobsPage>({ items: [], nextBefore: null }),
-        accountExport ? endpoints.accountExports() : Promise.resolve<AccountExportJobsPage>({ items: [], nextBefore: null }),
+        backupRead ? endpoints.backups() : null,
+        accountExport ? endpoints.accountExports() : null,
         endpoints.backupExportAudit(),
       ]);
       if (!isCurrent() || generation.current.request !== sequence) return false;
@@ -249,44 +248,37 @@ export function BackupExportPanel({
     }
   };
 
-  const loadMore = async (kind: 'backup' | 'export' | 'audit') => {
-    const cursor =
-      kind === 'backup' ? backups.nextBefore : kind === 'export' ? exportsPage.nextBefore : audit.nextBefore;
-    if (!cursor || loadingMoreRef.current || !isCurrent()) return;
+  const loadPage = async (kind: 'backup' | 'export' | 'audit', number: number) => {
+    if (pagingRef.current || !isCurrent()) return;
     const sequence = generation.current.request;
-    loadingMoreRef.current = true;
-    setLoadingMore(kind);
+    pagingRef.current = true;
+    setPaging(kind);
     setError('');
+    const current = () => isCurrent() && generation.current.request === sequence;
     try {
       if (kind === 'backup') {
-        const page = await endpoints.backups(cursor);
-        if (!isCurrent() || generation.current.request !== sequence) return;
-        setBackups((prev) => ({
-          items: [...prev.items, ...page.items.filter((row) => !prev.items.some((existing) => existing.id === row.id))],
-          nextBefore: page.nextBefore,
-        }));
+        const page = await endpoints.backups(number);
+        if (current()) setBackups(page);
       } else if (kind === 'export') {
-        const page = await endpoints.accountExports(cursor);
-        if (!isCurrent() || generation.current.request !== sequence) return;
-        setExportsPage((prev) => ({
-          items: [...prev.items, ...page.items.filter((row) => !prev.items.some((existing) => existing.id === row.id))],
-          nextBefore: page.nextBefore,
-        }));
+        const page = await endpoints.accountExports(number);
+        if (current()) setExportsPage(page);
       } else {
-        const page = await endpoints.backupExportAudit(cursor);
-        if (!isCurrent() || generation.current.request !== sequence) return;
-        setAudit((prev) => ({
-          items: [...prev.items, ...page.items.filter((row) => !prev.items.some((existing) => existing.id === row.id))],
-          nextBefore: page.nextBefore,
-        }));
+        const page = await endpoints.backupExportAudit(number);
+        if (current()) setAudit(page);
       }
     } catch (cause) {
-      if (generation.current.request === sequence) {
-        handleFailure(cause, '加载更多记录失败，请稍后重试。');
+      if (current()) {
+        if (cause instanceof ApiError && cause.status === 404) {
+          setCapabilities(null);
+          setBackups(null);
+          setExportsPage(null);
+          setAudit(null);
+        }
+        handleFailure(cause, '翻页失败，请稍后重试。');
       }
     } finally {
-      loadingMoreRef.current = false;
-      if (isCurrent()) setLoadingMore(null);
+      pagingRef.current = false;
+      if (isCurrent()) setPaging(null);
     }
   };
 
@@ -323,6 +315,7 @@ export function BackupExportPanel({
   const awaiting = pending.get(userId);
   const perms = capabilities?.permissions;
   const hasAnyPermission = Boolean(perms && (perms.backupRead || perms.backupTrigger || perms.accountExport));
+  const disablePaging = paging !== null || saving || loading;
   const modalOpen = backupModalOpen || exportModalOpen;
 
   return (
@@ -410,28 +403,16 @@ export function BackupExportPanel({
           />
 
           {(perms?.backupRead || perms?.backupTrigger) && (
-            <div>
-              <Typography.Title level={3}>受控运维备份记录</Typography.Title>
+            <RecordList title="受控运维备份记录" data={backups} disabled={disablePaging}
+              onChange={number => void loadPage('backup', number)}>
               {!perms?.backupRead ? (
                 <Alert type="info" message="当前仅具备份申请权限，未获备份查阅与下载权限。" />
               ) : (
                 <List
-                  dataSource={backups.items}
+                  loading={paging === 'backup'}
+                  dataSource={backups?.items ?? []}
                   rowKey="id"
-                  locale={{ emptyText: '暂无受控备份记录' }}
-                  loadMore={
-                    backups.nextBefore ? (
-                      <div style={{ marginTop: 12 }}>
-                        <Button
-                          loading={loadingMore === 'backup'}
-                          disabled={loadingMore !== null || saving || loading}
-                          onClick={() => void loadMore('backup')}
-                        >
-                          加载更多备份记录
-                        </Button>
-                      </div>
-                    ) : null
-                  }
+                  locale={{ emptyText: backups ? '暂无受控备份记录' : null }}
                   renderItem={(job) => (
                     <List.Item>
                       <Space direction="vertical">
@@ -462,29 +443,17 @@ export function BackupExportPanel({
                   )}
                 />
               )}
-            </div>
+            </RecordList>
           )}
 
           {perms?.accountExport && (
-            <div>
-              <Typography.Title level={3}>我的账户受控导出任务</Typography.Title>
+            <RecordList title="我的账户受控导出任务" data={exportsPage} disabled={disablePaging}
+              onChange={number => void loadPage('export', number)}>
               <List
-                dataSource={exportsPage.items}
+                loading={paging === 'export'}
+                dataSource={exportsPage?.items ?? []}
                 rowKey="id"
-                locale={{ emptyText: '暂无账户导出记录' }}
-                loadMore={
-                  exportsPage.nextBefore ? (
-                    <div style={{ marginTop: 12 }}>
-                      <Button
-                        loading={loadingMore === 'export'}
-                        disabled={loadingMore !== null || saving || loading}
-                        onClick={() => void loadMore('export')}
-                      >
-                        加载更多导出任务
-                      </Button>
-                    </div>
-                  ) : null
-                }
+                locale={{ emptyText: exportsPage ? '暂无账户导出记录' : null }}
                 renderItem={(job: AccountExportJob) => (
                   <List.Item>
                     <Space direction="vertical">
@@ -517,28 +486,16 @@ export function BackupExportPanel({
                   </List.Item>
                 )}
               />
-            </div>
+            </RecordList>
           )}
 
-          <div>
-            <Typography.Title level={3}>备份与导出审计记录</Typography.Title>
+          <RecordList title="备份与导出审计记录" data={audit} disabled={disablePaging}
+            onChange={number => void loadPage('audit', number)}>
             <List
-              dataSource={audit.items}
+              loading={paging === 'audit'}
+              dataSource={audit?.items ?? []}
               rowKey="id"
-              locale={{ emptyText: '暂无审计记录' }}
-              loadMore={
-                audit.nextBefore ? (
-                  <div style={{ marginTop: 12 }}>
-                    <Button
-                      loading={loadingMore === 'audit'}
-                      disabled={loadingMore !== null || saving || loading}
-                      onClick={() => void loadMore('audit')}
-                    >
-                      加载更多审计记录
-                    </Button>
-                  </div>
-                ) : null
-              }
+              locale={{ emptyText: audit ? '暂无审计记录' : null }}
               renderItem={(row) => (
                 <List.Item>
                   <Space direction="vertical">
@@ -558,7 +515,7 @@ export function BackupExportPanel({
                 </List.Item>
               )}
             />
-          </div>
+          </RecordList>
         </Space>
       )}
 

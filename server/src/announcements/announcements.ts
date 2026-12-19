@@ -1,3 +1,4 @@
+import { AdminPageQuery, adminListPage } from '../common/admin-page.js';
 import {
   Body, Controller, Get, Header, Headers, Inject,
   Injectable, Module, NotFoundException, Post, Query, Req, Res,
@@ -97,7 +98,7 @@ class Announcements {
     });
   }
 
-  list(actor: Identity, before: string | undefined, view: 'admin' | 'inbox' | 'markers') {
+  list(actor: Identity, before: string | undefined, view: 'admin' | 'inbox' | 'markers', page?: string) {
     return this.store.transaction(async (tx) => {
       await this.sessions.authorizeRead(tx, actor);
       const admin = view === 'admin';
@@ -107,18 +108,16 @@ class Announcements {
         where: { ...where, id: before }, select: { id: true, publishedAt: true },
       }) : null;
       if (before && !cursor) throw new AuthProblem('ANNOUNCEMENT_INVALID');
-      const rows = await tx.announcement.findMany({
+      return adminListPage(page, 50, () => tx.announcement.count({ where }), window => tx.announcement.findMany({
         where: { AND: [where, cursor ? { OR: [
           { publishedAt: { lt: cursor.publishedAt } },
           { publishedAt: cursor.publishedAt, id: { lt: cursor.id } },
         ] } : {}] },
         orderBy: [...newestFirst],
-        take: 51,
+        ...window,
         select: admin ? audit : view === 'inbox' ? content : marker,
-      });
-      const items = rows.slice(0, 50);
-      return { items, nextBefore: rows.length > 50 ? items.at(-1)!.id : null };
-    });
+      }));
+    }, page ? 'RepeatableRead' : 'ReadCommitted');
   }
 }
 
@@ -158,8 +157,8 @@ class AnnouncementController {
   }
 
   @Get('admin/announcements')
-  history(@Req() req: AuthenticatedRequest, @Query() query: AnnouncementPage) {
-    return this.announcements.list(identity(req), query.before, 'admin');
+  history(@Req() req: AuthenticatedRequest, @Query() query: AdminPageQuery) {
+    return this.announcements.list(identity(req), query.before, 'admin', query.page);
   }
 
   @Get('announcements')

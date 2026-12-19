@@ -117,19 +117,6 @@ body {
   padding: 20px;
 }
 
-.history-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-
-.history-heading {
-  margin: 0 !important;
-}
-
 .history-error {
   margin-bottom: 12px;
 }
@@ -151,8 +138,35 @@ body {
   overflow-wrap: anywhere;
 }
 
-.history-more {
-  margin-top: 12px;
+/* 标题旁保留计数，页码栏与所属列表一起换行。 */
+.record-list { min-width: 0; overflow-wrap: anywhere; }
+.record-toolbar, .record-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.record-toolbar { justify-content: space-between; margin-block: 12px; }
+.history-section .record-toolbar { margin-top: 0; }
+.record-title .ant-typography { margin: 0; scroll-margin-top: 16px; }
+.record-count { color: var(--admin-text-secondary); font-size: 15px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.record-pagination { margin-block: 16px; container-type: inline-size; }
+.record-pagination .ant-pagination { justify-content: flex-end; row-gap: 8px; }
+.record-pagination .ant-pagination-prev, .record-pagination .ant-pagination-next { width: auto; }
+.record-pagination .ant-pagination li > span[role="button"] { display: block; padding-inline: 6px; }
+.record-pagination .ant-pagination .ant-pagination-item-active {
+  background: var(--admin-primary);
+  color: var(--admin-paper);
+  font-weight: 600;
+}
+.record-pagination .ant-pagination [aria-disabled="true"] { cursor: not-allowed; opacity: 0.45; }
+.record-pagination .ant-pagination [role="button"]:not([aria-disabled], [aria-current]):hover {
+  text-decoration: underline;
+}
+@container (max-width: 410px) {
+  .record-pagination .ant-pagination { justify-content: center; }
+  .record-pagination .ant-pagination li { min-width: 26px; margin-inline-end: 3px; }
+  .record-pagination .ant-pagination li > span[role="button"] { padding-inline: 3px; }
 }
 
 .publish-hint {

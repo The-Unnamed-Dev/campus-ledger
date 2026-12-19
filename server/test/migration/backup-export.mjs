@@ -462,6 +462,16 @@ export async function backupExportChecks({ root, base, instance, check }) {
         .set('Authorization', `Bearer ${admin1.token}`)
         .expect(200);
 
+      const numbered = async (path, actor) => (await httpFirst.get('/admin/' + path + '?page=1')
+        .set('Authorization', 'Bearer ' + actor.token).expect(200)).body.data;
+      assert.equal((await numbered('backups', admin1)).total, await prisma.backupJob.count());
+      assert.equal((await numbered('account-exports', admin1)).total, expList.body.data.items.length);
+      assert.deepEqual(await numbered('account-exports', admin2), { page: 1, total: 0, items: [] });
+      const limitedAudit = await numbered('backup-export/audit', admin2);
+      assert.equal(limitedAudit.total, 1);
+      assert.equal(limitedAudit.items[0].scope, 'permission');
+      await httpFirst.get('/admin/backups?page=1').set('Authorization', 'Bearer ' + admin2.token).expect(404);
+
       // 不同管理员不能查看或下载他人发起的导出
       await httpPeer.get(`/admin/account-exports/${expId}`).set('Authorization', `Bearer ${admin2.token}`).expect(404);
       await httpPeer.get(`/admin/account-exports/${expId}/download`).set('Authorization', `Bearer ${admin2.token}`).expect(404);

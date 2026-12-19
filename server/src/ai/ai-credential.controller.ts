@@ -1,3 +1,4 @@
+import { validAdminPage } from '../common/admin-page.js';
 import { Body, Controller, Get, HttpCode, Param, Post, Req } from '@nestjs/common';
 import { AuthProblem } from '../auth/auth-error.js';
 import type { AuthenticatedRequest } from '../auth/session.guard.js';
@@ -22,10 +23,14 @@ export class AiCredentialController {
   @Get('audit')
   audit(@Req() request: Request) {
     const params = new URL(request.originalUrl, 'http://localhost').searchParams;
-    if ([...params.keys()].some(key => key !== 'before') || params.getAll('before').length > 1) throw invalidCredentialRequest();
+    if (params.size > 1 || (params.size === 1 && !params.has('before') && !params.has('page'))) {
+      throw invalidCredentialRequest();
+    }
     const before = params.get('before');
+    const page = params.get('page');
+    if (page !== null && !validAdminPage(page)) throw invalidCredentialRequest();
     if (before !== null && !/^[a-f0-9]{32}$/.test(before)) throw invalidCredentialRequest();
-    return this.service.audit(actor(request, true), before ?? undefined);
+    return this.service.audit(actor(request, true), before ?? undefined, page ?? undefined);
   }
 
   @Get('operations/:key')
