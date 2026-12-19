@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, type ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/context';
 import { Button, Feedback, Field, Page, Panel } from '../components/AccountUI';
-import { Sheet } from '../components/Sheet';
+import { ReminderDetailSheet } from '../reminders/ReminderDetailSheet';
 import { DatePickerSheet } from '../screens/ledger/LedgerSheets';
 import { type SettingsPalette, useSettingsAppearance } from '../theme/settingsAppearance';
 import { radius, spacing, typography } from '../theme/tokens';
 import {
   cancelPlannedExpense, convertPlannedExpense, createPlannedExpense, listPlannedExpenses,
   newPlannedExpenseId, plannedBusinessToday, plannedDueLabel, plannedExpenseActions, plannedStatusLabel,
-  updatePlannedExpense, type PlannedExpense, type PlannedExpenseStatus,
+  updatePlannedExpense, type PlannedExpense,
 } from './plannedExpenseApi';
 
 interface FormState {
@@ -57,28 +57,34 @@ export function PlannedExpenseScreen() {
   const [items, setItems] = useState<PlannedExpense[]>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [sheet, setSheet] = useState<{
-    mode: 'create' | 'edit'; form: FormState; version?: number; status?: PlannedExpenseStatus;
-  }>();
+  const [sheet, setSheet] = useState<
+    { mode: 'create'; form: FormState } | { mode: 'edit'; form: FormState; item: PlannedExpense }
+  >();
   const [formError, setFormError] = useState('');
   const [pickingDate, setPickingDate] = useState(false);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
+  const [removeError, setRemoveError] = useState('');
   const running = useRef(false);
+  const page = useRef<ComponentRef<typeof ScrollView>>(null);
+  const loadSequence = useRef(0);
   const today = plannedBusinessToday();
 
   const load = useCallback(async () => {
-    const scope = manager.scope();
+    let scope: ReturnType<typeof manager.scope>;
+    try { scope = manager.scope(); } catch { return; }
+    const sequence = ++loadSequence.current;
+    const current = () => scope.current() && sequence === loadSequence.current;
     setLoading(true);
+    setError('');
     try {
       const { items: rows } = await listPlannedExpenses(scope.client, scope.signal);
-      if (!scope.current()) return;
+      if (!current()) return;
       setItems(rows);
-      setError('');
     } catch {
-      if (scope.current()) setError('暂时无法读取计划支出，请稍后重试。');
+      if (current()) setError('暂时无法读取计划支出，请稍后重试。');
     } finally {
-      if (scope.current()) setLoading(false);
+      if (current()) setLoading(false);
     }
   }, [manager]);
 
@@ -89,6 +95,8 @@ export function PlannedExpenseScreen() {
   }, [focused, load]);
 
   function openCreate() {
+    if (running.current) return;
+    setRemoveError('');
     setPickingDate(false);
     setFormError('');
     setNotice('');
@@ -96,10 +104,12 @@ export function PlannedExpenseScreen() {
   }
 
   function openEdit(item: PlannedExpense) {
+    if (running.current) return;
+    setRemoveError('');
     setPickingDate(false);
     setFormError('');
     setNotice('');
-    setSheet({ mode: 'edit', form: formOf(item), version: item.version, status: item.status });
+    setSheet({ mode: 'edit', form: formOf(item), item });
   }
 
   async function submit() {
@@ -125,7 +135,7 @@ export function PlannedExpenseScreen() {
         setNotice('已登记计划支出，到期前会提醒你确认。');
       } else {
         await updatePlannedExpense(scope.client, sheet.form.id,
-          { version: sheet.version ?? 1, ...payload }, scope.signal);
+          { version: sheet.item.version, ...payload }, scope.signal);
         setNotice('已更新，预算按新的计划日归属月份。');
       }
       setSheet(undefined);
@@ -145,14 +155,14 @@ export function PlannedExpenseScreen() {
   }
 
   async function convert() {
-    if (!sheet || running.current) return;
+    if (sheet?.mode !== 'edit' || running.current) return;
     running.current = true;
     setSaving(true);
     setFormError('');
     const scope = manager.scope();
     try {
       const { entry } = await convertPlannedExpense(scope.client, sheet.form.id, {
-        version: sheet.version ?? 1,
+        version: sheet.item.version,
         amount: sheet.form.amount,
         occurredOn: sheet.form.plannedOn,
         note: sheet.form.note.trim() || null,
@@ -195,13 +205,13 @@ export function PlannedExpenseScreen() {
 
 
   async function cancel() {
-    if (!sheet || running.current) return;
+    if (sheet?.mode !== 'edit' || running.current) return;
     running.current = true;
     setSaving(true);
     setFormError('');
     const scope = manager.scope();
     try {
-      await cancelPlannedExpense(scope.client, sheet.form.id, sheet.version ?? 1, scope.signal);
+      await cancelPlannedExpense(scope.client, sheet.form.id, sheet.item.version, scope.signal);
       setSheet(undefined);
       setNotice('已取消，这笔金额不再占用当月预算，也不会再提醒。');
       await load();
@@ -221,7 +231,8 @@ export function PlannedExpenseScreen() {
 
   const month = today.slice(0, 7);
   // 只有打开已存在的计划时才需要按状态决定可用操作；新建没有状态。
-  const actions = sheet?.mode === 'edit' && sheet.status ? plannedExpenseActions(sheet.status) : undefined;
+  const selected = sheet?.mode === 'edit' ? sheet.item : undefined;
+  const actions = selected && plannedExpenseActions(selected.status);
   const monthTotal = (items ?? [])
     .filter((item) => item.status === 'planned' && item.plannedOn.startsWith(month))
     .reduce((sum, item) => sum + Math.round(Number(item.amount) * 100), 0);
@@ -231,7 +242,7 @@ export function PlannedExpenseScreen() {
   });
 
   return (
-    <Page title="计划支出">
+    <Page title="计划支出" scrollRef={page}>
       <Panel>
         <Text style={styles.summaryLabel}>本月计划占用</Text>
         <Text style={styles.summaryValue}>¥{(monthTotal / 100).toFixed(2)}</Text>
@@ -242,7 +253,9 @@ export function PlannedExpenseScreen() {
       </Panel>
 
       <Feedback text={notice} />
+      <Feedback text={removeError} error />
       <Feedback text={error} error />
+      {error ? <Button title="重试" secondary onPress={load} /> : null}
 
       {loading && !items ? <Text style={styles.empty}>正在读取…</Text> : null}
       {!loading && items && items.length === 0 ? (
@@ -281,21 +294,35 @@ export function PlannedExpenseScreen() {
         </Panel>
       ) : null}
 
-      <Sheet
+      <ReminderDetailSheet
         visible={!!sheet}
         title={sheet?.mode === 'create' ? '新增计划支出'
-          : sheet?.status === 'canceled' ? '已取消的计划'
-            : sheet?.status === 'converted' ? '已转为实际支出' : '计划支出'}
+          : selected?.status === 'canceled' ? '已取消的计划'
+            : selected?.status === 'converted' ? '已转为实际支出' : '计划支出'}
+        target={selected && actions?.includes('remove') ? { kind: 'plan', item: selected } : undefined}
+        running={running}
+        saving={saving}
         onClose={() => setSheet(undefined)}
+        onResult={(removedId, message) => {
+          setSheet(undefined);
+          if (removedId) {
+            setItems(rows => rows?.filter(row => row.id !== removedId));
+            setNotice(message);
+          } else {
+            setRemoveError(message);
+            page.current?.scrollTo({ y: 0, animated: false });
+          }
+          load();
+        }}
       >
-        {sheet && actions && actions.length === 0 ? (
+        {sheet && actions && !actions.includes('edit') ? (
           <>
             <View style={styles.closedSummary}>
               <Text style={styles.closedName}>{sheet.form.name}</Text>
               <Text style={styles.closedMeta}>¥{sheet.form.amount} · {sheet.form.plannedOn}</Text>
             </View>
             <Text style={styles.sheetHint}>
-              {sheet.status === 'canceled'
+              {selected?.status === 'canceled'
                 ? '已取消的计划不占用预算，也不会提醒。取消是终态，如需重新计划请新增一条。'
                 : '这笔金额已经记为实际支出，不能再改回计划。如需撤销，请到账本删除对应的那笔支出。'}
             </Text>
@@ -317,24 +344,14 @@ export function PlannedExpenseScreen() {
             <Feedback text={formError} error={!!formError} />
             <Button title={sheet.mode === 'create' ? '保存' : '保存修改'} busy={saving} onPress={submit} />
             {actions?.includes('convert') ? (
-              <Text style={styles.sheetHint}>
-                转为实际支出后，账本按计划日 {sheet.form.plannedOn} 记账；如果要按实际发生的那天入账，先改上面的日期再转换。
-              </Text>
-            ) : null}
-            {actions?.includes('convert') ? (
               <View style={styles.rowButtons}>
                 <Button title="转为实际支出" secondary grow busy={saving} onPress={convert} />
                 <Button title="取消计划" danger grow busy={saving} onPress={cancel} />
               </View>
             ) : null}
-            {sheet.mode === 'edit' ? (
-              <Text style={styles.sheetHint}>
-                转为实际支出会用当前金额记一笔支出；确认提醒只结束提醒，不会记账。取消后仍可从这里恢复。
-              </Text>
-            ) : null}
           </>
         ) : null}
-      </Sheet>
+      </ReminderDetailSheet>
       <DatePickerSheet
         visible={pickingDate && !!sheet}
         title="计划日期"

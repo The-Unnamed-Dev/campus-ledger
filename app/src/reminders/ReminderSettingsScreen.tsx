@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Switch, Text, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { ApiError } from '../api/client';
+import { isProductionEnv } from '../api/config';
 import { useSession } from '../auth/context';
 import { Button, Feedback, Field, Page, Panel, ui } from '../components/AccountUI';
 import { spacing, typography } from '../theme/tokens';
@@ -80,8 +81,10 @@ function NotificationControls() {
       {status && status !== 'unavailable' ? (
         <Button title="系统通知设置" secondary disabled={busy} onPress={() => run(openNotificationSettings)} />
       ) : null}
-      <Button title="发送测试通知" secondary disabled={busy || status !== 'ready'}
-        onPress={() => run(sendTestNotification, '测试通知已发出，请下拉查看。')} />
+      {__DEV__ && !isProductionEnv() ? (
+        <Button title="发送测试通知" secondary disabled={busy || status !== 'ready'}
+          onPress={() => run(sendTestNotification, '测试通知已发出，请下拉查看。')} />
+      ) : null}
       <Feedback text={feedback?.text} error={feedback?.error} />
     </View>
   );

@@ -83,3 +83,9 @@ export function cancelSubscription(client: ApiClient, id: string, version: numbe
     headers: { 'X-Subscription-Version': String(version) },
   });
 }
+
+export function removeSubscription(client: ApiClient, item: Subscription, signal: AbortSignal) {
+  return client.post<{ deleted: true; version: number }>(
+    `/subscriptions/${encodeURIComponent(item.id)}/delete`, { version: item.version }, { signal, expectedStatus: 200 },
+  );
+}
