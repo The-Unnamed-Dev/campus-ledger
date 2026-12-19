@@ -205,7 +205,7 @@ export async function advanceConfirmedOccurrences(
   let advanced = 0;
   for (const { subscriptionId, periodOn } of occurrences) {
     const current = await tx.subscription.findFirst({
-      where: { id: subscriptionId, userId },
+      where: { id: subscriptionId, userId, deletedAt: null },
       select: {
         id: true, name: true, amountMinor: true, cycle: true, nextRenewalOn: true,
         renewalDay: true, leadDays: true, enabled: true, version: true,
@@ -222,13 +222,13 @@ export async function advanceConfirmedOccurrences(
       if (!(error instanceof RenewalDateOutOfRange)) throw error;
       // No representable next period: stop after confirming the last valid one.
       await tx.subscription.updateMany({
-        where: { id: subscriptionId, userId, version: current.version },
+        where: { id: subscriptionId, userId, version: current.version, deletedAt: null },
         data: { enabled: false, canceledAt: now, lastConfirmedOn: subscriptionDate(period), version: { increment: 1 } },
       });
       continue;
     }
     const updated = await tx.subscription.updateMany({
-      where: { id: subscriptionId, userId, version: current.version },
+      where: { id: subscriptionId, userId, version: current.version, deletedAt: null },
       data: {
         nextRenewalOn,
         lastConfirmedOn: subscriptionDate(period),
@@ -254,7 +254,7 @@ export async function evaluateSubscriptionReminders(
   if (!preferences.subscriptionEnabled) return 0;
   const horizon = subscriptionDate(shiftBusinessDay(today, MAX_SUBSCRIPTION_LEAD_DAYS));
   const subscriptions = await tx.subscription.findMany({
-    where: { userId, enabled: true, nextRenewalOn: { lte: horizon } },
+    where: { userId, enabled: true, deletedAt: null, nextRenewalOn: { lte: horizon } },
     select: {
       id: true, name: true, amountMinor: true, cycle: true, nextRenewalOn: true,
       renewalDay: true, leadDays: true, enabled: true,

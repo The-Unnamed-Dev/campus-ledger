@@ -5,7 +5,7 @@ import type { ServerResponse } from 'node:http';
 import { AuthProblem } from '../auth/auth-error.js';
 import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import {
-  invalidPlannedExpense, readPlannedExpenseConversion, readPlannedExpenseDraft, readPlannedExpenseId,
+  invalidPlannedExpense, readPlannedExpenseConversion, readPlannedExpenseDeletion, readPlannedExpenseDraft, readPlannedExpenseId,
   readPlannedExpensePatch, readVersion,
 } from './planned-expense-input.js';
 import { LIST_LIMIT_MAX, PlannedExpensesService } from './planned-expenses.service.js';
@@ -85,6 +85,15 @@ export class PlannedExpensesController {
     rejectQuery(query);
     const plannedId = readPlannedExpenseId(id);
     return this.planned.convert(identity, plannedId, readPlannedExpenseConversion(body));
+  }
+
+  @Post(':id/delete')
+  @HttpCode(HttpStatus.OK)
+  softDelete(@Req() request: AuthenticatedRequest, @Param('id') id: string,
+    @Query() query: Record<string, unknown>, @Body() body: unknown) {
+    const identity = identityOf(request);
+    rejectQuery(query);
+    return this.planned.softDelete(identity, readPlannedExpenseId(id), readPlannedExpenseDeletion(body));
   }
 
   @Delete(':id')

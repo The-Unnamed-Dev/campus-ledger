@@ -22,7 +22,7 @@ type Row = {
   createRequestHash: string | null; createSnapshot: unknown;
   lastMutationHash: string | null; lastMutationVersion: number | null;
   convertRequestHash: string | null; convertedEntryId: string | null; convertedAt: Date | null;
-  canceledAt: Date | null; version: number; createdAt: Date; updatedAt: Date;
+  canceledAt: Date | null; deletedAt: Date | null; version: number; createdAt: Date; updatedAt: Date;
 };
 
 function row(overrides: Partial<Row> = {}): Row {
@@ -30,7 +30,7 @@ function row(overrides: Partial<Row> = {}): Row {
     id, userId: identity.userId, name: '手办', amountMinor: 29_900n, categoryId: null,
     plannedOn: new Date('2026-11-28T00:00:00.000Z'), note: null, status: 'planned',
     createRequestHash: null, createSnapshot: null, lastMutationHash: null, lastMutationVersion: null,
-    convertRequestHash: null, convertedEntryId: null, convertedAt: null, canceledAt: null,
+    convertRequestHash: null, convertedEntryId: null, convertedAt: null, canceledAt: null, deletedAt: null,
     version: 1, createdAt: now, updatedAt: now, ...overrides,
   };
 }
@@ -42,6 +42,7 @@ function matches(candidate: Row, where: Record<string, unknown>): boolean {
   if (compound) return candidate.userId === compound.userId && candidate.id === compound.id;
   if (where['userId'] !== undefined && candidate.userId !== where['userId']) return false;
   if (where['status'] !== undefined && candidate.status !== where['status']) return false;
+  if (where['deletedAt'] === null && candidate.deletedAt !== null) return false;
   if (where['version'] !== undefined && candidate.version !== where['version']) return false;
   const idFilter = where['id'];
   if (typeof idFilter === 'string' && candidate.id !== idFilter) return false;
@@ -98,7 +99,7 @@ function fixture(seed: Row[] = [], preferences: Record<string, unknown> = {}, ho
       // 提醒候选：窗口内、仍为 planned、且当前期次还没有事件。
       const [userId, limit] = values as [string, string];
       return rows
-        .filter((entry) => entry.userId === userId && entry.status === 'planned'
+        .filter((entry) => entry.userId === userId && entry.status === 'planned' && entry.deletedAt === null
           && day(entry.plannedOn) <= limit
           && !events.some((event) => event['userId'] === userId
             && event['plannedExpenseId'] === entry.id
@@ -254,6 +255,61 @@ const conversion = (
     value.categoryId !== undefined ? 'categoryId' : null,
     value.note !== undefined ? 'note' : null,
   ].filter((field) => field !== null) as PlannedExpenseConversion['provided']),
+});
+
+describe('计划支出软删除', () => {
+  test('删除计划立即取消并撤回未确认事件，重放创建和删除均不恢复列表或提醒', async () => {
+    const { service, rows, events, ledgerRows } = fixture();
+    const first = await service.create(identity, draft);
+    expect(events).toHaveLength(1);
+    const history = { userId: identity.userId, plannedExpenseId: id, confirmedAt: now, periodOn: '2026-11-01' };
+    events.push(history);
+    await expect(service.softDelete(other, id, 1)).rejects.toMatchObject({ status: 404 });
+    expect(events).toHaveLength(2);
+    for (const version of [1, 1, 2]) {
+      await expect(service.softDelete(identity, id, version)).resolves.toEqual({ deleted: true, version: 2 });
+    }
+    await expect(service.softDelete(identity, id, 3)).rejects.toMatchObject({
+      response: { code: 'PLANNED_EXPENSE_VERSION_CONFLICT' },
+    });
+    await expect(service.create(identity, draft)).resolves.toEqual({ ...first, replayed: true });
+    await expect(service.list(identity)).resolves.toEqual({ items: [], nextCursor: null });
+    await expect(service.evaluate(identity)).resolves.toMatchObject({ created: 0 });
+    expect(events).toEqual([history]);
+    expect(rows[0]).toMatchObject({ status: 'canceled', canceledAt: now, deletedAt: now, version: 2 });
+    await expect(service.update(identity, id, patch({ version: 2, name: '修改' }))).rejects.toMatchObject({ status: 404 });
+    await expect(service.cancel(identity, id, 1)).rejects.toMatchObject({ status: 404 });
+    await expect(service.convert(identity, id, conversion({ version: 2 }))).rejects.toMatchObject({ status: 404 });
+    expect(ledgerRows).toHaveLength(0);
+  });
+
+  test('已取消仅隐藏，保留取消时间，过期版本和版本溢出拒绝写入', async () => {
+    const canceled = row({ status: 'canceled', canceledAt: new Date('2026-11-25'), version: 2 });
+    const full = row({ id: 'b'.repeat(32), version: 2147483647 });
+    const { service, rows } = fixture([canceled, full]);
+    await expect(service.softDelete(identity, id, 1)).rejects.toMatchObject({ status: 409 });
+    await expect(service.softDelete(identity, full.id, full.version)).rejects.toMatchObject({ status: 409 });
+    expect(rows).toEqual([canceled, full]);
+    await expect(service.softDelete(identity, id, 2)).resolves.toEqual({ deleted: true, version: 3 });
+    expect(rows[0]).toEqual({ ...canceled, deletedAt: now, version: 3 });
+    expect((await service.list(identity, { limit: 1 })).items.map((item) => item.id)).toEqual([full.id]);
+  });
+
+  test('已转换删除保留关联和原转换回执，不能重新入账', async () => {
+    const { service, rows, ledgerRows, ledger } = fixture([row({ version: 5 })]);
+    const request = conversion({ version: 5 });
+    const first = await service.convert(identity, id, request);
+    const before = { ...rows[0] };
+    const entries = structuredClone(ledgerRows);
+    await expect(service.softDelete(identity, id, 6)).resolves.toEqual({ deleted: true, version: 7 });
+    expect(rows[0]).toEqual({ ...before, deletedAt: now, version: 7 });
+    expect(ledger.createIn).toHaveBeenCalledTimes(1);
+    expect(ledgerRows).toEqual(entries);
+    await expect(service.convert(identity, id, request)).resolves.toEqual(first);
+    await expect(service.convert(identity, id, conversion({ version: 7 })))
+      .rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_CONFLICT' } });
+    expect(ledgerRows).toEqual(entries);
+  });
 });
 
 describe('计划支出服务', () => {

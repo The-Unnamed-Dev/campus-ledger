@@ -12,7 +12,7 @@ function subscription(overrides: Partial<SubRow> = {}): SubRow {
   return {
     id: 'a'.repeat(32), userId, name: '视频会员', amountMinor: 2500n, cycle: 'monthly',
     nextRenewalOn: subscriptionDate('2026-12-01'), renewalDay: 1, leadDays: null, note: null,
-    enabled: true, version: 1, canceledAt: null, lastConfirmedOn: null, createRequestHash: null,
+    enabled: true, version: 1, canceledAt: null, deletedAt: null, lastConfirmedOn: null, createRequestHash: null,
     createSnapshot: null, lastWriteVersion: null, lastWriteHash: null,
     createdAt: new Date('2026-11-01T00:00:00.000Z'), updatedAt: new Date('2026-11-01T00:00:00.000Z'),
     ...overrides,

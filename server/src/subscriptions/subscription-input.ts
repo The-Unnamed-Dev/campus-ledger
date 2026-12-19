@@ -134,7 +134,16 @@ export function readSubscriptionPatch(body: unknown): SubscriptionPatch {
 export function readSubscriptionVersion(value: unknown): number {
   const text = Array.isArray(value) ? value[0] : value;
   if (typeof text !== 'string' || !/^[0-9]{1,10}$/.test(text)) throw invalidSubscription();
-  const version = Number(text);
-  if (!Number.isInteger(version) || version < 1 || version > MAX_SUBSCRIPTION_VERSION) throw invalidSubscription();
+  return positiveVersion(Number(text));
+}
+
+export function readSubscriptionDeletion(body: unknown): number {
+  return positiveVersion(readObject(body, ['version'], [])['version']);
+}
+
+function positiveVersion(version: unknown): number {
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version > MAX_SUBSCRIPTION_VERSION) {
+    throw invalidSubscription();
+  }
   return version;
 }

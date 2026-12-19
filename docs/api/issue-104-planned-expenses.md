@@ -6,13 +6,16 @@
 
 ## 计划接口
 
+下文的终态操作规则适用于尚未删除的计划。删除后修改、取消和转换的处理见 [#182 刷新与重试](issue-182-reminder-soft-delete.md#刷新与重试)。
+
 | 方法与路径 | 请求 | 成功响应的 `data` |
 | --- | --- | --- |
-| `GET /planned-expenses` | 可选 `limit`（1～500，默认 200）与 `cursor` | `200`，`{ items: [计划], nextCursor }`，含终态，按计划日、创建时间、ID 升序 |
+| `GET /planned-expenses` | 可选 `limit`（1～500，默认 200）与 `cursor` | `200`，`{ items: [计划], nextCursor }`，含终态，排除已删除项，按计划日、创建时间、ID 升序 |
 | `POST /planned-expenses` | `{ id, name, amount, plannedOn, categoryId?, note? }` | 首次 `201`，同载荷重放 `200`，均返回首次创建的计划 |
 | `PATCH /planned-expenses/:id` | `{ version, name?, amount?, plannedOn?, categoryId?, note? }` | `200`，修改后或安全重放时的计划 |
 | `POST /planned-expenses/:id/convert` | `{ version, amount?, occurredOn?, categoryId?, note? }` | `200`，`{ planned, entry }`，转换后的计划和首次入账结果 |
 | `DELETE /planned-expenses/:id` | 无请求体，版本放 `x-planned-expense-version` 请求头 | `200`，`{ canceled: true, version }` |
+| [`POST /planned-expenses/:id/delete`](issue-182-reminder-soft-delete.md) | `{ version }` | `200`，`{ deleted: true, version }`，已转换的账目保持不变 |
 | `POST /reminders/planned-expenses/evaluate` | 无 | `200`，`{ evaluated: true, created: n }`，`created` 为本次新增的有效事件数 |
 
 `canceled` 与 `converted` 都是终态（[Spec 13 §5](../specs/spec_13_计划支出与预算联动契约.md#5-取消)），本批**不提供恢复入口**：取消后不能改回 `planned`，也不能再转换；撤销已入账的支出走账本删除。重复取消幂等，返回当前取消结果与版本；已转换的计划取消返回 `409 PLANNED_EXPENSE_STATE_CONFLICT`。

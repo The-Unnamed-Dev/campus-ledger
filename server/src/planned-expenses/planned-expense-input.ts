@@ -6,7 +6,7 @@ import { parseEntryAmount } from '../ledger/money.js';
 export const MAX_PLANNED_NAME_LENGTH = 60;
 export const MAX_PLANNED_NOTE_LENGTH = 120;
 export const PLANNED_EXPENSE_ID_PATTERN = /^[0-9a-f]{32}$/;
-const MAX_VERSION = 2147483647;
+export const MAX_PLANNED_EXPENSE_VERSION = 2147483647;
 
 export const invalidPlannedExpense = (_field?: string) => new BadRequestException({
   code: 'VALIDATION_ERROR',
@@ -66,8 +66,12 @@ export function readPlannedExpenseId(value: unknown): string {
   return value;
 }
 
+export function readPlannedExpenseDeletion(body: unknown): number {
+  return readVersion(readObject(body, ['version'])['version']);
+}
+
 export function readVersion(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > MAX_VERSION) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > MAX_PLANNED_EXPENSE_VERSION) {
     throw invalidPlannedExpense();
   }
   return value;

@@ -34,6 +34,7 @@ export async function readPlannedMinor(tx: Prisma.TransactionClient, userId: str
     FROM planned_expenses
     WHERE user_id = ${userId}
       AND status = 'planned'
+      AND deleted_at IS NULL
       AND planned_on >= ${cycle.start}
       AND planned_on < ${cycle.end}`);
   const value = Array.isArray(rows) && rows.length === 1

@@ -1,4 +1,5 @@
 import {
+  readPlannedExpenseDeletion,
   readPlannedExpenseConversion, readPlannedExpenseDraft, readPlannedExpensePatch,
 } from '../../src/planned-expenses/planned-expense-input.js';
 import {
@@ -6,6 +7,16 @@ import {
 } from '../../src/planned-expenses/planned-expense-reminders.js';
 
 const id = 'a'.repeat(32);
+
+test('计划删除只接受单个正整数版本，拒绝额外字段及越界值', () => {
+  const invalid = ['1', 0, -1, 1.5, 2147483648, true].map((version) => ({ version }));
+  for (const body of [null, [], {}, { version: 1, id }, ...invalid]) {
+    expect(() => readPlannedExpenseDeletion(body)).toThrow();
+  }
+  expect(readPlannedExpenseDeletion({ version: 1 })).toBe(1);
+  expect(readPlannedExpenseDeletion({ version: 2147483647 })).toBe(2147483647);
+});
+
 const valid = { id, name: '手办', amount: '299.00', plannedOn: '2026-11-28' };
 
 describe('计划支出参数校验', () => {

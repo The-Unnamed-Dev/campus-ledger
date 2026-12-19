@@ -19,14 +19,15 @@ const preferences = {
 interface PlannedEvent {
   id: string; userId: string; plannedExpenseId: string; periodOn: Date;
   title: string; detail: string; deferredDay?: string | null; confirmedAt: Date | null; createdAt: Date;
-  plannedExpense: { id: string; name: string; amountMinor: bigint; plannedOn: Date; status: string };
+  plannedExpense: { id: string; name: string; amountMinor: bigint; plannedOn: Date; status: string; deletedAt: Date | null };
 }
 
 type LegacyEvent = Omit<LegacyEventRow, 'sourceKeyHash' | 'budgetPercent'>;
 type WhereClause = Record<string, unknown>;
 
 function matchesPlannedWhere(row: PlannedEvent, where: WhereClause): boolean {
-  const plan = where['plannedExpense'] as { is?: { status?: string } } | undefined;
+  const plan = where['plannedExpense'] as { is?: { status?: string; deletedAt?: null } } | undefined;
+  if (plan?.is?.deletedAt === null && row.plannedExpense.deletedAt !== null) return false;
   if (plan?.is?.status && row.plannedExpense.status !== plan.is.status) return false;
   return matchesEvent(row, where);
 }
@@ -46,12 +47,7 @@ function harness({ planned = [], legacy = [], plannedReadable = true }: {
     plannedExpenseReminderEvent: {
       findMany: async ({ where }: { where: WhereClause }) => {
         if (!plannedReadable) unavailable();
-        return plannedRows
-          .filter((row) => matchesPlannedWhere(row, where))
-          .map((row) => ({
-            id: row.id, title: row.title, detail: row.detail, createdAt: row.createdAt,
-            plannedExpense: row.plannedExpense,
-          }));
+        return plannedRows.filter((row) => matchesPlannedWhere(row, where));
       },
       updateMany: async ({ where, data }: { where: WhereClause; data: Record<string, unknown> }) => {
         if (!plannedReadable) unavailable();
@@ -84,13 +80,25 @@ function plannedEvent(overrides: Partial<PlannedEvent> = {}): PlannedEvent {
     confirmedAt: null, createdAt: new Date('2026-11-28T00:00:00.000Z'),
     plannedExpense: {
       id: planId, name: '手办', amountMinor: 29_900n,
-      plannedOn: new Date('2026-11-28T00:00:00.000Z'), status: 'planned',
+      plannedOn: new Date('2026-11-28T00:00:00.000Z'), status: 'planned', deletedAt: null,
     },
     ...overrides,
   };
 }
 
 describe('计划支出待确认队列', () => {
+  test('计划已删时残留事件不展示、推迟或确认，已确认 ID 仍可重放', async () => {
+    const event = plannedEvent();
+    event.plannedExpense.deletedAt = new Date();
+    const { service, plannedRows } = harness({ planned: [event] });
+    expect((await service.pending(identity)).groups).toEqual([]);
+    await service.defer(identity, 'planned_expense', '2026-11-28', [eventId]);
+    await expect(service.confirm(identity, 'planned_expense', [eventId])).rejects.toMatchObject({ status: 404 });
+    expect(plannedRows[0]).toMatchObject({ confirmedAt: null, deferredDay: null });
+    const confirmed = harness({ planned: [{ ...event, confirmedAt: new Date() }] });
+    await expect(confirmed.service.confirm(identity, 'planned_expense', [eventId])).resolves.toEqual({ confirmed: true });
+  });
+
   test('跨北京时间午夜后按读取当天重算文案，事件 ID 保持不变', async () => {
     const { service, clock } = harness({ planned: [plannedEvent()] });
 
@@ -146,7 +154,7 @@ describe('计划支出待确认队列', () => {
           createdAt: new Date('2026-11-28T01:00:00.000Z'),
           plannedExpense: {
             id: secondPlanId, name: '键盘', amountMinor: 19_900n,
-            plannedOn: new Date('2026-11-28T00:00:00.000Z'), status: 'planned',
+            plannedOn: new Date('2026-11-28T00:00:00.000Z'), status: 'planned', deletedAt: null,
           },
         }),
       ],

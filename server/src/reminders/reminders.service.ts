@@ -217,7 +217,9 @@ export class RemindersService {
       if (groups.includes('subscription')) {
         try {
           const rows = await tx.subscriptionReminderEvent.findMany({
-            where: { userId, confirmedAt: null, ...notDeferredToday, subscription: { is: { enabled: true } } },
+            where: {
+              userId, confirmedAt: null, ...notDeferredToday, subscription: { is: { enabled: true, deletedAt: null } },
+            },
             select: {
               id: true, periodOn: true, createdAt: true,
               subscription: { select: { name: true, amountMinor: true } },
@@ -240,7 +242,9 @@ export class RemindersService {
       if (groups.includes('planned_expense')) {
         try {
           const rows = await tx.plannedExpenseReminderEvent.findMany({
-            where: { userId, confirmedAt: null, ...notDeferredToday, plannedExpense: { is: { status: 'planned' } } },
+            where: {
+              userId, confirmedAt: null, ...notDeferredToday, plannedExpense: { is: { status: 'planned', deletedAt: null } },
+            },
             select: {
               id: true, title: true, detail: true, createdAt: true,
               plannedExpense: { select: { id: true, name: true, amountMinor: true, plannedOn: true } },
@@ -316,14 +320,14 @@ export class RemindersService {
         // 撤回后的旧快照、已转换的计划期次都不能确认，整批 404。
         let planned: Array<{
           id: string; confirmedAt: Date | null; periodOn: Date;
-          plannedExpense: { plannedOn: Date; status: string };
+          plannedExpense: { plannedOn: Date; status: string; deletedAt: Date | null };
         }>;
         try {
           planned = await tx.plannedExpenseReminderEvent.findMany({
             where: { userId, id: { in: unique } },
             select: {
               id: true, confirmedAt: true, periodOn: true,
-              plannedExpense: { select: { plannedOn: true, status: true } },
+              plannedExpense: { select: { plannedOn: true, status: true, deletedAt: true } },
             },
           });
         } catch {
@@ -334,7 +338,7 @@ export class RemindersService {
         const resolved = new Set([...legacy.map((row) => row.id), ...planned.map((row) => row.id)]);
         if (resolved.size !== unique.length) throw new AuthProblem('NOT_FOUND');
         const pendingPlanned = planned.filter((row) => row.confirmedAt === null);
-        if (pendingPlanned.some((row) => row.plannedExpense.status !== 'planned'
+        if (pendingPlanned.some((row) => row.plannedExpense.deletedAt !== null || row.plannedExpense.status !== 'planned'
           || formatSubscriptionDate(row.plannedExpense.plannedOn) !== formatSubscriptionDate(row.periodOn))) {
           throw new AuthProblem('NOT_FOUND');
         }
@@ -354,7 +358,7 @@ export class RemindersService {
         where: { userId, id: { in: unique } },
         select: {
           id: true, periodOn: true, confirmedAt: true, subscriptionId: true,
-          subscription: { select: { nextRenewalOn: true, enabled: true } },
+          subscription: { select: { nextRenewalOn: true, enabled: true, deletedAt: true } },
         },
       });
       const resolved = new Set([...legacy.map((row) => row.id), ...occurrences.map((row) => row.id)]);
@@ -363,7 +367,7 @@ export class RemindersService {
       const pendingOccurrences = occurrences.filter((row) => {
         if (row.confirmedAt !== null) return false;
         // Only an occurrence that still matches the subscription's current period may advance it.
-        return row.subscription.enabled
+        return row.subscription.deletedAt === null && row.subscription.enabled
           && formatSubscriptionDate(row.subscription.nextRenewalOn) === formatSubscriptionDate(row.periodOn);
       });
       if (pendingOccurrences.length !== occurrences.filter((row) => row.confirmedAt === null).length) {
@@ -412,8 +416,15 @@ export class RemindersService {
         const occurrenceIds = ids.filter((id) => !legacyIds.has(id));
         if (occurrenceIds.length) {
           const where = { userId, id: { in: occurrenceIds }, confirmedAt: null };
-          if (group === 'subscription') await tx.subscriptionReminderEvent.updateMany({ where, data });
-          else await tx.plannedExpenseReminderEvent.updateMany({ where, data });
+          if (group === 'subscription') {
+            await tx.subscriptionReminderEvent.updateMany({
+              where: { ...where, subscription: { is: { deletedAt: null } } }, data,
+            });
+          } else {
+            await tx.plannedExpenseReminderEvent.updateMany({
+              where: { ...where, plannedExpense: { is: { deletedAt: null } } }, data,
+            });
+          }
         }
         if (!legacyIds.size) return { businessDay };
       }

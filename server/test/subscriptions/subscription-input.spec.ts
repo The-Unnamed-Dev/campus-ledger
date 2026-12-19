@@ -1,8 +1,19 @@
 import {
+  readSubscriptionDeletion,
   readSubscriptionDraft, readSubscriptionPatch, readSubscriptionVersion,
 } from '../../src/subscriptions/subscription-input.js';
 
 const id = 'a'.repeat(32);
+
+test('订阅删除只接受单个正整数版本，拒绝额外字段及越界值', () => {
+  const invalid = ['1', 0, -1, 1.5, 2147483648, true].map((version) => ({ version }));
+  for (const body of [null, [], {}, { version: 1, id }, ...invalid]) {
+    expect(() => readSubscriptionDeletion(body)).toThrow();
+  }
+  expect(readSubscriptionDeletion({ version: 1 })).toBe(1);
+  expect(readSubscriptionDeletion({ version: 2147483647 })).toBe(2147483647);
+});
+
 const valid = {
   id, name: '视频会员', amount: '25.00', cycle: 'monthly', nextRenewalOn: '2026-12-01',
 };

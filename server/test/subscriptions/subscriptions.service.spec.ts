@@ -13,7 +13,7 @@ function row(overrides: Partial<SubRow> = {}): SubRow {
   return {
     id: 'a'.repeat(32), userId: owner, name: '视频会员', amountMinor: 2500n, cycle: 'monthly',
     nextRenewalOn: subscriptionDate('2026-12-03'), renewalDay: 3, leadDays: null, note: null,
-    enabled: true, version: 1, canceledAt: null, lastConfirmedOn: null, createRequestHash: null,
+    enabled: true, version: 1, canceledAt: null, deletedAt: null, lastConfirmedOn: null, createRequestHash: null,
     createSnapshot: null, lastWriteVersion: null, lastWriteHash: null,
     createdAt: new Date('2026-11-01T00:00:00.000Z'), updatedAt: new Date('2026-11-01T00:00:00.000Z'),
     ...overrides,
@@ -49,6 +49,55 @@ const draft = {
   id: 'b'.repeat(32), name: '视频会员', amountMinor: 2500n, cycle: 'monthly' as const,
   nextRenewalOn: '2026-12-03', leadDays: null, note: null,
 };
+
+describe('订阅软删除', () => {
+  test('启用中删除撤回未确认提醒，保留确认历史和创建快照，重试不再推进', async () => {
+    const { service, subs, occ } = harness();
+    const first = await service.create(identity, draft);
+    expect(occ).toHaveLength(1);
+    const history = occurrence({ subscriptionId: draft.id, periodOn: subscriptionDate('2026-11-03'), confirmedAt: new Date() });
+    occ.push(history);
+    const result = { deleted: true, version: 2 };
+    await expect(service.softDelete(identity, draft.id, 1)).resolves.toEqual(result);
+    const now = new Date('2026-12-01T02:00:00.000Z');
+    expect(subs[0]).toMatchObject({ enabled: false, version: 2, deletedAt: now, canceledAt: now });
+    await expect(service.list(identity)).resolves.toEqual({ items: [] });
+    await expect(service.create(identity, draft)).resolves.toEqual({ ...first, replayed: true });
+    await expect(service.evaluate(identity)).resolves.toMatchObject({ created: 0 });
+    expect(occ).toEqual([history]);
+    for (const version of [1, 2]) await expect(service.softDelete(identity, draft.id, version)).resolves.toEqual(result);
+    await expect(service.softDelete(identity, draft.id, 3)).rejects.toMatchObject({
+      response: { code: ErrorCode.SUBSCRIPTION_VERSION_CONFLICT },
+    });
+    await expect(service.update(identity, draft.id, { expectedVersion: 2, enabled: true })).rejects.toMatchObject({ status: 404 });
+    await expect(service.cancel(identity, draft.id, 2)).rejects.toMatchObject({ status: 404 });
+    expect(subs).toHaveLength(1);
+    expect(subs[0]!.version).toBe(2);
+  });
+
+  test('已停用仍可见，越权和过期删除无副作用，匹配版本删除保留原停用时间', async () => {
+    const canceledAt = new Date('2026-11-30T00:00:00Z');
+    const initial = row({ enabled: false, canceledAt, version: 2 });
+    const { service, subs } = harness([initial]);
+    await expect(service.softDelete({ ...identity, userId: other }, initial.id, 2)).rejects.toMatchObject({ status: 404 });
+    await expect(service.softDelete(identity, initial.id, 1)).rejects.toMatchObject({ status: 409 });
+    expect(subs).toEqual([initial]);
+    expect((await service.list(identity)).items).toHaveLength(1);
+    await expect(service.softDelete(identity, initial.id, 2)).resolves.toEqual({ deleted: true, version: 3 });
+    expect(subs[0]).toMatchObject({ canceledAt, deletedAt: expect.any(Date) });
+    expect((await service.list(identity)).items).toHaveLength(0);
+  });
+
+  test('达到版本上限时拒绝递增，已删除记录仍能重试', async () => {
+    const full = row({ version: 2147483647 });
+    const { service, subs } = harness([full]);
+    await expect(service.softDelete(identity, full.id, full.version)).rejects.toMatchObject({ status: 409 });
+    expect(subs).toEqual([full]);
+    const deleted = harness([row({ version: full.version, enabled: false, deletedAt: new Date() })]);
+    await expect(deleted.service.softDelete(identity, full.id, full.version))
+      .resolves.toEqual({ deleted: true, version: full.version });
+  });
+});
 
 describe('订阅登记', () => {
   test('登记后返回规范金额、保存日号并生成窗口内的待确认提醒', async () => {
