@@ -1,3 +1,5 @@
+import type { ListPage } from './page';
+
 export interface ManagedUser {
   id: string;
   account: string;
@@ -9,10 +11,7 @@ export interface ManagedUser {
   profile: { nickname: string | null; school: string | null; grade: string | null; version: number } | null;
 }
 
-export interface UsersPage {
-  items: ManagedUser[];
-  nextBefore: string | null;
-}
+export type UsersPage = ListPage<ManagedUser>;
 
 export interface AuditEntry {
   id: string;
@@ -26,10 +25,7 @@ export interface AuditEntry {
   createdAt: string;
 }
 
-export interface AuditPage {
-  items: AuditEntry[];
-  nextBefore: string | null;
-}
+export type AuditPage = ListPage<AuditEntry>;
 
 export type UserChange =
   | { kind: 'status'; id: string; body: { version: number; enabled: boolean } }

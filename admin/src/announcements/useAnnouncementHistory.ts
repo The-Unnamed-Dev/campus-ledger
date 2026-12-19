@@ -1,56 +1,28 @@
-/**
- * 公告发布记录的游标分页状态。
- *
- * 关键约束来自接口契约（docs/api/issue-106-announcements.md）：
- * - 每页最多 50 条，倒序；`nextBefore` 作为下一页的 `before`，null 表示末页；
- * - 分页游标与「刷新」会互相竞争：刷新后游标变了，正在飞行的「加载更多」
- *   必须作废，否则它会把旧游标的结果追加到新列表后面，产生错序与重复。
- *
- * 这里用请求代次（generation）而不是「比对游标」来做这件事：代次在每次刷新时
- * 自增，晚到的旧请求携带旧代次，一律丢弃。
- */
+/** 公告首屏与登录权限检查共用，翻页替换整页，刷新优先于在途翻页。 */
 import { useCallback, useRef, useState } from 'react';
+import { PAGE_SIZE } from '../api/page';
 import { isSessionInvalid } from '../api/client';
-import type { AnnouncementPage, AnnouncementReceipt } from '../api/endpoints';
+import type { AnnouncementPage } from '../api/endpoints';
 
-export interface HistoryState {
-  items: AnnouncementReceipt[];
-  /** 下一页游标；null 表示已到末页。 */
-  nextBefore: string | null;
-  /** 首屏加载中（用于整块骨架屏）。 */
+export interface HistoryState extends AnnouncementPage {
   loading: boolean;
-  /** 追加加载中（用于「加载更多」按钮）。 */
-  loadingMore: boolean;
-  /** 面向用户的错误文案；空串表示无错误。 */
   error: string;
-  /** 首屏已成功加载过（用于区分「空数据」与「还没加载」）。 */
   loaded: boolean;
 }
 
 export interface HistorySource {
-  history(before?: string): Promise<{ items: AnnouncementReceipt[]; nextBefore: string | null }>;
+  history(page?: number): Promise<AnnouncementPage>;
 }
 
 export interface HistoryController extends HistoryState {
   refresh(): Promise<void>;
-  loadMore(): Promise<void>;
+  goTo(page: number): Promise<void>;
   reset(): void;
-  /**
-   * 用登录时已取回的首屏数据填充列表。
-   *
-   * 登录路径必须先用一个管理接口确认权限（普通账号在那里拿 403）；
-   * 既然这次请求已经拿到了首屏，就不要再为同一页发第二次请求。
-   */
-  seed(page: { items: AnnouncementReceipt[]; nextBefore: string | null }): void;
+  seed(page: AnnouncementPage): void;
 }
 
 const INITIAL: HistoryState = {
-  items: [],
-  nextBefore: null,
-  loading: false,
-  loadingMore: false,
-  error: '',
-  loaded: false,
+  items: [], page: 1, total: 0, loading: false, error: '', loaded: false,
 };
 
 function loadedPage(page: AnnouncementPage): HistoryState {
@@ -73,7 +45,7 @@ export function useAnnouncementHistory(
   const generation = useRef(0);
   const inFlight = useRef(false);
 
-  // 回调放进 ref，而不是让 refresh/loadMore 依赖 options 对象。
+  // 回调放进 ref，而不是让 refresh/goTo 依赖 options 对象。
   // 调用方普遍写 useAnnouncementHistory(source, { onSessionInvalid: fn })，
   // 内联对象每次渲染都是新引用；若直接进依赖数组，返回的 refresh 也会每次变化，
   // 把「登录后加载一次」的 effect 变成每次渲染都重新触发。
@@ -86,20 +58,20 @@ export function useAnnouncementHistory(
     setState(INITIAL);
   }, []);
 
-  const seed = useCallback((page: { items: AnnouncementReceipt[]; nextBefore: string | null }) => {
+  const seed = useCallback((page: AnnouncementPage) => {
     // 自增代次：任何在登录前发出的请求都不该再覆盖这份数据。
     generation.current += 1;
     inFlight.current = false;
     setState(loadedPage(page));
   }, []);
 
-  const refresh = useCallback(async () => {
+  const load = useCallback(async (number: number) => {
     generation.current += 1;
     const mine = generation.current;
     inFlight.current = true;
     setState((previous) => ({ ...previous, loading: true, error: '' }));
     try {
-      const page = await source.history();
+      const page = await source.history(number);
       if (generation.current !== mine) return;
       setState(loadedPage(page));
     } catch (error) {
@@ -107,14 +79,13 @@ export function useAnnouncementHistory(
       if (isSessionInvalid(error)) {
         // 先复位加载态再交给上层：登出不一定立刻卸载本组件，
         // 留着 loading=true 会让界面卡在骨架屏上。
-        setState((previous) => ({ ...previous, loading: false, loadingMore: false }));
+        setState((previous) => ({ ...previous, loading: false }));
         sessionInvalid.current();
         return;
       }
       setState((previous) => ({
         ...previous,
         loading: false,
-        loadingMore: false,
         error: error instanceof Error ? error.message : '发布记录加载失败',
       }));
     } finally {
@@ -122,42 +93,11 @@ export function useAnnouncementHistory(
     }
   }, [source]);
 
-  const loadMore = useCallback(async () => {
-    // 三个前置条件缺一不可：没有在飞行中的请求、有下一页游标、当前没有加载首屏。
-    if (inFlight.current || state.nextBefore === null || state.loading) return;
-    const mine = generation.current;
-    const cursor = state.nextBefore;
-    inFlight.current = true;
-    setState((previous) => ({ ...previous, loadingMore: true, error: '' }));
-    try {
-      const page = await source.history(cursor);
-      if (generation.current !== mine) return;
-      setState((previous) => ({
-        // 追加而不是覆盖；去重兜底防止服务端游标实现变化时出现重复行。
-        items: [...previous.items, ...page.items.filter((row) => !previous.items.some((it) => it.id === row.id))],
-        nextBefore: page.nextBefore,
-        loading: false,
-        loadingMore: false,
-        error: '',
-        loaded: true,
-      }));
-    } catch (error) {
-      if (generation.current !== mine) return;
-      if (isSessionInvalid(error)) {
-        // 同上：加载态必须先复位，否则「加载更多」按钮会一直转圈。
-        setState((previous) => ({ ...previous, loading: false, loadingMore: false }));
-        sessionInvalid.current();
-        return;
-      }
-      setState((previous) => ({
-        ...previous,
-        loadingMore: false,
-        error: error instanceof Error ? error.message : '发布记录加载失败',
-      }));
-    } finally {
-      if (generation.current === mine) inFlight.current = false;
-    }
-  }, [source, state.nextBefore, state.loading]);
+  const refresh = useCallback(() => load(1), [load]);
+  const goTo = useCallback(async (page: number) => {
+    if (inFlight.current || page === state.page || page < 1 || page > Math.ceil(state.total / PAGE_SIZE)) return;
+    await load(page);
+  }, [load, state.page, state.total]);
 
-  return { ...state, refresh, loadMore, reset, seed };
+  return { ...state, refresh, goTo, reset, seed };
 }

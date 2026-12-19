@@ -183,6 +183,9 @@ export async function credentialChecks({ root, instance, check }) {
       assert.equal((await change({ action: 'add', revision: 0, key: fixtureKeys[0], role: 'admin' })).status, 400);
       await get(admin, '?key=forbidden').expect(400);
       await get(admin, '/audit?before=bad').expect(400);
+      for (const query of ['page=0', 'page=2&page=1', 'page=1&before=' + id(), 'page=01']) {
+        await get(admin, '/audit?' + query).expect(400);
+      }
       const actor = await prepare('credential_empty');
       assert.equal((await ask(actor).expect(200)).body.data.reason, 'unavailable');
       assert.equal(upstream.calls.length, 0);
@@ -402,7 +405,10 @@ export async function credentialChecks({ root, instance, check }) {
       const audit = (await get(admin, '/audit').expect(200)).body.data;
       assert.ok(audit.items.some(row => row.reason === 'configuration_conflict'));
       assert.ok(audit.items.every(row => row.actorId && row.createdAt && row.action && row.state));
-      responses.push(audit, await list());
+      const numbered = (await get(admin, '/audit?page=1').expect(200)).body.data;
+      assert.equal(numbered.total, await prisma.aiCredentialOperation.count({ where: { environment: 'test' } }));
+      assert.deepEqual(numbered.items, audit.items.slice(0, 20));
+      responses.push(audit, numbered, await list());
       for (const key of fixtureKeys) assert.ok(!JSON.stringify(responses).includes(key));
       process.env.NODE_ENV = 'development';
       try { assert.equal((await first.get(AiModelCredentials).candidates()).length, 0); }

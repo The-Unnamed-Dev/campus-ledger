@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiClient } from '../../src/api/client';
@@ -131,7 +131,7 @@ function setup(
       );
     }
     if (url.includes('/admin/backups')) {
-      return options.onListBackups?.(url) ?? Response.json({ data: options.backups ?? { items: [], nextBefore: null } });
+      return options.onListBackups?.(url) ?? Response.json({ data: options.backups ?? { items: [], page: 1, total: 0 } });
     }
     if (url.endsWith('/admin/account-exports') && method === 'POST') {
       return (
@@ -140,10 +140,10 @@ function setup(
       );
     }
     if (url.includes('/admin/account-exports')) {
-      return options.onListExports?.(url) ?? Response.json({ data: options.exportsPage ?? { items: [], nextBefore: null } });
+      return options.onListExports?.(url) ?? Response.json({ data: options.exportsPage ?? { items: [], page: 1, total: 0 } });
     }
     if (url.includes('/admin/backup-export/audit')) {
-      return options.onListAudit?.(url) ?? Response.json({ data: options.audit ?? { items: [], nextBefore: null } });
+      return options.onListAudit?.(url) ?? Response.json({ data: options.audit ?? { items: [], page: 1, total: 0 } });
     }
     throw new Error(`未预期请求: ${method} ${url}`);
   };
@@ -155,7 +155,7 @@ function setup(
     userId: ADMIN_ID,
     account: 'admin_root',
     nickname: null,
-    initialHistory: { items: [], nextBefore: null },
+    initialHistory: { items: [], page: 1, total: 0 },
     endpoints: createEndpoints(new ApiClient({ fetchImpl })),
     isCurrent: () => true,
     signOut,
@@ -211,7 +211,7 @@ describe('BackupExportPanel', () => {
 
   it('发起单账户导出并触发加密文件下载，校验超限错误可丢弃待确认', async () => {
     const { user, saveBlob, pending } = setup({
-      exportsPage: { items: [makeExportJob()], nextBefore: null },
+      exportsPage: { items: [makeExportJob()], page: 1, total: 1 },
       onCreateExport: () =>
         Response.json(
           { error: { code: 'EXPORT_LIMIT_EXCEEDED', message: '账户导出时间范围最多 366 天' } },
@@ -246,7 +246,7 @@ describe('BackupExportPanel', () => {
 
   it('下载遭遇 404 时给出明确失败反馈且不触发保存', async () => {
     const { user, saveBlob } = setup({
-      backups: { items: [makeBackupJob()], nextBefore: null },
+      backups: { items: [makeBackupJob()], page: 1, total: 1 },
       onDownload: () =>
         Response.json({ error: { code: 'NOT_FOUND', message: '请求的资源不存在' } }, { status: 404 }),
     });
@@ -334,7 +334,24 @@ describe('BackupExportPanel', () => {
     expect(screen.queryByText(/受控备份已完成/)).not.toBeInTheDocument();
   });
 
-  it('支持备份、账户导出与审计列表游标加载更多', async () => {
+  it('翻页时查阅权限被收回，清除原记录与总数，刷新可重新核对权限', async () => {
+    const { user } = setup({
+      onListBackups: url => url.includes('page=2')
+        ? Response.json({ error: { code: 'NOT_FOUND', message: '资源不存在' } }, { status: 404 })
+        : Response.json({ data: { items: [makeBackupJob({ purpose: '权限变更前备份' })], page: 1, total: 23 } }),
+    });
+    await screen.findByText('共23条');
+    await user.click(screen.getByRole('button', { name: '下一页' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('资源不存在');
+    expect(screen.queryByText('共23条')).not.toBeInTheDocument();
+    expect(screen.queryByText(/权限变更前备份/)).not.toBeInTheDocument();
+    const refresh = screen.getByRole('button', { name: /刷新状态与记录/ });
+    expect(refresh).toBeEnabled();
+    await user.click(refresh);
+    expect(await screen.findByText('共23条')).toBeInTheDocument();
+  });
+
+  it('备份、账户导出与审计列表分别换页，互不影响', async () => {
     const job2 = 'c'.repeat(31) + '2';
     const export2 = 'd'.repeat(31) + '2';
     const audit1 = 'e'.repeat(32);
@@ -342,15 +359,15 @@ describe('BackupExportPanel', () => {
 
     const { user, calls } = setup({
       onListBackups: (url) =>
-        url.includes('before=')
-          ? Response.json({ data: { items: [makeBackupJob({ id: job2, purpose: '第二页备份' })], nextBefore: null } })
-          : Response.json({ data: { items: [makeBackupJob({ purpose: '第一页备份' })], nextBefore: 'cursor-b1' } }),
+        url.includes('page=2')
+          ? Response.json({ data: { items: [makeBackupJob({ id: job2, purpose: '第二页备份' })], page: 2, total: 21 } })
+          : Response.json({ data: { items: [makeBackupJob({ purpose: '第一页备份' })], page: 1, total: 21 } }),
       onListExports: (url) =>
-        url.includes('before=')
-          ? Response.json({ data: { items: [makeExportJob({ id: export2, purpose: '第二页导出' })], nextBefore: null } })
-          : Response.json({ data: { items: [makeExportJob({ purpose: '第一页导出' })], nextBefore: 'cursor-e1' } }),
+        url.includes('page=2')
+          ? Response.json({ data: { items: [makeExportJob({ id: export2, purpose: '第二页导出' })], page: 2, total: 21 } })
+          : Response.json({ data: { items: [makeExportJob({ purpose: '第一页导出' })], page: 1, total: 21 } }),
       onListAudit: (url) =>
-        url.includes('before=')
+        url.includes('page=2')
           ? Response.json({
               data: {
                 items: [
@@ -369,7 +386,7 @@ describe('BackupExportPanel', () => {
                     createdAt: '2026-12-01T00:00:00.000Z',
                   },
                 ],
-                nextBefore: null,
+                page: 2, total: 21,
               },
             })
           : Response.json({
@@ -390,26 +407,28 @@ describe('BackupExportPanel', () => {
                     createdAt: '2026-12-01T01:00:00.000Z',
                   },
                 ],
-                nextBefore: 'cursor-a1',
+                page: 1, total: 21,
               },
             }),
     });
 
     await screen.findByText(/第一页备份/);
-    await user.click(screen.getByRole('button', { name: '加载更多备份记录' }));
+    await user.click(within(screen.getByRole('navigation', { name: '受控运维备份记录分页' })).getByRole('button', { name: '下一页' }));
     await screen.findByText(/第二页备份/);
-    expect(screen.getByText(/第一页备份/)).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: '加载更多导出任务' }));
-    await screen.findByText(/第二页导出/);
     expect(screen.getByText(/第一页导出/)).toBeInTheDocument();
+    expect(screen.getAllByText('共21条')).toHaveLength(3);
+    expect(screen.queryByText(/第一页备份/)).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: '加载更多审计记录' }));
+    await user.click(within(screen.getByRole('navigation', { name: '我的账户受控导出任务分页' })).getByRole('button', { name: '下一页' }));
+    await screen.findByText(/第二页导出/);
+    expect(screen.queryByText(/第一页导出/)).not.toBeInTheDocument();
+
+    await user.click(within(screen.getByRole('navigation', { name: '备份与导出审计记录分页' })).getByRole('button', { name: '下一页' }));
     await screen.findByText(/backup_second/);
-    expect(screen.getByText(/backup_first/)).toBeInTheDocument();
+    expect(screen.queryByText(/backup_first/)).not.toBeInTheDocument();
 
-    expect(calls.some((call) => call.url.endsWith('/admin/backups?before=cursor-b1'))).toBe(true);
-    expect(calls.some((call) => call.url.endsWith('/admin/account-exports?before=cursor-e1'))).toBe(true);
-    expect(calls.some((call) => call.url.endsWith('/admin/backup-export/audit?before=cursor-a1'))).toBe(true);
+    expect(calls.some((call) => call.url.endsWith('/admin/backups?page=2'))).toBe(true);
+    expect(calls.some((call) => call.url.endsWith('/admin/account-exports?page=2'))).toBe(true);
+    expect(calls.some((call) => call.url.endsWith('/admin/backup-export/audit?page=2'))).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-import { IsISO8601, IsOptional, Matches } from 'class-validator';
+import { IsISO8601, Matches } from 'class-validator';
 
 export type BackupPermissionKey = 'backup_read' | 'backup_trigger' | 'account_export';
 
@@ -68,12 +68,6 @@ export interface BackupExportAuditView {
 export class JobIdParam {
   @Matches(/^[a-f0-9]{32}$/)
   id!: string;
-}
-
-export class BeforeCursorQuery {
-  @IsOptional()
-  @Matches(/^[a-f0-9]{32}$/)
-  before?: string;
 }
 
 export class TriggerBackupDto {

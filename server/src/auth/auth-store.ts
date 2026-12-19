@@ -13,10 +13,13 @@ export class AuthStore {
   private readonly logger = new Logger(AuthStore.name);
   constructor(private readonly prisma: PrismaService) {}
 
-  async transaction<T>(work: (tx: AuthTransaction) => Promise<T>): Promise<T> {
+  async transaction<T>(
+    work: (tx: AuthTransaction) => Promise<T>,
+    isolationLevel: 'ReadCommitted' | 'RepeatableRead' = 'ReadCommitted',
+  ): Promise<T> {
     try {
       return await this.prisma.$transaction(work, {
-        isolationLevel: 'ReadCommitted', maxWait: 1500, timeout: 5000,
+        isolationLevel, maxWait: 1500, timeout: 5000,
       });
     } catch (error) {
       if (error instanceof AuthProblem) throw error;

@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { ConfigProvider } from 'antd';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiClient } from '../../src/api/client';
@@ -45,7 +46,9 @@ function auditEntry(overrides: Partial<AuditEntry> = {}): AuditEntry {
 }
 
 function setup(options: {
-  auditPage?: (before: string | null) => Response | Promise<Response>;
+  disableMotion?: boolean;
+  usersPage?: (query: URLSearchParams) => Response | Promise<Response>;
+  auditPage?: (page: string | null) => Response | Promise<Response>;
 } = {}) {
   const calls: Array<{ url: string; method: string }> = [];
   const fetchImpl: typeof fetch = async (input, init) => {
@@ -53,12 +56,13 @@ function setup(options: {
     const method = (init?.method ?? 'GET').toUpperCase();
     calls.push({ url, method });
     if (url.startsWith(`/admin/users/${TARGET_ID}/audit`)) {
-      const before = new URL(url, 'http://fixture').searchParams.get('before');
-      if (options.auditPage) return options.auditPage(before);
-      return jsonResponse({ data: { items: [], nextBefore: null } });
+      const page = new URL(url, 'http://fixture').searchParams.get('page');
+      if (options.auditPage) return options.auditPage(page);
+      return jsonResponse({ data: { items: [], page: 1, total: 0 } });
     }
     if (url.startsWith('/admin/users')) {
-      return jsonResponse({ data: { items: [student], nextBefore: null } });
+      if (options.usersPage) return options.usersPage(new URL(url, 'http://fixture').searchParams);
+      return jsonResponse({ data: { items: [student], page: 1, total: 1 } });
     }
     throw new Error(`未预期请求：${method} ${url}`);
   };
@@ -67,12 +71,14 @@ function setup(options: {
     userId: ADMIN_ID,
     account: 'admin_one',
     nickname: null,
-    initialHistory: { items: [], nextBefore: null },
+    initialHistory: { items: [], page: 1, total: 0 },
     endpoints: createEndpoints(new ApiClient({ fetchImpl })),
     isCurrent: () => true,
     signOut: vi.fn(),
   };
-  render(<UsersPanel session={session} pending={new Map<string, PendingUserChange>()} />);
+  const panel = <UsersPanel session={session} pending={new Map<string, PendingUserChange>()} />;
+  // jsdom 不会发出 Modal 的动画完成事件，连续关闭重开时让弹窗立即卸载。
+  render(options.disableMotion ? <ConfigProvider theme={{ token: { motion: false } }}>{panel}</ConfigProvider> : panel);
   return { calls, user: userEvent.setup() };
 }
 
@@ -95,38 +101,104 @@ describe('UsersPanel 验收缺陷修复', () => {
     await user.click(screen.getByRole('button', { name: /搜\s*索/ }));
 
     await waitFor(() => {
-      expect(calls.some((call) => call.url === '/admin/users?from=2026-12-10&to=2026-12-10')).toBe(true);
+      expect(calls.some((call) => call.url === '/admin/users?from=2026-12-10&to=2026-12-10&page=1')).toBe(true);
     });
     expect(await screen.findByText('student · 未设置昵称')).toBeInTheDocument();
   });
 
-  it('操作记录首屏带游标时显示加载更多，点击后按游标追加下一页', async () => {
+  it('用户筛选回到第一页，保留筛选翻页，20 条和空结果都隐藏分页', async () => {
+    const { calls, user } = setup({
+      usersPage: query => {
+        const page = Number(query.get('page'));
+        const prefix = query.get('account');
+        const total = prefix === 'none' ? 0 : prefix === 'small' ? 20 : prefix === 'student' ? 21 : 43;
+        const items = Array.from({ length: Math.min(20, total - (page - 1) * 20) }, (_, i) => {
+          const id = (page - 1) * 20 + i + 1;
+          return { ...student, id: String(id), account: 'student_' + id };
+        });
+        return jsonResponse({ data: { items, page, total } });
+      },
+    });
+    const filter = async (account: string, total: number) => {
+      fireEvent.change(screen.getByLabelText('账号前缀'), { target: { value: account } });
+      await user.click(screen.getByRole('button', { name: /搜\s*索/ }));
+      expect(await screen.findByText('共' + total + '条')).toBeInTheDocument();
+      expect(calls.at(-1)?.url).toBe('/admin/users?account=' + account + '&page=1');
+    };
+    const navigation = () => within(screen.getByRole('navigation', { name: '用户列表分页' }));
+    expect(await screen.findByText('共43条')).toBeInTheDocument();
+    await user.click(navigation().getByRole('button', { name: '第3页' }));
+    expect(await screen.findByText('student_43 · 未设置昵称')).toBeInTheDocument();
+    expect(screen.queryByText('student_1 · 未设置昵称')).not.toBeInTheDocument();
+    await filter('student', 21);
+    await user.click(navigation().getByRole('button', { name: '下一页' }));
+    expect(await screen.findByText('student_21 · 未设置昵称')).toBeInTheDocument();
+    expect(calls.at(-1)?.url).toBe('/admin/users?account=student&page=2');
+    await user.click(navigation().getByRole('button', { name: '上一页' }));
+    expect(await screen.findByText('student_1 · 未设置昵称')).toBeInTheDocument();
+    await filter('small', 20);
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+    await filter('none', 0);
+    expect(screen.getByText('查无用户')).toBeInTheDocument();
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+  });
+
+  it('用户列表请求失败时不显示虚假的零条', async () => {
+    setup({ usersPage: () => jsonResponse({ error: { message: '服务暂时不可用', code: 'SERVICE_UNAVAILABLE' } }, 503) });
+    expect(await screen.findByRole('alert')).toHaveTextContent('服务暂时不可用');
+    expect(screen.queryByText('共0条')).not.toBeInTheDocument();
+    expect(screen.queryByText('查无用户')).not.toBeInTheDocument();
+  });
+
+  it('用户操作记录按页码切换，末页只显示当前记录', async () => {
     const firstPage = {
       items: [auditEntry({ id: '1'.repeat(32), operation: 'status' })],
-      nextBefore: '2'.repeat(32),
+      page: 1, total: 21,
     };
     const secondPage = {
       items: [auditEntry({
         id: '2'.repeat(32), actorId: 'd'.repeat(32), actorAccount: 'admin_three',
         actorNickname: null, operation: 'profile', changedFields: 'nickname',
       })],
-      nextBefore: null,
+      page: 2, total: 21,
     };
     const { calls, user } = setup({
-      auditPage: (before) => jsonResponse({ data: before === null ? firstPage : secondPage }),
+      auditPage: (page) => jsonResponse({ data: page === '1' ? firstPage : secondPage }),
     });
     const dialog = await openAudit(user);
 
     expect(await within(dialog).findByText('admin_two（管理员二）')).toBeInTheDocument();
     expect(within(dialog).queryByText(ADMIN2_ID)).not.toBeInTheDocument();
-    await user.click(within(dialog).getByRole('button', { name: /加载更多记录/ }));
+    await user.click(within(dialog).getByRole('button', { name: /下一页/ }));
 
     expect(await within(dialog).findByText('admin_three')).toBeInTheDocument();
-    expect(within(dialog).getByText('admin_two（管理员二）')).toBeInTheDocument();
-    expect(within(dialog).queryByRole('button', { name: /加载更多记录/ })).not.toBeInTheDocument();
-    expect(calls.some((call) => call.url === `/admin/users/${TARGET_ID}/audit`)).toBe(true);
+    expect(within(dialog).queryByText('admin_two（管理员二）')).not.toBeInTheDocument();
+    expect(within(dialog).getByText('共21条')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /下一页/ })).toHaveAttribute('aria-disabled', 'true');
+    expect(calls.some((call) => call.url === `/admin/users/${TARGET_ID}/audit?page=1`)).toBe(true);
     expect(calls.some((call) => call.url ===
-      `/admin/users/${TARGET_ID}/audit?before=${'2'.repeat(32)}`)).toBe(true);
+      `/admin/users/${TARGET_ID}/audit?page=2`)).toBe(true);
+  });
+
+  it('关闭后重开操作记录，迟到的上一请求不能替换当前记录和总数', async () => {
+    let resolveOld!: (result: Response) => void;
+    const old = new Promise<Response>(resolve => { resolveOld = resolve; });
+    let calls = 0;
+    const { user } = setup({
+      disableMotion: true,
+      auditPage: () => calls++ === 0 ? old : jsonResponse({ data: { page: 1, total: 0, items: [] } }),
+    });
+    const first = await openAudit(user);
+    await user.click(within(first).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const dialog = await openAudit(user);
+    expect(await within(dialog).findByText('共0条')).toBeInTheDocument();
+    await act(async () => {
+      resolveOld(jsonResponse({ data: { page: 1, total: 21, items: [auditEntry()] } }));
+      await old;
+    });
+    expect(within(dialog).getByText('共0条')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('navigation')).not.toBeInTheDocument();
   });
 
   it('操作者账号不可用时回退显示不可变用户 ID', async () => {
@@ -135,7 +207,7 @@ describe('UsersPanel 验收缺陷修复', () => {
       auditPage: () => jsonResponse({
         data: {
           items: [auditEntry({ actorId: missingActor, actorAccount: null, actorNickname: null })],
-          nextBefore: null,
+          page: 1, total: 1,
         },
       }),
     });
@@ -144,15 +216,15 @@ describe('UsersPanel 验收缺陷修复', () => {
     expect(await within(dialog).findByText(missingActor)).toBeInTheDocument();
   });
 
-  it('加载更多失败时显示错误且保留已有记录，可再次重试', async () => {
+  it('翻页失败时显示错误且保留已有记录，可再次重试', async () => {
     let attempts = 0;
     const { user } = setup({
-      auditPage: (before) => {
-        if (before === null) {
+      auditPage: (page) => {
+        if (page === '1') {
           return jsonResponse({
             data: {
               items: [auditEntry({ id: '1'.repeat(32) })],
-              nextBefore: '2'.repeat(32),
+              page: 1, total: 21,
             },
           });
         }
@@ -163,10 +235,10 @@ describe('UsersPanel 验收缺陷修复', () => {
     const dialog = await openAudit(user);
     expect(await within(dialog).findByText('admin_two（管理员二）')).toBeInTheDocument();
 
-    await user.click(within(dialog).getByRole('button', { name: /加载更多记录/ }));
+    await user.click(within(dialog).getByRole('button', { name: /下一页/ }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('服务暂时不可用');
     expect(within(dialog).getByText('admin_two（管理员二）')).toBeInTheDocument();
-    const retry = within(dialog).getByRole('button', { name: /加载更多记录/ });
+    const retry = within(dialog).getByRole('button', { name: /下一页/ });
     expect(retry).toBeEnabled();
     await user.click(retry);
     await waitFor(() => expect(attempts).toBe(2));

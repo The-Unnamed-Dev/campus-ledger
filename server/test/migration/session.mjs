@@ -190,6 +190,11 @@ export async function sessionChecks({ root, instance, check }) {
         fingerprint: 'a'.repeat(64), operation: 'status', changedFields: null, enabled: false,
         version: 100 + index, announcementId: null, createdAt: new Date(now - 1000 - index),
       })) });
+      const filtered = await get('/admin/users?account=' + target.account + '&page=1');
+      assert.equal(filtered.body.data.total, 1);
+      const numberedAudit = await get('/admin/users/' + target.userId + '/audit?page=2');
+      assert.equal(numberedAudit.body.data.total, 35);
+      assert.equal(numberedAudit.body.data.items.length, 15);
       const firstAudit = await get('/admin/users/' + target.userId + '/audit');
       assert.equal(firstAudit.body.data.items.length, 30);
       const cursor = firstAudit.body.data.nextBefore;
@@ -296,6 +301,12 @@ export async function sessionChecks({ root, instance, check }) {
         fingerprint: 'a'.repeat(64), title: '分页 ' + index, body: '正文', publishedAt: sameTime,
       }));
       await prisma.announcement.createMany({ data: seed });
+      const numbered = (await read(admin, '/admin/announcements?page=2')).body.data;
+      assert.equal(numbered.total, seed.length + history.body.data.items.length);
+      assert.equal(numbered.page, 2);
+      assert.equal(numbered.items.length, 20);
+      assert.equal((await read(recipient, '/announcements?page=1')).status, 400);
+      assert.equal((await read(recipient, markerPath + '?page=1')).status, 400);
       const page = (await read(recipient)).body.data;
       assert.equal(page.items.length, 50);
       assert.equal(page.nextBefore, page.items.at(-1).id);

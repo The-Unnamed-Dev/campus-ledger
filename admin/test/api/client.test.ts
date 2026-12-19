@@ -219,18 +219,20 @@ describe('createEndpoints', () => {
     expect('account' in body).toBe(false);
   });
 
-  it('分页游标做 URL 编码', async () => {
-    const { calls, impl } = recordingFetch(() => jsonResponse({ data: { items: [], nextBefore: null } }));
+  it('按页请求公告，用户筛选值独立编码', async () => {
+    const { calls, impl } = recordingFetch(() => jsonResponse({ data: { items: [], page: 1, total: 0 } }));
     const endpoints = createEndpoints(new ApiClient({ baseUrl: BASE, fetchImpl: impl }));
-    await endpoints.history('a b&c');
-    expect(calls[0]!.url).toBe(`${BASE}/admin/announcements?before=a%20b%26c`);
+    await endpoints.history(3);
+    await endpoints.users('nickname=a+b%26c', 2);
+    expect(calls[1]!.url).toBe(BASE + '/admin/users?nickname=a+b%26c&page=2');
+    expect(calls[0]!.url).toBe(`${BASE}/admin/announcements?page=3`);
   });
 
-  it('无游标时不带查询串', async () => {
-    const { calls, impl } = recordingFetch(() => jsonResponse({ data: { items: [], nextBefore: null } }));
+  it('未指定页码时读取第一页', async () => {
+    const { calls, impl } = recordingFetch(() => jsonResponse({ data: { items: [], page: 1, total: 0 } }));
     const endpoints = createEndpoints(new ApiClient({ baseUrl: BASE, fetchImpl: impl }));
     await endpoints.history();
-    expect(calls[0]!.url).toBe(`${BASE}/admin/announcements`);
+    expect(calls[0]!.url).toBe(`${BASE}/admin/announcements?page=1`);
   });
 
   it('登出请求携带调用方给出的令牌，即使实例令牌已被清空', async () => {

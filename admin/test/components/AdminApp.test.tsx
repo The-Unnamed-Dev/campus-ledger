@@ -32,13 +32,13 @@ interface BackendOptions {
    * 但管理接口返回 403 / ADMIN_REQUIRED。
    */
   admin?: boolean;
-  historyPages?: Array<{ items: unknown[]; nextBefore: string | null }>;
+  historyPages?: Array<{ items: unknown[]; page: number; total: number }>;
   publish?: (call: Call) => Response | Promise<Response>;
 }
 
 function backend(options: BackendOptions = {}) {
   const calls: Call[] = [];
-  const pages = options.historyPages ?? [{ items: [], nextBefore: null }];
+  const pages = options.historyPages ?? [{ items: [], page: 1, total: 0 }];
   const isAdmin = options.admin !== false;
   let pageIndex = 0;
   const fetchImpl: typeof fetch = async (input, init) => {
@@ -141,10 +141,10 @@ describe('AdminApp 登录', () => {
   it('切换导航时页面标题同步变化（含备份与导出）', async () => {
     const user = userEvent.setup();
     const { fetchImpl } = backend({
-      users: () => jsonResponse({ data: { items: [], nextBefore: null } }),
+      users: () => jsonResponse({ data: { items: [], page: 1, total: 0 } }),
       credentials: (call) => jsonResponse({
         data: call.url.includes('/audit')
-          ? { items: [], nextBefore: null }
+          ? { items: [], page: 1, total: 0 }
           : { environment: 'test', model: 'fixture', revision: 0, paused: false, enabledCount: 0, items: [] },
       }),
       backupExport: (call) => jsonResponse({
@@ -154,7 +154,7 @@ describe('AdminApp 登录', () => {
             backupWorkerAvailable: true,
             accountExportAvailable: true,
           }
-          : { items: [], nextBefore: null },
+          : { items: [], page: 1, total: 0 },
       }),
     });
     render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
@@ -359,7 +359,7 @@ describe('AdminApp 发布记录', () => {
               targetAccount: null,
             },
           ],
-          nextBefore: null,
+          page: 1, total: 1,
         },
       ],
     });
@@ -375,14 +375,14 @@ describe('AdminApp 发布记录', () => {
 
   it('空记录显示空状态', async () => {
     const user = userEvent.setup();
-    const { fetchImpl } = backend({ historyPages: [{ items: [], nextBefore: null }] });
+    const { fetchImpl } = backend({ historyPages: [{ items: [], page: 1, total: 0 }] });
     render(<AdminApp baseUrl="" fetchImpl={fetchImpl} />);
     await signIn(user);
 
     expect(await screen.findByText('暂无发布记录')).toBeInTheDocument();
   });
 
-  it('有下一页时显示「加载更多」，点击后用游标请求并追加', async () => {
+  it('公告翻页时请求目标页，在末页禁用下一页并替换列表', async () => {
     const user = userEvent.setup();
     const { calls, fetchImpl } = backend({
       historyPages: [
@@ -398,7 +398,7 @@ describe('AdminApp 发布记录', () => {
               targetAccount: null,
             },
           ],
-          nextBefore: 'cursor-1',
+          page: 1, total: 21,
         },
         {
           items: [
@@ -412,7 +412,7 @@ describe('AdminApp 发布记录', () => {
               targetAccount: null,
             },
           ],
-          nextBefore: null,
+          page: 2, total: 21,
         },
       ],
     });
@@ -420,15 +420,13 @@ describe('AdminApp 发布记录', () => {
     await signIn(user);
     await screen.findByText('第二条');
 
-    await user.click(screen.getByRole('button', { name: buttonName('加载更多') }));
+    await user.click(screen.getByRole('button', { name: '下一页' }));
 
     expect(await screen.findByText('第一条')).toBeInTheDocument();
-    const cursorCall = calls.filter(
-      (call) => call.method === 'GET' && call.url.includes('/admin/announcements?before='),
-    );
-    expect(cursorCall[0]?.url).toContain('before=cursor-1');
-    // 末页后按钮消失。
-    expect(screen.queryByRole('button', { name: buttonName('加载更多') })).not.toBeInTheDocument();
+    expect(calls.some(call => call.method === 'GET' && call.url.endsWith('/admin/announcements?page=2'))).toBe(true);
+    expect(screen.queryByText('第二条')).not.toBeInTheDocument();
+    expect(screen.getByText('共21条')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '下一页' })).toHaveAttribute('aria-disabled', 'true');
   });
 
   it('记录加载失败显示错误而不是空列表', async () => {
@@ -457,11 +455,11 @@ describe('AdminApp 发布记录', () => {
     await signIn(user);
     await screen.findByText('暂无发布记录');
 
-    const before = calls.filter((call) => call.method === 'GET' && call.url.endsWith('/admin/announcements')).length;
+    const before = calls.filter((call) => call.method === 'GET' && call.url.endsWith('/admin/announcements?page=1')).length;
     await user.click(screen.getByRole('button', { name: buttonName('刷新') }));
 
     await waitFor(() => {
-      const after = calls.filter((call) => call.method === 'GET' && call.url.endsWith('/admin/announcements')).length;
+      const after = calls.filter((call) => call.method === 'GET' && call.url.endsWith('/admin/announcements?page=1')).length;
       expect(after).toBe(before + 1);
     });
   });
@@ -521,7 +519,7 @@ describe('AdminApp 会话失效', () => {
               targetAccount: null,
             },
           ],
-          nextBefore: null,
+          page: 1, total: 1,
         },
       ],
     });
@@ -548,7 +546,7 @@ describe('用户治理整合', () => {
         return jsonResponse({ data: { items: [{
           id: target, account: 'student', role: 'user', enabled: failures < 2, online: false,
           securityVersion: 3, createdAt: '2026-11-23T00:00:00.000Z', profile: null,
-        }], nextBefore: null } });
+        }], page: 1, total: 1 } });
       },
     });
     const user = userEvent.setup();
@@ -557,7 +555,7 @@ describe('用户治理整合', () => {
     await user.click(await screen.findByRole('menuitem', { name: '用户管理' }));
     await user.type(screen.getByLabelText('账号前缀'), 'stu');
     await user.click(screen.getByRole('button', { name: buttonName('搜索') }));
-    await waitFor(() => expect(calls.some((call) => call.url === '/admin/users?account=stu')).toBe(true));
+    await waitFor(() => expect(calls.some((call) => call.url === '/admin/users?account=stu&page=1')).toBe(true));
     await user.click(await screen.findByRole('button', { name: buttonName('停用账号') }));
     const dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: buttonName('确认') }));
@@ -587,7 +585,7 @@ describe('备份与导出整合', () => {
             },
           });
         }
-        return jsonResponse({ data: { items: [], nextBefore: null } });
+        return jsonResponse({ data: { items: [], page: 1, total: 0 } });
       },
     });
     const user = userEvent.setup();

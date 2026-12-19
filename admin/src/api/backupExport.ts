@@ -1,3 +1,5 @@
+import type { ListPage } from './page';
+
 export type BackupJobState = 'pending' | 'running' | 'succeeded' | 'failed' | 'expired';
 
 export interface BackupPermissions {
@@ -28,10 +30,7 @@ export interface BackupJob {
   finishedAt: string | null;
 }
 
-export interface BackupJobsPage {
-  items: BackupJob[];
-  nextBefore: string | null;
-}
+export type BackupJobsPage = ListPage<BackupJob>;
 
 export interface AccountExportJob {
   id: string;
@@ -50,10 +49,7 @@ export interface AccountExportJob {
   expiresAt: string | null;
 }
 
-export interface AccountExportJobsPage {
-  items: AccountExportJob[];
-  nextBefore: string | null;
-}
+export type AccountExportJobsPage = ListPage<AccountExportJob>;
 
 export interface BackupExportAudit {
   id: string;
@@ -70,10 +66,7 @@ export interface BackupExportAudit {
   createdAt: string;
 }
 
-export interface BackupExportAuditPage {
-  items: BackupExportAudit[];
-  nextBefore: string | null;
-}
+export type BackupExportAuditPage = ListPage<BackupExportAudit>;
 
 export interface TriggerBackupRequest {
   purpose: string;

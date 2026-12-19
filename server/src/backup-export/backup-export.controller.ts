@@ -1,3 +1,4 @@
+import { AdminPageQuery } from '../common/admin-page.js';
 import { Body, Controller, Get, Headers, HttpCode, MethodNotAllowedException, Param, Post, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common';
 import { once } from 'node:events';
 import { finished, pipeline } from 'node:stream/promises';
@@ -7,7 +8,7 @@ import type { AuthenticatedRequest } from '../auth/session.guard.js';
 import type { Identity } from '../auth/session.service.js';
 import { markRawResponse, type RawResponseMarker } from '../common/http/raw-response.js';
 import { BackupExportService, type BinaryStreamArtifact, type DownloadTransferFailure } from './backup-export.service.js';
-import { BeforeCursorQuery, CreateAccountExportDto, JobIdParam, TriggerBackupDto } from './backup-export.types.js';
+import { CreateAccountExportDto, JobIdParam, TriggerBackupDto } from './backup-export.types.js';
 
 interface StreamResponse extends RawResponseMarker, NodeJS.WritableStream {
   statusCode: number;
@@ -87,13 +88,13 @@ export class BackupExportController {
   }
 
   @Get('backup-export/audit')
-  audit(@Req() req: AuthenticatedRequest, @Query() query: BeforeCursorQuery) {
-    return this.service.listAudit(actor(req), query.before);
+  audit(@Req() req: AuthenticatedRequest, @Query() query: AdminPageQuery) {
+    return this.service.listAudit(actor(req), query);
   }
 
   @Get('backups')
-  listBackups(@Req() req: AuthenticatedRequest, @Query() query: BeforeCursorQuery) {
-    return this.service.listBackups(actor(req), query.before);
+  listBackups(@Req() req: AuthenticatedRequest, @Query() query: AdminPageQuery) {
+    return this.service.listBackups(actor(req), query);
   }
 
   @Get('backups/:id')
@@ -128,8 +129,8 @@ export class BackupExportController {
   }
 
   @Get('account-exports')
-  listAccountExports(@Req() req: AuthenticatedRequest, @Query() query: BeforeCursorQuery) {
-    return this.service.listAccountExports(actor(req), query.before);
+  listAccountExports(@Req() req: AuthenticatedRequest, @Query() query: AdminPageQuery) {
+    return this.service.listAccountExports(actor(req), query);
   }
 
   @Get('account-exports/:id')
