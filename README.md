@@ -2,7 +2,7 @@
 
 青禾记账（Campus Ledger）**唯一代码仓库**（monorepo）：承载全部可构建产物——**Android 客户端（`app/`）**、**管理后台（`admin/`）**、**服务端（`server/`）**以及**部署与 CI 资产（`deploy/`、`ci/`、`scripts/`）**。
 
-当前正式发布版本：**v1.1.2（`versionCode 8`）**，版本号唯一来源为 [`app/version.json`](app/version.json)，历次发布记录见 [`docs/releases/README.md`](docs/releases/README.md) 与 [`docs/releases/1.1.2.md`](docs/releases/1.1.2.md)。
+当前正式发布版本：**v1.1.3（`versionCode 9`）**，正式签名安装包与校验信息见 [GitHub Releases（v1.1.3）](https://github.com/The-Unnamed-Dev/campus-ledger/releases/tag/v1.1.3)；仓库版本号配置位于 [`app/version.json`](app/version.json)，历史构建记录见 [`docs/releases/README.md`](docs/releases/README.md)。
 
 产品文档（需求、用户故事、PRD 原型、会议纪要）在独立文档仓库 `Campus-Ledger-Project-Doc`；本仓库 `docs/` 内的规范、架构决策记录（ADR）、阶段契约（Spec）、后端接口交接说明与运行手册为工程权威。
 
@@ -95,7 +95,7 @@ campus-ledger/
 
 | 层次 | 技术选择 | 职责与当前状态 |
 |---|---|---|
-| Android 客户端（`app/`） | React Native + React + TypeScript（RN CLI bare workflow，不使用 Expo） | 手机端界面、状态管理与 API 调用；采用 Reanimated + Worklets 动效方案（[`ADR-02`](docs/adr/ADR_02_Android交互动效方案.md)）；核心业务已交付至 v1.1.2 |
+| Android 客户端（`app/`） | React Native + React + TypeScript（RN CLI bare workflow，不使用 Expo） | 手机端界面、状态管理与 API 调用；采用 Reanimated + Worklets 动效方案（[`ADR-02`](docs/adr/ADR_02_Android交互动效方案.md)）；核心业务已交付至 v1.1.3 |
 | 管理后台（`admin/`） | React + TypeScript + Vite + Ant Design | 独立管理端 SPA，与 `app/` 不共享代码或令牌，与 API 同源托管（[`ADR-03`](docs/adr/ADR_03_管理后台形态.md)）；已覆盖公告、用户、小禾密钥与备份导出 |
 | 服务端（`server/`） | Node.js + NestJS 12（ESM）+ TypeScript | 承载认证、账务、预算、导入、报表、提醒、签到积分、青禾校园、小禾 AI 与受控备份导出等全部业务模块 |
 | 数据访问与存储 | Prisma 7（`@prisma/adapter-mariadb` + `mariadb` 驱动）+ MySQL 8.4.11 | 服务端访问数据库、管理数据模型并执行版本化 SQL 迁移（禁止 `prisma db push`） |
@@ -326,7 +326,7 @@ cd android
 
 ### 版本管理与正式签名发布
 
-版本号唯一来源为 [`app/version.json`](app/version.json)（当前 `1.1.2` / `versionCode 8`），`Gradle` 与发布脚本均只读该文件。升级版本号使用 `npm run version:bump`。
+版本号唯一来源为 [`app/version.json`](app/version.json)（当前正式发布版为 `v1.1.3` / `versionCode 9`，见 [GitHub Releases](https://github.com/The-Unnamed-Dev/campus-ledger/releases/tag/v1.1.3)），`Gradle` 与发布脚本均只读该文件。升级版本号使用 `npm run version:bump`。
 
 正式签名分发包统一使用 `npm run release:android`（从环境变量读取 keystore、口令与公网 HTTPS `API_BASE_URL`，仅打包 `arm64-v8a` 与 `armeabi-v7a`，缺少密钥或 HTTPS 地址时 Gradle 直接失败），验签后自动向 [`docs/releases/`](docs/releases/README.md) 写入发布记录。详细步骤与交付清单见 [`docs/runbooks/Android正式签名与APK交付.md`](docs/runbooks/Android正式签名与APK交付.md)。
 
