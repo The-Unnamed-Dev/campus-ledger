@@ -1,0 +1,193 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '三端检查与 DB 范围，或仅检查 Android 冷启动'
+        type: choice
+        options: [light, full, toolchain-cold]
+        default: light
+        required: true
+
+permissions:
+  contents: read
+
+# 只取消同一个 PR 的旧运行，保留每个主干提交的验证记录。
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  npm_config_registry: https://registry.npmjs.org
+
+jobs:
+  verify:
+    if: inputs.mode != 'toolchain-cold'
+    name: ${{ matrix.project }}:verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container: &node node:22.23.4-bookworm
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [server, admin]
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: &cache actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .npm-cache
+          key: npm-${{ matrix.project }}-${{ hashFiles(format('{0}/package-lock.json', matrix.project)) }}
+      - run: npm --prefix ${{ matrix.project }} ci --cache "$GITHUB_WORKSPACE/.npm-cache"
+      - run: npm run preflight:${{ matrix.project }}
+      - if: always() && matrix.project == 'admin'
+        uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: admin-dist
+          path: admin/dist/
+          retention-days: 7
+          if-no-files-found: error
+
+  app:
+    name: ${{ inputs.mode == 'toolchain-cold' && 'app:toolchain-cold' || 'app:verify' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.mode == 'toolchain-cold' && 60 || 90 }}
+    # 冷启动始终从纯 Node 镜像开始，避免预装工具链掩盖归档源失效。
+    container:
+      image: ${{ inputs.mode != 'toolchain-cold' && vars.ANDROID_BUILDER_IMAGE || 'node:22.23.4-bookworm' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *checkout
+      - if: inputs.mode != 'toolchain-cold'
+        uses: *cache
+        with:
+          path: |
+            .android-toolchain-cache/*.zip
+            .android-toolchain-cache/*.tar.gz
+          key: android-archives-${{ hashFiles('ci/android-toolchain.lock') }}
+      - if: inputs.mode != 'toolchain-cold'
+        uses: *cache
+        with:
+          path: .gradle-home/caches/modules-2
+          key: gradle-${{ hashFiles('app/android/gradle/wrapper/gradle-wrapper.properties', 'app/android/**/*.gradle', 'app/package-lock.json') }}
+      - if: inputs.mode != 'toolchain-cold'
+        uses: *cache
+        with:
+          path: .npm-cache
+          key: npm-app-${{ hashFiles('app/package-lock.json') }}
+      - name: Prepare Android toolchain
+        run: |
+          df -Pm "$GITHUB_WORKSPACE"
+          export GRADLE_USER_HOME="$GITHUB_WORKSPACE/.gradle-home"
+          echo "GRADLE_USER_HOME=$GRADLE_USER_HOME" >> "$GITHUB_ENV"
+          PATH=/usr/local/bin:/usr/bin:/bin bash ci/install-android-toolchain.sh
+          source .android-toolchain-env.sh
+          java -version
+      - if: inputs.mode != 'toolchain-cold'
+        run: |
+          source .android-toolchain-env.sh
+          npm --prefix app ci --cache "$GITHUB_WORKSPACE/.npm-cache"
+          npm run preflight:app
+      - if: always()
+        uses: *upload
+        with:
+          name: android-reports
+          path: |
+            app/android/app/build/reports/
+            .disk-report.txt
+          include-hidden-files: true
+          retention-days: 7
+      - if: inputs.mode != 'toolchain-cold' && always()
+        uses: *upload
+        with:
+          name: android-release
+          path: app/android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
+
+  scope:
+    name: db:scope
+    if: inputs.mode != 'toolchain-cold'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.select.outputs.mode }}
+      image: ${{ steps.select.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          REQUESTED_MODE: ${{ inputs.mode }}
+        run: node ci/db-scope.mjs >> "$GITHUB_OUTPUT"
+
+  db:
+    needs: scope
+    if: needs.scope.outputs.mode != 'skip'
+    name: ${{ needs.scope.outputs.mode == 'full' && 'db:migration-full' || 'db:migration-verify' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ needs.scope.outputs.mode == 'full' && 120 || 90 }}
+    container: *node
+    services:
+      mysql:
+        image: ${{ needs.scope.outputs.image }}
+        env:
+          MYSQL_ROOT_HOST: '%'
+          MYSQL_ROOT_PASSWORD: cl_${{ github.run_id }}_${{ github.run_attempt }}
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - *checkout
+      - uses: *cache
+        with:
+          path: .npm-cache
+          key: npm-server-${{ hashFiles('server/package-lock.json') }}
+      - run: npm --prefix server ci --cache "$GITHUB_WORKSPACE/.npm-cache"
+      - name: Verify migrations
+        env:
+          MIGRATION_MYSQL_URL: mysql://root:cl_${{ github.run_id }}_${{ github.run_attempt }}@mysql:3306
+          MODE: ${{ needs.scope.outputs.mode }}
+        run: |
+          case "$MODE" in
+            light) npm run preflight:db:light ;;
+            full)  npm run preflight:db ;;
+            *) exit 1 ;;
+          esac
+
+  required:
+    name: CI required
+    needs: [verify, app, scope, db]
+    if: always() && inputs.mode != 'toolchain-cold'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check all applicable jobs
+        env:
+          VERIFY: ${{ needs.verify.result }}
+          APP: ${{ needs.app.result }}
+          SCOPE: ${{ needs.scope.result }}
+          MODE: ${{ needs.scope.outputs.mode }}
+          DB: ${{ needs.db.result }}
+        run: |
+          echo "server/admin=$VERIFY app=$APP scope=$SCOPE mode=$MODE db=$DB"
+          [[ "$VERIFY" == success && "$APP" == success && "$SCOPE" == success ]]
+          case "$MODE:$DB" in
+            skip:skipped|light:success|full:success) exit 0 ;;
+            *) exit 1 ;;
+          esac

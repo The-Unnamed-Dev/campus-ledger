@@ -94,9 +94,13 @@ refresh_jdk() {
   if [ "${old_url##*/}" = "$name" ]; then
     log "锁内 JDK 已是镜像上的最新构建：$name"
   fi
+  # Adoptium 将文件名中的版本 17.0.x_y 发布在 jdk-17.0.x+y 标签下。
+  local version="${name#OpenJDK17U-jdk_x64_linux_hotspot_}"
+  version="${version%.tar.gz}"
+  local upstream="https://github.com/adoptium/temurin17-binaries/releases/download/jdk-${version/_/%2B}"
   local -a sources=()
   local mirror
-  for mirror in "${JDK_MIRRORS[@]}"; do
+  for mirror in "$upstream" "${JDK_MIRRORS[@]}"; do
     if reachable "$mirror/$name"; then
       sources+=("$mirror/$name")
     else

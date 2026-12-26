@@ -2,18 +2,18 @@
 
 适用对象：`app:verify` 与 `app:toolchain-cold` 的归档准备链路（`ci/install-android-toolchain.sh` 与 `ci/android-toolchain.lock`）。决策背景见 [issue #120](https://git.tongji.edu.cn/tj-cs10102302-sw/g10/campus-ledger/-/issues/120)。
 
-国内镜像站只保留各发行线的最新构建。Adoptium 一发新版，旧包就从 TUNA / NJU 的目录里消失，锁文件里的 URL 随即 404。这不是故障，是这类镜像的固有行为；本手册把它当作常规运维处理。
+JDK 优先从 Adoptium 的 GitHub Releases 下载，SDK/NDK 优先从 Google 下载。国内镜像作为备用源，可能在版本轮换时移除旧包。所有源必须提供与锁文件 SHA-256 一致的归档。
 
 ## 1. 识别症状
 
 | 现象 | 含义 |
 |------|------|
-| `app:verify` 在 5~7 秒内失败，日志有 `curl: (22) ... 404` | 锁里的源被轮换掉了，见第 2 节 |
-| `app:verify` 在 5~7 秒内失败，但日志是 `归档命中` 后才出错 | 不是源的问题，看其他阶段 |
+| `app:verify` 提示 `无法取得匹配 SHA-256 的归档`，日志有 HTTP 404 | 检查官方源和镜像是否还有锁定的版本，见第 2 节 |
+| `app:verify` 在 `归档命中` 后才出错 | 不是源的问题，看其他阶段 |
 | 冷启动 20 分钟以上仍失败，日志有 `curl: (28) ... timed out` | 源可下载但太慢，换源或缩短重试，见第 5 节 |
-| 只有 MR 失败、`main` 正常 | 检查缓存键是否被改回带分支名/MR 编号，见第 4 节 |
+| 只有 PR 失败、`main` 正常 | 检查 PR 是否更新了锁文件，并核对缓存可见范围，见第 4 节 |
 
-关键区分：**缓存命中会掩盖断源**。源失效时常规门禁仍可能是绿的，直到某次缓存失效才集中爆发。所以看到"突然一片红"时，先确认最近的缓存是否被清过（Runner 宿主机磁盘清理会连带删掉缓存）。
+关键区分：**缓存命中会掩盖断源**。源失效时常规门禁仍可能是绿的，直到某次缓存失效才集中爆发。所以看到"突然一片红"时，先查看 Actions 的缓存命中日志和归档下载记录。
 
 ## 2. 先探测，再修
 
@@ -30,7 +30,7 @@ docker run --rm -v "$PWD:/w" -w /w node:22.23.4-bookworm bash ci/refresh-toolcha
 docker run --rm -v "$PWD:/w" -w /w node:22.23.4-bookworm bash ci/refresh-toolchain-lock.sh
 ```
 
-脚本做四件事：取镜像上最新的 JDK 17 归档名 → 在 `JDK_MIRRORS` 里挑可用的源并下载 → 算 SHA-256 → 改写锁里的 `archive jdk` 与 `tree jdk` 两行。
+脚本做四件事：取镜像上最新的 JDK 17 归档名 → 依次探测官方源和备用镜像并下载 → 算 SHA-256 → 改写锁里的 `archive jdk` 与 `tree jdk` 两行。
 
 必须在 Linux（或上面的容器）里跑：`tree jdk` 是解包后的整树哈希，依赖 GNU tar 的参数行为，在 Windows 上算出来的值 CI 不认。
 
@@ -41,26 +41,25 @@ git diff -- ci/android-toolchain.lock
 npm run test:tooling
 ```
 
-提交时把 `git diff` 的内容写进 MR 自测说明——版本号、SHA、整树基线三者要一起变，只变其中一两个就是错的。
+提交时把 `git diff` 的内容写进 PR 自测说明——版本号、SHA、整树基线三者要一起变，只变其中一两个就是错的。
 
-## 4. 缓存规则（不要随手改回去）
+## 4. 缓存规则
 
-`.gitlab-ci.yml` 里归档缓存的键只有 `ci/android-toolchain.lock`：
+[GitHub Actions 工作流](../../.github/workflows/ci.yml)分别缓存 npm 下载、Gradle 模块依赖和 Android 原始归档。解压目录、`node_modules` 和签名密钥不得加入缓存。
 
-- **不带分支名、不带 MR 编号。** 带上之后每个 MR 都会有一条独立键，等于每次评审都重新下载全套 SDK/NDK（1.4GB）。去掉之后所有非保护分支共用一个桶，第一个跑通的分支把缓存种下。
-- **不带 `gradle-wrapper.properties`。** Gradle 发行包也在同一个缓存目录里，但它的版本变化只需要补下那一个 zip（约 130MB），不该让整个归档桶失效。
-- **platform 会把缓存按 protected / non_protected 分成两个桶。** `main` 的缓存 MR 读不到，反之亦然。这是平台行为，配置改不了；所以 `main` 侧永远要能自己冷启动一次，第 5 节就是干这个的。
-- **缓存是 Runner 本地盘。** 多台 Runner 各存一份，每台都要冷一次。这也是为什么冷启动必须真的能用，而不是指望缓存。
-
-改了键前缀（例如 `android-archives-v2` → `v3`）等于整体作废一次缓存，只在校验逻辑变了、旧缓存不可信时才这么做。
+- 归档键为 `android-archives-` 加 `ci/android-toolchain.lock` 的内容哈希。版本变化时自动换键。每次取用前重新校验 SHA-256。
+- Gradle 发行包由 wrapper 的 `distributionSha256Sum` 校验。单独升级 wrapper 时保留 SDK/NDK 缓存，安装脚本按需补下载新的 Gradle ZIP。
+- 按 [GitHub Actions 缓存访问规则](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)，PR 可以读取目标分支的缓存。在 PR 合并引用下生成的新缓存仅供该 PR 重跑，主干及其他 PR 不能依赖它。
 
 ## 5. 验证冷启动
 
-源有变动、锁有改动、或者距离上次验证超过一个月，手动触发一次 `app:toolchain-cold`：
+源或锁文件有变动，或者距离上次验证超过一个月时，在 **Actions → CI → Run workflow** 选择待验证分支和 `toolchain-cold`。也可以执行以下命令，将 `main` 换成待验证分支。
 
-> CI/CD → Pipelines → 选一条流水线 → `app:toolchain-cold` 右侧的 ▶
+```bash
+gh workflow run ci.yml --ref main -f mode=toolchain-cold
+```
 
-该作业不读缓存、不参与常规流水线、不阻塞合并，只跑工具链准备。日志里应看到每个归档的 `下载归档：xxx（主机名）`，且没有 `下载或校验失败`。失败时作业带 `.disk-report.txt` 产物，可直接看空间与 inode。
+`app:toolchain-cold` 从纯 Node 容器开始，不读缓存和预装镜像，只准备工具链。日志中应能逐项看到归档下载及最终的「构建环境就绪」。出现「下载或校验失败」时检查是否由备用源接替。失败时从 `android-reports` 下载 `.disk-report.txt` 核对磁盘空间与 inode。
 
 ## 6. 加一个新镜像
 

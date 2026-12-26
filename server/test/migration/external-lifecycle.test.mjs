@@ -4,7 +4,7 @@
 // 以及「仅停用 createdUsers 删除循环时，既有套件仍 19/19 通过」这一保护缺口。
 // 这里把它们固化为仓库测试，两种来源都要能跑：
 //   - 本地默认：没有 MIGRATION_MYSQL_URL 时，自己起一台独占 Docker 实例（带归属标签）
-//   - CI：有 MIGRATION_MYSQL_URL 时，直接借用 GitLab services 提供的一次性实例
+//   - CI：有 MIGRATION_MYSQL_URL 时，直接借用 GitHub Actions 服务容器提供的一次性实例
 //
 // 关键断言都用**独立连接**核对（不复用被测实例的连接），否则「删干净了」
 // 只能证明它自己的说法。

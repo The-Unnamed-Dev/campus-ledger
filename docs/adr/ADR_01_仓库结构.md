@@ -67,7 +67,7 @@ campus-ledger/
 
 当前不拆分独立的基础设施仓库。
 
-部署资产统一放在代码仓库 `deploy/` 目录，与应用代码采用同一套 Issue、MR 和评审流程。
+部署资产统一放在代码仓库 `deploy/` 目录，与应用代码采用同一套 Issue、PR 和评审流程。
 
 ### 2.4 文档与代码分离
 
@@ -75,7 +75,7 @@ campus-ledger/
 
 产品文档，包括需求、原型、会议纪要和验收报告，存放在文档仓库。
 
-工程规范、ADR、Spec 和 Runbook 按治理规则落位代码仓库。需要约束代码的规范与决策通过独立 MR 合入。
+工程规范、ADR、Spec 和 Runbook 按治理规则落位代码仓库。需要约束代码的规范与决策通过独立 PR 合入。
 
 **【决策｜convention】**
 
@@ -121,9 +121,9 @@ Superseded by ADR-03 (this clause only)
 
 代码仓库仅有一条长期主干 `main`。
 
-`app/`、`server/` 和 `deploy/` 的变更均使用统一的 MR 流程，不因目录不同而另设审批通道。
+`app/`、`server/` 和 `deploy/` 的变更均使用统一的 PR 流程，不因目录不同而另设审批通道。
 
-具体分支保护与合并权限由根目录 `AGENTS.md` 和 GitLab 项目设置约束。
+具体分支保护与合并权限由根目录 `AGENTS.md` 和 GitHub 仓库设置约束。
 
 ### 3.3 决策记录的唯一权威来源
 

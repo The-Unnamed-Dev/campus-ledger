@@ -3,7 +3,7 @@
 **状态**：正式约束
 **上位文档**：仓库根目录 `AGENTS.md`（治理总纲与开发协作规范）
 
-> 本规范由《02-Issue与Epic管理规范》定稿后落位。§5、§6 的模板文本同时是 `.gitlab/issue_templates/` 与 `.gitlab/merge_request_templates/` 的来源，两者须保持一致。
+> 本规范由《02-Issue与Epic管理规范》定稿后落位。§5、§6 的模板文本同时是 `.github/ISSUE_TEMPLATE/` 与 `.github/pull_request_template.md` 的来源，两者须保持一致。
 
 ---
 
@@ -18,7 +18,7 @@
 | Task | `type:task` | 范围明确的工作项或实现阶段（最常见） |
 | Bug | `type:bug` | 对既有行为的缺陷修复 |
 
-若群组支持原生 Epic 功能，优先使用原生 Epic 与子 issue 关联；不可用时以「Epic issue + 描述中列明子 issue 链接」替代，两种方式的约束条款相同。
+GitHub 上用带 `type:epic` 标签的父 issue 组织子 issue，优先使用 GitHub 子议题关联。无法使用时，在 Epic 描述中列明子 issue 链接。
 
 ## 2. 分级评分卡
 
@@ -90,7 +90,7 @@ US-xxx（引用《用户故事》编号与原文）
 
 分级值可由任何人建议，最终由 Owner 或 issue 开启者确认后设置。
 
-## 6. MR 模板
+## 6. PR 模板
 
 ```markdown
 ## 关联 issue
@@ -107,7 +107,7 @@ Closes #N（Epic: [EPIC-x]）
 
 ## PRD 与接口交接（如适用）
 - 前端填写所依据的 PRD 文件与版本、所用接口。存在占位时列出缺失接口、占位范围和待排期的后端及联调工作。
-- 后端链接随本 MR 提交的 `docs/api/` 接口交接说明。
+- 后端链接随本 PR 提交的 `docs/api/` 接口交接说明。
 
 ## 评审关注点（如适用）
 请重点检查的位置（并发防重、金额精度、事务边界…）
@@ -116,13 +116,13 @@ Closes #N（Epic: [EPIC-x]）
 ## 7. 生命周期
 
 ```
-打开（分级完成）→ 认领（自派 assignee）→ 开发（分支）→ MR → 按范围满足合并条件 → Owner 合并
+打开（分级完成）→ 认领（自派 assignee）→ 开发（分支）→ PR → 按范围满足合并条件 → Owner 合并
                         │
                         └─ 阻塞 → 打 status:* 标签、移除 Priority、在 issue 中说明阻塞点
 ```
 
-1. **认领**：在 issue 下评论认领并指派 assignee；认领前检查同 `area` 是否有进行中的 MR。
-2. **完成**：先行契约、分批 MR 与最终交付 MR 的关联及关闭语义以根目录 `AGENTS.md` §3.3 为准；本文件不另设完成规则。
+1. **认领**：在 issue 下评论认领并指派 assignee；认领前检查同 `area` 是否有进行中的 PR。
+2. **完成**：先行契约、分批 PR 与最终交付 PR 的关联及关闭语义以根目录 `AGENTS.md` §3.3 为准；本文件不另设完成规则。
 3. **新需求**：不在任何 Epic 范围内的想法，先开提案 issue（`status:needs-decision`），Owner 决定是否纳入 Epic；不得直接开工。
 4. **关闭非合并途径**：废弃、重复的 issue 由 Owner 关闭并注明原因。
 

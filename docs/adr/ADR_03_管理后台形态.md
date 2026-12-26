@@ -19,7 +19,7 @@ EPIC-11 的管理后台当前是 `server/src/announcements/admin-page.ts` 里的
 3. `admin/` 与 `app/` 是**两套独立前端**，不共享组件代码、样式令牌与构建配置；它们共用同一后端、同一 `users` 账号表与角色字段。
 4. 不拆分独立 Git 仓库：ADR-01 §3.1「一切可构建产物只能存放在唯一代码仓库」继续生效；拆分触发条件（出现第二个可独立部署的服务，或部署凭据需物理隔离）尚未满足。
 
-强制机制：根 `package.json` 的 `preflight:admin`（lint + 单元测试 + build + 产物校验）与 `.gitlab-ci.yml` 的 `admin:verify` 作业；`admin/package.json` 以裸精确版本声明直接依赖。
+强制机制：根 `package.json` 的 `preflight:admin`（lint + 单元测试 + build + 产物校验）与 [GitHub Actions 工作流](../../.github/workflows/ci.yml) 的 `admin:verify` 作业；`admin/package.json` 以裸精确版本声明直接依赖。
 
 ### 2.2 管理端与后端同源托管，`GET /admin` 只做跳转
 
