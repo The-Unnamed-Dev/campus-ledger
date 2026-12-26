@@ -24,7 +24,7 @@ async function freePort() {
 const formatHost = (host) => (host.includes(':') ? `[${host}]` : host);
 
 /**
- * 外部实例（CI 里由 GitLab services 提供）只提供「一台可连的 MySQL」，
+ * 外部实例（CI 里由 GitHub Actions 服务容器提供）只提供「一台可连的 MySQL」，
  * 生命周期和端口都归 Runner 管，这里只接管自己创建的临时库。
  *
  * 拒绝带库名或参数的 URL：避免误连既有业务库，也避免把连接安全设置藏进 URL。
@@ -128,7 +128,7 @@ export async function startInstance({ controlSocketTimeoutMs = 30000 } = {}) {
   try {
     if (external !== null) {
       // 与 README 和 Runbook 声明的顺序一致：外部实例 > 原生 mysqld > 本机 docker。
-      // 外部实例由 Runner（GitLab services）启动，这里只借用、不接管生命周期；
+      // 外部实例由 Runner（GitHub Actions 服务容器）启动，这里只借用、不接管生命周期；
       // 不启动容器也就不需要 docker.sock。显式优先于 MIGRATION_MYSQLD，
       // 避免两个变量同时存在时把外部主机和原生端口混在一起。
       port = external.port;

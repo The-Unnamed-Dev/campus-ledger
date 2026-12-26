@@ -3,7 +3,7 @@
 # cached. Verify them before extraction or execution.
 set -euo pipefail
 
-ROOT="${CI_PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+ROOT="${GITHUB_WORKSPACE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 PREFIX="$ROOT/.android-toolchain"
 ARCHIVES="$ROOT/.android-toolchain-cache"
 ENV_FILE="$ROOT/.android-toolchain-env.sh"
@@ -227,7 +227,11 @@ ensure_gradle_dist() {
   dir="${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists/${name%.zip}/$hash"
   target="$dir/$name"
   source="${GRADLE_DIST_SOURCE:-https://mirrors.cloud.tencent.com/gradle/$name}"
-  ensure_archive "$name" "$expected" "$source" "$url"
+  if [ "${GITHUB_ACTIONS:-}" = 'true' ] && [ -z "${GRADLE_DIST_SOURCE:-}" ]; then
+    ensure_archive "$name" "$expected" "$url" "$source"
+  else
+    ensure_archive "$name" "$expected" "$source" "$url"
+  fi
   mkdir -p -- "$dir"
   rm -f -- "$target"
   cp -- "$ARCHIVES/$name" "$target"

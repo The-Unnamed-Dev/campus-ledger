@@ -47,7 +47,7 @@ function fixture(t) {
 
   const env = {
     ...process.env,
-    CI_PROJECT_DIR: bashPath(dir),
+    GITHUB_WORKSPACE: bashPath(dir),
     JAVA_HOME: '',
     ANDROID_HOME: '',
     ANDROID_SDK_ROOT: '',
@@ -246,6 +246,14 @@ test('external JDK executable with unchanged path is rejected before it can run'
   assert.match(result.stdout, /外部预装工具链不可复用/);
   assert.equal(existsSync(f.executed), false);
   assert.equal(readFileSync(java, 'utf8'), altered);
+});
+
+test('GitHub Actions tries the wrapper URL first and verifies the fallback archive', (t) => {
+  const f = fixture(t);
+  ok(f.run({ GITHUB_ACTIONS: 'true', GRADLE_DIST_SOURCE: '', FIXTURE_BAD_SOURCE: gradleUrl }));
+  const urls = readFileSync(f.requests, 'utf8').trim().split(/\r?\n/);
+  assert.deepEqual(urls.slice(-2), [gradleUrl, 'https://mirrors.cloud.tencent.com/gradle/' + gradleName]);
+  assert.equal(readFileSync(f.wrapperZip, 'utf8'), gradlePayload);
 });
 
 test('invalid Gradle mirror payload falls back to the pinned wrapper URL', (t) => {

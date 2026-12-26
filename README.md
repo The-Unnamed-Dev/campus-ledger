@@ -1,6 +1,6 @@
 # 青禾记账（Campus Ledger）
 
-青禾记账（Campus Ledger）**唯一代码仓库**（monorepo）：承载全部可构建产物——**Android 客户端（`app/`）**、**管理后台（`admin/`）**、**服务端（`server/`）**以及**部署与 CI 资产（`deploy/`、`ci/`、`scripts/`）**。
+青禾记账（Campus Ledger）**唯一代码仓库**（monorepo）：承载全部可构建产物——**Android 客户端（`app/`）**、**管理后台（`admin/`）**、**服务端（`server/`）**以及**部署与 CI 资产（`.github/workflows/`、`deploy/`、`ci/`、`scripts/`）**。
 
 当前正式发布版本：**v1.1.3（`versionCode 9`）**，正式签名安装包与校验信息见 [GitHub Releases（v1.1.3）](https://github.com/The-Unnamed-Dev/campus-ledger/releases/tag/v1.1.3)；仓库版本号配置位于 [`app/version.json`](app/version.json)，历史构建记录见 [`docs/releases/README.md`](docs/releases/README.md)。
 
@@ -66,7 +66,7 @@ campus-ledger/
 │   ├── scripts/               ← 数据库迁移/本地实例与运维 CLI 脚本
 │   └── AGENTS.md              ← 后端与数据局部纪律
 ├── deploy/                    ← 部署与运维资产（ecs-test/、ecs-prod/、db-backup/ 及 Nginx 模板）
-├── ci/                        ← Android 工具链锁文件、安装/刷新脚本、Builder Dockerfile 与回归测试
+├── ci/                        ← DB 检查范围选择、Android 工具链锁文件、安装/刷新脚本、Builder Dockerfile 与回归测试
 ├── scripts/                   ← 根构建、APK 正式发布、版本号递增脚本及单测
 ├── docs/
 │   ├── adr/                   ← 架构决策记录（README.md 为元规则，INDEX.md 为索引）
@@ -77,7 +77,7 @@ campus-ledger/
 │   ├── issue与epic管理.md     ← Issue/Epic 分级、标签体系、模板
 │   ├── 代码评审与测试.md       ← 测试要求、作者 AI 只读对抗审查、评审清单、对抗性审查
 │   └── 发布与环境.md           ← 环境隔离、发布门禁、凭据与备份
-├── .gitlab-ci.yml             ← 仓库级 CI 流水线定义
+├── .github/                   ← GitHub Actions 工作流（workflows/ci.yml）、issue 和 PR 模板
 ├── .nvmrc                     ← 全仓库统一的 Node 版本（22.23.4）
 ├── AGENTS.md                  ← 治理总纲与开发协作规范
 ├── LICENSE                    ← PolyForm Noncommercial 1.0.0 许可证
@@ -178,7 +178,7 @@ Linux/macOS 使用 `cp .env.example .env` 与 `npm ci --registry=https://registr
 
 `db:generate` 与 `db:validate` 只处理 schema，无需 `DATABASE_URL`。迁移命令必须显式提供 `MIGRATION_DATABASE_URL`，不回退到运行时的 `DATABASE_URL`，local dev 还需独立影子库 `SHADOW_DATABASE_URL`。连接与总预算、审阅顺序、一次性库准备和失败恢复步骤见 [`docs/runbooks/数据库迁移.md`](docs/runbooks/数据库迁移.md)。
 
-MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与不可变摘要（`8.4.11`）。集成测试实例来源按优先级三选一：`MIGRATION_MYSQL_URL` 指向的外部实例（CI 的 GitLab services 走这条，只借用实例、不接管生命周期，结束时删除自建临时库）、`MIGRATION_MYSQLD` 指向的原生 `mysqld`（由工具创建临时数据目录），以及默认的 Docker 一次性容器。集成测试不读取应用数据库 URL，也不会连接既有 local/test/prod 库；外部实例 URL 禁止携带库名与查询参数，版本非 8.4.11 直接失败。
+MySQL 基线在 `server/scripts/db/mysql-image.json` 固定版本与不可变摘要（`8.4.11`）。集成测试实例来源按优先级三选一：`MIGRATION_MYSQL_URL` 指向的外部实例（CI 的 GitHub Actions 服务容器走这条，只借用实例、不接管生命周期，结束时删除自建临时库）、`MIGRATION_MYSQLD` 指向的原生 `mysqld`（由工具创建临时数据目录），以及默认的 Docker 一次性容器。集成测试不读取应用数据库 URL，也不会连接既有 local/test/prod 库；外部实例 URL 禁止携带库名与查询参数，版本非 8.4.11 直接失败。
 
 ### 接口约定与安全响应
 
@@ -332,7 +332,7 @@ cd android
 
 ## 本地 preflight 与 CI
 
-推送前跑仓库根的统一入口，它与 `.gitlab-ci.yml` 调用同一组命令（`npm --prefix ...` 转发到各子项目已有脚本，避免两套定义漂移）：
+推送前跑仓库根的统一入口，它与 [GitHub Actions 工作流](.github/workflows/ci.yml)调用同一组命令（`npm --prefix ...` 转发到各子项目已有脚本，避免两套定义漂移）：
 
 | 命令 | 做什么 | 对应 CI job |
 |---|---|---|
@@ -370,7 +370,7 @@ cd android
 | `preflight:server` | Node `22.23.4`（根 `.nvmrc`）、`server` 依赖已按 lockfile 安装 |
 | `preflight:admin` | 同上；`admin` 依赖已按 lockfile 安装。纯 Web 工程，不需要 JDK/Android SDK |
 | `preflight:app` | 同上；工具链回归测试使用 Bash；另需 `JAVA_HOME`（JDK 17）、`ANDROID_HOME`（或 `ANDROID_SDK_ROOT`，含 platform 35、platform 37.0、build-tools 37.0.0 与 36.0.0、NDK 27.1.12297006、CMake 3.22.1 及已接受许可） |
-| DB preflight | 三选一：Docker 引擎（自动起一次性 MySQL `8.4.11`）；`MIGRATION_MYSQL_URL` 指向独占同版本 MySQL（CI 用 GitLab services）；`MIGRATION_MYSQLD` 指向原生 `mysqld`（见[数据库迁移手册](docs/runbooks/数据库迁移.md)） |
+| DB preflight | 三选一：Docker 引擎（自动起一次性 MySQL `8.4.11`）；`MIGRATION_MYSQL_URL` 指向独占同版本 MySQL（CI 用 GitHub Actions 服务容器）；`MIGRATION_MYSQLD` 指向原生 `mysqld`（见[数据库迁移手册](docs/runbooks/数据库迁移.md)） |
 
 Android 构建通过 `scripts/android-build.mjs` 执行前置检查，并调用 `gradlew assembleDebug assembleRelease --no-daemon`（Windows 用 `gradlew.bat`），最后用 `jar tf` 校验 release APK 内确有 `assets/index.android.bundle`。`app/android/gradle.properties` 设置了 `android.builder.sdkDownload=false` 禁止 AGP 隐式联网补装 SDK，工具链不全或缺失 bundle 均直接失败。
 
@@ -386,17 +386,37 @@ bash ci/install-android-toolchain.sh && . .android-toolchain-env.sh
 
 工具链归档与预装目录基线锁定在 `ci/android-toolchain.lock`（支持 `|` 分隔多源回退，逐个校验 SHA-256）。维护版本时使用 [`ci/refresh-toolchain-lock.sh`](ci/refresh-toolchain-lock.sh) 重算摘要与整树基线，步骤见 [`docs/runbooks/Android工具链维护.md`](docs/runbooks/Android工具链维护.md)。
 
-### CI 流水线规则与平台前置
+### GitHub Actions 运行规则
 
-- **DB job 触发规则**：纯文档（`docs/`、`*.md`）变更不触发 DB job。变更涉及 `server/`、`ci/`、`scripts/`、`deploy/` 或共享构建/CI 配置的 MR 运行 `db:migration-verify`（轻量，90 分钟超时）；`main` 分支的非文档更新自动运行 `db:migration-full`（全量，120 分钟超时）；在 GitLab 手动、API 或定时流水线设置 `DB_PREFLIGHT_FULL=1` 时运行全量并跳过轻量，同一流水线只启动一个 DB job。
-- **Android 工具链与缓存**：默认使用纯 Node 镜像，只缓存 `.android-toolchain-cache/` 下的原始归档（键仅由 `ci/android-toolchain.lock` 决定，跨分支/MR 复用），不缓存 `node_modules` 或解压目录。若有预装镜像，可通过 `ANDROID_BUILDER_IMAGE` 指定 `image@sha256:...`（由 `ci/android-builder.Dockerfile` 构建），安装脚本在运行前执行整树校验。`app:verify` 超时 90 分钟；需要绕过缓存验证归档源可用性时，可手动触发 `app:toolchain-cold`（60 分钟超时，不阻塞合并）。
-- **MySQL 服务与回收校验**：两个 DB job 共用 GitLab services（别名 `mysql`），`.gitlab-ci.yml` 的 `MYSQL_SERVICE_IMAGE` 默认值与 `server/scripts/db/mysql-image.json` 锁定同一 `image@sha256` 摘要，并在 `before_script` 比对。若 Runner 无法访问 Docker Hub，可将 CI/CD Variable `MYSQL_SERVICE_IMAGE` 改为保留同一摘要的内网镜像。外部实例资源回收由 `server/test/migration/external-lifecycle.test.mjs` 使用独立连接验证。
+[查看 CI 运行记录](https://github.com/The-Unnamed-Dev/campus-ledger/actions/workflows/ci.yml)。面向 `main` 的 PR 和 `main` 上的推送自动运行后端、管理端和 Android 检查。更新 PR 时取消该 PR 的旧运行。普通功能分支推送不重复触发。作业使用 GitHub 托管的 Ubuntu 24.04，构建和测试使用 Node 22.23.4 容器。
+
+| 触发方式 | 数据库验证 |
+|---|---|
+| PR | 仅改动 `docs/`、Markdown、`app/` 或 `admin/` 时跳过。其余改动（含 CI、脚本与共享配置）运行轻量检查 |
+| `main` 推送 | 除纯文档（`docs/`、`*.md`）外运行全量检查 |
+| 每周日 03:17 UTC（北京时间 11:17） | 在默认分支上跑全量检查 |
+| 手动或 API 触发 | `mode=light`（默认）或 `mode=full`，另可选 `toolchain-cold` 单独验证归档源 |
+
+工作流合入默认分支后，可在 **Actions → CI → Run workflow** 选择分支和模式，也可以在仓库根目录执行以下命令。发布候选须核对实际运行的提交 SHA。
+
+```bash
+gh pr checks <PR编号> --watch
+gh workflow run ci.yml --ref main -f mode=full
+gh workflow run ci.yml --ref main -f mode=toolchain-cold
+gh run view <运行ID> --verbose
+gh run download <运行ID> -n android-release
+```
+
+- **合并前核对**。在 PR 的 Checks 中确认最新提交的 `CI required` 成功。该检查汇总三端、`db:scope` 和适用的 DB 作业，只有范围判定为 `skip` 才接受跳过 DB。Owner 可在分支保护中将它设为必需检查。冷启动独立运行，不参与 PR 判定。
+- **MySQL**。每次最多启动一个 DB 作业。轻量限时 90 分钟，全量限时 120 分钟。`db:scope` 从 [版本锁](server/scripts/db/mysql-image.json)读取并校验带摘要的镜像引用。GitHub Actions 在作业网络内以 `mysql` 启动独占服务容器，测试通过 `MIGRATION_MYSQL_URL` 借用实例，并使用独立连接验证资源清理。详见[数据库迁移手册](docs/runbooks/数据库迁移.md)。
+- **构建与产物**。后端和管理端各限时 20 分钟，Android 限时 90 分钟。运行页面的 Artifacts 保留管理端 `admin-dist`、验证 APK `android-release` 与诊断 `android-reports` 七天。工作流不注入生产密钥，不发布应用。
+- **Android**。默认从 Node 镜像准备工具链，也可将仓库 Actions 变量 `ANDROID_BUILDER_IMAGE` 设为按 [Dockerfile](ci/android-builder.Dockerfile) 构建的 `image@sha256:…`。预装内容须通过整树校验。手动冷启动限时 60 分钟，绕过缓存和预装镜像。详见[Android 工具链维护](docs/runbooks/Android工具链维护.md)。
 
 ### 磁盘空间与 Runner 说明
 
 `app:verify` 在 job 内准备 JDK/SDK/Gradle 并执行构建，对磁盘余量敏感。历史 Linux 容器冷缓存全跑实测：工具链解包目录约 3,158 MB、原始归档（含 Gradle ZIP）约 1,402 MB，完整 job 峰值约 **11.4 GB**，建议预留 **14 GB** 级余量。
 
-安装脚本在空间低于 `ANDROID_MIN_FREE_MB`（默认 `5120` MB）时提前失败，`scripts/android-build.mjs` 在低于 `2048` MB 时失败、低于 `6144` MB 时告警，并将容量/inode 现场写入 `.disk-report.txt` 作为 artifact 保留一周。`app:verify` 通过 `tags: [unicom-docker]` 调度至对应 Runner，并在开头输出 Runner/宿主机标识以便诊断。
+安装脚本在空间低于 `ANDROID_MIN_FREE_MB`（默认 `5120` MB）时提前失败，`scripts/android-build.mjs` 在低于 `2048` MB 时失败、低于 `6144` MB 时告警，并将容量/inode 现场写入 `.disk-report.txt` 作为 artifact 保留一周。在 Actions 的作业日志中查看 runner 信息和构建前的磁盘余量。
 
 ## 部署与运维资产
 
@@ -408,7 +428,7 @@ bash ci/install-android-toolchain.sh && . .android-toolchain-env.sh
 
 ## 协作流程
 
-need → issue → 分支 → MR → 按改动范围满足合并条件 → Owner 合并。分支保护、评审边界、标签体系、issue/MR 模板与 `glab` 命令基线见根 [`AGENTS.md`](AGENTS.md)、[`docs/issue与epic管理.md`](docs/issue与epic管理.md) 与 [`docs/代码评审与测试.md`](docs/代码评审与测试.md)。
+need → issue → 分支 → PR → 按改动范围满足合并条件 → Owner 合并。分支保护、评审边界、标签体系、issue/PR 模板与 `gh` 命令基线见根 [`AGENTS.md`](AGENTS.md)、[`docs/issue与epic管理.md`](docs/issue与epic管理.md) 与 [`docs/代码评审与测试.md`](docs/代码评审与测试.md)。
 
 ## 许可证与版权
 

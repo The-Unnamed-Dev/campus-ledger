@@ -32,7 +32,7 @@ coverage/
 # ---- Gradle / Android ----
 .gradle/
 
-# ---- CI 缓存目录（.gitlab-ci.yml 通过环境变量指向仓库内，避免写满构建机）----
+# ---- CI 缓存目录（GitHub Actions 在工作区内准备下载缓存与工具链）----
 .npm-cache/
 .gradle-home/
 .android-toolchain/

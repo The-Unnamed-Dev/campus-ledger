@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
-  "description": "仓库根统一入口：本地 preflight 与 GitLab CI 调用同一组命令，避免两套漂移定义",
+  "description": "仓库根统一入口：本地 preflight 与 GitHub Actions 调用同一组命令，避免两套漂移定义",
   "engines": {
     "node": ">=22.23.4 <23"
   },
